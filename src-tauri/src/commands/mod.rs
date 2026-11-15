@@ -62,6 +62,51 @@ pub fn resolve_mihomo_path(app: &AppHandle, data_dir: &std::path::Path) -> PathB
     data_dir.join("resources").join("sidecar").join("mihomo.exe")
 }
 
+pub fn resolve_files_dir(app: &AppHandle, data_dir: &std::path::Path) -> Option<PathBuf> {
+    let candidates = [
+        data_dir.join("resources").join("files"),
+        app.path().resource_dir().map(|r| r.join("resources").join("files")).unwrap_or_default(),
+        app.path().resource_dir().map(|r| r.join("_up_").join("resources").join("files")).unwrap_or_default(),
+        std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("resources").join("files"))).unwrap_or_default(),
+        std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("_up_").join("resources").join("files"))).unwrap_or_default(),
+        PathBuf::from("resources").join("files"),
+        PathBuf::from("..").join("resources").join("files"),
+    ];
+
+    for candidate in candidates {
+        if candidate.exists() && candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn install_geo_resources(app: &AppHandle, data_dir: &std::path::Path) {
+    if let Some(files_dir) = resolve_files_dir(app, data_dir) {
+        for file in &["country.mmdb", "geosite.dat", "geoip.dat"] {
+            let src = files_dir.join(file);
+            let dst = data_dir.join(file);
+            if src.exists() {
+                let should_copy = if !dst.exists() {
+                    true
+                } else if let (Ok(src_meta), Ok(dst_meta)) = (src.metadata(), dst.metadata()) {
+                    src_meta.len() != dst_meta.len()
+                } else {
+                    false
+                };
+
+                if should_copy {
+                    if let Err(e) = std::fs::copy(&src, &dst) {
+                        tracing::warn!("Failed to copy geo database {:?}: {}", file, e);
+                    } else {
+                        tracing::info!("Synchronized geo database {:?} to {:?}", file, dst);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn ipc_invoke(
     channel: String,
@@ -183,12 +228,24 @@ pub async fn ipc_invoke(
         }
         "mihomo:get-proxies" => {
             if state.process_mgr.get_state().await != CoreState::Running {
+                if let Some(active) = state.profile_repo.get_active().await {
+                    if let Ok(Some(yaml)) = state.profile_repo.get_raw_config(&active.id).await {
+                        return Ok(crate::core::config_builder::parse_offline_proxies(&yaml));
+                    }
+                }
                 return Ok(serde_json::json!({}));
             }
             let client = state.api_client.lock().await;
             match client.get_proxies().await {
                 Ok(proxies) => Ok(proxies),
-                Err(_) => Ok(serde_json::json!({})),
+                Err(_) => {
+                    if let Some(active) = state.profile_repo.get_active().await {
+                        if let Ok(Some(yaml)) = state.profile_repo.get_raw_config(&active.id).await {
+                            return Ok(crate::core::config_builder::parse_offline_proxies(&yaml));
+                        }
+                    }
+                    Ok(serde_json::json!({}))
+                }
             }
         }
         "mihomo:select-proxy" => {
@@ -197,6 +254,9 @@ pub async fn ipc_invoke(
             if state.process_mgr.get_state().await == CoreState::Running {
                 let client = state.api_client.lock().await;
                 let _ = client.select_proxy(group, proxy).await;
+                if state.settings_service.get_value().await["general"]["autoCloseConnection"].as_bool().unwrap_or(false) {
+                    let _ = client.close_all_connections().await;
+                }
             }
             Ok(Value::Null)
         }
@@ -385,6 +445,7 @@ pub async fn ipc_invoke(
             state.sys_proxy.lock().await.set_port(mixed);
             state.api_client.lock().await.update_target(controller, secret);
             let _ = app.emit("settings:changed", ());
+            let _ = app.emit("event:settings-changed", ());
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(&app, &tray, &state).await;
             }

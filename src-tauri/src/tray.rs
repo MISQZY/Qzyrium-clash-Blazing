@@ -235,6 +235,7 @@ pub async fn handle_tray_action(app: &AppHandle, event_id: &str, state: &AppStat
                 let _ = start_core_internal(app, state).await;
             }
             let _ = app.emit("settings:changed", ());
+            let _ = app.emit("event:settings-changed", ());
         }
         "routing_type:sysproxy" => {
             let _ = state.sys_proxy.lock().await.set_proxy(true);
@@ -248,6 +249,7 @@ pub async fn handle_tray_action(app: &AppHandle, event_id: &str, state: &AppStat
                 let _ = start_core_internal(app, state).await;
             }
             let _ = app.emit("settings:changed", ());
+            let _ = app.emit("event:settings-changed", ());
         }
         "routing_type:tun" => {
             let _ = state.sys_proxy.lock().await.set_proxy(false);
@@ -261,6 +263,7 @@ pub async fn handle_tray_action(app: &AppHandle, event_id: &str, state: &AppStat
                 let _ = start_core_internal(app, state).await;
             }
             let _ = app.emit("settings:changed", ());
+            let _ = app.emit("event:settings-changed", ());
         }
         id if id.starts_with("mode:") => {
             let mode = id.trim_start_matches("mode:");
@@ -275,6 +278,7 @@ pub async fn handle_tray_action(app: &AppHandle, event_id: &str, state: &AppStat
                     .await;
             }
             let _ = app.emit("settings:changed", ());
+            let _ = app.emit("event:settings-changed", ());
         }
         id if id.starts_with("profile:") => {
             let profile_id = id.trim_start_matches("profile:");
@@ -284,6 +288,7 @@ pub async fn handle_tray_action(app: &AppHandle, event_id: &str, state: &AppStat
                     let _ = start_core_internal(app, state).await;
                 }
                 let _ = app.emit("settings:changed", ());
+                let _ = app.emit("event:settings-changed", ());
             }
         }
         "quit" => {
@@ -320,6 +325,7 @@ pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<()
         .build_and_write(&profile_yaml, &config_path)
         .map_err(|e| e.to_string())?;
 
+    crate::commands::install_geo_resources(app, &state.data_dir);
     let binary_path = resolve_mihomo_path(app, &state.data_dir);
     let _ = state
         .process_mgr

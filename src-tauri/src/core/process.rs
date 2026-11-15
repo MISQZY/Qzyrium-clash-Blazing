@@ -18,11 +18,12 @@ pub enum CoreState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KernelFailure {
     pub reason: String,
     pub message: String,
     pub exit_code: Option<i32>,
-    pub timestamp: i64,
+    pub occurred_at: String,
 }
 
 pub struct MihomoProcessManager {
@@ -33,12 +34,14 @@ pub struct MihomoProcessManager {
     session_started_at: Arc<Mutex<Option<i64>>>,
     state_tx: broadcast::Sender<CoreState>,
     log_tx: broadcast::Sender<String>,
+    failure_tx: broadcast::Sender<KernelFailure>,
 }
 
 impl MihomoProcessManager {
     pub fn new() -> Self {
         let (state_tx, _) = broadcast::channel(32);
         let (log_tx, _) = broadcast::channel(128);
+        let (failure_tx, _) = broadcast::channel(16);
 
         Self {
             state: Arc::new(Mutex::new(CoreState::Stopped)),
@@ -48,6 +51,7 @@ impl MihomoProcessManager {
             session_started_at: Arc::new(Mutex::new(None)),
             state_tx,
             log_tx,
+            failure_tx,
         }
     }
 
@@ -69,6 +73,10 @@ impl MihomoProcessManager {
 
     pub fn subscribe_logs(&self) -> broadcast::Receiver<String> {
         self.log_tx.subscribe()
+    }
+
+    pub fn subscribe_failures(&self) -> broadcast::Receiver<KernelFailure> {
+        self.failure_tx.subscribe()
     }
 
     async fn set_state(&self, new_state: CoreState) {
@@ -93,6 +101,14 @@ impl MihomoProcessManager {
         if !binary_path.exists() {
             let msg = format!("Mihomo binary not found at {:?}", binary_path);
             error!("{}", msg);
+            let fail = KernelFailure {
+                reason: "missing-core".to_string(),
+                message: msg.clone(),
+                exit_code: None,
+                occurred_at: chrono::Utc::now().to_rfc3339(),
+            };
+            *self.failure.lock().await = Some(fail.clone());
+            let _ = self.failure_tx.send(fail);
             self.set_state(CoreState::Stopped).await;
             return Err(msg);
         }
@@ -117,12 +133,14 @@ impl MihomoProcessManager {
             Err(e) => {
                 let msg = format!("Failed to spawn Mihomo process: {}", e);
                 error!("{}", msg);
-                *self.failure.lock().await = Some(KernelFailure {
-                    reason: "spawn_failed".to_string(),
+                let fail = KernelFailure {
+                    reason: "permission".to_string(),
                     message: msg.clone(),
                     exit_code: None,
-                    timestamp: chrono::Utc::now().timestamp_millis(),
-                });
+                    occurred_at: chrono::Utc::now().to_rfc3339(),
+                };
+                *self.failure.lock().await = Some(fail.clone());
+                let _ = self.failure_tx.send(fail);
                 self.set_state(CoreState::Stopped).await;
                 return Err(msg);
             }
@@ -162,6 +180,7 @@ impl MihomoProcessManager {
         let state_tx_arc = self.state_tx.clone();
         let explicit_stop_arc = self.explicit_stop.clone();
         let failure_arc = self.failure.clone();
+        let failure_tx_arc = self.failure_tx.clone();
         let started_at_arc = self.session_started_at.clone();
 
         tauri::async_runtime::spawn(async move {
@@ -186,12 +205,14 @@ impl MihomoProcessManager {
             if !was_explicit {
                 let exit_code = status_opt.and_then(|s| s.code());
                 warn!("Mihomo process terminated unexpectedly with exit code: {:?}", exit_code);
-                *failure_arc.lock().await = Some(KernelFailure {
-                    reason: "unexpected_exit".to_string(),
+                let fail = KernelFailure {
+                    reason: "crash".to_string(),
                     message: format!("Core exited with code {:?}", exit_code),
                     exit_code,
-                    timestamp: chrono::Utc::now().timestamp_millis(),
-                });
+                    occurred_at: chrono::Utc::now().to_rfc3339(),
+                };
+                *failure_arc.lock().await = Some(fail.clone());
+                let _ = failure_tx_arc.send(fail);
             }
         });
 

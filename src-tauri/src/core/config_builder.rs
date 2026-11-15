@@ -52,13 +52,35 @@ impl ActiveConfigBuilder {
             );
         }
 
-        // Configure TUN interface
-        let mut tun_map = Mapping::new();
-        tun_map.insert(Value::String("enable".to_string()), Value::Bool(self.tun_enabled));
-        tun_map.insert(Value::String("stack".to_string()), Value::String("mixed".to_string()));
-        tun_map.insert(Value::String("auto-route".to_string()), Value::Bool(true));
-        tun_map.insert(Value::String("auto-detect-interface".to_string()), Value::Bool(true));
-        map.insert(Value::String("tun".to_string()), Value::Mapping(tun_map));
+        // Configure TUN interface and Fake-IP DNS
+        if self.tun_enabled {
+            let mut tun_map = Mapping::new();
+            tun_map.insert(Value::String("enable".to_string()), Value::Bool(true));
+            tun_map.insert(Value::String("stack".to_string()), Value::String("mixed".to_string()));
+            tun_map.insert(Value::String("auto-route".to_string()), Value::Bool(true));
+            tun_map.insert(Value::String("auto-detect-interface".to_string()), Value::Bool(true));
+            tun_map.insert(Value::String("strict-route".to_string()), Value::Bool(false));
+            map.insert(Value::String("tun".to_string()), Value::Mapping(tun_map));
+
+            let mut dns_map = Mapping::new();
+            dns_map.insert(Value::String("enable".to_string()), Value::Bool(true));
+            dns_map.insert(Value::String("enhanced-mode".to_string()), Value::String("fake-ip".to_string()));
+            dns_map.insert(Value::String("fake-ip-range".to_string()), Value::String("198.18.0.1/16".to_string()));
+            dns_map.insert(
+                Value::String("nameserver".to_string()),
+                Value::Sequence(vec![
+                    Value::String("https://dns.cloudflare.com/dns-query".to_string()),
+                    Value::String("https://dns.google/dns-query".to_string()),
+                    Value::String("77.88.8.8".to_string()),
+                    Value::String("1.1.1.1".to_string()),
+                ]),
+            );
+            map.insert(Value::String("dns".to_string()), Value::Mapping(dns_map));
+        } else {
+            let mut tun_map = Mapping::new();
+            tun_map.insert(Value::String("enable".to_string()), Value::Bool(false));
+            map.insert(Value::String("tun".to_string()), Value::Mapping(tun_map));
+        }
 
         let rendered = serde_yaml::to_string(&doc).context("Failed to serialize active YAML config")?;
 
@@ -73,6 +95,86 @@ impl ActiveConfigBuilder {
 
         Ok(())
     }
+}
+
+pub fn parse_offline_proxies(profile_yaml: &str) -> serde_json::Value {
+    let doc: Result<Value, _> = serde_yaml::from_str(profile_yaml);
+    let mut result_map = serde_json::Map::new();
+
+    if let Ok(Value::Mapping(map)) = doc {
+        if let Some(Value::Sequence(proxies)) = map.get(&Value::String("proxies".to_string())) {
+            for item in proxies {
+                if let Value::Mapping(p) = item {
+                    let name = p.get(&Value::String("name".to_string()))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default();
+                    let p_type = p.get(&Value::String("type".to_string()))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("SS")
+                        .to_uppercase();
+                    if !name.is_empty() {
+                        result_map.insert(
+                            name.to_string(),
+                            serde_json::json!({
+                                "name": name,
+                                "type": p_type,
+                                "udp": true,
+                                "history": []
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+
+        for built_in in &["DIRECT", "REJECT", "GLOBAL"] {
+            result_map.insert(
+                built_in.to_string(),
+                serde_json::json!({
+                    "name": built_in,
+                    "type": built_in,
+                    "udp": true,
+                    "history": []
+                }),
+            );
+        }
+
+        if let Some(Value::Sequence(groups)) = map.get(&Value::String("proxy-groups".to_string())) {
+            for item in groups {
+                if let Value::Mapping(g) = item {
+                    let name = g.get(&Value::String("name".to_string()))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default();
+                    let g_type = g.get(&Value::String("type".to_string()))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("select");
+                    let mut all_nodes = Vec::new();
+                    if let Some(Value::Sequence(all)) = g.get(&Value::String("proxies".to_string())) {
+                        for node in all {
+                            if let Some(n) = node.as_str() {
+                                all_nodes.push(serde_json::Value::String(n.to_string()));
+                            }
+                        }
+                    }
+                    let now = all_nodes.first().cloned().unwrap_or(serde_json::Value::String("DIRECT".to_string()));
+                    if !name.is_empty() {
+                        result_map.insert(
+                            name.to_string(),
+                            serde_json::json!({
+                                "name": name,
+                                "type": g_type,
+                                "all": all_nodes,
+                                "now": now,
+                                "history": []
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    serde_json::Value::Object(result_map)
 }
 
 #[cfg(test)]

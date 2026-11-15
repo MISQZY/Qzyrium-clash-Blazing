@@ -33,6 +33,8 @@ pub fn run() {
             let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::current_dir().unwrap());
             std::fs::create_dir_all(&data_dir).ok();
 
+            crate::commands::install_geo_resources(&app_handle, &data_dir);
+
             let settings_service = Arc::new(SettingService::new(&data_dir));
             let (mixed_port, controller_port, secret, _) = settings_service.get_core_ports_sync();
             let profile_repo = Arc::new(ProfileRepository::new(data_dir.join("profiles")));
@@ -46,11 +48,22 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 while let Ok(state) = state_rx.recv().await {
                     let _ = emit_handle.emit("core:status", state);
+                    let _ = emit_handle.emit("event:core-status", state);
                     if let Some(tray) = emit_handle.try_state::<tauri::tray::TrayIcon>() {
                         if let Some(app_state) = emit_handle.try_state::<AppState>() {
                             crate::tray::refresh_tray_menu(&emit_handle, &tray, &app_state).await;
                         }
                     }
+                }
+            });
+
+            // Subscribe to process manager failures and emit to webview
+            let mut failure_rx = process_mgr.subscribe_failures();
+            let emit_fail_handle = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+                while let Ok(fail) = failure_rx.recv().await {
+                    let _ = emit_fail_handle.emit("core:failure", &fail);
+                    let _ = emit_fail_handle.emit("event:core-failure", &fail);
                 }
             });
 
@@ -64,7 +77,8 @@ pub fn run() {
                         "payload": line,
                         "time": chrono::Utc::now().to_rfc3339()
                     });
-                    let _ = emit_log_handle.emit("logs", log_entry);
+                    let _ = emit_log_handle.emit("logs", &log_entry);
+                    let _ = emit_log_handle.emit("event:log", &log_entry);
                 }
             });
 
@@ -85,6 +99,7 @@ pub fn run() {
 
                 while let Ok(val) = traffic_rx.recv().await {
                     let _ = emit_traffic.emit("traffic", &val);
+                    let _ = emit_traffic.emit("event:traffic", &val);
                     if let Some(tray) = emit_traffic.try_state::<tauri::tray::TrayIcon>() {
                         let up = val.get("up").and_then(|v| v.as_u64()).unwrap_or(0);
                         let down = val.get("down").and_then(|v| v.as_u64()).unwrap_or(0);
