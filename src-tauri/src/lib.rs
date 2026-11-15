@@ -5,7 +5,7 @@ pub mod settings;
 pub mod sys;
 
 use commands::{ipc_invoke, AppState};
-use core::{CoreState, MihomoApiClient, MihomoProcessManager};
+use core::{MihomoApiClient, MihomoProcessManager};
 use profile::ProfileRepository;
 use settings::SettingService;
 use std::sync::Arc;
@@ -81,8 +81,8 @@ pub fn run() {
             app.manage(state);
 
             // Tray menu setup
-            let toggle_i = MenuItem::with_id(app, "toggle", "Show/Hide Window", true, None<String>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit Qzyrium", true, None<String>)?;
+            let toggle_i = MenuItem::with_id(app, "toggle", "Show/Hide Window", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit Qzyrium", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&toggle_i, &quit_i])?;
 
             let _tray = TrayIconBuilder::new()

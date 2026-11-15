@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use serde_yaml::{Mapping, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub struct ActiveConfigBuilder {
     mixed_port: u16,

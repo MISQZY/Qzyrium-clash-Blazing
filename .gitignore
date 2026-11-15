@@ -30,6 +30,12 @@ src-tauri/target/
 Thumbs.db
 desktop.ini
 
+# Local Mihomo binaries and downloaded runtime data
+resources/sidecar/
+resources/files/
+extra/
+data/
+
 # Build artifacts & logs
 artifacts/
 *.log

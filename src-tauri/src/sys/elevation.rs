@@ -1,5 +1,4 @@
 use anyhow::Result;
-use tracing::info;
 
 pub fn is_elevated() -> bool {
     #[cfg(windows)]

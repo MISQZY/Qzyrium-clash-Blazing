@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
-use tracing::{error, info};
+use anyhow::Result;
+use tracing::info;
 
 pub struct SysProxyService {
     port: u16,

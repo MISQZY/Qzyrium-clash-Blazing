@@ -1,14 +1,14 @@
-use crate::core::{ActiveConfigBuilder, CoreState, MihomoApiClient, MihomoProcessManager};
+use crate::core::{ActiveConfigBuilder, MihomoApiClient, MihomoProcessManager};
 use crate::profile::models::{AddProfileDto, CustomRuleItem, ProfileInfoPatch};
 use crate::profile::ProfileRepository;
-use crate::settings::{AppConfig, SettingService};
+use crate::settings::SettingService;
 use crate::sys::{is_elevated, restart_as_admin, SysProxyService};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
-use tracing::{error, info, warn};
+use tracing::warn;
 
 pub struct AppState {
     pub process_mgr: Arc<MihomoProcessManager>,
