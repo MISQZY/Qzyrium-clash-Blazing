@@ -293,17 +293,26 @@ pub async fn ipc_invoke(
         "profile:set-active" => {
             let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
             state.profile_repo.set_active(id).await.map_err(|e| e.to_string())?;
+            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+                crate::tray::refresh_tray_menu(&app, &tray, &state).await;
+            }
             Ok(Value::Null)
         }
         "profile:add" => {
             let dto_val = payload.first().cloned().unwrap_or(Value::Null);
             let dto: AddProfileDto = serde_json::from_value(dto_val).map_err(|e| e.to_string())?;
             let created = state.profile_repo.add(dto).await.map_err(|e| e.to_string())?;
+            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+                crate::tray::refresh_tray_menu(&app, &tray, &state).await;
+            }
             Ok(serde_json::to_value(created).unwrap_or(Value::Null))
         }
         "profile:delete" => {
             let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
             state.profile_repo.delete(id).await.map_err(|e| e.to_string())?;
+            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+                crate::tray::refresh_tray_menu(&app, &tray, &state).await;
+            }
             Ok(Value::Null)
         }
         "profile:update" => {
@@ -357,6 +366,10 @@ pub async fn ipc_invoke(
             let enable = payload.first().and_then(|v| v.as_bool()).unwrap_or(false);
             let sp = state.sys_proxy.lock().await;
             sp.set_proxy(enable).map_err(|e| e.to_string())?;
+            drop(sp);
+            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+                crate::tray::refresh_tray_menu(&app, &tray, &state).await;
+            }
             Ok(Value::Null)
         }
 
@@ -368,7 +381,13 @@ pub async fn ipc_invoke(
         "app:update-settings" => {
             let patch = payload.first().cloned().unwrap_or(Value::Null);
             let updated = state.settings_service.update_value(patch).await.map_err(|e| e.to_string())?;
+            let (mixed, controller, secret, _) = state.settings_service.get_core_ports().await;
+            state.sys_proxy.lock().await.set_port(mixed);
+            state.api_client.lock().await.update_target(controller, secret);
             let _ = app.emit("settings:changed", ());
+            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+                crate::tray::refresh_tray_menu(&app, &tray, &state).await;
+            }
             Ok(updated)
         }
 

@@ -73,8 +73,28 @@ pub fn run() {
             api_client.blocking_lock().start_traffic_ws(controller_port, secret, traffic_tx);
             let emit_traffic = app_handle.clone();
             tauri::async_runtime::spawn(async move {
+                fn format_speed(bytes_per_sec: u64) -> String {
+                    if bytes_per_sec >= 1024 * 1024 {
+                        format!("{:.1} MB/s", bytes_per_sec as f64 / (1024.0 * 1024.0))
+                    } else if bytes_per_sec >= 1024 {
+                        format!("{:.1} KB/s", bytes_per_sec as f64 / 1024.0)
+                    } else {
+                        format!("{} B/s", bytes_per_sec)
+                    }
+                }
+
                 while let Ok(val) = traffic_rx.recv().await {
-                    let _ = emit_traffic.emit("traffic", val);
+                    let _ = emit_traffic.emit("traffic", &val);
+                    if let Some(tray) = emit_traffic.try_state::<tauri::tray::TrayIcon>() {
+                        let up = val.get("up").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let down = val.get("down").and_then(|v| v.as_u64()).unwrap_or(0);
+                        let tip = format!(
+                            "Qzyrium-clash: Включено (running)\n↓ {}   ↑ {}",
+                            format_speed(down),
+                            format_speed(up)
+                        );
+                        let _ = tray.set_tooltip(Some(tip));
+                    }
                 }
             });
 
