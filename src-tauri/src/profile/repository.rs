@@ -211,3 +211,42 @@ impl ProfileRepository {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn test_profile_repository_lifecycle() {
+        let dir = tempdir().unwrap();
+        let repo = ProfileRepository::new(dir.path().to_path_buf());
+
+        assert!(repo.get_list().await.is_empty());
+        assert!(repo.get_active().await.is_none());
+
+        let added = repo.add(AddProfileDto {
+            name: Some("Test Profile".to_string()),
+            profile_type: "local".to_string(),
+            url: None,
+            content: Some("mode: rule\nproxies: []".to_string()),
+            send_hwid: None,
+            update_via_proxy: None,
+        }).await.expect("add local profile");
+
+        assert_eq!(added.name, "Test Profile");
+        assert_eq!(repo.get_list().await.len(), 1);
+
+        let active = repo.get_active().await.expect("active profile present");
+        assert_eq!(active.id, added.id);
+
+        let raw_cfg = repo.get_raw_config(&added.id).await.expect("get raw config");
+        assert_eq!(raw_cfg.as_deref(), Some("mode: rule\nproxies: []"));
+
+        // Delete profile
+        repo.delete(&added.id).await.expect("delete profile");
+        assert!(repo.get_list().await.is_empty());
+        assert!(repo.get_active().await.is_none());
+    }
+}
+

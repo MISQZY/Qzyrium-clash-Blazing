@@ -166,3 +166,43 @@ impl SettingService {
         (mixed, controller, secret, tun)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn test_setting_service_defaults_and_updates() {
+        let dir = tempdir().unwrap();
+        let service = SettingService::new(dir.path());
+
+        let initial = service.get_value().await;
+        assert_eq!(initial["general"]["language"], "ru");
+        assert_eq!(initial["kernel"]["mixedPort"], 7895);
+
+        let patch = serde_json::json!({
+            "general": {
+                "language": "en"
+            },
+            "kernel": {
+                "mixedPort": 10808
+            }
+        });
+
+        let updated = service.update_value(patch).await.expect("update settings");
+        assert_eq!(updated["general"]["language"], "en");
+        assert_eq!(updated["kernel"]["mixedPort"], 10808);
+
+        // Verify persistence by loading new service instance from same directory
+        let reloaded = SettingService::new(dir.path());
+        let reloaded_val = reloaded.get_value().await;
+        assert_eq!(reloaded_val["general"]["language"], "en");
+        assert_eq!(reloaded_val["kernel"]["mixedPort"], 10808);
+
+        let (mixed, controller, _, _) = reloaded.get_core_ports().await;
+        assert_eq!(mixed, 10808);
+        assert_eq!(controller, 9095);
+    }
+}
+

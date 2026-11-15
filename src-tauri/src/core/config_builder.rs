@@ -74,3 +74,36 @@ impl ActiveConfigBuilder {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_build_active_config_overrides_ports() {
+        let dir = tempdir().unwrap();
+        let target_file = dir.path().join("active.yaml");
+
+        let builder = ActiveConfigBuilder::new(7895, 9095, Some("mysecret".to_string()), true);
+        let sample_profile = r#"
+port: 7890
+socks-port: 7891
+mode: rule
+log-level: info
+proxies: []
+"#;
+
+        builder.build_and_write(sample_profile, &target_file).expect("write active config");
+
+        let content = fs::read_to_string(&target_file).expect("read active config");
+        let parsed: Value = serde_yaml::from_str(&content).expect("parse active yaml");
+
+        assert_eq!(parsed["mixed-port"], Value::Number(7895.into()));
+        assert_eq!(parsed["external-controller"], Value::String("127.0.0.1:9095".to_string()));
+        assert_eq!(parsed["secret"], Value::String("mysecret".to_string()));
+        assert_eq!(parsed["tun"]["enable"], Value::Bool(true));
+        assert_eq!(parsed["tun"]["stack"], Value::String("mixed".to_string()));
+    }
+}
+

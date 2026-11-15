@@ -67,3 +67,25 @@ impl SubscriptionResolver {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::header::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn test_parse_subscription_userinfo() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "subscription-userinfo",
+            HeaderValue::from_static("upload=1024; download=2048; total=10737418240; expire=1735689600"),
+        );
+
+        let userinfo = SubscriptionResolver::parse_userinfo(&headers).expect("parsed userinfo");
+        assert_eq!(userinfo.upload, Some(1024));
+        assert_eq!(userinfo.download, Some(2048));
+        assert_eq!(userinfo.total, Some(10737418240));
+        assert_eq!(userinfo.expire, Some(1735689600));
+    }
+}
+
