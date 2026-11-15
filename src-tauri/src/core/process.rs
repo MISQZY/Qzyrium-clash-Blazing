@@ -1,0 +1,224 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{broadcast, Mutex};
+use tracing::{error, info, warn};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CoreState {
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KernelFailure {
+    pub reason: String,
+    pub message: String,
+    pub exit_code: Option<i32>,
+    pub timestamp: i64,
+}
+
+pub struct MihomoProcessManager {
+    state: Arc<Mutex<CoreState>>,
+    child: Arc<Mutex<Option<Child>>>,
+    explicit_stop: Arc<AtomicBool>,
+    failure: Arc<Mutex<Option<KernelFailure>>>,
+    session_started_at: Arc<Mutex<Option<i64>>>,
+    state_tx: broadcast::Sender<CoreState>,
+    log_tx: broadcast::Sender<String>,
+}
+
+impl MihomoProcessManager {
+    pub fn new() -> Self {
+        let (state_tx, _) = broadcast::channel(32);
+        let (log_tx, _) = broadcast::channel(128);
+
+        Self {
+            state: Arc::new(Mutex::new(CoreState::Stopped)),
+            child: Arc::new(Mutex::new(None)),
+            explicit_stop: Arc::new(AtomicBool::new(false)),
+            failure: Arc::new(Mutex::new(None)),
+            session_started_at: Arc::new(Mutex::new(None)),
+            state_tx,
+            log_tx,
+        }
+    }
+
+    pub async fn get_state(&self) -> CoreState {
+        *self.state.lock().await
+    }
+
+    pub async fn get_failure(&self) -> Option<KernelFailure> {
+        self.failure.lock().await.clone()
+    }
+
+    pub async fn get_session_started_at(&self) -> Option<i64> {
+        *self.session_started_at.lock().await
+    }
+
+    pub fn subscribe_state(&self) -> broadcast::Receiver<CoreState> {
+        self.state_tx.subscribe()
+    }
+
+    pub fn subscribe_logs(&self) -> broadcast::Receiver<String> {
+        self.log_tx.subscribe()
+    }
+
+    async fn set_state(&self, new_state: CoreState) {
+        let mut state = self.state.lock().await;
+        if *state != new_state {
+            *state = new_state;
+            info!("Mihomo process state changed to: {:?}", new_state);
+            let _ = self.state_tx.send(new_state);
+        }
+    }
+
+    pub async fn start(&self, binary_path: PathBuf, config_path: PathBuf, data_dir: PathBuf) -> Result<(), String> {
+        let current_state = self.get_state().await;
+        if current_state == CoreState::Running || current_state == CoreState::Starting {
+            return Ok(());
+        }
+
+        self.set_state(CoreState::Starting).await;
+        self.explicit_stop.store(false, Ordering::SeqCst);
+        *self.failure.lock().await = None;
+
+        if !binary_path.exists() {
+            let msg = format!("Mihomo binary not found at {:?}", binary_path);
+            error!("{}", msg);
+            self.set_state(CoreState::Stopped).await;
+            return Err(msg);
+        }
+
+        let mut cmd = Command::new(&binary_path);
+        cmd.arg("-d")
+            .arg(&data_dir)
+            .arg("-f")
+            .arg(&config_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        #[cfg(windows)]
+        {
+            // CREATE_NO_WINDOW flag for background process
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!("Failed to spawn Mihomo process: {}", e);
+                error!("{}", msg);
+                *self.failure.lock().await = Some(KernelFailure {
+                    reason: "spawn_failed".to_string(),
+                    message: msg.clone(),
+                    exit_code: None,
+                    timestamp: chrono::Utc::now().timestamp_millis(),
+                });
+                self.set_state(CoreState::Stopped).await;
+                return Err(msg);
+            }
+        };
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        *self.child.lock().await = Some(child);
+        *self.session_started_at.lock().await = Some(chrono::Utc::now().timestamp_millis());
+        self.set_state(CoreState::Running).await;
+
+        let log_tx_out = self.log_tx.clone();
+        if let Some(stdout) = stdout {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let _ = log_tx_out.send(line);
+                }
+            });
+        }
+
+        let log_tx_err = self.log_tx.clone();
+        if let Some(stderr) = stderr {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let _ = log_tx_err.send(line);
+                }
+            });
+        }
+
+        // Supervisor monitor loop
+        let child_arc = self.child.clone();
+        let state_arc = self.state.clone();
+        let state_tx_arc = self.state_tx.clone();
+        let explicit_stop_arc = self.explicit_stop.clone();
+        let failure_arc = self.failure.clone();
+        let started_at_arc = self.session_started_at.clone();
+
+        tokio::spawn(async move {
+            let status_opt = {
+                let mut guard = child_arc.lock().await;
+                if let Some(ref mut child) = *guard {
+                    child.wait().await.ok()
+                } else {
+                    None
+                }
+            };
+
+            let mut guard = child_arc.lock().await;
+            *guard = None;
+            drop(guard);
+
+            *started_at_arc.lock().await = None;
+            let was_explicit = explicit_stop_arc.load(Ordering::SeqCst);
+
+            let mut state_guard = state_arc.lock().await;
+            *state_guard = CoreState::Stopped;
+            let _ = state_tx_arc.send(CoreState::Stopped);
+
+            if !was_explicit {
+                let exit_code = status_opt.and_then(|s| s.code());
+                warn!("Mihomo process terminated unexpectedly with exit code: {:?}", exit_code);
+                *failure_arc.lock().await = Some(KernelFailure {
+                    reason: "unexpected_exit".to_string(),
+                    message: format!("Core exited with code {:?}", exit_code),
+                    exit_code,
+                    timestamp: chrono::Utc::now().timestamp_millis(),
+                });
+            }
+        });
+
+        Ok(())
+    }
+
+    pub async fn stop(&self) -> Result<(), String> {
+        let current_state = self.get_state().await;
+        if current_state == CoreState::Stopped || current_state == CoreState::Stopping {
+            return Ok(());
+        }
+
+        self.set_state(CoreState::Stopping).await;
+        self.explicit_stop.store(true, Ordering::SeqCst);
+
+        let mut guard = self.child.lock().await;
+        if let Some(ref mut child) = *guard {
+            info!("Sending kill signal to Mihomo process");
+            if let Err(e) = child.kill().await {
+                warn!("Failed to kill Mihomo process: {}", e);
+            }
+        }
+        *guard = None;
+
+        *self.session_started_at.lock().await = None;
+        self.set_state(CoreState::Stopped).await;
+        Ok(())
+    }
+}
