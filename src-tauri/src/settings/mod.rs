@@ -139,8 +139,7 @@ impl SettingService {
         Ok(cfg.clone())
     }
 
-    pub async fn get_core_ports(&self) -> (u16, u16, Option<String>, bool) {
-        let cfg = self.config.lock().await;
+    pub fn extract_ports(cfg: &Value) -> (u16, u16, Option<String>, bool) {
         let mixed = cfg.get("kernel")
             .and_then(|k| k.get("mixedPort"))
             .and_then(|p| p.as_u64())
@@ -164,6 +163,19 @@ impl SettingService {
             .unwrap_or(false);
 
         (mixed, controller, secret, tun)
+    }
+
+    pub fn get_core_ports_sync(&self) -> (u16, u16, Option<String>, bool) {
+        if let Ok(cfg) = self.config.try_lock() {
+            Self::extract_ports(&cfg)
+        } else {
+            (7895, 9095, None, false)
+        }
+    }
+
+    pub async fn get_core_ports(&self) -> (u16, u16, Option<String>, bool) {
+        let cfg = self.config.lock().await;
+        Self::extract_ports(&cfg)
     }
 }
 

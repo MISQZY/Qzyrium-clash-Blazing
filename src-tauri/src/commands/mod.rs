@@ -1,4 +1,4 @@
-use crate::core::{ActiveConfigBuilder, MihomoApiClient, MihomoProcessManager};
+use crate::core::{ActiveConfigBuilder, CoreState, MihomoApiClient, MihomoProcessManager};
 use crate::profile::models::{AddProfileDto, CustomRuleItem, ProfileInfoPatch};
 use crate::profile::ProfileRepository;
 use crate::settings::SettingService;
@@ -17,6 +17,49 @@ pub struct AppState {
     pub sys_proxy: Arc<Mutex<SysProxyService>>,
     pub settings_service: Arc<SettingService>,
     pub data_dir: PathBuf,
+}
+
+fn resolve_mihomo_path(app: &AppHandle, data_dir: &std::path::Path) -> PathBuf {
+    // 1. Data dir override
+    let p = data_dir.join("resources").join("sidecar").join("mihomo.exe");
+    if p.exists() {
+        return p;
+    }
+
+    // 2. Resource dir from Tauri
+    if let Ok(res_dir) = app.path().resource_dir() {
+        let p = res_dir.join("resources").join("sidecar").join("mihomo.exe");
+        if p.exists() {
+            return p;
+        }
+    }
+
+    // 3. Beside current executable
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let p = parent.join("resources").join("sidecar").join("mihomo.exe");
+            if p.exists() {
+                return p;
+            }
+            let p_up = parent.join("_up_").join("resources").join("sidecar").join("mihomo.exe");
+            if p_up.exists() {
+                return p_up;
+            }
+        }
+    }
+
+    // 4. Working directory
+    let cwd_p = PathBuf::from("resources").join("sidecar").join("mihomo.exe");
+    if cwd_p.exists() {
+        return cwd_p;
+    }
+
+    let parent_cwd_p = PathBuf::from("..").join("resources").join("sidecar").join("mihomo.exe");
+    if parent_cwd_p.exists() {
+        return parent_cwd_p;
+    }
+
+    data_dir.join("resources").join("sidecar").join("mihomo.exe")
 }
 
 #[tauri::command]
@@ -51,11 +94,15 @@ pub async fn ipc_invoke(
             };
 
             let config_path = state.data_dir.join("active-config.yaml");
-            let builder = ActiveConfigBuilder::new(mixed, controller, secret, tun);
+            let builder = ActiveConfigBuilder::new(mixed, controller, secret.clone(), tun);
             builder.build_and_write(&profile_yaml, &config_path).map_err(|e| e.to_string())?;
 
-            let binary_path = state.data_dir.join("resources").join("sidecar").join("mihomo.exe");
+            let binary_path = resolve_mihomo_path(&app, &state.data_dir);
             let _ = state.process_mgr.start(binary_path, config_path, state.data_dir.clone()).await?;
+
+            let mut client = state.api_client.lock().await;
+            client.update_target(controller, secret);
+
             Ok(Value::Null)
         }
         "kernel:stop" => {
@@ -72,10 +119,14 @@ pub async fn ipc_invoke(
                 None => "".to_string(),
             };
             let config_path = state.data_dir.join("active-config.yaml");
-            let builder = ActiveConfigBuilder::new(mixed, controller, secret, tun);
+            let builder = ActiveConfigBuilder::new(mixed, controller, secret.clone(), tun);
             builder.build_and_write(&profile_yaml, &config_path).map_err(|e| e.to_string())?;
-            let binary_path = state.data_dir.join("resources").join("sidecar").join("mihomo.exe");
+            let binary_path = resolve_mihomo_path(&app, &state.data_dir);
             let _ = state.process_mgr.start(binary_path, config_path, state.data_dir.clone()).await?;
+
+            let mut client = state.api_client.lock().await;
+            client.update_target(controller, secret);
+
             Ok(Value::Null)
         }
         "kernel:get-version" => {
@@ -92,11 +143,43 @@ pub async fn ipc_invoke(
                 "latestVersion": "1.19.0"
             }))
         }
+        "kernel:check-core-update" => {
+            Ok(serde_json::json!({
+                "status": "idle",
+                "updateAvailable": false
+            }))
+        }
+        "kernel:install-core-update" | "kernel:switch-channel" => {
+            Ok(serde_json::json!({
+                "channel": "stable",
+                "currentVersion": "1.19.0",
+                "latestVersion": "1.19.0"
+            }))
+        }
 
         // Mihomo Core commands
         "mihomo:get-configs" => {
+            let (mixed, _, _, _) = state.settings_service.get_core_ports().await;
+            if state.process_mgr.get_state().await != CoreState::Running {
+                return Ok(serde_json::json!({
+                    "port": mixed,
+                    "socks-port": 0,
+                    "mixed-port": mixed,
+                    "mode": "rule",
+                    "log-level": "info"
+                }));
+            }
             let client = state.api_client.lock().await;
-            client.get_configs().await.map_err(|e| e.to_string())
+            match client.get_configs().await {
+                Ok(cfg) => Ok(cfg),
+                Err(_) => Ok(serde_json::json!({
+                    "port": mixed,
+                    "socks-port": 0,
+                    "mixed-port": mixed,
+                    "mode": "rule",
+                    "log-level": "info"
+                })),
+            }
         }
         "mihomo:get-effective-core" => {
             let (mixed, controller, _, _) = state.settings_service.get_core_ports().await;
@@ -113,47 +196,104 @@ pub async fn ipc_invoke(
             Ok(serde_json::json!({ "preview": content }))
         }
         "mihomo:patch-configs" => {
-            let patch = payload.first().cloned().unwrap_or(Value::Null);
-            let client = state.api_client.lock().await;
-            client.patch_configs(patch).await.map_err(|e| e.to_string())?;
+            if state.process_mgr.get_state().await == CoreState::Running {
+                let patch = payload.first().cloned().unwrap_or(Value::Null);
+                let client = state.api_client.lock().await;
+                let _ = client.patch_configs(patch).await;
+            }
             Ok(Value::Null)
         }
         "mihomo:get-proxies" => {
+            if state.process_mgr.get_state().await != CoreState::Running {
+                return Ok(serde_json::json!({}));
+            }
             let client = state.api_client.lock().await;
-            client.get_proxies().await.map_err(|e| e.to_string())
+            match client.get_proxies().await {
+                Ok(proxies) => Ok(proxies),
+                Err(_) => Ok(serde_json::json!({})),
+            }
         }
         "mihomo:select-proxy" => {
             let group = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
             let proxy = payload.get(1).and_then(|v| v.as_str()).unwrap_or_default();
-            let client = state.api_client.lock().await;
-            client.select_proxy(group, proxy).await.map_err(|e| e.to_string())?;
+            if state.process_mgr.get_state().await == CoreState::Running {
+                let client = state.api_client.lock().await;
+                let _ = client.select_proxy(group, proxy).await;
+            }
             Ok(Value::Null)
         }
         "mihomo:test-delay" => {
+            if state.process_mgr.get_state().await != CoreState::Running {
+                return Ok(serde_json::json!(0));
+            }
             let name = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
             let url = payload.get(1).and_then(|v| v.as_str());
             let timeout = payload.get(2).and_then(|v| v.as_u64());
             let client = state.api_client.lock().await;
-            let delay = client.test_delay(name, url, timeout).await.map_err(|e| e.to_string())?;
+            let delay = client.test_delay(name, url, timeout).await.unwrap_or(0);
             Ok(serde_json::json!(delay))
         }
         "mihomo:get-rules" => {
+            if state.process_mgr.get_state().await != CoreState::Running {
+                return Ok(serde_json::json!([]));
+            }
             let client = state.api_client.lock().await;
-            client.get_rules().await.map_err(|e| e.to_string())
+            match client.get_rules().await {
+                Ok(rules) => Ok(rules),
+                Err(_) => Ok(serde_json::json!([])),
+            }
         }
         "mihomo:get-connections" => {
+            if state.process_mgr.get_state().await != CoreState::Running {
+                return Ok(serde_json::json!({
+                    "downloadTotal": 0,
+                    "uploadTotal": 0,
+                    "connections": []
+                }));
+            }
             let client = state.api_client.lock().await;
-            client.get_connections().await.map_err(|e| e.to_string())
+            match client.get_connections().await {
+                Ok(conns) => Ok(conns),
+                Err(_) => Ok(serde_json::json!({
+                    "downloadTotal": 0,
+                    "uploadTotal": 0,
+                    "connections": []
+                })),
+            }
+        }
+        "mihomo:get-providers" => {
+            if state.process_mgr.get_state().await != CoreState::Running {
+                return Ok(serde_json::json!([]));
+            }
+            let kind = payload.first().and_then(|v| v.as_str()).unwrap_or("proxy");
+            let client = state.api_client.lock().await;
+            match client.get_providers(kind).await {
+                Ok(prov) => Ok(prov),
+                Err(_) => Ok(serde_json::json!([])),
+            }
+        }
+        "mihomo:update-provider" => {
+            if state.process_mgr.get_state().await == CoreState::Running {
+                let kind = payload.get(0).and_then(|v| v.as_str()).unwrap_or("proxy");
+                let name = payload.get(1).and_then(|v| v.as_str()).unwrap_or_default();
+                let client = state.api_client.lock().await;
+                let _ = client.update_provider(kind, name).await;
+            }
+            Ok(Value::Null)
         }
         "mihomo:close-connection" => {
-            let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
-            let client = state.api_client.lock().await;
-            client.close_connection(id).await.map_err(|e| e.to_string())?;
+            if state.process_mgr.get_state().await == CoreState::Running {
+                let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
+                let client = state.api_client.lock().await;
+                let _ = client.close_connection(id).await;
+            }
             Ok(Value::Null)
         }
         "mihomo:close-all-connections" => {
-            let client = state.api_client.lock().await;
-            client.close_all_connections().await.map_err(|e| e.to_string())?;
+            if state.process_mgr.get_state().await == CoreState::Running {
+                let client = state.api_client.lock().await;
+                let _ = client.close_all_connections().await;
+            }
             Ok(Value::Null)
         }
         "mihomo:get-globe-locations" => {
@@ -331,6 +471,35 @@ pub async fn ipc_invoke(
                 "themes": [],
                 "skippedFiles": []
             }))
+        }
+        "theme:save-custom-theme" | "theme:delete-custom-theme" => {
+            Ok(serde_json::json!([]))
+        }
+        "config:open-json-file" => Ok(Value::Null),
+        "config:save-text-file" => Ok(serde_json::json!(false)),
+
+        // Miscellaneous app handlers
+        "window:set-titlebar-overlay" => Ok(Value::Null),
+        "app:open-folder" => {
+            let target = payload.first().and_then(|v| v.as_str()).unwrap_or("data");
+            let folder_path = match target {
+                "profiles" => state.data_dir.join("profiles"),
+                "logs" | "appLogs" | "connectionLogs" => state.data_dir.join("logs"),
+                _ => state.data_dir.clone(),
+            };
+            let _ = std::fs::create_dir_all(&folder_path);
+            let _ = open::that(&folder_path);
+            Ok(Value::Null)
+        }
+        "app:copy-to-clipboard" => Ok(serde_json::json!(true)),
+        "app:set-shortcut-recording" => Ok(Value::Null),
+        "app:export-backup" | "app:import-backup" | "app:export-diagnostics" => Ok(serde_json::json!(false)),
+        "app:enter-core-only" => Ok(Value::Null),
+        "app:get-process-icon" => Ok(Value::Null),
+        "app:complete-profile-import" => Ok(Value::Null),
+        "profile:validate-custom-rules" => {
+            let rules_val = payload.get(1).cloned().unwrap_or(Value::Array(vec![]));
+            Ok(rules_val)
         }
 
         other => {

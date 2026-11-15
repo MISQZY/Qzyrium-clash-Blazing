@@ -34,10 +34,11 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir).ok();
 
             let settings_service = Arc::new(SettingService::new(&data_dir));
+            let (mixed_port, controller_port, secret, _) = settings_service.get_core_ports_sync();
             let profile_repo = Arc::new(ProfileRepository::new(data_dir.join("profiles")));
             let process_mgr = Arc::new(MihomoProcessManager::new());
-            let sys_proxy = Arc::new(Mutex::new(SysProxyService::new(7890)));
-            let api_client = Arc::new(Mutex::new(MihomoApiClient::new(9090, None)));
+            let sys_proxy = Arc::new(Mutex::new(SysProxyService::new(mixed_port)));
+            let api_client = Arc::new(Mutex::new(MihomoApiClient::new(controller_port, secret.clone())));
 
             // Subscribe to process manager state changes and emit to webview
             let mut state_rx = process_mgr.subscribe_state();
@@ -64,7 +65,7 @@ pub fn run() {
 
             // Start WebSocket workers for live traffic and core logs
             let (traffic_tx, mut traffic_rx) = tokio::sync::broadcast::channel(64);
-            api_client.blocking_lock().start_traffic_ws(9090, traffic_tx);
+            api_client.blocking_lock().start_traffic_ws(controller_port, secret, traffic_tx);
             let emit_traffic = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 while let Ok(val) = traffic_rx.recv().await {
@@ -87,9 +88,16 @@ pub fn run() {
             let quit_i = MenuItem::with_id(app, "quit", "Quit Qzyrium", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&toggle_i, &quit_i])?;
 
-            let _tray = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::with_id("main")
                 .menu(&menu)
-                .show_menu_on_left_click(false)
+                .tooltip("Qzyrium-clash")
+                .show_menu_on_left_click(false);
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+
+            let tray = tray_builder
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "toggle" => {
                         if let Some(window) = app.get_webview_window("main") {
@@ -122,6 +130,8 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+
+            app.manage(tray);
 
             Ok(())
         })

@@ -28,6 +28,11 @@ impl MihomoApiClient {
         }
     }
 
+    pub fn update_target(&mut self, port: u16, secret: Option<String>) {
+        self.base_url = format!("http://127.0.0.1:{}", port);
+        self.secret = secret;
+    }
+
     fn request(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         if let Some(ref sec) = self.secret {
             builder.header("Authorization", format!("Bearer {}", sec))
@@ -112,8 +117,12 @@ impl MihomoApiClient {
         Ok(())
     }
 
-    pub fn start_traffic_ws(&self, port: u16, tx: broadcast::Sender<Value>) {
-        let ws_url = format!("ws://127.0.0.1:{}/traffic", port);
+    pub fn start_traffic_ws(&self, port: u16, secret: Option<String>, tx: broadcast::Sender<Value>) {
+        let ws_url = if let Some(ref sec) = secret {
+            format!("ws://127.0.0.1:{}/traffic?token={}", port, sec)
+        } else {
+            format!("ws://127.0.0.1:{}/traffic", port)
+        };
         tauri::async_runtime::spawn(async move {
             loop {
                 match connect_async(&ws_url).await {
@@ -134,10 +143,10 @@ impl MihomoApiClient {
                         }
                     }
                     Err(e) => {
-                        debug!("Traffic WebSocket connection retry in 2s: {}", e);
+                        debug!("Traffic WebSocket connection retry in 3s: {}", e);
                     }
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(Duration::from_secs(3)).await;
             }
         });
     }
