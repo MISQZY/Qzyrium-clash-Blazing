@@ -106,6 +106,17 @@ pub async fn ipc_invoke(
             Ok(Value::Null)
         }
         "kernel:stop" => {
+            if state.process_mgr.get_state().await == CoreState::Running {
+                let client = state.api_client.lock().await;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(600),
+                    client.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
+                ).await;
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_millis(400),
+                    client.close_all_connections(),
+                ).await;
+            }
             state.process_mgr.stop().await?;
             Ok(Value::Null)
         }

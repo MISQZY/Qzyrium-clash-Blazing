@@ -4,7 +4,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::{broadcast, Mutex};
 use tracing::{error, info, warn};
 
@@ -27,7 +27,7 @@ pub struct KernelFailure {
 
 pub struct MihomoProcessManager {
     state: Arc<Mutex<CoreState>>,
-    child: Arc<Mutex<Option<Child>>>,
+    stop_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     explicit_stop: Arc<AtomicBool>,
     failure: Arc<Mutex<Option<KernelFailure>>>,
     session_started_at: Arc<Mutex<Option<i64>>>,
@@ -42,7 +42,7 @@ impl MihomoProcessManager {
 
         Self {
             state: Arc::new(Mutex::new(CoreState::Stopped)),
-            child: Arc::new(Mutex::new(None)),
+            stop_tx: Arc::new(Mutex::new(None)),
             explicit_stop: Arc::new(AtomicBool::new(false)),
             failure: Arc::new(Mutex::new(None)),
             session_started_at: Arc::new(Mutex::new(None)),
@@ -128,10 +128,12 @@ impl MihomoProcessManager {
             }
         };
 
+        let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel::<()>();
+        *self.stop_tx.lock().await = Some(stop_sender);
+
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        *self.child.lock().await = Some(child);
         *self.session_started_at.lock().await = Some(chrono::Utc::now().timestamp_millis());
         self.set_state(CoreState::Running).await;
 
@@ -155,8 +157,7 @@ impl MihomoProcessManager {
             });
         }
 
-        // Supervisor monitor loop
-        let child_arc = self.child.clone();
+        // Supervisor monitor loop using tokio::select! to prevent mutex deadlocks
         let state_arc = self.state.clone();
         let state_tx_arc = self.state_tx.clone();
         let explicit_stop_arc = self.explicit_stop.clone();
@@ -164,18 +165,16 @@ impl MihomoProcessManager {
         let started_at_arc = self.session_started_at.clone();
 
         tauri::async_runtime::spawn(async move {
-            let status_opt = {
-                let mut guard = child_arc.lock().await;
-                if let Some(ref mut child) = *guard {
+            let mut child = child;
+            let status_opt = tokio::select! {
+                status = child.wait() => {
+                    status.ok()
+                }
+                _ = stop_receiver => {
+                    let _ = child.kill().await;
                     child.wait().await.ok()
-                } else {
-                    None
                 }
             };
-
-            let mut guard = child_arc.lock().await;
-            *guard = None;
-            drop(guard);
 
             *started_at_arc.lock().await = None;
             let was_explicit = explicit_stop_arc.load(Ordering::SeqCst);
@@ -208,14 +207,23 @@ impl MihomoProcessManager {
         self.set_state(CoreState::Stopping).await;
         self.explicit_stop.store(true, Ordering::SeqCst);
 
-        let mut guard = self.child.lock().await;
-        if let Some(ref mut child) = *guard {
-            info!("Sending kill signal to Mihomo process");
-            if let Err(e) = child.kill().await {
-                warn!("Failed to kill Mihomo process: {}", e);
-            }
+        let stop_sender = self.stop_tx.lock().await.take();
+        if let Some(sender) = stop_sender {
+            info!("Signaling Mihomo process supervisor to terminate child");
+            let _ = sender.send(());
         }
-        *guard = None;
+
+        // Wait up to 3 seconds for state to change to Stopped
+        let mut rx = self.state_tx.subscribe();
+        if *self.state.lock().await != CoreState::Stopped {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while let Ok(state) = rx.recv().await {
+                    if state == CoreState::Stopped {
+                        break;
+                    }
+                }
+            }).await;
+        }
 
         *self.session_started_at.lock().await = None;
         self.set_state(CoreState::Stopped).await;
