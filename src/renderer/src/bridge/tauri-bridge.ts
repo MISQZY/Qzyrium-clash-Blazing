@@ -4,10 +4,10 @@ import {
   AddProfileDto,
   IElectronApi,
   IPC_CHANNELS,
-  ProfileInfoPatch,
-  CustomRuleItem,
+  SysProxyStatus,
   BootSnapshot
 } from '@shared/ipc'
+import { ProfileInfoPatch, CustomRuleItem, ProfileItem } from '@shared/profile'
 import { AppConfig } from '@shared/app-config'
 import { CoreState, LogEntry, MihomoVersion, TrafficStats } from '@shared/types'
 import { CustomThemePack } from '@shared/theme'
@@ -17,7 +17,6 @@ import { AppUpdaterStatus, WhatsNewPayload } from '@shared/updater'
 import { EffectiveCoreValues, ConfigPreview } from '@shared/effective-core'
 import { GlobeLocations } from '@shared/geo'
 import { ConnectionsSnapshot, MihomoRule, ProviderKind, ProviderSummary, ProxyNode } from '@shared/mihomo'
-import { ProfileItem } from '@shared/profile'
 
 async function callIpc<T>(channel: string, ...payload: unknown[]): Promise<T> {
   return await invoke<T>('ipc_invoke', { channel, payload })
@@ -51,7 +50,7 @@ function subscribeIpc<T>(event: string, callback: (data: T) => void): () => void
 }
 
 export const tauriApiBridge: IElectronApi = {
-  platform: 'win32', // default desktop platform
+  platform: 'win32',
   kernel: {
     getFailure: () => callIpc<KernelFailure | null>(IPC_CHANNELS.KERNEL_GET_FAILURE),
     getRuleWarning: () => callIpc<string | null>(IPC_CHANNELS.KERNEL_GET_RULE_WARNING),
@@ -97,7 +96,7 @@ export const tauriApiBridge: IElectronApi = {
     updateInfo: (id: string, patch: ProfileInfoPatch) => callIpc<ProfileItem>(IPC_CHANNELS.PROFILE_UPDATE_INFO, id, patch)
   },
   sysproxy: {
-    getStatus: () => callIpc<{ enabled: boolean }>(IPC_CHANNELS.SYSPROXY_GET_STATUS),
+    getStatus: () => callIpc<SysProxyStatus>(IPC_CHANNELS.SYSPROXY_GET_STATUS),
     set: (enable: boolean) => callIpc<void>(IPC_CHANNELS.SYSPROXY_SET, enable)
   },
   settings: {
@@ -161,7 +160,6 @@ export const tauriApiBridge: IElectronApi = {
   }
 }
 
-// Ensure window.api is attached
 if (typeof window !== 'undefined') {
   ;(window as unknown as { api: IElectronApi }).api = tauriApiBridge
 }
