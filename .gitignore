@@ -33,3 +33,4 @@ desktop.ini
 # Build artifacts & logs
 artifacts/
 *.log
+*.tsbuildinfo
