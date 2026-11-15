@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; font-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <style>
+      html { background: var(--background, #121615); color-scheme: dark; }
+      html:not(.dark) { color-scheme: light; }
+      body { margin: 0; background: inherit; }
+    </style>
+    <title>Qzyrium-clash</title>
+    <link rel="icon" type="image/svg+xml" href="/src/renderer/src/assets/brand/druse.svg" />
+  </head>
+  <body class="bg-background text-foreground select-none overflow-hidden antialiased font-sans">
+    <div id="root"></div>
+    <script type="module" src="/src/renderer/src/main.tsx"></script>
+  </body>
+</html>
