@@ -5,6 +5,7 @@ pub mod core;
 pub mod profile;
 pub mod settings;
 pub mod sys;
+pub mod tray;
 
 use commands::{ipc_invoke, AppState};
 use core::{MihomoApiClient, MihomoProcessManager};
@@ -12,7 +13,6 @@ use profile::ProfileRepository;
 use settings::SettingService;
 use std::sync::Arc;
 use sys::SysProxyService;
-use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 use tokio::sync::Mutex;
@@ -46,6 +46,11 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 while let Ok(state) = state_rx.recv().await {
                     let _ = emit_handle.emit("core:status", state);
+                    if let Some(tray) = emit_handle.try_state::<tauri::tray::TrayIcon>() {
+                        if let Some(app_state) = emit_handle.try_state::<AppState>() {
+                            crate::tray::refresh_tray_menu(&emit_handle, &tray, &app_state).await;
+                        }
+                    }
                 }
             });
 
@@ -81,16 +86,15 @@ pub fn run() {
                 settings_service,
                 data_dir,
             };
-            app.manage(state);
 
-            // Tray menu setup
-            let toggle_i = MenuItem::with_id(app, "toggle", "Show/Hide Window", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit Qzyrium", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&toggle_i, &quit_i])?;
+            // Build initial rich tray menu matching original Electron application
+            let (initial_menu, initial_tooltip) = tauri::async_runtime::block_on(
+                crate::tray::build_tray_menu(&app_handle, &state)
+            )?;
 
             let mut tray_builder = TrayIconBuilder::with_id("main")
-                .menu(&menu)
-                .tooltip("Qzyrium-clash")
+                .menu(&initial_menu)
+                .tooltip(initial_tooltip)
                 .show_menu_on_left_click(false);
 
             if let Some(icon) = app.default_window_icon() {
@@ -98,22 +102,14 @@ pub fn run() {
             }
 
             let tray = tray_builder
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "toggle" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let is_visible = window.is_visible().unwrap_or(false);
-                            if is_visible {
-                                let _ = window.hide();
-                            } else {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
+                .on_menu_event(|app, event| {
+                    let app_clone = app.clone();
+                    let event_id = event.id.as_ref().to_string();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app_clone.try_state::<AppState>() {
+                            crate::tray::handle_tray_action(&app_clone, &event_id, &state).await;
                         }
-                    }
-                    "quit" => {
-                        app.exit(0);
-                    }
-                    _ => {}
+                    });
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -124,13 +120,20 @@ pub fn run() {
                     {
                         let app = tray.app_handle();
                         if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
+                            let is_visible = window.is_visible().unwrap_or(false);
+                            let is_focused = window.is_focused().unwrap_or(false);
+                            if is_visible && is_focused {
+                                let _ = window.hide();
+                            } else {
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
                         }
                     }
                 })
                 .build(app)?;
 
+            app.manage(state);
             app.manage(tray);
 
             Ok(())

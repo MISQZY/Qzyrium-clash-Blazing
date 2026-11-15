@@ -1,4 +1,4 @@
-use crate::core::{ActiveConfigBuilder, CoreState, MihomoApiClient, MihomoProcessManager};
+use crate::core::{CoreState, MihomoApiClient, MihomoProcessManager};
 use crate::profile::models::{AddProfileDto, CustomRuleItem, ProfileInfoPatch};
 use crate::profile::ProfileRepository;
 use crate::settings::SettingService;
@@ -19,7 +19,7 @@ pub struct AppState {
     pub data_dir: PathBuf,
 }
 
-fn resolve_mihomo_path(app: &AppHandle, data_dir: &std::path::Path) -> PathBuf {
+pub fn resolve_mihomo_path(app: &AppHandle, data_dir: &std::path::Path) -> PathBuf {
     // 1. Data dir override
     let p = data_dir.join("resources").join("sidecar").join("mihomo.exe");
     if p.exists() {
@@ -85,59 +85,26 @@ pub async fn ipc_invoke(
         }
         "kernel:get-rule-warning" => Ok(Value::Null),
         "kernel:start" => {
-            let (mixed, controller, secret, tun) = state.settings_service.get_core_ports().await;
-            let active_profile = state.profile_repo.get_active().await;
-
-            let profile_yaml = match active_profile {
-                Some(p) => state.profile_repo.get_raw_config(&p.id).await.ok().flatten().unwrap_or_default(),
-                None => "".to_string(),
-            };
-
-            let config_path = state.data_dir.join("active-config.yaml");
-            let builder = ActiveConfigBuilder::new(mixed, controller, secret.clone(), tun);
-            builder.build_and_write(&profile_yaml, &config_path).map_err(|e| e.to_string())?;
-
-            let binary_path = resolve_mihomo_path(&app, &state.data_dir);
-            let _ = state.process_mgr.start(binary_path, config_path, state.data_dir.clone()).await?;
-
-            let mut client = state.api_client.lock().await;
-            client.update_target(controller, secret);
-
+            crate::tray::start_core_internal(&app, &state).await?;
+            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+                crate::tray::refresh_tray_menu(&app, &tray, &state).await;
+            }
             Ok(Value::Null)
         }
         "kernel:stop" => {
-            if state.process_mgr.get_state().await == CoreState::Running {
-                let client = state.api_client.lock().await;
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_millis(600),
-                    client.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
-                ).await;
-                let _ = tokio::time::timeout(
-                    std::time::Duration::from_millis(400),
-                    client.close_all_connections(),
-                ).await;
+            crate::tray::stop_core_internal(&state).await?;
+            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+                crate::tray::refresh_tray_menu(&app, &tray, &state).await;
             }
-            state.process_mgr.stop().await?;
             Ok(Value::Null)
         }
         "kernel:restart" => {
-            let _ = state.process_mgr.stop().await;
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let (mixed, controller, secret, tun) = state.settings_service.get_core_ports().await;
-            let active_profile = state.profile_repo.get_active().await;
-            let profile_yaml = match active_profile {
-                Some(p) => state.profile_repo.get_raw_config(&p.id).await.ok().flatten().unwrap_or_default(),
-                None => "".to_string(),
-            };
-            let config_path = state.data_dir.join("active-config.yaml");
-            let builder = ActiveConfigBuilder::new(mixed, controller, secret.clone(), tun);
-            builder.build_and_write(&profile_yaml, &config_path).map_err(|e| e.to_string())?;
-            let binary_path = resolve_mihomo_path(&app, &state.data_dir);
-            let _ = state.process_mgr.start(binary_path, config_path, state.data_dir.clone()).await?;
-
-            let mut client = state.api_client.lock().await;
-            client.update_target(controller, secret);
-
+            let _ = crate::tray::stop_core_internal(&state).await;
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            crate::tray::start_core_internal(&app, &state).await?;
+            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+                crate::tray::refresh_tray_menu(&app, &tray, &state).await;
+            }
             Ok(Value::Null)
         }
         "kernel:get-version" => {
