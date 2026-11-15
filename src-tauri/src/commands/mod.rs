@@ -42,7 +42,7 @@ pub async fn ipc_invoke(
         }
         "kernel:get-rule-warning" => Ok(Value::Null),
         "kernel:start" => {
-            let cfg = state.settings_service.get().await;
+            let (mixed, controller, secret, tun) = state.settings_service.get_core_ports().await;
             let active_profile = state.profile_repo.get_active().await;
 
             let profile_yaml = match active_profile {
@@ -51,15 +51,10 @@ pub async fn ipc_invoke(
             };
 
             let config_path = state.data_dir.join("active-config.yaml");
-            let builder = ActiveConfigBuilder::new(
-                cfg.mixed_port,
-                cfg.controller_port,
-                cfg.secret.clone(),
-                cfg.tun_mode,
-            );
+            let builder = ActiveConfigBuilder::new(mixed, controller, secret, tun);
             builder.build_and_write(&profile_yaml, &config_path).map_err(|e| e.to_string())?;
 
-            let binary_path = state.data_dir.join("resources").join("mihomo.exe");
+            let binary_path = state.data_dir.join("resources").join("sidecar").join("mihomo.exe");
             let _ = state.process_mgr.start(binary_path, config_path, state.data_dir.clone()).await?;
             Ok(Value::Null)
         }
@@ -70,21 +65,16 @@ pub async fn ipc_invoke(
         "kernel:restart" => {
             let _ = state.process_mgr.stop().await;
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let cfg = state.settings_service.get().await;
+            let (mixed, controller, secret, tun) = state.settings_service.get_core_ports().await;
             let active_profile = state.profile_repo.get_active().await;
             let profile_yaml = match active_profile {
                 Some(p) => state.profile_repo.get_raw_config(&p.id).await.ok().flatten().unwrap_or_default(),
                 None => "".to_string(),
             };
             let config_path = state.data_dir.join("active-config.yaml");
-            let builder = ActiveConfigBuilder::new(
-                cfg.mixed_port,
-                cfg.controller_port,
-                cfg.secret.clone(),
-                cfg.tun_mode,
-            );
+            let builder = ActiveConfigBuilder::new(mixed, controller, secret, tun);
             builder.build_and_write(&profile_yaml, &config_path).map_err(|e| e.to_string())?;
-            let binary_path = state.data_dir.join("resources").join("mihomo.exe");
+            let binary_path = state.data_dir.join("resources").join("sidecar").join("mihomo.exe");
             let _ = state.process_mgr.start(binary_path, config_path, state.data_dir.clone()).await?;
             Ok(Value::Null)
         }
@@ -109,10 +99,10 @@ pub async fn ipc_invoke(
             client.get_configs().await.map_err(|e| e.to_string())
         }
         "mihomo:get-effective-core" => {
-            let cfg = state.settings_service.get().await;
+            let (mixed, controller, _, _) = state.settings_service.get_core_ports().await;
             Ok(serde_json::json!({
-                "mixedPort": cfg.mixed_port,
-                "controllerPort": cfg.controller_port,
+                "mixedPort": mixed,
+                "controllerPort": controller,
                 "mode": "rule",
                 "logLevel": "info"
             }))
@@ -238,7 +228,12 @@ pub async fn ipc_invoke(
         "sysproxy:get-status" => {
             let sp = state.sys_proxy.lock().await;
             let enabled = sp.get_status().unwrap_or(false);
-            Ok(serde_json::json!({ "enabled": enabled }))
+            Ok(serde_json::json!({
+                "enabled": enabled,
+                "mode": "manual",
+                "port": 7895,
+                "host": "127.0.0.1"
+            }))
         }
         "sysproxy:set" => {
             let enable = payload.first().and_then(|v| v.as_bool()).unwrap_or(false);
@@ -249,14 +244,14 @@ pub async fn ipc_invoke(
 
         // Settings commands
         "app:get-settings" => {
-            let cfg = state.settings_service.get().await;
-            Ok(serde_json::to_value(cfg).unwrap_or(Value::Null))
+            let cfg = state.settings_service.get_value().await;
+            Ok(cfg)
         }
         "app:update-settings" => {
             let patch = payload.first().cloned().unwrap_or(Value::Null);
-            let updated = state.settings_service.update(patch).await.map_err(|e| e.to_string())?;
+            let updated = state.settings_service.update_value(patch).await.map_err(|e| e.to_string())?;
             let _ = app.emit("settings:changed", ());
-            Ok(serde_json::to_value(updated).unwrap_or(Value::Null))
+            Ok(updated)
         }
 
         // Window & App commands
@@ -306,14 +301,26 @@ pub async fn ipc_invoke(
         }
         "app:get-whats-new" => Ok(Value::Null),
         "app:get-boot-snapshot" => {
+            let settings = state.settings_service.get_value().await;
+            let profiles = state.profile_repo.get_list().await;
+            let active_profile = state.profile_repo.get_active().await;
+            let core_status = state.process_mgr.get_state().await;
+            let session_started = state.process_mgr.get_session_started_at().await;
+            let sp = state.sys_proxy.lock().await;
+            let sp_enabled = sp.get_status().unwrap_or(false);
+
             Ok(serde_json::json!({
-                "appearance": {
-                    "language": "ru",
-                    "theme": {
-                        "id": "dark",
-                        "mode": "dark",
-                        "colors": {}
-                    }
+                "coreFailure": null,
+                "settings": settings,
+                "profiles": profiles,
+                "activeProfile": active_profile,
+                "coreStatus": core_status,
+                "sessionStartedAt": session_started,
+                "sysProxy": {
+                    "enabled": sp_enabled,
+                    "mode": "manual",
+                    "port": 7895,
+                    "host": "127.0.0.1"
                 }
             }))
         }

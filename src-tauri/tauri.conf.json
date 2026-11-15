@@ -12,13 +12,15 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Qzyrium-clash",
         "width": 1050,
         "height": 720,
-        "minWidth": 800,
-        "minHeight": 560,
+        "minWidth": 840,
+        "minHeight": 620,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
+        "shadow": true,
         "center": true
       }
     ],
