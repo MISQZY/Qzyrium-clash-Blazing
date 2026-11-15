@@ -114,7 +114,7 @@ impl MihomoApiClient {
 
     pub fn start_traffic_ws(&self, port: u16, tx: broadcast::Sender<Value>) {
         let ws_url = format!("ws://127.0.0.1:{}/traffic", port);
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             loop {
                 match connect_async(&ws_url).await {
                     Ok((ws_stream, _)) => {
@@ -144,7 +144,7 @@ impl MihomoApiClient {
 
     pub fn start_logs_ws(&self, port: u16, tx: broadcast::Sender<Value>) {
         let ws_url = format!("ws://127.0.0.1:{}/logs", port);
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             loop {
                 match connect_async(&ws_url).await {
                     Ok((ws_stream, _)) => {

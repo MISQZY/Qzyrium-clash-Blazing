@@ -137,7 +137,7 @@ impl MihomoProcessManager {
 
         let log_tx_out = self.log_tx.clone();
         if let Some(stdout) = stdout {
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 let mut reader = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     let _ = log_tx_out.send(line);
@@ -147,7 +147,7 @@ impl MihomoProcessManager {
 
         let log_tx_err = self.log_tx.clone();
         if let Some(stderr) = stderr {
-            tokio::spawn(async move {
+            tauri::async_runtime::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     let _ = log_tx_err.send(line);
@@ -163,7 +163,7 @@ impl MihomoProcessManager {
         let failure_arc = self.failure.clone();
         let started_at_arc = self.session_started_at.clone();
 
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let status_opt = {
                 let mut guard = child_arc.lock().await;
                 if let Some(ref mut child) = *guard {
