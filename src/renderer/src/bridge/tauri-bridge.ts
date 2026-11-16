@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { parseMihomoLog } from '@shared/logs'
 import {
   AddProfileDto,
   IElectronApi,
@@ -47,6 +48,14 @@ function subscribeIpc<T>(event: string, callback: (data: T) => void): () => void
       unlistenFn = null
     }
   }
+}
+
+function normalizeLogs(data: LogEntry | LogEntry[]): LogEntry[] {
+  return (Array.isArray(data) ? data : [data]).flatMap(entry => {
+    if (entry.source === 'app') return [entry]
+    const parsed = parseMihomoLog(entry.payload, entry.type)
+    return parsed ? [parsed] : []
+  })
 }
 
 export const tauriApiBridge: IElectronApi = {
@@ -150,8 +159,8 @@ export const tauriApiBridge: IElectronApi = {
     onUpdaterStatus: (callback: (status: AppUpdaterStatus) => void) => subscribeIpc<AppUpdaterStatus>(IPC_CHANNELS.EVENT_UPDATER_STATUS, callback),
     onSettingsChanged: (callback: () => void) => subscribeIpc<void>(IPC_CHANNELS.EVENT_SETTINGS_CHANGED, callback),
     onTraffic: (callback: (data: TrafficStats) => void) => subscribeIpc<TrafficStats>(IPC_CHANNELS.EVENT_TRAFFIC, callback),
-    onLogs: (callback: (logs: LogEntry[]) => void) => subscribeIpc<LogEntry[]>(IPC_CHANNELS.EVENT_LOG, callback),
-    onLog: (callback: (log: LogEntry) => void) => subscribeIpc<LogEntry>(IPC_CHANNELS.EVENT_LOG, callback),
+    onLogs: (callback: (logs: LogEntry[]) => void) => subscribeIpc<LogEntry | LogEntry[]>(IPC_CHANNELS.EVENT_LOG, data => callback(normalizeLogs(data))),
+    onLog: (callback: (log: LogEntry) => void) => subscribeIpc<LogEntry | LogEntry[]>(IPC_CHANNELS.EVENT_LOG, data => normalizeLogs(data).forEach(callback)),
     onCoreStatus: (callback: (status: CoreState) => void) => subscribeIpc<CoreState>(IPC_CHANNELS.EVENT_CORE_STATUS, callback),
     onCoreUpdateStatus: (callback: (status: CoreUpdateStatus) => void) => subscribeIpc<CoreUpdateStatus>(IPC_CHANNELS.EVENT_CORE_UPDATE_STATUS, callback),
     onTunError: (callback: (errorText: string) => void) => subscribeIpc<string>(IPC_CHANNELS.EVENT_TUN_ERROR, callback),
