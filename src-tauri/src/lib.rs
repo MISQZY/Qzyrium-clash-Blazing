@@ -7,6 +7,7 @@ pub mod settings;
 pub mod sys;
 pub mod theme;
 pub mod tray;
+pub mod maintenance;
 
 use commands::{ipc_invoke, AppState};
 use core::{MihomoApiClient, MihomoProcessManager};
@@ -41,6 +42,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--silent"]),
@@ -51,6 +53,9 @@ pub fn run() {
             #[cfg(debug_assertions)]
             let data_dir = std::env::var_os("QZYRIUM_TEST_DATA_DIR").map(std::path::PathBuf::from).unwrap_or(data_dir);
             std::fs::create_dir_all(&data_dir)?;
+            if let Err(e) = crate::maintenance::apply_pending_backup(&data_dir) {
+                tracing::error!("Failed to apply pending backup restore: {}", e);
+            }
 
             crate::commands::install_geo_resources(&app_handle, &data_dir);
 
@@ -159,6 +164,7 @@ pub fn run() {
             });
 
             let theme_store = Arc::new(ThemeStore::new(&data_dir));
+            let maintenance_mgr = Arc::new(crate::maintenance::MaintenanceManager::default());
             let state = AppState {
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 core_operation: Mutex::new(()),
@@ -168,6 +174,7 @@ pub fn run() {
                 sys_proxy,
                 settings_service,
                 theme_store,
+                maintenance_mgr,
                 data_dir,
             };
 

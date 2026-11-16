@@ -205,13 +205,13 @@ export interface IElectronApi {
     getCustomThemes: () => Promise<{ themes: CustomThemePack[]; skippedFiles: string[] }>
     saveCustomTheme: (pack: CustomThemePack) => Promise<CustomThemePack[]>
     deleteCustomTheme: (id: string) => Promise<CustomThemePack[]>
-    openConfigFile: () => Promise<{ fileName: string; content: string } | null>
+    openConfigFile: (targetPath?: string) => Promise<{ fileName: string; content: string } | null>
     saveConfigFile: (defaultFileName: string, content: string) => Promise<boolean>
   }
   app: {
-    exportBackup: () => Promise<boolean>
-    importBackup: () => Promise<boolean>
-    exportDiagnostics: () => Promise<boolean>
+    exportBackup: (targetPath?: string) => Promise<boolean>
+    importBackup: (targetPath?: string) => Promise<boolean>
+    exportDiagnostics: (targetPath?: string) => Promise<boolean>
     enterCoreOnly: () => Promise<void>
     isElevated: () => Promise<boolean>
     restartAsAdmin: () => Promise<boolean | void>

@@ -125,13 +125,13 @@ export const tauriApiBridge: IElectronApi = {
     getCustomThemes: () => callIpc<{ themes: CustomThemePack[]; skippedFiles: string[] }>(IPC_CHANNELS.THEME_GET_CUSTOM_THEMES),
     saveCustomTheme: (pack: CustomThemePack) => callIpc<CustomThemePack[]>(IPC_CHANNELS.THEME_SAVE_CUSTOM_THEME, pack),
     deleteCustomTheme: (id: string) => callIpc<CustomThemePack[]>(IPC_CHANNELS.THEME_DELETE_CUSTOM_THEME, id),
-    openConfigFile: () => callIpc<{ fileName: string; content: string } | null>(IPC_CHANNELS.CONFIG_OPEN_JSON_FILE),
+    openConfigFile: (targetPath?: string) => callIpc<{ fileName: string; content: string } | null>(IPC_CHANNELS.CONFIG_OPEN_JSON_FILE, ...(targetPath ? [targetPath] : [])),
     saveConfigFile: (defaultFileName: string, content: string) => callIpc<boolean>(IPC_CHANNELS.CONFIG_SAVE_TEXT_FILE, defaultFileName, content)
   },
   app: {
-    exportBackup: () => callIpc<boolean>(IPC_CHANNELS.APP_EXPORT_BACKUP),
-    importBackup: () => callIpc<boolean>(IPC_CHANNELS.APP_IMPORT_BACKUP),
-    exportDiagnostics: () => callIpc<boolean>(IPC_CHANNELS.APP_EXPORT_DIAGNOSTICS),
+    exportBackup: (targetPath?: string) => callIpc<boolean>(IPC_CHANNELS.APP_EXPORT_BACKUP, ...(targetPath ? [targetPath] : [])),
+    importBackup: (targetPath?: string) => callIpc<boolean>(IPC_CHANNELS.APP_IMPORT_BACKUP, ...(targetPath ? [targetPath] : [])),
+    exportDiagnostics: (targetPath?: string) => callIpc<boolean>(IPC_CHANNELS.APP_EXPORT_DIAGNOSTICS, ...(targetPath ? [targetPath] : [])),
     enterCoreOnly: () => callIpc<void>(IPC_CHANNELS.APP_ENTER_CORE_ONLY),
     isElevated: () => callIpc<boolean>(IPC_CHANNELS.APP_IS_ELEVATED),
     restartAsAdmin: () => callIpc<boolean | void>(IPC_CHANNELS.APP_RESTART_AS_ADMIN),

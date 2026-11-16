@@ -27,6 +27,7 @@ pub struct AppState {
     pub sys_proxy: Arc<Mutex<SysProxyService>>,
     pub settings_service: Arc<SettingService>,
     pub theme_store: Arc<ThemeStore>,
+    pub maintenance_mgr: Arc<crate::maintenance::MaintenanceManager>,
     pub data_dir: PathBuf,
 }
 
@@ -151,7 +152,7 @@ pub async fn ipc_invoke(
     }
 
     // 6. Theme commands
-    if let Some(res) = theme::handle(&channel, &payload, &state).await? {
+    if let Some(res) = theme::handle(&channel, &payload, &state, &app).await? {
         return Ok(res);
     }
 

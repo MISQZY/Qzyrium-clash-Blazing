@@ -94,8 +94,20 @@ pub async fn handle(
         }
         "app:copy-to-clipboard" => Ok(Some(serde_json::json!(true))),
         "app:set-shortcut-recording" => Ok(Some(Value::Null)),
-        "app:export-backup" | "app:import-backup" | "app:export-diagnostics" => {
-            Ok(Some(serde_json::json!(false)))
+        "app:export-backup" => {
+            let override_path = payload.first().and_then(|v| v.as_str()).map(std::path::PathBuf::from);
+            let saved = state.maintenance_mgr.export_backup(app, state, override_path).await.map_err(|e| e.to_string())?;
+            Ok(Some(serde_json::json!(saved)))
+        }
+        "app:import-backup" => {
+            let override_path = payload.first().and_then(|v| v.as_str()).map(std::path::PathBuf::from);
+            let restored = state.maintenance_mgr.import_backup(app, state, override_path).await.map_err(|e| e.to_string())?;
+            Ok(Some(serde_json::json!(restored)))
+        }
+        "app:export-diagnostics" => {
+            let override_path = payload.first().and_then(|v| v.as_str()).map(std::path::PathBuf::from);
+            let saved = state.maintenance_mgr.export_diagnostics(app, state, override_path).await.map_err(|e| e.to_string())?;
+            Ok(Some(serde_json::json!(saved)))
         }
         "app:enter-core-only" => Ok(Some(Value::Null)),
         "app:get-process-icon" => Ok(Some(Value::Null)),
