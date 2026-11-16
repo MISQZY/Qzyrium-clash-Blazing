@@ -14,6 +14,7 @@ pub async fn handle(
             Ok(Some(cfg))
         }
         "app:update-settings" => {
+            let _operation = state.core_operation.lock().await;
             let previous = state.settings_service.get_value().await;
             let patch = payload.first().cloned().unwrap_or(Value::Null);
             let updated = state
@@ -28,7 +29,7 @@ pub async fn handle(
             let running = state.process_mgr.get_state().await == crate::core::CoreState::Running;
             if running && core_changed {
                 // Stop through the old controller before switching ports or credentials.
-                crate::tray::stop_core_internal(state).await?;
+                crate::tray::stop_core_locked(state).await?;
             }
             if !running || core_changed {
                 let (mixed, controller, secret, _) = state.settings_service.get_core_ports().await;
@@ -36,11 +37,10 @@ pub async fn handle(
                 state.api_client.lock().await.update_target(controller, secret);
             }
             if running && core_changed {
-                crate::tray::start_core_internal(app, state).await?;
+                crate::tray::start_core_locked(app, state).await?;
             }
 
             if !core_changed && previous["sysProxy"] != updated["sysProxy"] {
-                let _operation = state.core_operation.lock().await;
                 if let Err(error) = crate::commands::sysproxy::apply_current_proxy(state).await {
                     state.settings_service.update_value(serde_json::json!({"sysProxy": previous["sysProxy"]}))
                         .await.map_err(|e| e.to_string())?;
@@ -49,6 +49,7 @@ pub async fn handle(
                 }
             }
 
+            drop(_operation);
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
             }
