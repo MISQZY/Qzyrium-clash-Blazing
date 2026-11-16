@@ -21,6 +21,7 @@ use tracing::warn;
 pub struct AppState {
     pub shutting_down: std::sync::atomic::AtomicBool,
     pub core_operation: Mutex<()>,
+    pub core_only: std::sync::atomic::AtomicBool,
     pub process_mgr: Arc<MihomoProcessManager>,
     pub api_client: Arc<Mutex<MihomoApiClient>>,
     pub profile_repo: Arc<ProfileRepository>,
@@ -29,6 +30,8 @@ pub struct AppState {
     pub theme_store: Arc<ThemeStore>,
     pub maintenance_mgr: Arc<crate::maintenance::MaintenanceManager>,
     pub app_updater: Arc<crate::maintenance::AppUpdateManager>,
+    pub power_mgr: Arc<crate::sys::PowerManager>,
+    pub shortcut_mgr: Arc<crate::sys::ShortcutManager>,
     pub data_dir: PathBuf,
 }
 

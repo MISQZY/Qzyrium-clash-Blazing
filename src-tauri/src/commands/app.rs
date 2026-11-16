@@ -105,7 +105,11 @@ pub async fn handle(
             Ok(Some(Value::Null))
         }
         "app:copy-to-clipboard" => Ok(Some(serde_json::json!(true))),
-        "app:set-shortcut-recording" => Ok(Some(Value::Null)),
+        "app:set-shortcut-recording" => {
+            let recording = payload.first().and_then(|v| v.as_bool()).unwrap_or(false);
+            state.shortcut_mgr.set_recording(recording);
+            Ok(Some(Value::Null))
+        }
         "app:export-backup" => {
             let override_path = payload.first().and_then(|v| v.as_str()).map(std::path::PathBuf::from);
             let saved = state.maintenance_mgr.export_backup(app, state, override_path).await.map_err(|e| e.to_string())?;
@@ -121,7 +125,17 @@ pub async fn handle(
             let saved = state.maintenance_mgr.export_diagnostics(app, state, override_path).await.map_err(|e| e.to_string())?;
             Ok(Some(serde_json::json!(saved)))
         }
-        "app:enter-core-only" => Ok(Some(Value::Null)),
+        "app:enter-core-only" => {
+            state.core_only.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.hide();
+                let _ = app.emit("event:window-visibility", false);
+            }
+            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+                crate::tray::refresh_tray_menu(app, &tray, state).await;
+            }
+            Ok(Some(Value::Null))
+        }
         "app:get-process-icon" => Ok(Some(Value::Null)),
         "app:complete-profile-import" => Ok(Some(Value::Null)),
         "window:set-titlebar-overlay" => Ok(Some(Value::Null)),

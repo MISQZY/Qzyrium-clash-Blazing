@@ -204,6 +204,18 @@ pub async fn build_tray_context_menu(
         }
     }
 
+    // Core-only mode
+    let is_core_only = state.core_only.load(std::sync::atomic::Ordering::SeqCst);
+    let core_only_label = get_message(lang, "coreOnlyMode");
+    let core_only_i = CheckMenuItem::with_id(
+        app,
+        "toggle_core_only",
+        &core_only_label,
+        true,
+        is_core_only,
+        None::<&str>,
+    )?;
+
     let sep4 = PredefinedMenuItem::separator(app)?;
 
     // 7. Restart
@@ -235,6 +247,7 @@ pub async fn build_tray_context_menu(
     }
 
     menu_items.push(&sep4);
+    menu_items.push(&core_only_i);
     menu_items.push(&restart_i);
     menu_items.push(&sep5);
     menu_items.push(&quit_i);

@@ -55,6 +55,7 @@ pub async fn refresh_tray_menu(app: &AppHandle, tray: &TrayIcon, state: &AppStat
 pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
     match id {
         "open" | "show_window" => {
+            state.core_only.store(false, std::sync::atomic::Ordering::SeqCst);
             if let Some(window) = app.get_webview_window("main") {
                 let is_minimized = window.is_minimized().unwrap_or(false);
                 let is_visible = window.is_visible().unwrap_or(false);
@@ -64,11 +65,37 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
                     let _ = window.show();
                     let _ = window.unminimize();
                     let _ = window.set_focus();
+                    let _ = app.emit("event:window-visibility", true);
                 } else if !is_focused {
                     let _ = window.set_focus();
                 } else {
                     let _ = window.hide();
+                    let _ = app.emit("event:window-visibility", false);
                 }
+            }
+            if let Some(tray) = app.try_state::<TrayIcon>() {
+                refresh_tray_menu(app, &tray, state).await;
+            }
+        }
+        "toggle_core_only" => {
+            let current = state.core_only.load(std::sync::atomic::Ordering::SeqCst);
+            let next = !current;
+            state.core_only.store(next, std::sync::atomic::Ordering::SeqCst);
+            if next {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                    let _ = app.emit("event:window-visibility", false);
+                }
+            } else {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                    let _ = app.emit("event:window-visibility", true);
+                }
+            }
+            if let Some(tray) = app.try_state::<TrayIcon>() {
+                refresh_tray_menu(app, &tray, state).await;
             }
         }
         "toggle_core" => {
