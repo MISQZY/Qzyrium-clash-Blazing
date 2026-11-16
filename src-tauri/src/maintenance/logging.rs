@@ -93,7 +93,7 @@ impl LogFile {
             }
         }
         // Sort newest first
-        archives.sort_by(|a, b| b.1.cmp(&a.1));
+        archives.sort_by_key(|a| std::cmp::Reverse(a.1));
 
         let cutoff = SystemTime::now().checked_sub(Duration::from_millis(self.max_age_ms)).unwrap_or(SystemTime::UNIX_EPOCH);
         for (i, (path, mtime)) in archives.into_iter().enumerate() {

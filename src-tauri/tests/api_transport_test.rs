@@ -12,7 +12,7 @@ async fn http_response(status: &str, body: &str) -> u16 {
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut buf = [0; 4096];
-        stream.read(&mut buf).await.unwrap();
+        let _bytes_read = stream.read(&mut buf).await.unwrap();
         stream.write_all(response.as_bytes()).await.unwrap();
     });
     port
@@ -102,7 +102,7 @@ async fn service_checks_share_a_bounded_parallel_request_budget() {
             for _ in 0..3 {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut request = [0; 4096];
-                socket.read(&mut request).await.unwrap();
+                let _bytes_read = socket.read(&mut request).await.unwrap();
                 sockets.push(socket);
             }
             for mut socket in sockets {

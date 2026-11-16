@@ -19,6 +19,11 @@ impl WindowManager {
         }
     }
 }
+impl Default for WindowManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub async fn show(app: &AppHandle) -> Result<(), String> {
     let state = app
