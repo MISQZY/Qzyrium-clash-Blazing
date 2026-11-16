@@ -240,3 +240,42 @@ fn recovery_journal_restores_backup_on_interruption_and_cleans_on_commit() {
     assert!(!backup.exists());
     assert!(!journal_file.exists());
 }
+
+#[test]
+fn gzip_and_zip_archives_extract_real_executable_bytes_and_reject_corruption() {
+    use std::io::Write;
+    let dir = tempdir().unwrap();
+    let archive = dir.path().join("core.gz");
+    let target = dir.path().join("mihomo");
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(b"executable bytes").unwrap();
+    fs::write(&archive, gzip.finish().unwrap()).unwrap();
+    extract_core_archive(&archive, &target, "https://example.com/core.gz?token=x").unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"executable bytes");
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+    fs::write(&archive, b"invalid gzip").unwrap();
+    assert!(extract_core_archive(&archive, &target, "https://example.com/core.gz").is_err());
+    assert!(!target.exists());
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("bin/mihomo.exe", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(b"zip executable").unwrap();
+    fs::write(&archive, zip.finish().unwrap().into_inner()).unwrap();
+    extract_core_archive(&archive, &target, "https://example.com/core.zip").unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"zip executable");
+}
+
+#[test]
+fn core_resolution_follows_current_channel_and_platform() {
+    use qzyrium_clash_lib::core::resources::{core_binary_name, resolve_installed_core};
+    let dir = tempdir().unwrap();
+    let bundled = dir.path().join(core_binary_name());
+    let alpha = dir.path().join("cores/alpha").join(core_binary_name());
+    fs::create_dir_all(alpha.parent().unwrap()).unwrap();
+    fs::write(&alpha, "alpha").unwrap();
+    assert_eq!(resolve_installed_core(dir.path(), "alpha", &bundled), alpha);
+    assert_eq!(resolve_installed_core(dir.path(), "stable", &bundled), bundled);
+    assert_eq!(resolve_installed_core(dir.path(), "../outside", &bundled), bundled);
+}

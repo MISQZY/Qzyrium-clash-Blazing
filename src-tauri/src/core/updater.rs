@@ -579,36 +579,63 @@ pub async fn test_candidate_configuration(
     };
 
     let builder = crate::core::ActiveConfigBuilder::from_settings(settings.clone());
-    let test_config_name = format!(".test-core-{}.yaml", uuid::Uuid::new_v4());
-    let test_config_path = data_dir.join(&test_config_name);
+    let rules = match active_profile {
+        Some(profile) => profile_repo.get_custom_rules(&profile.id).await?,
+        None => Vec::new(),
+    };
+    crate::core::rule_validation::validate_rules(&builder, &profile_yaml, rules, candidate_binary, data_dir).await?;
+    Ok(())
+}
 
-    builder
-        .build_and_write(&profile_yaml, &test_config_path)
-        .map_err(|e| anyhow!("Failed to synthesize test config: {e}"))?;
+const MAX_ARCHIVE_SIZE: u64 = 128 * 1024 * 1024;
+const MAX_CORE_SIZE: u64 = 256 * 1024 * 1024;
 
-    let output = Command::new(candidate_binary)
-        .arg("-t")
-        .arg("-d")
-        .arg(data_dir)
-        .arg("-f")
-        .arg(&test_config_path)
-        .output();
+struct TemporaryArchive(PathBuf);
+impl Drop for TemporaryArchive {
+    fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
+}
 
-    let _ = fs::remove_file(&test_config_path);
-
-    match output {
-        Ok(out) => {
-            if out.status.success() {
-                Ok(())
-            } else {
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                let msg = format!("Core configuration test failed (-t): {stderr}\n{stdout}");
-                Err(anyhow!(msg))
+pub fn extract_core_archive(archive: &Path, target: &Path, download_url: &str) -> Result<()> {
+    use std::io::{Read, Write};
+    let input = fs::File::open(archive)?;
+    let path = reqwest::Url::parse(download_url).map(|url| url.path().to_string()).unwrap_or_else(|_| download_url.into());
+    let mut output = fs::File::create(target)?;
+    let copy = |reader: &mut dyn Read, output: &mut fs::File| -> Result<()> {
+        let length = std::io::copy(&mut reader.take(MAX_CORE_SIZE + 1), output)?;
+        if length == 0 || length > MAX_CORE_SIZE { return Err(anyhow!("Invalid extracted core size")); }
+        Ok(())
+    };
+    let result = (|| -> Result<()> {
+        if path.ends_with(".zip") {
+            let mut zip = zip::ZipArchive::new(input)?;
+            let mut found = false;
+            for index in 0..zip.len() {
+                let mut entry = zip.by_index(index)?;
+                let name = entry.name().rsplit('/').next().unwrap_or("");
+                if !entry.is_dir() && (name.eq_ignore_ascii_case("mihomo.exe") || name == "mihomo") {
+                    copy(&mut entry, &mut output)?;
+                    found = true;
+                    break;
+                }
             }
+            if !found { return Err(anyhow!("Core archive does not contain Mihomo")); }
+        } else if path.ends_with(".gz") {
+            copy(&mut flate2::read::GzDecoder::new(input), &mut output)?;
+        } else {
+            copy(&mut std::io::BufReader::new(input), &mut output)?;
         }
-        Err(err) => Err(anyhow!("Failed to execute candidate binary for -t test: {err}")),
-    }
+        output.flush()?;
+        output.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            output.set_permissions(fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    })();
+    drop(output);
+    if result.is_err() { let _ = fs::remove_file(target); }
+    result
 }
 
 pub async fn download_and_extract_core(
@@ -634,7 +661,11 @@ pub async fn download_and_extract_core(
     let total_size = response.content_length().unwrap_or(0);
     let mut downloaded = 0u64;
     let mut stream = response.bytes_stream();
-    let mut archive_bytes = Vec::new();
+    fs::create_dir_all(target_dir)?;
+    let archive = TemporaryArchive(target_dir.join(format!("archive-{}.tmp", uuid::Uuid::new_v4())));
+    let mut file = tokio::fs::File::create(&archive.0).await?;
+    let mut hasher = Sha256::new();
+    if total_size > MAX_ARCHIVE_SIZE { return Err(anyhow!("Core archive exceeds size limit")); }
 
     let _ = app.emit("event:core-update-status", CoreUpdateStatus::Downloading {
         percent: 0,
@@ -645,7 +676,10 @@ pub async fn download_and_extract_core(
     let mut last_percent = 0;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
-        archive_bytes.extend_from_slice(&chunk);
+        if downloaded + chunk.len() as u64 > MAX_ARCHIVE_SIZE { return Err(anyhow!("Core archive exceeds size limit")); }
+        use tokio::io::AsyncWriteExt;
+        file.write_all(&chunk).await?;
+        hasher.update(&chunk);
         downloaded += chunk.len() as u64;
         if total_size > 0 {
             let percent = ((downloaded as f64 / total_size as f64) * 100.0).round() as u32;
@@ -661,8 +695,8 @@ pub async fn download_and_extract_core(
     }
 
     // Verify SHA-256
-    let mut hasher = Sha256::new();
-    hasher.update(&archive_bytes);
+    file.sync_all().await?;
+    drop(file);
     let actual_sha256 = format!("{:x}", hasher.finalize());
     if actual_sha256.to_ascii_lowercase() != expected_sha256.to_ascii_lowercase() {
         return Err(anyhow!(
@@ -670,30 +704,10 @@ pub async fn download_and_extract_core(
         ));
     }
 
-    // Extract executable
-    let executable_bytes = if download_url.ends_with(".zip") {
-        let cursor = std::io::Cursor::new(&archive_bytes);
-        let mut zip = zip::ZipArchive::new(cursor)?;
-        let mut found = None;
-        for i in 0..zip.len() {
-            let mut file = zip.by_index(i)?;
-            if !file.is_dir() && file.name().to_lowercase().ends_with(".exe") {
-                let mut buf = Vec::new();
-                std::io::copy(&mut file, &mut buf)?;
-                found = Some(buf);
-                break;
-            }
-        }
-        found.ok_or_else(|| anyhow!("Downloaded zip archive does not contain mihomo.exe"))?
-    } else {
-        // If direct or gz (or testing)
-        archive_bytes
-    };
-
-    fs::create_dir_all(target_dir)?;
-    let temp_name = format!("mihomo-{}.tmp", uuid::Uuid::new_v4());
-    let temp_path = target_dir.join(temp_name);
-    fs::write(&temp_path, executable_bytes)?;
+    let temp_path = target_dir.join(format!("mihomo-{}.tmp", uuid::Uuid::new_v4()));
+    let candidate = temp_path.clone();
+    let url = download_url.to_string();
+    tokio::task::spawn_blocking(move || extract_core_archive(&archive.0, &candidate, &url)).await??;
 
     Ok(temp_path)
 }
