@@ -6,9 +6,35 @@ A high-performance, lightweight cross-platform desktop client for Mihomo / Clash
 
 - **Core & Backend:** Pure Rust runtime built with Tokio, managing Mihomo process supervisor, REST/WebSocket API client, profile parser, and native OS integrations (WinINet, elevation, autostart).
 - **Interface:** React 19 with Tailwind CSS, Lucide icons, CodeMirror YAML editor with diff support, and interactive 3D WebGL globe.
-- **Resource Footprint:** Ultra-low resident memory usage (~35-65 MiB) and fast cold start.
+- **Resource Footprint:** Native backend with a system WebView; memory usage still needs repeatable measurement.
 
 ## Tech Stack
 
 - **Backend:** Rust, Tauri 2.0, Tokio, reqwest, serde, windows-rs
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS, Lucide React, Radix UI, Cobe WebGL
+
+## Development and verification
+
+Run `pnpm install`, then `pnpm tauri dev` to start the desktop application. `pnpm dev` starts the frontend server alone; native IPC requires Tauri.
+
+- `pnpm typecheck`: check frontend types.
+- `pnpm test:bridge`: check log event shapes, parsing, redaction and listener disposal.
+- `pnpm test:rust`: run Rust unit and integration tests, including the real Mihomo lifecycle when the binary is available.
+- `pnpm tauri build --debug --no-bundle`: build a desktop executable with embedded frontend assets.
+- `pnpm test:native`: run the built Windows executable through WebView2/CDP, exercising navigation, profile import, configuration previews, applying settings to a running core, traffic, logs, restart and shutdown.
+
+The native test requires Windows, WebView2 and `resources/sidecar/mihomo.exe`. It creates isolated settings and profiles under `artifacts/native-*`, uses temporary ports, leaves system proxy disabled, and saves a screenshot and runtime log. `QZYRIUM_TEST_DATA_DIR` is honored only in debug builds. Release builds use the normal Tauri application data directory.
+
+## Migration status
+
+The Rust backend and React interface are still being brought to feature parity with the Electron project. Passing the checks above does not imply full parity. Remaining work includes:
+
+- Custom routing rule model compatibility, synthesis and authoritative validation.
+- Backup import/export, diagnostics export, and native file dialogs.
+- Application/core update installation and channel management.
+- Subscription conversion, refresh scheduling and complete metadata handling.
+- Startup preferences, shortcuts, deep links, sleep/reconnect and core-only mode.
+- Globe GeoIP resolution and process icons.
+- PAC mode, crash recovery for system proxy settings and Linux system integration.
+
+System proxy restoration currently covers normal disconnect, core exit and application exit within the current process. Recovery after forced process termination still requires a persistent ownership snapshot.
