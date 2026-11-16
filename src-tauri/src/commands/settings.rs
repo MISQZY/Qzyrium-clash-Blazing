@@ -14,18 +14,30 @@ pub async fn handle(
             Ok(Some(cfg))
         }
         "app:update-settings" => {
+            let previous = state.settings_service.get_value().await;
             let patch = payload.first().cloned().unwrap_or(Value::Null);
             let updated = state
                 .settings_service
                 .update_value(patch)
                 .await
                 .map_err(|e| e.to_string())?;
-            let (mixed, controller, secret, _) = state.settings_service.get_core_ports().await;
-            state.sys_proxy.lock().await.set_port(mixed);
-            state.api_client.lock().await.update_target(controller, secret);
-
             let _ = app.emit("settings:changed", ());
             let _ = app.emit("event:settings-changed", ());
+
+            let core_changed = previous["kernel"] != updated["kernel"];
+            let running = state.process_mgr.get_state().await == crate::core::CoreState::Running;
+            if running && core_changed {
+                // Stop through the old controller before switching ports or credentials.
+                crate::tray::stop_core_internal(state).await?;
+            }
+            if !running || core_changed {
+                let (mixed, controller, secret, _) = state.settings_service.get_core_ports().await;
+                state.sys_proxy.lock().await.set_port(mixed);
+                state.api_client.lock().await.update_target(controller, secret);
+            }
+            if running && core_changed {
+                crate::tray::start_core_internal(app, state).await?;
+            }
 
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
