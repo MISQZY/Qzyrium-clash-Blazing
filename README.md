@@ -21,7 +21,7 @@ Run `pnpm install`, then `pnpm tauri dev` to start the desktop application. `pnp
 - `pnpm test:bridge`: check log event shapes, parsing, redaction and listener disposal.
 - `pnpm test:rust`: run Rust unit and integration tests, including the real Mihomo lifecycle when the binary is available.
 - `pnpm tauri build --debug --no-bundle`: build a desktop executable with embedded frontend assets.
-- `pnpm test:native`: run the built Windows executable through WebView2/CDP, exercising navigation, profile import/switching/deletion, rule validation and application, YAML editing, configuration previews, applying settings to a running core, traffic, logs, restart and shutdown.
+- `pnpm test:native`: run the built Windows executable through WebView2/CDP, exercising navigation, profile import/switching/deletion, subscription conversion, rule validation and application, YAML editing, configuration previews, applying settings to a running core, traffic, logs, restart and shutdown.
 - `pnpm test:native:crash`: run the same scenario, then force-kill only the Tauri parent and verify that Mihomo's PID terminates and its controller port is released.
 
 The native test requires Windows, WebView2 and `resources/sidecar/mihomo.exe`. It creates isolated settings and profiles under `artifacts/native-*`, uses temporary ports, leaves system proxy disabled, and saves a screenshot and runtime log. `QZYRIUM_TEST_DATA_DIR` is honored only in debug builds. Release builds use the normal Tauri application data directory.
@@ -40,10 +40,15 @@ The Rust backend and React interface are still being brought to feature parity w
 
 - Backup import/export, diagnostics export, and native file dialogs.
 - Application/core update installation and channel management.
-- Subscription conversion, refresh scheduling and complete metadata handling.
 - Startup preferences, shortcuts, deep links, sleep/reconnect and core-only mode.
 - Globe GeoIP resolution and process icons.
 - PAC mode and Linux system integration.
+
+## Subscription management and conversion
+
+Subscription downloads enforce SSRF protection, rejecting loopback, multicast, link-local and non-global IP destinations. When updating through the core proxy, destinations are resolved via Mihomo's DNS and forwarded as explicit IP targets to avoid unmonitored local resolver lookups. Device identity (`X-HWID`) is persistent, origin-scoped, and stripped upon cross-origin redirects. Response parsing extracts subscription metadata (provider title, accounting info, icons, announcements, support URLs, and server update intervals).
+
+Profiles support both Clash YAML configurations and raw proxy URI lists (VMess, VLESS, Shadowsocks, Trojan, Hysteria 1/2, TUIC, Snell, WireGuard, SOCKS5, HTTP/HTTPS) and their base64-encoded variants. URIs are converted to Clash YAML configurations with automatic `PROXY` select and `AUTO` latency-test groups, avoiding name collisions with reserved names. Profile updates are serialized per-profile to avoid concurrent mutation, and an asynchronous scheduler handles periodic background updates and startup age-based refreshes while honoring user and provider preferences.
 
 Before changing Windows proxy values, the application atomically saves and flushes a recovery snapshot. Startup restores owned values after a crash, including absent values and changes interrupted by another crash. Proxy activation is restored last. External endpoint/PAC replacements and independently edited bypass values are preserved. An unreadable or corrupt recovery file prevents proxy writes and is retained for investigation. Recovery tests use an isolated registry key and include forced process termination.
 
