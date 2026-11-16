@@ -41,7 +41,7 @@ pub async fn build_tray_menu(
     let tooltip = localization::get_tray_tooltip(lang, is_running, 0, 0);
 
     let proxies = get_cached_proxies(state).await;
-    let menu = build_tray_context_menu(app, state, &proxies, lang)?;
+    let menu = build_tray_context_menu(app, state, &proxies, lang).await?;
     Ok((menu, tooltip))
 }
 
@@ -177,8 +177,6 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
             }
         }
         "quit" => {
-            let _ = state.sys_proxy.lock().await.set_proxy(false);
-            let _ = stop_core_internal(state).await;
             app.exit(0);
         }
         _ => {}
@@ -186,6 +184,8 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
 }
 
 pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<(), String> {
+    let _operation = state.core_operation.lock().await;
+    if state.process_mgr.get_state().await == CoreState::Running { return Ok(()); }
     let settings = state.settings_service.get_value().await;
     let (_, controller, secret, _) = crate::settings::SettingService::extract_ports(&settings);
     let active_profile = state.profile_repo.get_active().await;
@@ -198,7 +198,10 @@ pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<()
     };
 
     let config_path = state.data_dir.join("active-config.yaml");
+    let proxy_enabled = settings["sysProxy"]["enable"] == true && settings["kernel"]["tun"]["enable"] != true;
     let builder = ActiveConfigBuilder::from_settings(settings);
+    let effective = builder.effective_values(&profile_yaml).map_err(|e| e.to_string())?;
+    let proxy_port = effective["ports"]["mixed-port"]["value"].as_u64().unwrap() as u16;
     builder.build_and_write(&profile_yaml, &config_path).map_err(|e| e.to_string())?;
 
     crate::commands::install_geo_resources(app, &state.data_dir);
@@ -208,13 +211,36 @@ pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<()
         .start(binary_path, config_path, state.data_dir.clone())
         .await?;
 
-    let mut client = state.api_client.lock().await;
-    client.update_target(controller, secret);
-
+    let client = {
+        let mut client = state.api_client.lock().await;
+        client.update_target(controller, secret);
+        client.clone()
+    };
+    let ready = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if state.process_mgr.get_state().await != CoreState::Running {
+                return Err("Mihomo exited before its API became ready".to_string());
+            }
+            if client.get_version().await.is_ok() { return Ok(()); }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }).await.unwrap_or_else(|_| Err("Mihomo API did not become ready in 5 seconds".into()));
+    if let Err(error) = ready {
+        state.process_mgr.stop().await?;
+        return Err(error);
+    }
+    let mut proxy = state.sys_proxy.lock().await;
+    proxy.set_port(proxy_port);
+    if let Err(error) = proxy.set_proxy(proxy_enabled) {
+        state.process_mgr.stop().await?;
+        return Err(error.to_string());
+    }
     Ok(())
 }
 
 pub async fn stop_core_internal(state: &AppState) -> Result<(), String> {
+    let _operation = state.core_operation.lock().await;
+    let proxy_result = state.sys_proxy.lock().await.set_proxy(false).map_err(|e| e.to_string());
     if state.process_mgr.get_state().await == CoreState::Running {
         let client = state.api_client.lock().await;
         let _ = tokio::time::timeout(
@@ -229,5 +255,5 @@ pub async fn stop_core_internal(state: &AppState) -> Result<(), String> {
         .await;
     }
     state.process_mgr.stop().await?;
-    Ok(())
+    proxy_result
 }

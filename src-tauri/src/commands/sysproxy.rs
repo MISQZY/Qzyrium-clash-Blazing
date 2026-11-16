@@ -1,6 +1,6 @@
 use crate::commands::AppState;
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub async fn handle(
     channel: &str,
@@ -21,10 +21,17 @@ pub async fn handle(
             })))
         }
         "sysproxy:set" => {
-            let enable = payload.first().and_then(|v| v.as_bool()).unwrap_or(false);
+            let enable = payload.first().and_then(|v| v.as_bool()).ok_or("Proxy enable must be a boolean")?;
+            let previous = state.settings_service.get_value().await["sysProxy"]["enable"] == true;
+            state.settings_service.update_value(serde_json::json!({"sysProxy": {"enable": enable}})).await.map_err(|e| e.to_string())?;
             let sp = state.sys_proxy.lock().await;
-            sp.set_proxy(enable).map_err(|e| e.to_string())?;
+            let running = state.process_mgr.get_state().await == crate::core::CoreState::Running;
+            if let Err(error) = sp.set_proxy(enable && running) {
+                let _ = state.settings_service.update_value(serde_json::json!({"sysProxy": {"enable": previous}})).await;
+                return Err(error.to_string());
+            }
             drop(sp);
+            let _ = app.emit("event:settings-changed", ());
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
             }

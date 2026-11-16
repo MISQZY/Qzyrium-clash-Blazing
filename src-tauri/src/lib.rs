@@ -12,7 +12,7 @@ use commands::{ipc_invoke, AppState};
 use core::{MihomoApiClient, MihomoProcessManager};
 use profile::ProfileRepository;
 use settings::SettingService;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicU8, Ordering}};
 use sys::SysProxyService;
 use theme::ThemeStore;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -24,6 +24,7 @@ pub fn run() {
     tracing_subscriber::fmt::init();
     info!("Starting Qzyrium-clash Tauri 2 application runtime");
 
+    let shutdown = Arc::new(AtomicU8::new(0));
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
@@ -32,8 +33,10 @@ pub fn run() {
         ))
         .setup(|app| {
             let app_handle = app.handle().clone();
-            let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::current_dir().unwrap());
-            std::fs::create_dir_all(&data_dir).ok();
+            let data_dir = app.path().app_data_dir()?;
+            #[cfg(debug_assertions)]
+            let data_dir = std::env::var_os("QZYRIUM_TEST_DATA_DIR").map(std::path::PathBuf::from).unwrap_or(data_dir);
+            std::fs::create_dir_all(&data_dir)?;
 
             crate::commands::install_geo_resources(&app_handle, &data_dir);
 
@@ -48,11 +51,21 @@ pub fn run() {
             let mut state_rx = process_mgr.subscribe_state();
             let emit_handle = app_handle.clone();
             tauri::async_runtime::spawn(async move {
-                while let Ok(state) = state_rx.recv().await {
+                loop {
+                    let state = match state_rx.recv().await {
+                        Ok(value) => value,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
                     let _ = emit_handle.emit("core:status", state);
                     let _ = emit_handle.emit("event:core-status", state);
                     if let Some(tray) = emit_handle.try_state::<tauri::tray::TrayIcon>() {
                         if let Some(app_state) = emit_handle.try_state::<AppState>() {
+                            if state == crate::core::CoreState::Stopped {
+                                if let Err(error) = app_state.sys_proxy.lock().await.set_proxy(false) {
+                                    tracing::warn!("Failed to restore proxy after core stopped: {}", error);
+                                }
+                            }
                             crate::tray::refresh_tray_menu(&emit_handle, &tray, &app_state).await;
                         }
                     }
@@ -63,7 +76,12 @@ pub fn run() {
             let mut failure_rx = process_mgr.subscribe_failures();
             let emit_fail_handle = app_handle.clone();
             tauri::async_runtime::spawn(async move {
-                while let Ok(fail) = failure_rx.recv().await {
+                loop {
+                    let fail = match failure_rx.recv().await {
+                        Ok(value) => value,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
                     let _ = emit_fail_handle.emit("core:failure", &fail);
                     let _ = emit_fail_handle.emit("event:core-failure", &fail);
                 }
@@ -73,7 +91,12 @@ pub fn run() {
             let mut log_rx = process_mgr.subscribe_logs();
             let emit_log_handle = app_handle.clone();
             tauri::async_runtime::spawn(async move {
-                while let Ok(line) = log_rx.recv().await {
+                loop {
+                    let line = match log_rx.recv().await {
+                        Ok(value) => value,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
                     let log_entry = serde_json::json!({
                         "type": "info",
                         "payload": line,
@@ -89,7 +112,12 @@ pub fn run() {
             api_client.blocking_lock().start_traffic_ws(traffic_tx);
             let emit_traffic = app_handle.clone();
             tauri::async_runtime::spawn(async move {
-                while let Ok(val) = traffic_rx.recv().await {
+                loop {
+                    let val = match traffic_rx.recv().await {
+                        Ok(value) => value,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
                     let _ = emit_traffic.emit("traffic", &val);
                     let _ = emit_traffic.emit("event:traffic", &val);
                     if let Some(tray) = emit_traffic.try_state::<tauri::tray::TrayIcon>() {
@@ -111,6 +139,7 @@ pub fn run() {
 
             let theme_store = Arc::new(ThemeStore::new(&data_dir));
             let state = AppState {
+                core_operation: Mutex::new(()),
                 process_mgr,
                 api_client,
                 profile_repo,
@@ -172,6 +201,37 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![ipc_invoke])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let app = window.app_handle();
+                let quit = app.state::<AppState>().settings_service.get_value_sync()["general"]["closeAction"] == "quit";
+                if quit { app.exit(0); }
+                else {
+                    let _ = window.hide();
+                    let _ = app.emit("event:window-visibility", false);
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(move |app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if shutdown.load(Ordering::SeqCst) == 2 { return; }
+                api.prevent_exit();
+                if shutdown.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    let app = app.clone();
+                    let shutdown = shutdown.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app.try_state::<AppState>() {
+                            if let Err(error) = crate::tray::stop_core_internal(&state).await {
+                                tracing::error!("Failed to stop core during shutdown: {}", error);
+                            }
+                        }
+                        shutdown.store(2, Ordering::SeqCst);
+                        app.exit(code.unwrap_or(0));
+                    });
+                }
+            }
+        });
 }

@@ -19,6 +19,7 @@ use tokio::sync::Mutex;
 use tracing::warn;
 
 pub struct AppState {
+    pub core_operation: Mutex<()>,
     pub process_mgr: Arc<MihomoProcessManager>,
     pub api_client: Arc<Mutex<MihomoApiClient>>,
     pub profile_repo: Arc<ProfileRepository>,
@@ -159,5 +160,5 @@ pub async fn ipc_invoke(
     }
 
     warn!("Unhandled IPC channel requested: {}", channel);
-    Ok(Value::Null)
+    Err(format!("Unsupported IPC channel: {}", channel))
 }

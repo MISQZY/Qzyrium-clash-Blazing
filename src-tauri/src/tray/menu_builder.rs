@@ -6,34 +6,19 @@ use std::collections::HashMap;
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::AppHandle;
 
-pub fn build_tray_context_menu(
+pub async fn build_tray_context_menu(
     app: &AppHandle,
     state: &AppState,
     proxies: &HashMap<String, Value>,
     lang: &str,
 ) -> tauri::Result<Menu<tauri::Wry>> {
-    let is_running = tauri::async_runtime::block_on(async {
-        state.process_mgr.get_state().await == CoreState::Running
-    });
-
-    let (active_profile_id, profiles) = tauri::async_runtime::block_on(async {
-        let active = state.profile_repo.get_active().await.map(|p| p.id);
-        let list = state.profile_repo.get_list().await;
-        (active, list)
-    });
-
-    let (sysproxy_enabled, tun_enabled, current_mode) = tauri::async_runtime::block_on(async {
-        let sp = state.sys_proxy.lock().await.get_status().unwrap_or(false);
-        let (_, _, _, tun) = state.settings_service.get_core_ports().await;
-        let cfg = state.settings_service.get_value().await;
-        let mode = cfg
-            .get("kernel")
-            .and_then(|k| k.get("mode"))
-            .and_then(|m| m.as_str())
-            .unwrap_or("rule")
-            .to_string();
-        (sp, tun, mode)
-    });
+    let is_running = state.process_mgr.get_state().await == CoreState::Running;
+    let active_profile_id = state.profile_repo.get_active().await.map(|p| p.id);
+    let profiles = state.profile_repo.get_list().await;
+    let sysproxy_enabled = state.sys_proxy.lock().await.get_status().unwrap_or(false);
+    let cfg = state.settings_service.get_value().await;
+    let tun_enabled = cfg["kernel"]["tun"]["enable"] == true;
+    let current_mode = cfg["kernel"]["mode"].as_str().unwrap_or("rule").to_string();
 
     // 1. Open Window
     let open_label = get_message(lang, "open");
@@ -53,8 +38,8 @@ pub fn build_tray_context_menu(
     let mut profile_items = Vec::new();
     for p in &profiles {
         let is_selected = Some(&p.id) == active_profile_id.as_ref();
-        let display_name = if p.name.len() > 35 {
-            format!("{}...", &p.name[..32])
+        let display_name = if p.name.chars().count() > 35 {
+            format!("{}...", p.name.chars().take(32).collect::<String>())
         } else {
             p.name.clone()
         };

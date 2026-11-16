@@ -1,7 +1,7 @@
 use crate::commands::AppState;
 use crate::sys::{is_elevated, restart_as_admin};
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub async fn handle(
     channel: &str,
@@ -27,8 +27,11 @@ pub async fn handle(
             Ok(Some(Value::Null))
         }
         "app:close" => {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.hide();
+            if state.settings_service.get_value().await["general"]["closeAction"] == "quit" {
+                app.exit(0);
+            } else if let Some(win) = app.get_webview_window("main") {
+                win.hide().map_err(|e| e.to_string())?;
+                let _ = app.emit("event:window-visibility", false);
             }
             Ok(Some(Value::Null))
         }
@@ -43,7 +46,7 @@ pub async fn handle(
             restart_as_admin().map_err(|e| e.to_string())?;
             Ok(Some(Value::Null))
         }
-        "app:get-app-version" => Ok(Some(serde_json::json!("0.3.2"))),
+        "app:get-app-version" => Ok(Some(serde_json::json!(app.package_info().version.to_string()))),
         "app:check-updates" | "app:get-updater-status" => Ok(Some(serde_json::json!({
             "status": "idle",
             "updateAvailable": false
@@ -54,13 +57,14 @@ pub async fn handle(
             let profiles = state.profile_repo.get_list().await;
             let active_profile = state.profile_repo.get_active().await;
             let core_status = state.process_mgr.get_state().await;
+            let core_failure = state.process_mgr.get_failure().await;
             let session_started = state.process_mgr.get_session_started_at().await;
             let sp = state.sys_proxy.lock().await;
             let sp_enabled = sp.get_status().unwrap_or(false);
             let (mixed, _, _, _) = state.settings_service.get_core_ports().await;
 
             Ok(Some(serde_json::json!({
-                "coreFailure": null,
+                "coreFailure": core_failure,
                 "settings": settings,
                 "profiles": profiles,
                 "activeProfile": active_profile,
