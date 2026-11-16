@@ -26,3 +26,5 @@ pub use shortcuts::ShortcutManager;
 pub use startup::apply_startup_settings;
 
 pub mod power_events;
+
+pub mod desktop_command;
