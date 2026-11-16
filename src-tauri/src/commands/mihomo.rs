@@ -113,6 +113,12 @@ pub async fn handle(
             let delay = client.test_delay(name, url, timeout).await.map_err(|e| e.to_string())?;
             Ok(Some(serde_json::json!(delay)))
         }
+        "mihomo:check-services" => {
+            let name = payload.first().and_then(|v| v.as_str()).ok_or("Proxy name must be a string")?;
+            let client = state.api_client.lock().await;
+            let res = client.check_services(name).await.map_err(|e| e.to_string())?;
+            Ok(Some(res))
+        }
         "mihomo:get-rules" => {
             if state.process_mgr.get_state().await != CoreState::Running {
                 return Ok(Some(serde_json::json!([])));

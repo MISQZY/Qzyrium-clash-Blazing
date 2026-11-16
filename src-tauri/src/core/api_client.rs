@@ -97,6 +97,38 @@ impl MihomoApiClient {
         Ok(delay)
     }
 
+    pub async fn check_services(&self, name: &str) -> Result<Value> {
+        let targets = [
+            ("youtube", "https://www.youtube.com"),
+            ("netflix", "https://www.netflix.com"),
+            ("google", "https://www.google.com"),
+            ("openai", "https://chatgpt.com"),
+            ("telegram", "https://web.telegram.org"),
+            ("github", "https://github.com"),
+        ];
+
+        let mut results = Vec::new();
+        for (id, url) in targets {
+            let delay_res = self.test_delay(name, Some(url), Some(7000)).await;
+            match delay_res {
+                Ok(delay) => {
+                    results.push(serde_json::json!({
+                        "id": id,
+                        "status": "available",
+                        "delay": delay
+                    }));
+                }
+                Err(_) => {
+                    results.push(serde_json::json!({
+                        "id": id,
+                        "status": "unreachable"
+                    }));
+                }
+            }
+        }
+        Ok(Value::Array(results))
+    }
+
     pub async fn get_rules(&self) -> Result<Value> {
         let url = format!("{}/rules", self.base_url);
         let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;

@@ -145,6 +145,7 @@ pub async fn handle(
             }
         }
         "app:complete-profile-import" => Ok(Some(Value::Null)),
+        "app:read-clipboard" => Ok(Some(Value::String(String::new()))),
         "window:set-titlebar-overlay" => Ok(Some(Value::Null)),
         _ => Ok(None),
     }
