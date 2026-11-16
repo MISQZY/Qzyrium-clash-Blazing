@@ -1,4 +1,5 @@
 import { AppConfig } from './app-config'
+import type { ServiceCheckResult } from './service-check'
 import { ConnectionsSnapshot, MihomoRule, ProxyNode, ProviderKind, ProviderSummary } from './mihomo'
 import { ProfileItem, CustomRuleItem, ProfileInfoPatch } from './profile'
 import { CoreState, LogEntry, MihomoVersion, TrafficStats } from './types'
@@ -34,6 +35,7 @@ export const IPC_CHANNELS = {
   MIHOMO_UPDATE_PROVIDER: 'mihomo:update-provider',
   MIHOMO_SELECT_PROXY: 'mihomo:select-proxy',
   MIHOMO_TEST_DELAY: 'mihomo:test-delay',
+  MIHOMO_CHECK_SERVICES: 'mihomo:check-services',
   MIHOMO_GET_RULES: 'mihomo:get-rules',
   MIHOMO_GET_CONNECTIONS: 'mihomo:get-connections',
   MIHOMO_GET_GLOBE_LOCATIONS: 'mihomo:get-globe-locations',
@@ -92,6 +94,7 @@ export const IPC_CHANNELS = {
   APP_GET_WHATS_NEW: 'app:get-whats-new',
   APP_OPEN_URL: 'app:open-url',
   APP_COPY_TO_CLIPBOARD: 'app:copy-to-clipboard',
+  APP_READ_CLIPBOARD: 'app:read-clipboard',
   APP_GET_BOOT_SNAPSHOT: 'app:get-boot-snapshot',
   APP_IMPORT_RENDERER_READY: 'app:import-renderer-ready',
   APP_COMPLETE_PROFILE_IMPORT: 'app:complete-profile-import',
@@ -164,6 +167,7 @@ export interface IElectronApi {
     updateProvider: (kind: ProviderKind, name: string) => Promise<void>
     selectProxy: (group: string, proxy: string) => Promise<void>
     testDelay: (name: string, url?: string, timeout?: number) => Promise<number>
+    checkServices: (name: string) => Promise<ServiceCheckResult[]>
     getRules: (scope?: 'summary') => Promise<MihomoRule[]>
     getConnections: () => Promise<ConnectionsSnapshot>
     getGlobeLocations: () => Promise<GlobeLocations>
@@ -205,13 +209,13 @@ export interface IElectronApi {
     getCustomThemes: () => Promise<{ themes: CustomThemePack[]; skippedFiles: string[] }>
     saveCustomTheme: (pack: CustomThemePack) => Promise<CustomThemePack[]>
     deleteCustomTheme: (id: string) => Promise<CustomThemePack[]>
-    openConfigFile: (targetPath?: string) => Promise<{ fileName: string; content: string } | null>
+    openConfigFile: () => Promise<{ fileName: string; content: string } | null>
     saveConfigFile: (defaultFileName: string, content: string) => Promise<boolean>
   }
   app: {
-    exportBackup: (targetPath?: string) => Promise<boolean>
-    importBackup: (targetPath?: string) => Promise<boolean>
-    exportDiagnostics: (targetPath?: string) => Promise<boolean>
+    exportBackup: () => Promise<boolean>
+    importBackup: () => Promise<boolean>
+    exportDiagnostics: () => Promise<boolean>
     enterCoreOnly: () => Promise<void>
     isElevated: () => Promise<boolean>
     restartAsAdmin: () => Promise<boolean | void>
@@ -223,6 +227,7 @@ export interface IElectronApi {
     getWhatsNew: () => Promise<WhatsNewPayload | null>
     openUrl: (url: string) => Promise<void>
     copyToClipboard: (text: string) => Promise<boolean>
+    readClipboard?: () => Promise<string>
     getBootSnapshot?: () => Promise<BootSnapshot>
     completeProfileImport?: (id: string) => Promise<void>
   }
