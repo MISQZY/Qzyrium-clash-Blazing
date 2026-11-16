@@ -100,6 +100,8 @@ pub fn run() {
                 }
             ));
 
+            profile_repo.check_storage()?;
+
             let power_mgr = Arc::new(crate::sys::PowerManager::new());
             let shortcut_mgr = Arc::new(crate::sys::ShortcutManager::new());
 

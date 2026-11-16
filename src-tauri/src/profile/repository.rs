@@ -24,6 +24,7 @@ pub struct SubscriptionRuntime {
 
 pub struct ProfileRepository {
     storage_dir: PathBuf,
+    load_error: Option<String>,
     metadata: Arc<Mutex<ProfilesMetadata>>,
     subscription_resolver: SubscriptionResolver,
     runtime: Option<SubscriptionRuntime>,
@@ -32,25 +33,15 @@ pub struct ProfileRepository {
 
 impl ProfileRepository {
     pub fn new(storage_dir: PathBuf) -> Self {
-        let metadata = fs::read_to_string(storage_dir.join("profiles.json")).ok().and_then(|data| {
-            let mut value: serde_json::Value = serde_json::from_str(&data).ok()?;
-            if let Some(items) = value["items"].as_array_mut() {
-                for item in items {
-                    // The first Rust implementation stored this legacy field in seconds.
-                    if item.get("interval").is_none() {
-                        if let Some(seconds) = item.get("updateInterval").and_then(|value| value.as_u64()) {
-                            item["interval"] = serde_json::json!((seconds / 60).clamp(1,43200));
-                            item.as_object_mut()?.remove("updateInterval");
-                        }
-                    }
-                }
-            }
-            serde_json::from_value::<ProfilesMetadata>(value).ok()
-        }).unwrap_or_default();
+        let loaded = load_metadata(&storage_dir.join("profiles.json"));
+        let (metadata, load_error) = match loaded {
+            Ok(metadata) => (metadata, None),
+            Err(error) => (ProfilesMetadata::default(), Some(format!("Cannot load profiles metadata: {error:#}"))),
+        };
         let data_dir = if storage_dir.file_name().is_some_and(|name| name == "profiles") {
             storage_dir.parent().unwrap_or(&storage_dir).to_path_buf()
         } else { storage_dir.clone() };
-        Self { storage_dir, metadata: Arc::new(Mutex::new(metadata)),
+        Self { storage_dir, load_error, metadata: Arc::new(Mutex::new(metadata)),
             subscription_resolver: SubscriptionResolver::new(None).with_data_dir(data_dir),
             runtime: None, operations: std::sync::Mutex::new(HashMap::new()) }
     }
@@ -66,7 +57,13 @@ impl ProfileRepository {
         Ok(self.operation(id).lock_owned().await)
     }
 
+    pub fn check_storage(&self) -> Result<()> {
+        if let Some(error) = &self.load_error { bail!("{}", error); }
+        Ok(())
+    }
+
     fn save_metadata(&self, metadata: &ProfilesMetadata) -> Result<()> {
+        self.check_storage()?;
         atomic_write(&self.storage_dir.join("profiles.json"), &serde_json::to_vec_pretty(metadata)?)
     }
 
@@ -113,6 +110,7 @@ impl ProfileRepository {
 
     // Keep metadata and memory unchanged if any part of a profile save fails.
     fn commit_content(&self, metadata: &ProfilesMetadata, id: &str, content: &str, rules: &[CustomRuleItem]) -> Result<()> {
+        self.check_storage()?;
         let raw_path = self.storage_dir.join(format!("{}.yaml",id));
         let rules_path = self.storage_dir.join(format!("{}.rules.json",id));
         let previous_raw = optional_bytes(&raw_path)?;
@@ -131,6 +129,7 @@ impl ProfileRepository {
     }
 
     pub async fn add(&self, dto: AddProfileDto) -> Result<ProfileItem> {
+        self.check_storage()?;
         if !["local", "remote"].contains(&dto.profile_type.as_str()) { bail!("Invalid profile type"); }
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().timestamp_millis();
@@ -237,6 +236,7 @@ impl ProfileRepository {
     }
 
     pub async fn save_raw_config(&self, id: &str, content: &str) -> Result<()> {
+        self.check_storage()?;
         validate_id(id)?;
         fs::create_dir_all(&self.storage_dir)?;
         let path = self.storage_dir.join(format!("{}.yaml", id));
@@ -266,6 +266,7 @@ impl ProfileRepository {
     }
 
     pub async fn save_custom_rules(&self, id: &str, rules: Vec<CustomRuleItem>) -> Result<()> {
+        self.check_storage()?;
         validate_id(id)?;
         fs::create_dir_all(&self.storage_dir)?;
         let path = self.storage_dir.join(format!("{}.rules.json", id));
@@ -276,6 +277,33 @@ impl ProfileRepository {
         result.context("Failed to save custom rules")?;
         Ok(())
     }
+}
+
+fn load_metadata(path: &Path) -> Result<ProfilesMetadata> {
+    let data = match fs::read_to_string(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ProfilesMetadata::default()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut value: serde_json::Value = serde_json::from_str(&data)?;
+    if let Some(items) = value["items"].as_array_mut() {
+        for item in items {
+            if item.get("interval").is_none() {
+                if let Some(seconds) = item.get("updateInterval").and_then(|value| value.as_u64()) {
+                    item["interval"] = serde_json::json!((seconds / 60).clamp(1,43200));
+                    item.as_object_mut().context("Invalid profile entry")?.remove("updateInterval");
+                }
+            }
+        }
+    }
+    let metadata: ProfilesMetadata = serde_json::from_value(value)?;
+    let mut ids = std::collections::HashSet::new();
+    for item in &metadata.items {
+        validate_id(&item.id)?;
+        if !ids.insert(&item.id) { bail!("Duplicate profile ID"); }
+    }
+    if metadata.active_id.as_ref().is_some_and(|id| !ids.contains(id)) { bail!("Active profile is missing from metadata"); }
+    Ok(metadata)
 }
 
 fn optional_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -426,6 +454,22 @@ mod tests {
         fs::write(storage.join("safe.rules.json"), "invalid JSON").unwrap();
         assert!(repo.get_custom_rules("safe").await.is_err());
         assert_eq!(fs::read_to_string(storage.join("safe.rules.json")).unwrap(), "invalid JSON");
+    }
+
+    #[tokio::test]
+    async fn corrupt_metadata_is_preserved_and_blocks_writes() {
+        let dir = tempdir().unwrap();
+        for corrupt in ["{broken", "null", r#"{"activeId":"missing","items":[]}"#] {
+            fs::write(dir.path().join("profiles.json"), corrupt).unwrap();
+            let repo = ProfileRepository::new(dir.path().into());
+            assert!(repo.check_storage().is_err());
+            assert!(repo.save_raw_config("safe", "proxies: []").await.is_err());
+            assert!(repo.save_custom_rules("safe", vec![]).await.is_err());
+            assert!(repo.add(AddProfileDto { name: None, profile_type: "local".into(), url: None,
+                content: None, send_hwid: None, update_via_proxy: None }).await.is_err());
+            assert_eq!(fs::read_to_string(dir.path().join("profiles.json")).unwrap(), corrupt);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
     }
 
     #[tokio::test]
