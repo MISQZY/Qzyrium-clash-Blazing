@@ -118,7 +118,8 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
             }
         }
         "routing_type:off" => {
-            let _ = state.sys_proxy.lock().await.set_proxy(false);
+            let settings = state.settings_service.get_value().await;
+            let _ = state.sys_proxy.lock().await.apply_proxy(false, &settings, 0).await;
             let patch = serde_json::json!({
                 "sysProxy": { "enable": false },
                 "kernel": { "tun": { "enable": false } }
@@ -132,7 +133,9 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
             let _ = app.emit("event:settings-changed", ());
         }
         "routing_type:sysproxy" => {
-            let _ = state.sys_proxy.lock().await.set_proxy(true);
+            let settings = state.settings_service.get_value().await;
+            let (mixed, _, _, _) = state.settings_service.get_core_ports().await;
+            let _ = state.sys_proxy.lock().await.apply_proxy(true, &settings, mixed).await;
             let patch = serde_json::json!({
                 "sysProxy": { "enable": true },
                 "kernel": { "tun": { "enable": false } }
@@ -146,7 +149,8 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
             let _ = app.emit("event:settings-changed", ());
         }
         "routing_type:tun" => {
-            let _ = state.sys_proxy.lock().await.set_proxy(false);
+            let settings = state.settings_service.get_value().await;
+            let _ = state.sys_proxy.lock().await.apply_proxy(false, &settings, 0).await;
             let patch = serde_json::json!({
                 "sysProxy": { "enable": false },
                 "kernel": { "tun": { "enable": true } }
@@ -231,7 +235,7 @@ pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<()
 
     let config_path = state.data_dir.join("active-config.yaml");
     let proxy_enabled = settings["sysProxy"]["enable"] == true && settings["kernel"]["tun"]["enable"] != true;
-    let mut builder = ActiveConfigBuilder::from_settings(settings);
+    let mut builder = ActiveConfigBuilder::from_settings(settings.clone());
     let binary_path = crate::commands::resolve_mihomo_path(app, &state.data_dir);
     crate::commands::install_geo_resources(app, &state.data_dir);
     if let Some(profile) = &active_profile {
@@ -269,9 +273,8 @@ pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<()
         state.process_mgr.stop().await?;
         return Err(error);
     }
-    let mut proxy = state.sys_proxy.lock().await;
-    proxy.set_port(proxy_port);
-    if let Err(error) = proxy.set_proxy(proxy_enabled) {
+    let proxy = state.sys_proxy.lock().await;
+    if let Err(error) = proxy.apply_proxy(proxy_enabled, &settings, proxy_port).await {
         state.process_mgr.stop().await?;
         return Err(error.to_string());
     }
@@ -280,7 +283,14 @@ pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<()
 
 pub async fn stop_core_internal(state: &AppState) -> Result<(), String> {
     let _operation = state.core_operation.lock().await;
-    let proxy_result = state.sys_proxy.lock().await.set_proxy(false).map_err(|e| e.to_string());
+    let settings = state.settings_service.get_value().await;
+    let proxy_result = state
+        .sys_proxy
+        .lock()
+        .await
+        .apply_proxy(false, &settings, 0)
+        .await
+        .map_err(|e| e.to_string());
     if state.process_mgr.get_state().await == CoreState::Running {
         let client = state.api_client.lock().await;
         let _ = tokio::time::timeout(

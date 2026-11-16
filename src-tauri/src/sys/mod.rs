@@ -1,5 +1,7 @@
 pub mod deeplink;
 pub mod elevation;
+pub mod linux_proxy;
+pub mod pac;
 pub mod power;
 pub mod process_icon;
 pub mod proxy;
@@ -10,6 +12,11 @@ pub mod process_job;
 
 pub use deeplink::{extract_protocol_url, parse_subscription_import_url, PendingProfileImport};
 pub use elevation::*;
+pub use linux_proxy::{
+    apply_linux_startup, flush_system_dns, grant_linux_core_capabilities, LinuxBackend,
+    LinuxProxySettings, LinuxProxySnapshot, LinuxSnapshotEntry,
+};
+pub use pac::{generate_pac_script, PacServer};
 pub use power::PowerManager;
 pub use process_icon::{get_process_icon, ProcessIconCache};
 pub use proxy::SysProxyService;

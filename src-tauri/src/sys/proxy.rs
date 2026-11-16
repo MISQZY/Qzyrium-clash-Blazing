@@ -1,10 +1,12 @@
 use anyhow::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Mutex as TokioMutex;
 #[cfg(windows)]
 use {
     anyhow::{bail, Context},
     serde::{Deserialize, Serialize},
-    std::{collections::BTreeMap, path::PathBuf},
+    std::collections::BTreeMap,
 };
 
 #[cfg(windows)]
@@ -50,28 +52,36 @@ struct Recovery {
 
 pub struct SysProxyService {
     port: u16,
+    host: String,
     bypass: String,
+    mode: String,
+    pac_server: Arc<TokioMutex<Option<crate::sys::pac::PacServer>>>,
     #[cfg(windows)]
     registry_path: String,
     #[cfg(windows)]
     recovery_path: PathBuf,
     #[cfg(windows)]
     operation: std::sync::Mutex<()>,
+    pub linux_proxy: crate::sys::linux_proxy::LinuxProxySettings,
 }
 
 impl SysProxyService {
     pub fn new(port: u16, data_dir: &Path) -> Self {
-        #[cfg(not(windows))]
-        let _ = data_dir;
         Self {
             port,
+            host: "127.0.0.1".into(),
             bypass: "localhost;127.*;10.*;172.16.*;192.168.*;<local>".into(),
+            mode: "manual".into(),
+            pac_server: Arc::new(TokioMutex::new(None)),
             #[cfg(windows)]
             registry_path: INTERNET_SETTINGS.into(),
             #[cfg(windows)]
             recovery_path: data_dir.join("system-proxy-recovery.json"),
             #[cfg(windows)]
             operation: std::sync::Mutex::new(()),
+            linux_proxy: crate::sys::linux_proxy::LinuxProxySettings::new(
+                data_dir.join("linux-proxy-recovery.json"),
+            ),
         }
     }
 
@@ -94,73 +104,210 @@ impl SysProxyService {
             let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
                 .open_subkey(&self.registry_path)?;
             let current = read_registry(&key)?;
-            Ok(current["ProxyServer"] == recovery.expected["ProxyServer"]
+            let is_manual = current["ProxyServer"] == recovery.expected["ProxyServer"]
                 && current["AutoConfigURL"] == recovery.expected["AutoConfigURL"]
-                && key.get_value::<u32, _>("ProxyEnable").unwrap_or(0) == 1)
+                && key.get_value::<u32, _>("ProxyEnable").unwrap_or(0) == 1;
+
+            let is_pac = current["AutoConfigURL"] == recovery.expected["AutoConfigURL"]
+                && recovery.expected["AutoConfigURL"]
+                    .as_ref()
+                    .is_some_and(|v| !v.bytes.is_empty())
+                && key.get_value::<u32, _>("ProxyEnable").unwrap_or(0) == 0;
+
+            Ok(is_manual || is_pac)
         }
         #[cfg(not(windows))]
         {
-            Ok(false)
+            Ok(self.linux_proxy.capture().is_ok() && false)
         }
+    }
+
+    pub async fn apply_proxy(
+        &self,
+        enable: bool,
+        settings: &serde_json::Value,
+        effective_port: u16,
+    ) -> Result<()> {
+        let mode = settings
+            .pointer("/sysProxy/mode")
+            .and_then(|m| m.as_str())
+            .unwrap_or("manual");
+        let raw_host = settings
+            .pointer("/sysProxy/host")
+            .and_then(|h| h.as_str())
+            .unwrap_or("127.0.0.1")
+            .trim();
+        let host = if raw_host.is_empty() {
+            "127.0.0.1"
+        } else {
+            raw_host
+        };
+
+        let bypass_vec: Vec<String> = if let Some(arr) =
+            settings.pointer("/sysProxy/bypass").and_then(|b| b.as_array())
+        {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        } else {
+            self.bypass
+                .split(';')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        let bypass_str = bypass_vec.join(";");
+
+        let had_server = self.pac_server.lock().await.is_some();
+        let mut pac_url = String::new();
+
+        if enable && mode == "pac" {
+            let script = crate::sys::pac::generate_pac_script(settings, effective_port)?;
+            let mut server_guard = self.pac_server.lock().await;
+            if let Some(ref server) = *server_guard {
+                server.update_script(script).await;
+                pac_url = server.url();
+            } else {
+                let server = crate::sys::pac::PacServer::start(script).await?;
+                pac_url = server.url();
+                *server_guard = Some(server);
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            let res = self.set_proxy_internal(
+                enable,
+                mode,
+                host,
+                effective_port,
+                &bypass_str,
+                &pac_url,
+            );
+            if res.is_err() {
+                if !had_server {
+                    let mut server_guard = self.pac_server.lock().await;
+                    if let Some(mut server) = server_guard.take() {
+                        server.stop();
+                    }
+                }
+                return res;
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let res = if enable && mode == "manual" {
+                self.linux_proxy.set_manual(host, effective_port, &bypass_vec)
+            } else if enable && mode == "pac" {
+                self.linux_proxy.set_auto(&pac_url)
+            } else {
+                self.linux_proxy.disable()
+            };
+
+            if res.is_err() {
+                if !had_server {
+                    let mut server_guard = self.pac_server.lock().await;
+                    if let Some(mut server) = server_guard.take() {
+                        server.stop();
+                    }
+                }
+                return res;
+            }
+        }
+
+        if !enable || mode != "pac" {
+            let mut server_guard = self.pac_server.lock().await;
+            if let Some(mut server) = server_guard.take() {
+                server.stop();
+            }
+        }
+
+        if !enable {
+            crate::sys::linux_proxy::flush_system_dns();
+        }
+
+        Ok(())
     }
 
     pub fn set_proxy(&self, enable: bool) -> Result<()> {
         #[cfg(windows)]
         {
-            let _operation = self.operation.lock().unwrap();
-            let mut recovery = self.read_recovery()?;
-            if !enable && recovery.is_none() {
-                return Ok(());
-            }
-            let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-                .create_subkey(&self.registry_path)?;
-            if !enable {
-                return self.restore(&key, recovery.as_ref().unwrap());
-            }
-            let current = read_registry(&key)?;
-            if recovery
-                .as_ref()
-                .is_some_and(|saved| externally_replaced(&current, saved))
-            {
-                // A new explicit enable takes ownership of the current external
-                // configuration, not the obsolete snapshot from our last session.
-                self.clear_recovery()?;
-                recovery = None;
-            }
-            let expected = desired_snapshot(self.port, &self.bypass);
-            let next = match recovery {
-                Some(saved) => Recovery {
-                    version: 1,
-                    original: saved.original,
-                    previous: Some(saved.expected),
-                    expected,
-                },
-                None => Recovery {
-                    version: 1,
-                    original: current,
-                    previous: None,
-                    expected,
-                },
-            };
-            // Persist and flush BEFORE the first registry write. A crash between
-            // individual writes can be recovered using expected + previous values.
-            self.write_recovery(&next)?;
-            let result = write_values(&key, &next.expected);
-            self.notify_change();
-            if let Err(error) = result {
-                self.restore(&key, &next)
-                    .context("Failed to roll back partial system proxy update")?;
-                return Err(error);
-            }
-            Ok(())
+            self.set_proxy_internal(
+                enable,
+                &self.mode,
+                &self.host,
+                self.port,
+                &self.bypass,
+                "",
+            )
         }
         #[cfg(not(windows))]
         {
             if enable {
-                anyhow::bail!("System proxy is not implemented on this platform");
+                self.linux_proxy.set_manual(&self.host, self.port, &[])
+            } else {
+                self.linux_proxy.disable()
             }
-            Ok(())
         }
+    }
+
+    #[cfg(windows)]
+    fn set_proxy_internal(
+        &self,
+        enable: bool,
+        mode: &str,
+        host: &str,
+        port: u16,
+        bypass: &str,
+        pac_url: &str,
+    ) -> Result<()> {
+        let _operation = self.operation.lock().unwrap();
+        let mut recovery = self.read_recovery()?;
+        if !enable && recovery.is_none() {
+            return Ok(());
+        }
+        let (key, _) = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .create_subkey(&self.registry_path)?;
+        if !enable {
+            return self.restore(&key, recovery.as_ref().unwrap());
+        }
+        let current = read_registry(&key)?;
+        if recovery
+            .as_ref()
+            .is_some_and(|saved| externally_replaced(&current, saved))
+        {
+            // A new explicit enable takes ownership of the current external
+            // configuration, not the obsolete snapshot from our last session.
+            self.clear_recovery()?;
+            recovery = None;
+        }
+        let expected = desired_snapshot_mode(port, host, bypass, mode, pac_url);
+        let next = match recovery {
+            Some(saved) => Recovery {
+                version: 1,
+                original: saved.original,
+                previous: Some(saved.expected),
+                expected,
+            },
+            None => Recovery {
+                version: 1,
+                original: current,
+                previous: None,
+                expected,
+            },
+        };
+        // Persist and flush BEFORE the first registry write. A crash between
+        // individual writes can be recovered using expected + previous values.
+        self.write_recovery(&next)?;
+        let result = write_values(&key, &next.expected);
+        self.notify_change();
+        if let Err(error) = result {
+            self.restore(&key, &next)
+                .context("Failed to roll back partial system proxy update")?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -289,7 +436,19 @@ fn externally_replaced(current: &Snapshot, saved: &Recovery) -> bool {
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 fn desired_snapshot(port: u16, bypass: &str) -> Snapshot {
+    desired_snapshot_mode(port, "127.0.0.1", bypass, "manual", "")
+}
+
+#[cfg(windows)]
+fn desired_snapshot_mode(
+    port: u16,
+    host: &str,
+    bypass: &str,
+    mode: &str,
+    pac_url: &str,
+) -> Snapshot {
     fn text(value: &str) -> Option<RegistryValue> {
         Some(RegistryValue {
             kind: ValueKind::String,
@@ -300,18 +459,39 @@ fn desired_snapshot(port: u16, bypass: &str) -> Snapshot {
                 .collect(),
         })
     }
-    BTreeMap::from([
-        ("ProxyServer".into(), text(&format!("127.0.0.1:{}", port))),
-        ("ProxyOverride".into(), text(bypass)),
-        ("AutoConfigURL".into(), text("")),
-        (
-            "ProxyEnable".into(),
-            Some(RegistryValue {
-                kind: ValueKind::Dword,
-                bytes: 1u32.to_le_bytes().to_vec(),
-            }),
-        ),
-    ])
+
+    if mode == "pac" {
+        BTreeMap::from([
+            ("ProxyServer".into(), text("")),
+            ("ProxyOverride".into(), text("")),
+            ("AutoConfigURL".into(), text(pac_url)),
+            (
+                "ProxyEnable".into(),
+                Some(RegistryValue {
+                    kind: ValueKind::Dword,
+                    bytes: 0u32.to_le_bytes().to_vec(),
+                }),
+            ),
+        ])
+    } else {
+        let server = if host.contains(':') && !host.starts_with('[') {
+            format!("[{}]:{}", host, port)
+        } else {
+            format!("{}:{}", host, port)
+        };
+        BTreeMap::from([
+            ("ProxyServer".into(), text(&server)),
+            ("ProxyOverride".into(), text(bypass)),
+            ("AutoConfigURL".into(), text("")),
+            (
+                "ProxyEnable".into(),
+                Some(RegistryValue {
+                    kind: ValueKind::Dword,
+                    bytes: 1u32.to_le_bytes().to_vec(),
+                }),
+            ),
+        ])
+    }
 }
 
 #[cfg(windows)]

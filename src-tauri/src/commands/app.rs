@@ -87,9 +87,9 @@ pub async fn handle(
                 "sessionStartedAt": session_started,
                 "sysProxy": {
                     "enabled": sp_enabled,
-                    "mode": "manual",
+                    "mode": settings.pointer("/sysProxy/mode").and_then(|m| m.as_str()).unwrap_or("manual"),
                     "port": mixed,
-                    "host": "127.0.0.1"
+                    "host": settings.pointer("/sysProxy/host").and_then(|h| h.as_str()).unwrap_or("127.0.0.1")
                 }
             })))
         }
