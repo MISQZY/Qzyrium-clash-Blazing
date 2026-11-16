@@ -110,7 +110,7 @@ impl MihomoApiClient {
     }
 
     pub async fn close_connection(&self, id: &str) -> Result<()> {
-        let url = format!("{}/connections/{}", self.base_url, id);
+        let url = format!("{}/connections/{}", self.base_url, urlencoding::encode(id));
         self.request(self.client.delete(&url)).send().await?.error_for_status()?;
         Ok(())
     }
@@ -122,12 +122,22 @@ impl MihomoApiClient {
     }
 
     pub async fn get_providers(&self, kind: &str) -> Result<Value> {
+        if !["proxies", "rules"].contains(&kind) { anyhow::bail!("Invalid provider kind"); }
         let url = format!("{}/providers/{}", self.base_url, kind);
         let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
-        Ok(resp.get("providers").cloned().unwrap_or(Value::Object(Default::default())))
+        let summaries: Vec<Value> = resp.get("providers").and_then(Value::as_object).into_iter()
+            .flat_map(|providers| providers.iter()).map(|(name, provider)| serde_json::json!({
+                "name": name,
+                "vehicleType": provider.get("vehicleType").and_then(Value::as_str).unwrap_or("Unknown"),
+                "updatedAt": provider.get("updatedAt"),
+                "itemCount": if kind == "rules" { provider.get("ruleCount").and_then(Value::as_u64).unwrap_or(0) }
+                    else { provider.get("proxies").and_then(Value::as_array).map_or(0, |items| items.len() as u64) }
+            })).collect();
+        Ok(Value::Array(summaries))
     }
 
     pub async fn update_provider(&self, kind: &str, name: &str) -> Result<()> {
+        if !["proxies", "rules"].contains(&kind) { anyhow::bail!("Invalid provider kind"); }
         let url = format!("{}/providers/{}/{}", self.base_url, kind, urlencoding::encode(name));
         self.request(self.client.put(&url)).send().await?.error_for_status()?;
         Ok(())

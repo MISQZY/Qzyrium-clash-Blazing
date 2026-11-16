@@ -29,6 +29,18 @@ async fn rest_rejects_http_errors_and_missing_measurements() {
 }
 
 #[tokio::test]
+async fn providers_return_only_summary_metadata() {
+    let port = http_response("200 OK", r#"{"providers":{"subscription":{"vehicleType":"HTTP","updatedAt":"2026-11-16","proxies":[{"name":"secret node","password":"private-password"}]}}}"#).await;
+    let client = MihomoApiClient::new(port, None);
+    let result = client.get_providers("proxies").await.unwrap();
+    assert_eq!(result[0]["name"], "subscription");
+    assert_eq!(result[0]["itemCount"], 1);
+    assert_eq!(result[0]["vehicleType"], "HTTP");
+    assert!(!result.to_string().contains("private-password"));
+    assert!(client.get_providers("invalid").await.is_err());
+}
+
+#[tokio::test]
 async fn traffic_retargets_an_open_socket_and_encodes_authentication() {
     let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
