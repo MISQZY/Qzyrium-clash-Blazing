@@ -16,6 +16,13 @@ async function coreProcesses(parentPid) {
   const result = stdout.trim() ? JSON.parse(stdout) : []
   return Array.isArray(result) ? result : [result]
 }
+async function resourceSnapshot(parentPid) {
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const script = `$all = @(Get-CimInstance Win32_Process); $ids = [System.Collections.Generic.HashSet[int]]::new(); [void]$ids.Add(${parentPid}); do { $changed = $false; foreach ($entry in $all) { if ($ids.Contains([int]$entry.ParentProcessId) -and $ids.Add([int]$entry.ProcessId)) { $changed = $true } } } while ($changed); $rows = @(foreach ($entry in $all) { if ($ids.Contains([int]$entry.ProcessId)) { try { $proc = Get-Process -Id $entry.ProcessId -ErrorAction Stop; [pscustomobject]@{pid=$entry.ProcessId; name=$entry.Name; commandLine=$entry.CommandLine; workingSetBytes=$proc.WorkingSet64; privateBytes=$proc.PrivateMemorySize64; cpuMs=$proc.TotalProcessorTime.TotalMilliseconds} } catch {} } }); ConvertTo-Json -InputObject $rows -Compress`
+  const { stdout } = await runFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 15000 })
+  const processes = JSON.parse(stdout)
+  return { measuredAt: Date.now(), processes, workingSetBytes: processes.reduce((sum, proc) => sum + proc.workingSetBytes, 0), privateBytes: processes.reduce((sum, proc) => sum + proc.privateBytes, 0), cpuMs: processes.reduce((sum, proc) => sum + proc.cpuMs, 0) }
+}
 function processAlive(pid) {
   try { process.kill(pid, 0); return true } catch (error) {
     if (error.code === 'ESRCH') return false
@@ -31,6 +38,11 @@ async function freePort() {
   return port
 }
 async function main() {
+  const startedAt = Date.now()
+  const measurements = {}
+  const autoConnect = process.argv.includes('--auto-connect')
+  const silentStart = process.argv.includes('--silent-start')
+  const lowMemory = process.argv.includes('--low-memory')
   const binary = path.join(root, 'src-tauri/target/debug/qzyrium-clash.exe')
   assert.ok(fs.existsSync(binary), 'Build first: pnpm tauri build --debug --no-bundle')
   const directory = path.join(root, 'artifacts', `native-${Date.now()}`)
@@ -40,10 +52,10 @@ async function main() {
   fs.mkdirSync(dataDir)
   const [debugPort, mixedPort, controllerPort] = await Promise.all([freePort(), freePort(), freePort()])
   fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
-    general: { language: 'en', autoConnect: false, autoCheckUpdates: false, closeAction: 'quit' },
+    general: { language: 'en', autoConnect, lowMemoryMode: lowMemory, autoCheckUpdates: false, closeAction: 'quit' },
     kernel: { mixedPort, controllerPort, controllerSecret: 'smoke&?#secret' }, sysProxy: { enable: false }
   }))
-  const child = spawn(binary, [], { cwd: root, windowsHide: true, env: {
+  const child = spawn(binary, silentStart ? ['--silent'] : [], { cwd: root, windowsHide: true, env: {
     ...process.env, QZYRIUM_TEST_DATA_DIR: dataDir, QZYRIUM_TEST_INSTANCE_ID: instanceId,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`, RUST_BACKTRACE: '1'
   }, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -58,6 +70,21 @@ async function main() {
   const pending = new Map()
   const errors = []
   try {
+    if (silentStart) {
+      assert.ok(autoConnect, 'silent startup scenario requires autoconnect')
+      let connected = false
+      for (let attempt = 0; attempt < 100; attempt++) {
+        try { connected = (await fetch(`http://127.0.0.1:${controllerPort}/version`, {headers:{Authorization:'Bearer smoke&?#secret'}})).ok } catch {}
+        if (connected) break
+        await sleep(100)
+      }
+      assert.ok(connected, 'silent startup connects without creating the interface')
+      let pages = []
+      try { pages = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json()) } catch {}
+      assert.ok(!pages.some(page => page.type === 'page'), 'silent startup keeps WebView absent')
+      const wake = spawn(binary, [], {cwd:root, windowsHide:true, env:{...process.env,QZYRIUM_TEST_DATA_DIR:path.join(directory,'wake-data'),QZYRIUM_TEST_INSTANCE_ID:instanceId},stdio:'ignore'})
+      assert.equal((await once(wake, 'exit'))[0], 0, 'second launch opens silent instance')
+    }
     let target
     for (let attempt = 0; attempt < 150; attempt++) {
       assert.equal(child.exitCode, null, `Application exited early: ${output}`)
@@ -70,7 +97,8 @@ async function main() {
       await sleep(200)
     }
     assert.ok(target, `WebView2 debugging endpoint unavailable: ${output}`)
-    socket = new WebSocket(target.webSocketDebuggerUrl)
+    const connect = async nextTarget => {
+      socket = new WebSocket(nextTarget.webSocketDebuggerUrl)
     await once(socket, 'open')
     socket.addEventListener('message', event => {
       const message = JSON.parse(event.data)
@@ -82,6 +110,8 @@ async function main() {
         message.error ? waiter.reject(new Error(JSON.stringify(message.error))) : waiter.resolve(message.result)
       }
     })
+    }
+    await connect(target)
     const send = (method, params = {}) => new Promise((resolve, reject) => {
       const id = ++sequence
       const timer = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)) }, 15000)
@@ -105,7 +135,11 @@ async function main() {
     console.log('Native interface ready')
     const boot = await evaluate('window.api.app.getBootSnapshot()')
     assert.equal(boot.settings.kernel.mixedPort, mixedPort, 'isolated test settings loaded')
-    assert.equal(boot.coreStatus, 'stopped')
+    if (autoConnect) {
+      for (let attempt = 0; attempt < 100 && await evaluate('window.api.kernel.getStatus()') !== 'running'; attempt++) await sleep(100)
+      assert.equal(await evaluate('window.api.kernel.getStatus()'), 'running', 'autoConnect starts Mihomo without a UI action')
+    } else assert.equal(boot.coreStatus, 'stopped')
+    measurements.interfaceReadyMs = Date.now() - startedAt
     const profileName = 'Профиль с длинным русским названием для проверки трея'
     const profile = await evaluate(`window.api.profiles.add(${JSON.stringify({ name: profileName, type: 'local', content: 'proxies: []\nrules:\n  - MATCH,DIRECT\n' })})`)
     assert.ok(profile.id)
@@ -135,6 +169,14 @@ async function main() {
     await evaluate(`window.api.profiles.saveCustomRules(${JSON.stringify(profile.id)}, ${JSON.stringify(liveDraft)})`)
     assert.ok((await evaluate('window.api.mihomo.getRules()')).some(rule => rule.payload === 'live.example'), 'rule changes applied to running core')
     const originalRaw = await evaluate(`window.api.profiles.getRawConfig(${JSON.stringify(profile.id)})`)
+    const inheritedPort = await freePort()
+    await evaluate(`window.api.profiles.saveRawConfig(${JSON.stringify(profile.id)}, ${JSON.stringify(originalRaw + '\nmixed-port: ')} + ${inheritedPort})`)
+    await evaluate('window.api.settings.update({kernel:{inheritMixedPort:true}})')
+    assert.equal((await evaluate('window.api.sysproxy.getStatus()')).port, inheritedPort)
+    assert.equal((await evaluate('window.api.app.getBootSnapshot()')).sysProxy.port, inheritedPort, 'boot and standalone proxy status agree on inherited port')
+    await evaluate('window.api.settings.update({kernel:{inheritMixedPort:false}})')
+    await evaluate(`window.api.profiles.saveRawConfig(${JSON.stringify(profile.id)}, ${JSON.stringify(originalRaw)})`)
+
     assert.ok(await evaluate(`window.api.profiles.saveRawConfig(${JSON.stringify(profile.id)}, 'rules: [').then(() => false, () => true)`), 'invalid raw YAML rejected')
     assert.equal(await evaluate(`window.api.profiles.getRawConfig(${JSON.stringify(profile.id)})`), originalRaw, 'invalid edit preserves profile')
     assert.equal(await evaluate('window.api.kernel.getStatus()'), 'running')
@@ -219,7 +261,6 @@ async function main() {
 
     await evaluate('window.api.settings.setShortcutRecording(true)')
     await evaluate('window.api.settings.setShortcutRecording(false)')
-    await evaluate('window.api.app.enterCoreOnly()')
 
     assert.ok(Array.isArray(await evaluate('window.api.mihomo.getProviders("proxies")')))
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -266,9 +307,76 @@ async function main() {
     assert.deepEqual(errors, [], 'no unhandled WebView exceptions')
     const corePids = await coreProcesses(child.pid)
     assert.equal(corePids.length, 1, 'exactly one Mihomo process after all starts and restarts')
+    const nativeKeys = async keys => {
+      const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+      await runFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', `$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('${keys}')`], { windowsHide: true, timeout: 10000 })
+    }
+    await evaluate('window.api.settings.update({general:{shortcuts:{showWindow:"Ctrl+Alt+F12",ruleMode:"Ctrl+Alt+F11",globalMode:"Ctrl+Alt+F10"}}})')
+    await nativeKeys('^%{F11}')
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if ((await evaluate('window.api.mihomo.getConfigs()')).mode === 'rule') break
+      await sleep(100)
+    }
+    assert.equal((await evaluate('window.api.mihomo.getConfigs()')).mode, 'rule', 'OS global shortcut reaches the core')
+    await evaluate('window.api.settings.setShortcutRecording(true)')
+    await nativeKeys('^%{F10}')
+    await sleep(300)
+    assert.equal((await evaluate('window.api.mihomo.getConfigs()')).mode, 'rule', 'recording releases global shortcuts')
+    await evaluate('window.api.settings.setShortcutRecording(false)')
+    await nativeKeys('^%{F10}')
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if ((await evaluate('window.api.mihomo.getConfigs()')).mode === 'global') break
+      await sleep(100)
+    }
+    assert.equal((await evaluate('window.api.mihomo.getConfigs()')).mode, 'global', 'shortcuts resume after recording')
+    assert.deepEqual(await coreProcesses(child.pid), corePids, "routing shortcuts preserve existing core process")
+    assert.equal(corePids.length, 1)
+    await evaluate('window.api.window.setReleaseBlocked(true)')
+    await evaluate('window.api.app.enterCoreOnly()')
+    await sleep(400)
+    assert.equal(await evaluate('window.api.kernel.getStatus()'), 'running', 'release guard preserves an editor window')
+    await evaluate('window.api.window.setReleaseBlocked(false)')
+    measurements.visible = await resourceSnapshot(child.pid)
+    await sleep(2000)
+    const visibleIdle = await resourceSnapshot(child.pid)
+    measurements.visibleIdleCpuPercent = Math.max(0, (visibleIdle.cpuMs - measurements.visible.cpuMs) / (visibleIdle.measuredAt - measurements.visible.measuredAt) * 100)
+    if (lowMemory) {
+      console.log('Waiting for automatic interface release in memory mode')
+      await evaluate('window.api.settings.update({general:{closeAction:"tray"}})')
+      await evaluate('window.api.window.close()')
+      await sleep(33000)
+    } else await evaluate('window.api.app.enterCoreOnly()')
+    await sleep(1200)
+    let released = false
+    try { released = !(await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json())).some(page => page.type === 'page') }
+    catch { released = true }
+    assert.ok(released, 'core-only actually destroys the WebView')
+    assert.deepEqual(await coreProcesses(child.pid), corePids, 'core-only preserves the running core')
+    await sleep(2000)
+    measurements.released = await resourceSnapshot(child.pid)
+    assert.ok(!measurements.released.processes.some(proc => proc.name === 'msedgewebview2.exe' && /renderer/i.test(proc.commandLine || '')), 'released window has no renderer')
+    await nativeKeys('^%{F12}')
+    let restored
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try { restored = (await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json())).find(page => page.type === 'page' && page.webSocketDebuggerUrl) } catch {}
+      if (restored) break
+      await sleep(100)
+    }
+    assert.ok(restored, 'show-window shortcut recreates the WebView')
+    socket?.close()
+    await connect(restored)
+    await send('Runtime.enable')
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await evaluate('Boolean(window.api && document.querySelector("button"))')) break
+      await sleep(100)
+    }
+    assert.equal(await evaluate('window.api.kernel.getStatus()'), 'running')
+    assert.deepEqual(await coreProcesses(child.pid), corePids, 'restoring interface preserves the core PID')
+    if (lowMemory) await evaluate('window.api.settings.update({general:{closeAction:"quit"}})')
+    measurements.restored = await resourceSnapshot(child.pid)
     await evaluate('window.api.window.minimize()')
     const duplicateData = path.join(directory, 'duplicate-data')
-    const duplicate = spawn(binary, [], { cwd: root, windowsHide: true, env: {
+    const duplicate = spawn(binary, ['qzyrium://install-config?url=https%3A%2F%2Fexample.com%2Fnative-import&name=Native%20Import'], { cwd: root, windowsHide: true, env: {
       ...process.env, QZYRIUM_TEST_DATA_DIR: duplicateData, QZYRIUM_TEST_INSTANCE_ID: instanceId
     }, stdio: 'ignore' })
     const duplicateDeadline = setTimeout(() => duplicate.kill(), 15000)
@@ -278,6 +386,20 @@ async function main() {
     assert.ok(!fs.existsSync(duplicateData), 'second instance never initializes application data or core')
     assert.deepEqual(await coreProcesses(child.pid), corePids, 'second launch leaves exactly the original core')
     assert.equal(await evaluate('window.__TAURI_INTERNALS__.invoke("plugin:window|is_minimized", {label:"main"})'), false, 'second launch restores the running window')
+    await evaluate('window.api.settings.update({general:{reconnectAfterSleep:true,resumeDelaySeconds:0}})')
+    await evaluate('window.__TAURI_INTERNALS__.invoke("ipc_invoke", {channel:"app:test-power-event",payload:[true]})')
+    await sleep(200)
+    await evaluate('window.__TAURI_INTERNALS__.invoke("ipc_invoke", {channel:"app:test-power-event",payload:[false]})')
+    for (let attempt = 0; attempt < 30 && !output.includes('Power resume event:'); attempt++) await sleep(100)
+    assert.ok(output.includes('Power suspend event recorded'), 'native power suspend event reaches recovery manager')
+    assert.ok(output.includes('Power resume event:'), 'native power resume event reaches recovery manager')
+    assert.equal(await evaluate('window.api.kernel.getStatus()'), 'running')
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await evaluate(`Array.from(document.querySelectorAll('[role="dialog"] input')).some(input => input.value === "https://example.com/native-import")`)) break
+      await sleep(100)
+    }
+    assert.ok(await evaluate(`Array.from(document.querySelectorAll('[role="dialog"] input')).some(input => input.value === "https://example.com/native-import")`), 'queued deep link reaches ready renderer')
+    await evaluate(`Array.from(document.querySelectorAll('[role="dialog"] button')).find(button => button.textContent.trim() === "Cancel")?.click(); true`)
     const crash = process.argv.includes('--crash')
     if (crash) {
       console.log('Force-killing only the Tauri parent process')
@@ -303,7 +425,7 @@ async function main() {
       await sleep(100)
     }
     assert.ok(portAvailable, 'core controller released after application exit')
-    console.log(`Native runtime passed: profiles, subscriptions, backups, diagnostics, rules, YAML editing, preview, core lifecycle, logs, traffic, navigation, single instance, ${crash ? 'forced parent termination' : 'normal shutdown'}. Artifacts: ${directory}`)
+    console.log(`Native runtime passed: profiles, subscriptions, backups, diagnostics, rules, YAML editing, preview, core lifecycle, shortcuts, power notifications, WebView release/restoration, logs, traffic, navigation, single instance, ${crash ? 'forced parent termination' : 'normal shutdown'}. Artifacts: ${directory}`)
   } finally {
     if (child.exitCode === null && socket?.readyState === WebSocket.OPEN) {
       await cleanupCore?.().catch(() => {})
@@ -312,6 +434,7 @@ async function main() {
     for (const waiter of pending.values()) clearTimeout(waiter.timer)
     if (child.exitCode === null) child.kill()
     fs.writeFileSync(path.join(directory, 'runtime.log'), output)
+    fs.writeFileSync(path.join(directory, 'measurements.json'), JSON.stringify(measurements, null, 2))
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -6,7 +6,7 @@ A high-performance, lightweight cross-platform desktop client for Mihomo / Clash
 
 - **Core & Backend:** Pure Rust runtime built with Tokio, managing Mihomo process supervisor, REST/WebSocket API client, profile parser, and native OS integrations (WinINet, elevation, autostart).
 - **Interface:** React 19 with Tailwind CSS, Lucide icons, CodeMirror YAML editor with diff support, and interactive 3D WebGL globe.
-- **Resource Footprint:** Native backend with a system WebView; memory usage still needs repeatable measurement.
+- **Resource Footprint:** Native backend with a system WebView; native tests record repeatable debug process-tree snapshots, while release memory usage still needs measurement.
 
 ## Tech Stack
 
@@ -38,7 +38,7 @@ Both native scenarios verify exactly one Mihomo process, rejection of a second a
 
 ## Migration status
 
-The Rust backend and React interface have reached feature parity with the Electron project across all core capabilities, verified via end-to-end native runtime tests (`pnpm test:native`, `pnpm test:native:crash`), full cargo test suites (`pnpm test:rust`), and static typechecks (`pnpm typecheck`).
+The migration has automated Windows coverage for the native UI, profile and rule editing, subscription conversion, core switching, OS global shortcuts, releasing/recreating the WebView, and normal/crash cleanup. Passing these scenarios is not a claim of complete platform parity. Linux desktop integration and macOS still require native validation; system proxy activation on unsupported platforms returns an explicit error.
 
 ## PAC mode and Linux system integration
 
@@ -66,7 +66,7 @@ Desktop lifecycle features ensure continuous operation across OS power events, a
 
 ## Application/core updates and channel management
 
-Mihomo core management supports dual-channel (`stable` and `alpha`) installation, verification, and zero-downtime transactional switching. Candidate binaries undergo pre-flight YAML configuration validation (`-t`) before stopping running instances. File promotions employ write-ahead journals (`installation.json`) with backup copies (`mihomo.backup`) ensuring automatic rollbacks and startup crash recovery. Downloads verify SHA-256 checksums from `checksums.txt` or release metadata with real-time progress events.
+Mihomo core management supports dual-channel (`stable` and `alpha`) installation, verification, and transactional switching with a bounded core restart. Candidate binaries undergo pre-flight YAML configuration validation (`-t`) before stopping running instances. File promotions employ write-ahead journals (`installation.json`) with backup copies (`mihomo.backup`) ensuring automatic rollbacks and startup crash recovery. Downloads verify SHA-256 checksums from `checksums.txt` or release metadata with real-time progress events.
 
 Application updates track GitHub releases (`MISQZY/Qzyrium-clash`), performing semantic version comparisons and transient network retry handling. What's New release notes compile changelogs across upgraded releases while filtering maintenance commits, tracking state via persistent `app-version.json` and skipping redundant notifications on fresh installations or downgrades.
 
@@ -85,3 +85,16 @@ Profiles support both Clash YAML configurations and raw proxy URI lists (VMess, 
 Before changing Windows proxy values, the application atomically saves and flushes a recovery snapshot. Startup restores owned values after a crash, including absent values and changes interrupted by another crash. Proxy activation is restored last. External endpoint/PAC replacements and independently edited bypass values are preserved. An unreadable or corrupt recovery file prevents proxy writes and is retained for investigation. Recovery tests use an isolated registry key and include forced process termination.
 
 Custom rules use the renderer's `type`/`proxy` contract, including legacy Rust field aliases, source occurrences, replacement/deletion, offsets, disabled rules and additional parameters. Mihomo validates candidate configurations before rule saves or raw YAML edits. Invalid user changes remain in the editor with `validationError`; failures in the underlying profile remain fatal. Saving rules, editing YAML or switching the active profile applies the resulting configuration to a running core.
+
+
+## Runtime services and memory policy
+
+`runtime` owns shared application state, desktop initialization, window recreation and queued deep-link imports. `core/lifecycle` serializes core start/stop/restart/recovery independently of tray presentation. IPC, tray actions and OS shortcuts share settings/proxy services; routing-mode-only changes patch the live core without restarting it. Boot snapshots and standalone proxy status use the same effective-port resolver.
+
+Autostart settings are applied at startup and after saving preferences. Windows silent login launches honor `autoStartAsAdmin` through the normal UAC elevation flow. `autoConnect` and automatic application update checks run in the native host, including when the interface is absent. Windows suspend/resume messages are received by a dedicated hidden native window; other desktop platforms use a clock-gap health-check fallback. Native tests inject suspend/resume notifications without putting the machine to sleep.
+
+Core-only mode destroys the WebView. Tray activation, a show-window shortcut, or a second launch recreates it while preserving Mihomo's PID. `autoReleaseWindow` uses its configured hidden-window delay; otherwise `lowMemoryMode` releases a hidden interface after 30 seconds. Open dialogs/editors, active operations and dirty settings postpone release. Windows memory mode also caps WebView cache sizes; `disableGpu` sets WebView2 browser switches before creating the first WebView. Browser switch changes require restarting the application. WebView2 already isolates GPU work; the obsolete Electron GPU-isolation toggle is hidden.
+
+Core archives stream to a temporary file with incremental SHA-256 verification (128 MiB archive limit). ZIP/GZip extraction runs outside async workers, caps executable output at 256 MiB, and sets executable permissions on Unix. Profile transactions and settings persistence also run outside async worker threads. Invalid profile metadata is preserved and prevents startup/writes instead of being replaced with an empty list.
+
+`pnpm test:native` now saves `measurements.json` alongside its screenshot/log, recording interface startup time, process-tree working/private memory before release, after release and after recreation, plus a short visible-idle CPU sample. These are debug-build observations, not release performance guarantees. `node scripts/verify-native-runtime.cjs --crash --auto-connect --low-memory --silent-start` also checks silent native autoconnect and automatic interface release with memory mode enabled.
