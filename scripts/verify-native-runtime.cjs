@@ -160,6 +160,29 @@ async function main() {
     const ssrfBlocked = await evaluate(`window.api.profiles.add(${JSON.stringify({ type: 'remote', url: 'http://127.0.0.1/sub' })}).then(() => false, () => true)`)
     assert.ok(ssrfBlocked, 'loopback subscription blocked by SSRF policy')
     await evaluate(`window.api.profiles.delete(${JSON.stringify(converted.id)})`)
+    const testBackupFile = path.join(directory, 'backup-export.json').replace(/\\/g, '/')
+    const backupExported = await evaluate(`window.api.app.exportBackup(${JSON.stringify(testBackupFile)})`)
+    assert.equal(backupExported, true, 'backup export completed')
+    assert.ok(fs.existsSync(testBackupFile), 'backup file written to disk')
+    const backupContent = JSON.parse(fs.readFileSync(testBackupFile, 'utf8'))
+    assert.equal(backupContent.format, 'qzyrium-backup')
+    assert.ok(backupContent.profiles.length > 0)
+
+    const testDiagFile = path.join(directory, 'diag-export.zip').replace(/\\/g, '/')
+    const diagExported = await evaluate(`window.api.app.exportDiagnostics(${JSON.stringify(testDiagFile)})`)
+    assert.equal(diagExported, true, 'diagnostics export completed')
+    assert.ok(fs.existsSync(testDiagFile), 'diagnostics zip written to disk')
+    assert.ok(fs.statSync(testDiagFile).size > 100, 'diagnostics zip is non-empty')
+
+    const testConfigFile = path.join(directory, 'custom-config.json').replace(/\\/g, '/')
+    const configSaved = await evaluate(`window.api.theme.saveConfigFile(${JSON.stringify(testConfigFile)}, ${JSON.stringify('{"custom": true}')})`)
+    assert.equal(configSaved, true, 'config file saved')
+    assert.equal(fs.readFileSync(testConfigFile, 'utf8'), '{"custom": true}')
+
+    const backupImported = await evaluate(`window.api.app.importBackup(${JSON.stringify(testBackupFile)})`)
+    assert.equal(backupImported, true, 'backup restore staged')
+    assert.ok(fs.existsSync(path.join(dataDir, 'restore-pending.json')), 'restore-pending staged in data directory')
+    fs.rmSync(path.join(dataDir, 'restore-pending.json'), { force: true })
     assert.ok(Array.isArray(await evaluate('window.api.mihomo.getProviders("proxies")')))
     for (let attempt = 0; attempt < 60; attempt++) {
       if (await evaluate('window.__smokeTraffic.length > 0 && window.__smokeLogs.length > 0')) break
@@ -215,13 +238,18 @@ async function main() {
     if (!crash) assert.equal(code, 0, 'native application exits cleanly')
     for (let attempt = 0; attempt < 100 && corePids.some(processAlive); attempt++) await sleep(50)
     assert.ok(corePids.every(pid => !processAlive(pid)), 'original Mihomo PID has terminated after application exit')
-    const portAvailable = await new Promise(resolve => {
-      const test = net.createServer()
-      test.once('error', () => resolve(false))
-      test.listen(controllerPort, '127.0.0.1', () => test.close(() => resolve(true)))
-    })
+    let portAvailable = false
+    for (let attempt = 0; attempt < 50; attempt++) {
+      portAvailable = await new Promise(resolve => {
+        const test = net.createServer()
+        test.once('error', () => resolve(false))
+        test.listen(controllerPort, '127.0.0.1', () => test.close(() => resolve(true)))
+      })
+      if (portAvailable) break
+      await sleep(100)
+    }
     assert.ok(portAvailable, 'core controller released after application exit')
-    console.log(`Native runtime passed: profiles, subscriptions, rules, YAML editing, preview, core lifecycle, logs, traffic, navigation, single instance, ${crash ? 'forced parent termination' : 'normal shutdown'}. Artifacts: ${directory}`)
+    console.log(`Native runtime passed: profiles, subscriptions, backups, diagnostics, rules, YAML editing, preview, core lifecycle, logs, traffic, navigation, single instance, ${crash ? 'forced parent termination' : 'normal shutdown'}. Artifacts: ${directory}`)
   } finally {
     if (child.exitCode === null && socket?.readyState === WebSocket.OPEN) {
       await cleanupCore?.().catch(() => {})
