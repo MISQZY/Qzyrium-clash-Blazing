@@ -165,3 +165,11 @@ pub fn install_geo_resources(app: &AppHandle, data_dir: &std::path::Path) {
         }
     }
 }
+
+pub async fn install_geo_resources_async(app: &AppHandle, data_dir: &std::path::Path) {
+    let app = app.clone();
+    let data_dir = data_dir.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        install_geo_resources(&app, &data_dir);
+    }).await;
+}

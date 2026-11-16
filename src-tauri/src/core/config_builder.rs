@@ -135,6 +135,23 @@ impl ActiveConfigBuilder {
         if result.is_err() { let _ = fs::remove_file(&temp_path); }
         result.context("Failed to write active configuration")
     }
+
+    pub async fn build_and_write_async(&self, profile_yaml: &str, output_path: &Path) -> Result<()> {
+        let this = self.clone();
+        let yaml = profile_yaml.to_string();
+        let path = output_path.to_path_buf();
+        tokio::task::spawn_blocking(move || this.build_and_write(&yaml, &path))
+            .await
+            .context("Blocking config write panicked")?
+    }
+
+    pub async fn effective_values_async(&self, profile_yaml: &str) -> Result<Json> {
+        let this = self.clone();
+        let yaml = profile_yaml.to_string();
+        tokio::task::spawn_blocking(move || this.effective_values(&yaml))
+            .await
+            .context("Blocking config calculation panicked")?
+    }
 }
 
 fn merge_object(target: &mut Json, patch: &Json) {

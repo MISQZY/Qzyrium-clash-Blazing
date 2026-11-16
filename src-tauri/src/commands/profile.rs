@@ -74,7 +74,7 @@ pub async fn handle(
             }
             let rules = state.profile_repo.get_custom_rules(id).await.map_err(|e| e.to_string())?;
             let builder = crate::core::ActiveConfigBuilder::from_settings(state.settings_service.get_value().await);
-            crate::core::resources::install_geo_resources(app, &state.data_dir);
+            crate::core::resources::install_geo_resources_async(app, &state.data_dir).await;
             let binary = crate::core::resources::resolve_mihomo_path(app, &state.data_dir);
             let checked = crate::core::rule_validation::validate_rules(&builder, content, rules, &binary, &state.data_dir).await.map_err(|e| e.to_string())?;
             state.profile_repo.save_profile_content(id, content, &checked).await.map_err(|e| e.to_string())?;
@@ -104,7 +104,7 @@ pub async fn handle(
             let profile = state.profile_repo.get_raw_config(id).await.map_err(|e| e.to_string())?.ok_or("Profile file is missing")?;
             let settings = state.settings_service.get_value().await;
             let builder = crate::core::ActiveConfigBuilder::from_settings(settings);
-            crate::core::resources::install_geo_resources(app, &state.data_dir);
+            crate::core::resources::install_geo_resources_async(app, &state.data_dir).await;
             let binary = crate::core::resources::resolve_mihomo_path(app, &state.data_dir);
             let checked = crate::core::rule_validation::validate_rules(&builder, &profile, rules, &binary, &state.data_dir).await.map_err(|e| e.to_string())?;
             if channel == "profile:validate-custom-rules" {

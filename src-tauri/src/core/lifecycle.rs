@@ -92,7 +92,7 @@ pub(crate) async fn start_core_locked(app: &AppHandle, state: &AppState) -> Resu
         settings["sysProxy"]["enable"] == true && settings["kernel"]["tun"]["enable"] != true;
     let mut builder = ActiveConfigBuilder::from_settings(settings.clone());
     let binary_path = crate::core::resources::resolve_mihomo_path(app, &state.data_dir);
-    crate::core::resources::install_geo_resources(app, &state.data_dir);
+    crate::core::resources::install_geo_resources_async(app, &state.data_dir).await;
     if let Some(profile) = &active_profile {
         let rules = state
             .profile_repo
@@ -118,11 +118,13 @@ pub(crate) async fn start_core_locked(app: &AppHandle, state: &AppState) -> Resu
         }
     }
     let effective = builder
-        .effective_values(&profile_yaml)
+        .effective_values_async(&profile_yaml)
+        .await
         .map_err(|e| e.to_string())?;
     let proxy_port = effective["ports"]["mixed-port"]["value"].as_u64().unwrap() as u16;
     builder
-        .build_and_write(&profile_yaml, &config_path)
+        .build_and_write_async(&profile_yaml, &config_path)
+        .await
         .map_err(|e| e.to_string())?;
 
     let _ = state
