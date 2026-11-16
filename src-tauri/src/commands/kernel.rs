@@ -56,7 +56,7 @@ pub async fn handle(
         "kernel:get-core-info" => {
             let settings = state.settings_service.get_value().await;
             let current_channel = settings["kernel"]["channel"].as_str().unwrap_or("stable");
-            let info = crate::core::updater::get_core_info(app, &state.data_dir, current_channel);
+            let info = crate::core::updater::get_core_info(app, &state.data_dir, current_channel).await;
             Ok(Some(serde_json::to_value(info).unwrap_or(Value::Null)))
         }
         "kernel:check-core-update" => {

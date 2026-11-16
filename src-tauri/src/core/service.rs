@@ -1,7 +1,6 @@
 use crate::core::MihomoApiClient;
 use serde_json::Value;
 use std::path::Path;
-use std::process::Command;
 
 pub struct CoreService;
 
@@ -40,29 +39,4 @@ impl CoreService {
         raw.lines().next().unwrap_or("unknown").trim().to_string()
     }
 
-    pub fn get_core_info(binary_path: &Path) -> Value {
-        let version = if binary_path.exists() {
-            if let Ok(output) = Command::new(binary_path).arg("-v").output() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                Self::parse_version_string(&stdout)
-            } else {
-                "unknown".to_string()
-            }
-        } else {
-            "unknown".to_string()
-        };
-
-        serde_json::json!({
-            "channel": "stable",
-            "currentVersion": version,
-            "latestVersion": version
-        })
-    }
-
-    pub async fn check_core_update() -> Value {
-        serde_json::json!({
-            "status": "idle",
-            "updateAvailable": false
-        })
-    }
 }

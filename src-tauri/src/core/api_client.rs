@@ -119,26 +119,16 @@ impl MihomoApiClient {
             ("github", "https://github.com"),
         ];
 
-        let mut results = Vec::new();
-        for (id, url) in targets {
-            let delay_res = self.test_delay(name, Some(url), Some(7000)).await;
-            match delay_res {
-                Ok(delay) => {
-                    results.push(serde_json::json!({
-                        "id": id,
-                        "status": "available",
-                        "delay": delay
-                    }));
-                }
-                Err(_) => {
-                    results.push(serde_json::json!({
-                        "id": id,
-                        "status": "unreachable"
-                    }));
-                }
-            }
-        }
+        let checks = targets.into_iter().map(|(id, url)| self.check_service(name, id, url)).collect::<Vec<_>>();
+        let results = futures_util::stream::iter(checks).buffered(3).collect().await;
         Ok(Value::Array(results))
+    }
+
+    async fn check_service(&self, name: &str, id: &'static str, url: &'static str) -> Value {
+        match self.test_delay(name, Some(url), Some(7000)).await {
+            Ok(delay) => serde_json::json!({"id": id, "status": "available", "delay": delay}),
+            Err(_) => serde_json::json!({"id": id, "status": "unreachable"}),
+        }
     }
 
     pub async fn get_rules(&self) -> Result<Value> {

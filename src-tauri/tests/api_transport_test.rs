@@ -90,3 +90,28 @@ async fn traffic_retargets_an_open_socket_and_encodes_authentication() {
     drop(client);
     initial.abort();
 }
+
+#[tokio::test]
+async fn service_checks_share_a_bounded_parallel_request_budget() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = MihomoApiClient::new(listener.local_addr().unwrap().port(), None);
+    let server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let mut sockets = Vec::new();
+            // Require three outstanding requests before replying: serial checks cannot pass.
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                socket.read(&mut request).await.unwrap();
+                sockets.push(socket);
+            }
+            for mut socket in sockets {
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"delay\":42}").await.unwrap();
+            }
+        }
+    });
+    let result = tokio::time::timeout(Duration::from_secs(3), client.check_services("DIRECT")).await.unwrap().unwrap();
+    assert_eq!(result.as_array().unwrap().len(), 6);
+    assert!(result.as_array().unwrap().iter().all(|item| item["delay"] == 42));
+    server.await.unwrap();
+}

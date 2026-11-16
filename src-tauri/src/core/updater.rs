@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use tokio::process::Command;
 use tauri::{AppHandle, Emitter};
 use tracing::warn;
 
@@ -258,14 +258,17 @@ pub fn extract_build_identifier(version_string: &str, asset_name: Option<&str>) 
     None
 }
 
-pub fn inspect_binary(binary_path: &Path) -> (String, Option<String>) {
+pub async fn inspect_binary(binary_path: &Path) -> (String, Option<String>) {
     if !binary_path.exists() {
         return ("unknown".to_string(), None);
     }
 
-    let output = Command::new(binary_path)
-        .arg("-v")
-        .output();
+    let mut command = Command::new(binary_path);
+    command.arg("-v").kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await;
+    let output = match output { Ok(output) => output, Err(_) => return ("unknown".into(), None) };
 
     match output {
         Ok(out) => {
@@ -347,7 +350,7 @@ fn write_installation_json(path: &Path, value: &impl Serialize) -> Result<()> {
     result
 }
 
-pub fn get_core_info(app: &AppHandle, data_dir: &Path, current_channel: &str) -> CoreVersionInfo {
+pub async fn get_core_info(app: &AppHandle, data_dir: &Path, current_channel: &str) -> CoreVersionInfo {
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let metadata = read_cores_metadata(data_dir);
 
@@ -359,17 +362,17 @@ pub fn get_core_info(app: &AppHandle, data_dir: &Path, current_channel: &str) ->
     let has_custom_stable = stable_custom_path.exists();
 
     let bundled_path = crate::core::resources::resolve_bundled_core_path(app, data_dir);
-    let (bundled_ver, bundled_build) = inspect_binary(&bundled_path);
+    let (bundled_ver, bundled_build) = inspect_binary(&bundled_path).await;
 
     let (stable_ver, stable_build) = if has_custom_stable {
-        let (v, b) = inspect_binary(&stable_custom_path);
+        let (v, b) = inspect_binary(&stable_custom_path).await;
         (v, b.or_else(|| metadata.stable.as_ref().and_then(|m| m.build.clone())))
     } else {
         (bundled_ver.clone(), bundled_build.clone().or_else(|| metadata.stable.as_ref().and_then(|m| m.build.clone())))
     };
 
     let (alpha_ver, alpha_build) = if has_alpha {
-        let (v, b) = inspect_binary(&alpha_path);
+        let (v, b) = inspect_binary(&alpha_path).await;
         (Some(v), b.or_else(|| metadata.alpha.as_ref().and_then(|m| m.build.clone())))
     } else {
         (None, metadata.alpha.as_ref().and_then(|m| m.build.clone()))
@@ -537,7 +540,7 @@ pub async fn check_core_update(
         }
     }
 
-    let info = get_core_info(app, data_dir, target_channel);
+    let info = get_core_info(app, data_dir, target_channel).await;
     let is_installed = if target_channel == "alpha" { info.alpha_installed } else { true };
     let current_version = if target_channel == "alpha" { info.alpha_version } else { info.stable_version };
     let current_build = if target_channel == "alpha" { info.alpha_build } else { info.stable_build };
@@ -905,7 +908,7 @@ pub async fn switch_or_install_core(
             warn!("Core installation cleanup deferred: {error}");
         }
     }
-    let info = get_core_info(app, &state.data_dir, target_channel);
+    let info = get_core_info(app, &state.data_dir, target_channel).await;
     let _ = app.emit(
         "event:core-update-status",
         serde_json::json!({
