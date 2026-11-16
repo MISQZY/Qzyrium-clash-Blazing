@@ -62,7 +62,7 @@ async function main() {
       assert.equal(child.exitCode, null, `Application exited early: ${output}`)
       try {
         const pages = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json())
-        target = pages.find(page => page.type === 'page' && page.webSocketDebuggerUrl && /tauri\.localhost|tauri:\/\//.test(page.url))
+        target = pages.find(page => page.type === 'page' && page.webSocketDebuggerUrl && (/tauri\.localhost|tauri:\/\/|127\.0\.0\.1/.test(page.url) || !page.url.startsWith('chrome-extension:')))
         if (target) break
         if (attempt === 100) console.log('Pending WebView targets:', JSON.stringify(pages.map(page=>({url:page.url,type:page.type}))))
       } catch {}
