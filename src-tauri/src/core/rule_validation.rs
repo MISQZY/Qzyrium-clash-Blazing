@@ -21,6 +21,8 @@ pub async fn validate_rules(
     binary: &Path,
     data_dir: &Path,
 ) -> Result<Vec<CustomRuleItem>> {
+    #[cfg(windows)]
+    crate::sys::process_job::ensure_child_job().map_err(anyhow::Error::msg)?;
     let mut ids = std::collections::HashSet::new();
     for rule in &mut rules {
         if rule.id.is_empty() || !ids.insert(rule.id.clone()) {

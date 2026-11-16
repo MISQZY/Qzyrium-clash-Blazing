@@ -96,6 +96,12 @@ impl MihomoProcessManager {
         if current_state == CoreState::Running || current_state == CoreState::Starting {
             return Ok(());
         }
+        if current_state == CoreState::Stopping {
+            return Err("Previous Mihomo process has not finished stopping".into());
+        }
+
+        #[cfg(windows)]
+        crate::sys::process_job::ensure_child_job()?;
 
         self.set_state(CoreState::Starting).await;
         self.explicit_stop.store(false, Ordering::SeqCst);
@@ -225,7 +231,7 @@ impl MihomoProcessManager {
     pub async fn stop(&self) -> Result<(), String> {
         let _lifecycle = self.lifecycle.lock().await;
         let current_state = self.get_state().await;
-        if current_state == CoreState::Stopped || current_state == CoreState::Stopping {
+        if current_state == CoreState::Stopped {
             return Ok(());
         }
 

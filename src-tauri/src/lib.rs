@@ -24,6 +24,9 @@ pub fn run() {
     tracing_subscriber::fmt::init();
     info!("Starting Qzyrium-clash Tauri 2 application runtime");
 
+    #[cfg(windows)]
+    crate::sys::process_job::ensure_child_job().expect("Cannot protect application child processes");
+
     let shutdown = Arc::new(AtomicU8::new(0));
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
