@@ -189,6 +189,8 @@ pub fn run() {
             let theme_store = Arc::new(ThemeStore::new(&data_dir));
             let maintenance_mgr = Arc::new(crate::maintenance::MaintenanceManager::default());
             let app_updater = Arc::new(crate::maintenance::AppUpdateManager::new());
+            let globe_resolver = Arc::new(crate::core::GlobeResolver::new());
+            let icon_cache = Arc::new(crate::sys::ProcessIconCache::new());
             let state = AppState {
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 core_operation: Mutex::new(()),
@@ -203,6 +205,8 @@ pub fn run() {
                 app_updater,
                 power_mgr: power_mgr.clone(),
                 shortcut_mgr,
+                globe_resolver,
+                icon_cache,
                 data_dir,
             };
 

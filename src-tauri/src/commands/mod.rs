@@ -32,6 +32,8 @@ pub struct AppState {
     pub app_updater: Arc<crate::maintenance::AppUpdateManager>,
     pub power_mgr: Arc<crate::sys::PowerManager>,
     pub shortcut_mgr: Arc<crate::sys::ShortcutManager>,
+    pub globe_resolver: Arc<crate::core::GlobeResolver>,
+    pub icon_cache: Arc<crate::sys::ProcessIconCache>,
     pub data_dir: PathBuf,
 }
 

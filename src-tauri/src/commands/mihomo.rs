@@ -176,10 +176,10 @@ pub async fn handle(
             }
             Ok(Some(Value::Null))
         }
-        "mihomo:get-globe-locations" => Ok(Some(serde_json::json!({
-            "locations": [],
-            "routes": []
-        }))),
+        "mihomo:get-globe-locations" => {
+            let locs = state.globe_resolver.get_locations(state).await;
+            Ok(Some(serde_json::to_value(locs).unwrap_or(Value::Null)))
+        }
         _ => Ok(None),
     }
 }

@@ -136,7 +136,14 @@ pub async fn handle(
             }
             Ok(Some(Value::Null))
         }
-        "app:get-process-icon" => Ok(Some(Value::Null)),
+        "app:get-process-icon" => {
+            if let Some(path) = payload.first().and_then(|v| v.as_str()) {
+                let icon = crate::sys::get_process_icon(&state.icon_cache, path);
+                Ok(Some(serde_json::to_value(icon).unwrap_or(Value::Null)))
+            } else {
+                Ok(Some(Value::Null))
+            }
+        }
         "app:complete-profile-import" => Ok(Some(Value::Null)),
         "window:set-titlebar-overlay" => Ok(Some(Value::Null)),
         _ => Ok(None),
