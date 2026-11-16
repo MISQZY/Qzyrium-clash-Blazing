@@ -172,7 +172,7 @@ async fn test_settings_service_and_config_generation() {
         .expect("write active config");
 
     let notun_content = std::fs::read_to_string(&config_path).expect("read active config");
-    assert!(notun_content.contains("enable: false"));
+    assert!(!notun_content.contains("tun:"));
     assert!(!notun_content.contains("fake-ip-range"));
 }
 

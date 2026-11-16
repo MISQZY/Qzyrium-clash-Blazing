@@ -84,7 +84,7 @@ fn default_app_config_json() -> Value {
     }"#).expect("invalid default_app_config_json")
 }
 
-fn deep_merge(target: &mut Value, patch: &Value) {
+pub fn deep_merge(target: &mut Value, patch: &Value) {
     match (target, patch) {
         (Value::Object(target_map), Value::Object(patch_map)) => {
             for (key, patch_value) in patch_map {

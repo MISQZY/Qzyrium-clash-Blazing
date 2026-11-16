@@ -31,25 +31,33 @@ pub async fn handle(
                 }))),
             }
         }
-        "mihomo:get-effective-core" => {
-            let (mixed, controller, _, _) = state.settings_service.get_core_ports().await;
-            Ok(Some(serde_json::json!({
-                "mixedPort": mixed,
-                "controllerPort": controller,
-                "mode": "rule",
-                "logLevel": "info"
-            })))
-        }
-        "mihomo:get-config-preview" => {
-            let config_path = state.data_dir.join("active-config.yaml");
-            let content = std::fs::read_to_string(config_path).unwrap_or_default();
-            Ok(Some(serde_json::json!({ "preview": content })))
+        "mihomo:get-effective-core" | "mihomo:get-config-preview" => {
+            let mut settings = state.settings_service.get_value().await;
+            if let Some(patch) = payload.first().filter(|p| !p.is_null()) {
+                crate::settings::deep_merge(&mut settings, patch);
+            }
+            let profile = state.profile_repo.get_active().await;
+            let original = match &profile {
+                Some(profile) => state.profile_repo.get_raw_config(&profile.id).await
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| format!("Profile file is missing: {}", profile.name))?,
+                None => String::new(),
+            };
+            let builder = crate::core::config_builder::ActiveConfigBuilder::from_settings(settings);
+            if channel == "mihomo:get-effective-core" {
+                Ok(Some(builder.effective_values(&original).map_err(|e| e.to_string())?))
+            } else {
+                let effective = builder.render(&original).map_err(|e| e.to_string())?;
+                Ok(Some(serde_json::json!({
+                    "profileName": profile.map(|p| p.name), "original": original, "effective": effective
+                })))
+            }
         }
         "mihomo:patch-configs" => {
             if state.process_mgr.get_state().await == CoreState::Running {
                 let patch = payload.first().cloned().unwrap_or(Value::Null);
                 let client = state.api_client.lock().await;
-                let _ = client.patch_configs(patch).await;
+                client.patch_configs(patch).await.map_err(|e| e.to_string())?;
             }
             Ok(Some(Value::Null))
         }
@@ -80,7 +88,7 @@ pub async fn handle(
             let proxy = payload.get(1).and_then(|v| v.as_str()).unwrap_or_default();
             if state.process_mgr.get_state().await == CoreState::Running {
                 let client = state.api_client.lock().await;
-                let _ = client.select_proxy(group, proxy).await;
+                client.select_proxy(group, proxy).await.map_err(|e| e.to_string())?;
                 if state.settings_service.get_value().await["general"]["autoCloseConnection"]
                     .as_bool()
                     .unwrap_or(false)
@@ -98,7 +106,7 @@ pub async fn handle(
             let url = payload.get(1).and_then(|v| v.as_str());
             let timeout = payload.get(2).and_then(|v| v.as_u64());
             let client = state.api_client.lock().await;
-            let delay = client.test_delay(name, url, timeout).await.unwrap_or(0);
+            let delay = client.test_delay(name, url, timeout).await.map_err(|e| e.to_string())?;
             Ok(Some(serde_json::json!(delay)))
         }
         "mihomo:get-rules" => {
@@ -145,7 +153,7 @@ pub async fn handle(
                 let kind = payload.get(0).and_then(|v| v.as_str()).unwrap_or("proxy");
                 let name = payload.get(1).and_then(|v| v.as_str()).unwrap_or_default();
                 let client = state.api_client.lock().await;
-                let _ = client.update_provider(kind, name).await;
+                client.update_provider(kind, name).await.map_err(|e| e.to_string())?;
             }
             Ok(Some(Value::Null))
         }

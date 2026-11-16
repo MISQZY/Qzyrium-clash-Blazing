@@ -186,25 +186,20 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
 }
 
 pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<(), String> {
-    let (mixed, controller, secret, tun) = state.settings_service.get_core_ports().await;
+    let settings = state.settings_service.get_value().await;
+    let (_, controller, secret, _) = crate::settings::SettingService::extract_ports(&settings);
     let active_profile = state.profile_repo.get_active().await;
 
     let profile_yaml = match active_profile {
-        Some(p) => state
-            .profile_repo
-            .get_raw_config(&p.id)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default(),
-        None => "".to_string(),
+        Some(p) => state.profile_repo.get_raw_config(&p.id).await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Profile file is missing: {}", p.name))?,
+        None => String::new(),
     };
 
     let config_path = state.data_dir.join("active-config.yaml");
-    let builder = ActiveConfigBuilder::new(mixed, controller, secret.clone(), tun);
-    builder
-        .build_and_write(&profile_yaml, &config_path)
-        .map_err(|e| e.to_string())?;
+    let builder = ActiveConfigBuilder::from_settings(settings);
+    builder.build_and_write(&profile_yaml, &config_path).map_err(|e| e.to_string())?;
 
     crate::commands::install_geo_resources(app, &state.data_dir);
     let binary_path = crate::commands::resolve_mihomo_path(app, &state.data_dir);

@@ -1,99 +1,133 @@
-use anyhow::{Context, Result};
-use serde_yaml::{Mapping, Value};
+use anyhow::{bail, Context, Result};
+use serde_yaml::Value;
+use serde_json::{json, Value as Json};
 use std::fs;
 use std::path::Path;
 
 pub struct ActiveConfigBuilder {
-    mixed_port: u16,
-    controller_port: u16,
-    secret: Option<String>,
-    tun_enabled: bool,
+    settings: Json,
 }
 
 impl ActiveConfigBuilder {
     pub fn new(mixed_port: u16, controller_port: u16, secret: Option<String>, tun_enabled: bool) -> Self {
-        Self {
-            mixed_port,
-            controller_port,
-            secret,
-            tun_enabled,
+        Self::from_settings(json!({ "kernel": {
+            "mixedPort": mixed_port, "controllerPort": controller_port,
+            "controllerSecret": secret.unwrap_or_default(), "mode": "rule", "logLevel": "info",
+            "allowLan": false, "tun": { "enable": tun_enabled, "stack": "mixed", "autoRoute": true, "strictRoute": false }
+        }}))
+    }
+
+    pub fn from_settings(settings: Json) -> Self {
+        Self { settings }
+    }
+
+    fn parse_profile(profile_yaml: &str) -> Result<Json> {
+        if profile_yaml.trim().is_empty() {
+            return Ok(json!({ "proxies": [], "proxy-groups": [{ "name": "PROXY", "type": "select", "proxies": ["DIRECT"] }], "rules": ["MATCH,DIRECT"] }));
         }
+        let doc: Json = serde_yaml::from_str(profile_yaml).context("Invalid profile YAML")?;
+        if !doc.is_object() { bail!("Profile YAML must be a mapping"); }
+        Ok(doc)
+    }
+
+    pub fn effective_values(&self, profile_yaml: &str) -> Result<Json> {
+        let profile = Self::parse_profile(profile_yaml)?;
+        let kernel = &self.settings["kernel"];
+        let mut ports = serde_json::Map::new();
+        let mut listeners = std::collections::HashSet::new();
+        let controller = kernel["controllerPort"].as_u64().filter(|p| (1..=65535).contains(p))
+            .context("Invalid controller port")?;
+        listeners.insert(controller);
+        for key in ["mixed-port", "port", "socks-port"] {
+            let custom = if key == "mixed-port" { kernel["inheritMixedPort"] != true } else { kernel["options"].get(key).is_some() };
+            let (value, source) = if custom {
+                (if key == "mixed-port" { kernel["mixedPort"].clone() } else { kernel["options"][key].clone() }, "override")
+            } else if let Some(value) = profile.get(key) {
+                (value.clone(), "profile")
+            } else {
+                (if key == "mixed-port" { kernel["mixedPort"].clone() } else { json!(0) }, "default")
+            };
+            let port = value.as_u64().filter(|p| *p <= 65535 && (key != "mixed-port" || *p > 0))
+                .with_context(|| format!("Invalid {}", key))?;
+            if port > 0 && !listeners.insert(port) { bail!("Effective listening ports must be unique"); }
+            ports.insert(key.into(), json!({ "value": port, "source": source }));
+        }
+        let (level, source) = if kernel["inheritLogLevel"] != true { (kernel["logLevel"].clone(), "override") }
+            else if let Some(level) = profile.get("log-level") { (level.clone(), "profile") }
+            else { (kernel["logLevel"].clone(), "default") };
+        if !["debug", "info", "warning", "error", "silent"].contains(&level.as_str().unwrap_or_default()) {
+            bail!("Invalid profile log level");
+        }
+        Ok(json!({ "ports": ports, "logLevel": { "value": level, "source": source } }))
+    }
+
+    pub fn render(&self, profile_yaml: &str) -> Result<String> {
+        let mut doc = Self::parse_profile(profile_yaml)?;
+        let effective = self.effective_values(profile_yaml)?;
+        let kernel = &self.settings["kernel"];
+        merge_object(&mut doc, &kernel["options"]);
+        if let Some(resources) = kernel["resources"].as_object() {
+            for (key, value) in resources {
+                if value.is_object() { merge_object(&mut doc[key], value); }
+                else { doc[key] = value.clone(); }
+            }
+        }
+        for block in ["dns", "sniffer"] {
+            if kernel[block].is_object() { merge_object(&mut doc[block], &kernel[block]); }
+        }
+        for key in ["mixed-port", "port", "socks-port"] { doc[key] = effective["ports"][key]["value"].clone(); }
+        doc["allow-lan"] = kernel["allowLan"].clone();
+        doc["mode"] = kernel["mode"].clone();
+        doc["log-level"] = effective["logLevel"]["value"].clone();
+        doc["external-controller"] = json!(format!("127.0.0.1:{}", kernel["controllerPort"].as_u64().context("Invalid controller port")?));
+        // Always override profile credentials, including an explicitly empty secret.
+        doc["secret"] = kernel["controllerSecret"].clone();
+        if kernel["tun"]["enable"] == true {
+            if doc.get("ipv6").is_none() { doc["ipv6"] = json!(true); }
+            if !doc["tun"].is_object() { doc["tun"] = json!({}); }
+            merge_object(&mut doc["tun"], &kernel["tun"]["options"]);
+            doc["tun"]["enable"] = json!(true);
+            doc["tun"]["stack"] = kernel["tun"].get("stack").cloned().unwrap_or(json!("gvisor"));
+            doc["tun"]["auto-route"] = kernel["tun"].get("autoRoute").cloned().unwrap_or(json!(true));
+            doc["tun"]["strict-route"] = kernel["tun"].get("strictRoute").cloned().unwrap_or(json!(false));
+            if doc["tun"].get("auto-detect-interface").is_none() { doc["tun"]["auto-detect-interface"] = json!(true); }
+            doc["tun"]["dns-hijack"] = kernel["tun"]["dnsHijack"].as_array().filter(|a| !a.is_empty()).cloned()
+                .map(Json::Array).unwrap_or(json!(["any:53", "tcp://any:53"]));
+            if cfg!(target_os = "linux") && doc["tun"].get("device").is_none() { doc["tun"]["device"] = json!("Qzyrium"); }
+            if doc["dns"]["enable"] != true {
+                let current = doc["dns"].clone();
+                doc["dns"] = json!({
+                    "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
+                    "fake-ip-filter": ["*.lan", "localhost.ptlogin2.qq.com", "dns.msftncsi.com", "www.msftncsi.com", "msftncsi.com", "*.msftconnecttest.com", "*.msftncsi.com"],
+                    "default-nameserver": ["77.88.8.8", "1.1.1.1", "8.8.8.8"],
+                    "nameserver": ["https://dns.cloudflare.com/dns-query", "https://dns.google/dns-query", "77.88.8.8", "1.1.1.1"],
+                    "proxy-server-nameserver": ["https://dns.cloudflare.com/dns-query", "77.88.8.8", "1.1.1.1"]
+                });
+                merge_object(&mut doc["dns"], &current);
+                doc["dns"]["enable"] = json!(true);
+            }
+        } else if doc["tun"].is_object() { doc["tun"]["enable"] = json!(false); }
+        else { doc.as_object_mut().unwrap().remove("tun"); }
+        serde_yaml::to_string(&doc).context("Failed to serialize active YAML config")
     }
 
     pub fn build_and_write(&self, profile_yaml: &str, output_path: &Path) -> Result<()> {
-        let mut doc: Value = serde_yaml::from_str(profile_yaml)
-            .unwrap_or_else(|_| Value::Mapping(Mapping::new()));
-
-        let map = match doc {
-            Value::Mapping(ref mut m) => m,
-            _ => {
-                doc = Value::Mapping(Mapping::new());
-                match doc {
-                    Value::Mapping(ref mut m) => m,
-                    _ => unreachable!(),
-                }
-            }
-        };
-
-        // Inject core controller and networking ports
-        map.insert(
-            Value::String("mixed-port".to_string()),
-            Value::Number(self.mixed_port.into()),
-        );
-        map.insert(
-            Value::String("external-controller".to_string()),
-            Value::String(format!("127.0.0.1:{}", self.controller_port)),
-        );
-
-        if let Some(ref sec) = self.secret {
-            map.insert(
-                Value::String("secret".to_string()),
-                Value::String(sec.clone()),
-            );
-        }
-
-        // Configure TUN interface and Fake-IP DNS
-        if self.tun_enabled {
-            let mut tun_map = Mapping::new();
-            tun_map.insert(Value::String("enable".to_string()), Value::Bool(true));
-            tun_map.insert(Value::String("stack".to_string()), Value::String("mixed".to_string()));
-            tun_map.insert(Value::String("auto-route".to_string()), Value::Bool(true));
-            tun_map.insert(Value::String("auto-detect-interface".to_string()), Value::Bool(true));
-            tun_map.insert(Value::String("strict-route".to_string()), Value::Bool(false));
-            map.insert(Value::String("tun".to_string()), Value::Mapping(tun_map));
-
-            let mut dns_map = Mapping::new();
-            dns_map.insert(Value::String("enable".to_string()), Value::Bool(true));
-            dns_map.insert(Value::String("enhanced-mode".to_string()), Value::String("fake-ip".to_string()));
-            dns_map.insert(Value::String("fake-ip-range".to_string()), Value::String("198.18.0.1/16".to_string()));
-            dns_map.insert(
-                Value::String("nameserver".to_string()),
-                Value::Sequence(vec![
-                    Value::String("https://dns.cloudflare.com/dns-query".to_string()),
-                    Value::String("https://dns.google/dns-query".to_string()),
-                    Value::String("77.88.8.8".to_string()),
-                    Value::String("1.1.1.1".to_string()),
-                ]),
-            );
-            map.insert(Value::String("dns".to_string()), Value::Mapping(dns_map));
-        } else {
-            let mut tun_map = Mapping::new();
-            tun_map.insert(Value::String("enable".to_string()), Value::Bool(false));
-            map.insert(Value::String("tun".to_string()), Value::Mapping(tun_map));
-        }
-
-        let rendered = serde_yaml::to_string(&doc).context("Failed to serialize active YAML config")?;
-
-        // Atomic write: write to temp file then rename
-        if let Some(parent) = output_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
+        let rendered = self.render(profile_yaml)?;
+        if let Some(parent) = output_path.parent() { fs::create_dir_all(parent)?; }
         let temp_path = output_path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-        fs::write(&temp_path, rendered.as_bytes())?;
-        fs::rename(&temp_path, output_path)?;
+        let result = (|| {
+            fs::write(&temp_path, rendered.as_bytes())?;
+            fs::rename(&temp_path, output_path)
+        })();
+        if result.is_err() { let _ = fs::remove_file(&temp_path); }
+        result.context("Failed to write active configuration")
+    }
+}
 
-        Ok(())
+fn merge_object(target: &mut Json, patch: &Json) {
+    if let Some(patch) = patch.as_object() {
+        if !target.is_object() { *target = json!({}); }
+        target.as_object_mut().unwrap().extend(patch.clone());
     }
 }
 
