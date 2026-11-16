@@ -30,7 +30,19 @@ impl PowerManager {
         self.desired_running.store(running, Ordering::SeqCst);
         if running {
             self.restart_attempts.store(0, Ordering::SeqCst);
+        } else {
+            self.recovery_sequence.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    pub(crate) fn can_recover(&self, sequence: u32) -> bool {
+        self.is_desired_running() && !self.suspended.load(Ordering::SeqCst)
+            && self.recovery_sequence.load(Ordering::SeqCst) == sequence
+    }
+
+    fn reserve_restart(&self, max_attempts: u32) -> Option<u32> {
+        self.restart_attempts.try_update(Ordering::SeqCst, Ordering::SeqCst,
+            |attempts| (attempts < max_attempts).then(|| attempts + 1)).ok()
     }
 
     pub fn is_desired_running(&self) -> bool {
@@ -73,11 +85,12 @@ impl PowerManager {
         }
 
         info!("Power resume event: scheduling reconnect after {delay_seconds}s delay");
-        let _seq = self.recovery_sequence.fetch_add(1, Ordering::SeqCst) + 1;
+        let sequence = self.recovery_sequence.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
 
         let handle = tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(delay_seconds)).await;
             if let Some(state) = app.try_state::<crate::commands::AppState>() {
+                if !state.power_mgr.can_recover(sequence) { return; }
                 let current_settings = state.settings_service.get_value().await;
                 let enabled = current_settings
                     .pointer("/general/reconnectAfterSleep")
@@ -103,9 +116,7 @@ impl PowerManager {
                     }
                 }
 
-                let _ = crate::tray::stop_core_internal(&state).await;
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                if let Err(e) = crate::tray::start_core_internal(&app, &state).await {
+                if let Err(e) = crate::tray::recover_core_internal(&app, &state, sequence, true).await {
                     error!("Connection recovery after wake-up failed: {e}");
                 }
             }
@@ -145,23 +156,19 @@ impl PowerManager {
             .and_then(|v| v.as_u64())
             .unwrap_or(5);
 
-        let current_attempts = self.restart_attempts.fetch_add(1, Ordering::SeqCst);
-        if current_attempts >= max_attempts {
+        let Some(current_attempts) = self.reserve_restart(max_attempts) else {
             warn!("Automatic core restart attempt limit reached ({max_attempts})");
             return;
-        }
+        };
+        let sequence = self.recovery_sequence.load(Ordering::SeqCst);
 
         info!("Scheduling automatic core restart (attempt {}/{max_attempts}) in {delay_seconds}s", current_attempts + 1);
 
         let handle = tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(delay_seconds)).await;
             if let Some(state) = app.try_state::<crate::commands::AppState>() {
-                if state.process_mgr.get_state().await != crate::core::CoreState::Running {
-                    let _ = crate::tray::stop_core_internal(&state).await;
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                    if let Err(e) = crate::tray::start_core_internal(&app, &state).await {
-                        error!("Automatic core restart failed: {e}");
-                    }
+                if let Err(e) = crate::tray::recover_core_internal(&app, &state, sequence, false).await {
+                    error!("Automatic core restart failed: {e}");
                 }
             }
         });
@@ -177,5 +184,39 @@ impl PowerManager {
         if let Some(task) = self.restart_task.lock().await.take() {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn explicit_stop_invalidates_pending_recovery_even_after_another_start() {
+        let manager = PowerManager::new();
+        manager.set_desired_running(true);
+        let sequence = manager.recovery_sequence.load(Ordering::SeqCst);
+        assert!(manager.can_recover(sequence));
+        manager.set_desired_running(false);
+        assert!(!manager.can_recover(sequence));
+        manager.set_desired_running(true);
+        assert!(!manager.can_recover(sequence));
+        let next = manager.recovery_sequence.load(Ordering::SeqCst);
+        assert!(manager.can_recover(next));
+        manager.on_suspend(true).await;
+        assert!(!manager.can_recover(next));
+    }
+
+    #[test]
+    fn automatic_restarts_exhaust_the_budget_until_a_user_start() {
+        let manager = PowerManager::new();
+        manager.set_desired_running(true);
+        assert_eq!(manager.reserve_restart(2), Some(0));
+        assert_eq!(manager.reserve_restart(2), Some(1));
+        for _ in 0..5 { assert_eq!(manager.reserve_restart(2), None); }
+        manager.set_desired_running(false);
+        manager.set_desired_running(true);
+        assert_eq!(manager.reserve_restart(2), Some(0));
+        assert_eq!(manager.reserve_restart(0), None);
     }
 }

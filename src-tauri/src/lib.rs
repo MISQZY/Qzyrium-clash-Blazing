@@ -105,9 +105,7 @@ pub fn run() {
                     };
                     let _ = emit_handle.emit("core:status", state);
                     let _ = emit_handle.emit("event:core-status", state);
-                    if state == crate::core::CoreState::Running {
-                        pm_state.set_desired_running(true);
-                    } else if state == crate::core::CoreState::Stopped {
+                    if state == crate::core::CoreState::Stopped {
                         let h = emit_handle.clone();
                         let pm_clone = pm_state.clone();
                         tauri::async_runtime::spawn(async move {
@@ -117,8 +115,12 @@ pub fn run() {
                     if let Some(tray) = emit_handle.try_state::<tauri::tray::TrayIcon>() {
                         if let Some(app_state) = emit_handle.try_state::<AppState>() {
                             if state == crate::core::CoreState::Stopped {
-                                if let Err(error) = app_state.sys_proxy.lock().await.set_proxy(false) {
-                                    tracing::warn!("Failed to restore proxy after core stopped: {}", error);
+                                let _operation = app_state.core_operation.lock().await;
+                                if app_state.process_mgr.get_state().await == crate::core::CoreState::Stopped {
+                                    let settings = app_state.settings_service.get_value().await;
+                                    if let Err(error) = app_state.sys_proxy.lock().await.apply_proxy(false, &settings, 0).await {
+                                        tracing::warn!("Failed to restore proxy after core stopped: {}", error);
+                                    }
                                 }
                             }
                             crate::tray::refresh_tray_menu(&emit_handle, &tray, &app_state).await;

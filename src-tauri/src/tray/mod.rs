@@ -216,6 +216,22 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
 
 pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let _operation = state.core_operation.lock().await;
+    state.power_mgr.set_desired_running(true);
+    let result = start_core_locked(app, state).await;
+    if result.is_err() { state.power_mgr.set_desired_running(false); }
+    result
+}
+
+pub(crate) async fn recover_core_internal(app: &AppHandle, state: &AppState, sequence: u32, after_sleep: bool) -> Result<(), String> {
+    let _operation = state.core_operation.lock().await;
+    if !state.power_mgr.can_recover(sequence) || state.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { return Ok(()); }
+    let settings = state.settings_service.get_value().await;
+    let preference = if after_sleep { "reconnectAfterSleep" } else { "autoRestartCore" };
+    if settings["general"][preference] != true { return Ok(()); }
+    if state.process_mgr.get_state().await == CoreState::Running {
+        if !after_sleep { return Ok(()); }
+        stop_core_locked(state).await?;
+    }
     start_core_locked(app, state).await
 }
 
@@ -288,6 +304,7 @@ pub(crate) async fn start_core_locked(app: &AppHandle, state: &AppState) -> Resu
 
 pub async fn stop_core_internal(state: &AppState) -> Result<(), String> {
     let _operation = state.core_operation.lock().await;
+    state.power_mgr.set_desired_running(false);
     stop_core_locked(state).await
 }
 
