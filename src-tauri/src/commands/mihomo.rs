@@ -2,6 +2,19 @@ use crate::commands::AppState;
 use crate::core::CoreState;
 use serde_json::Value;
 
+fn delay_options(payload: &[Value], settings: &Value) -> Result<(String, u64), String> {
+    let url = payload.get(1).and_then(Value::as_str)
+        .or_else(|| settings["general"]["delayTestUrl"].as_str())
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or("https://www.gstatic.com/generate_204");
+    let parsed = reqwest::Url::parse(url).map_err(|_| "Invalid latency test URL")?;
+    if !["http", "https"].contains(&parsed.scheme()) { return Err("Latency test URL must use HTTP or HTTPS".into()); }
+    let timeout = payload.get(2).and_then(Value::as_u64)
+        .or_else(|| settings["general"]["delayTestTimeout"].as_u64()).unwrap_or(5000);
+    if !(100..=60000).contains(&timeout) { return Err("Invalid latency test timeout: expected 100 to 60000 ms".into()); }
+    Ok((url.to_string(), timeout))
+}
+
 pub async fn handle(
     channel: &str,
     payload: &[Value],
@@ -107,10 +120,10 @@ pub async fn handle(
                 return Ok(Some(serde_json::json!(0)));
             }
             let name = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
-            let url = payload.get(1).and_then(|v| v.as_str());
-            let timeout = payload.get(2).and_then(|v| v.as_u64());
+            let settings = state.settings_service.get_value().await;
+            let (url, timeout) = delay_options(payload, &settings)?;
             let client = state.api_client.lock().await.clone();
-            let delay = client.test_delay(name, url, timeout).await.map_err(|e| e.to_string())?;
+            let delay = client.test_delay(name, Some(&url), Some(timeout)).await.map_err(|e| e.to_string())?;
             Ok(Some(serde_json::json!(delay)))
         }
         "mihomo:check-services" => {
@@ -187,5 +200,24 @@ pub async fn handle(
             Ok(Some(serde_json::to_value(locs).unwrap_or(Value::Null)))
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn latency_tests_honor_preferences_and_explicit_overrides() {
+        let settings = json!({"general": {"delayTestUrl": "https://example.com/check", "delayTestTimeout": 15000}});
+        assert_eq!(delay_options(&[json!("node"), Value::Null, Value::Null], &settings).unwrap(),
+            ("https://example.com/check".into(), 15000));
+        assert_eq!(delay_options(&[json!("node"), json!("http://example.org/"), json!(1000)], &settings).unwrap(),
+            ("http://example.org/".into(), 1000));
+        for timeout in [0, 99, 60001] {
+            assert!(delay_options(&[json!("node"), Value::Null, json!(timeout)], &settings).is_err());
+        }
+        assert!(delay_options(&[json!("node"), json!("file:///secret")], &settings).is_err());
     }
 }

@@ -18,6 +18,7 @@ pub struct MihomoApiClient {
 impl MihomoApiClient {
     pub fn new(port: u16, secret: Option<String>) -> Self {
         let client = Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap_or_default();
@@ -92,6 +93,7 @@ impl MihomoApiClient {
     pub async fn test_delay(&self, name: &str, url: Option<&str>, timeout: Option<u64>) -> Result<u64> {
         let test_url = url.unwrap_or("http://www.gstatic.com/generate_204");
         let timeout_ms = timeout.unwrap_or(5000);
+        if !(100..=60000).contains(&timeout_ms) { anyhow::bail!("Invalid latency test timeout"); }
         let endpoint = format!(
             "{}/proxies/{}/delay?url={}&timeout={}",
             self.base_url,
@@ -99,7 +101,9 @@ impl MihomoApiClient {
             urlencoding::encode(test_url),
             timeout_ms
         );
-        let resp = self.request(self.client.get(&endpoint)).send().await?.error_for_status()?.json::<Value>().await?;
+        let resp = self.request(self.client.get(&endpoint)
+            .timeout(Duration::from_millis(timeout_ms + 1000)))
+            .send().await?.error_for_status()?.json::<Value>().await?;
         let delay = resp.get("delay").and_then(|v| v.as_u64())
             .ok_or_else(|| anyhow::anyhow!("Mihomo returned no delay measurement"))?;
         Ok(delay)
