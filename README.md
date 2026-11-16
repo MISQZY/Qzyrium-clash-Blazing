@@ -21,7 +21,7 @@ Run `pnpm install`, then `pnpm tauri dev` to start the desktop application. `pnp
 - `pnpm test:bridge`: check log event shapes, parsing, redaction and listener disposal.
 - `pnpm test:rust`: run Rust unit and integration tests, including the real Mihomo lifecycle when the binary is available.
 - `pnpm tauri build --debug --no-bundle`: build a desktop executable with embedded frontend assets.
-- `pnpm test:native`: run the built Windows executable through WebView2/CDP, exercising navigation, profile import, configuration previews, applying settings to a running core, traffic, logs, restart and shutdown.
+- `pnpm test:native`: run the built Windows executable through WebView2/CDP, exercising navigation, profile import/switching/deletion, rule validation and application, YAML editing, configuration previews, applying settings to a running core, traffic, logs, restart and shutdown.
 
 The native test requires Windows, WebView2 and `resources/sidecar/mihomo.exe`. It creates isolated settings and profiles under `artifacts/native-*`, uses temporary ports, leaves system proxy disabled, and saves a screenshot and runtime log. `QZYRIUM_TEST_DATA_DIR` is honored only in debug builds. Release builds use the normal Tauri application data directory.
 
@@ -29,7 +29,6 @@ The native test requires Windows, WebView2 and `resources/sidecar/mihomo.exe`. I
 
 The Rust backend and React interface are still being brought to feature parity with the Electron project. Passing the checks above does not imply full parity. Remaining work includes:
 
-- Custom routing rule model compatibility, synthesis and authoritative validation.
 - Backup import/export, diagnostics export, and native file dialogs.
 - Application/core update installation and channel management.
 - Subscription conversion, refresh scheduling and complete metadata handling.
@@ -38,3 +37,5 @@ The Rust backend and React interface are still being brought to feature parity w
 - PAC mode, crash recovery for system proxy settings and Linux system integration.
 
 System proxy restoration currently covers normal disconnect, core exit and application exit within the current process. Recovery after forced process termination still requires a persistent ownership snapshot.
+
+Custom rules use the renderer's `type`/`proxy` contract, including legacy Rust field aliases, source occurrences, replacement/deletion, offsets, disabled rules and additional parameters. Mihomo validates candidate configurations before rule saves or raw YAML edits. Invalid user changes remain in the editor with `validationError`; failures in the underlying profile remain fatal. Saving rules, editing YAML or switching the active profile applies the resulting configuration to a running core.
