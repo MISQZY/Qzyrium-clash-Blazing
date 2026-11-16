@@ -49,8 +49,15 @@ pub async fn handle(
         }
         "profile:update" => {
             let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
-            state.profile_repo.update(id).await.map_err(|e| e.to_string())?;
-            apply_active_profile(id, state, app).await?;
+            let changed = match state.profile_repo.update(id).await {
+                Ok(changed) => changed,
+                Err(error) => {
+                    let _ = app.emit("event:settings-changed", ());
+                    return Err(error.to_string());
+                }
+            };
+            if changed { apply_active_profile(id, state, app).await?; }
+            else { let _ = app.emit("event:settings-changed", ()); }
             Ok(Some(Value::Null))
         }
         "profile:get-raw-config" => {
@@ -60,6 +67,7 @@ pub async fn handle(
         }
         "profile:save-raw-config" => {
             let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
+            let _operation = state.profile_repo.profile_guard(id).await.map_err(|e| e.to_string())?;
             let content = payload.get(1).and_then(|v| v.as_str()).unwrap_or_default();
             if !state.profile_repo.get_list().await.iter().any(|profile| profile.id == id) {
                 return Err("Profile not found".into());
@@ -71,6 +79,7 @@ pub async fn handle(
             let checked = crate::core::rule_validation::validate_rules(&builder, content, rules, &binary, &state.data_dir).await.map_err(|e| e.to_string())?;
             state.profile_repo.save_raw_config(id, content).await.map_err(|e| e.to_string())?;
             state.profile_repo.save_custom_rules(id, checked).await.map_err(|e| e.to_string())?;
+            drop(_operation);
             apply_active_profile(id, state, app).await?;
             Ok(Some(Value::Null))
         }
@@ -91,6 +100,7 @@ pub async fn handle(
             if !state.profile_repo.get_list().await.iter().any(|profile| profile.id == id) {
                 return Err("Profile not found".into());
             }
+            let _operation = state.profile_repo.profile_guard(id).await.map_err(|e| e.to_string())?;
             let rules: Vec<CustomRuleItem> = serde_json::from_value(payload.get(1).cloned().ok_or("Rules are required")?).map_err(|e| e.to_string())?;
             let profile = state.profile_repo.get_raw_config(id).await.map_err(|e| e.to_string())?.ok_or("Profile file is missing")?;
             let settings = state.settings_service.get_value().await;
@@ -102,6 +112,7 @@ pub async fn handle(
                 return Ok(Some(serde_json::to_value(checked).map_err(|e| e.to_string())?));
             }
             state.profile_repo.save_custom_rules(id, checked).await.map_err(|e| e.to_string())?;
+            drop(_operation);
             apply_active_profile(id, state, app).await?;
             Ok(Some(Value::Null))
         }

@@ -56,12 +56,17 @@ pub fn run() {
 
             let settings_service = Arc::new(SettingService::new(&data_dir));
             let (mixed_port, controller_port, secret, _) = settings_service.get_core_ports_sync();
-            let profile_repo = Arc::new(ProfileRepository::new(data_dir.join("profiles")));
             let process_mgr = Arc::new(MihomoProcessManager::new());
             let proxy_service = SysProxyService::new(mixed_port, &data_dir);
             proxy_service.recover()?;
             let sys_proxy = Arc::new(Mutex::new(proxy_service));
             let api_client = Arc::new(Mutex::new(MihomoApiClient::new(controller_port, secret.clone())));
+            let profile_repo = Arc::new(ProfileRepository::new(data_dir.join("profiles")).with_runtime(
+                crate::profile::repository::SubscriptionRuntime {
+                    settings: settings_service.clone(), process: process_mgr.clone(), api: api_client.clone(),
+                    binary: crate::commands::resolve_mihomo_path(&app_handle, &data_dir), data_dir: data_dir.clone(),
+                }
+            ));
 
             // Subscribe to process manager state changes and emit to webview
             let mut state_rx = process_mgr.subscribe_state();
@@ -155,6 +160,7 @@ pub fn run() {
 
             let theme_store = Arc::new(ThemeStore::new(&data_dir));
             let state = AppState {
+                shutting_down: std::sync::atomic::AtomicBool::new(false),
                 core_operation: Mutex::new(()),
                 process_mgr,
                 api_client,
@@ -212,6 +218,7 @@ pub fn run() {
 
             app.manage(state);
             app.manage(tray);
+            tauri::async_runtime::spawn(crate::profile::scheduler::run(app_handle.clone()));
             info!("Application services initialized");
             let menu_app = app_handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -242,6 +249,9 @@ pub fn run() {
                 if shutdown.load(Ordering::SeqCst) == 2 { return; }
                 api.prevent_exit();
                 if shutdown.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.shutting_down.store(true, Ordering::SeqCst);
+                    }
                     let app = app.clone();
                     let shutdown = shutdown.clone();
                     tauri::async_runtime::spawn(async move {

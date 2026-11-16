@@ -185,10 +185,15 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
 
 pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let _operation = state.core_operation.lock().await;
+    if state.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { return Err("Application is shutting down".into()); }
     if state.process_mgr.get_state().await == CoreState::Running { return Ok(()); }
     let settings = state.settings_service.get_value().await;
     let (_, controller, secret, _) = crate::settings::SettingService::extract_ports(&settings);
     let active_profile = state.profile_repo.get_active().await;
+    let _profile_operation = match &active_profile {
+        Some(profile) => Some(state.profile_repo.profile_guard(&profile.id).await.map_err(|e| e.to_string())?),
+        None => None,
+    };
 
     let profile_yaml = match &active_profile {
         Some(p) => state.profile_repo.get_raw_config(&p.id).await

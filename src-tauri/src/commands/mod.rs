@@ -19,6 +19,7 @@ use tokio::sync::Mutex;
 use tracing::warn;
 
 pub struct AppState {
+    pub shutting_down: std::sync::atomic::AtomicBool,
     pub core_operation: Mutex<()>,
     pub process_mgr: Arc<MihomoProcessManager>,
     pub api_client: Arc<Mutex<MihomoApiClient>>,
