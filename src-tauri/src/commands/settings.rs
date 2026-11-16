@@ -39,6 +39,16 @@ pub async fn handle(
                 crate::tray::start_core_internal(app, state).await?;
             }
 
+            if !core_changed && previous["sysProxy"] != updated["sysProxy"] {
+                let _operation = state.core_operation.lock().await;
+                if let Err(error) = crate::commands::sysproxy::apply_current_proxy(state).await {
+                    state.settings_service.update_value(serde_json::json!({"sysProxy": previous["sysProxy"]}))
+                        .await.map_err(|e| e.to_string())?;
+                    let _ = app.emit("event:settings-changed", ());
+                    return Err(error);
+                }
+            }
+
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
             }

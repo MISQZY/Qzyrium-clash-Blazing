@@ -29,6 +29,16 @@ async fn rest_rejects_http_errors_and_missing_measurements() {
 }
 
 #[tokio::test]
+async fn mixed_port_uses_running_configuration_and_rejects_invalid_ports() {
+    let port = http_response("200 OK", r#"{"mixed-port":8123}"#).await;
+    assert_eq!(MihomoApiClient::new(port, None).get_mixed_port().await.unwrap(), 8123);
+    for body in [r#"{}"#, r#"{"mixed-port":0}"#, r#"{"mixed-port":65536}"#, r#"{"mixed-port":-1}"#] {
+        let port = http_response("200 OK", body).await;
+        assert!(MihomoApiClient::new(port, None).get_mixed_port().await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn empty_core_collections_are_arrays_in_the_renderer_contract() {
     let port = http_response("200 OK", r#"{"connections":null,"uploadTotal":0,"downloadTotal":0}"#).await;
     let client = MihomoApiClient::new(port, None);

@@ -2,6 +2,33 @@ use crate::commands::AppState;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
+pub(crate) async fn effective_proxy_port(state: &AppState) -> Result<u16, String> {
+    if state.process_mgr.get_state().await == crate::core::CoreState::Running {
+        let client = state.api_client.lock().await.clone();
+        return client.get_mixed_port().await.map_err(|e| e.to_string());
+    }
+    let settings = state.settings_service.get_value().await;
+    let profile = match state.profile_repo.get_active().await {
+        Some(profile) => state.profile_repo.get_raw_config(&profile.id).await
+            .map_err(|e| e.to_string())?.ok_or("Profile file is missing")?,
+        None => String::new(),
+    };
+    let effective = crate::core::ActiveConfigBuilder::from_settings(settings)
+        .effective_values(&profile).map_err(|e| e.to_string())?;
+    Ok(effective["ports"]["mixed-port"]["value"].as_u64().ok_or("Invalid proxy port")? as u16)
+}
+
+/// Caller serializes this operation with core starts and stops.
+pub(crate) async fn apply_current_proxy(state: &AppState) -> Result<(), String> {
+    let settings = state.settings_service.get_value().await;
+    let enabled = settings["sysProxy"]["enable"] == true
+        && settings["kernel"]["tun"]["enable"] != true
+        && state.process_mgr.get_state().await == crate::core::CoreState::Running;
+    let port = if enabled { effective_proxy_port(state).await? } else { 0 };
+    state.sys_proxy.lock().await.apply_proxy(enabled, &settings, port)
+        .await.map_err(|e| e.to_string())
+}
+
 pub async fn handle(
     channel: &str,
     payload: &[Value],
@@ -10,10 +37,9 @@ pub async fn handle(
 ) -> Result<Option<Value>, String> {
     match channel {
         "sysproxy:get-status" => {
-            let sp = state.sys_proxy.lock().await;
-            let enabled = sp.get_status().unwrap_or(false);
+            let enabled = state.sys_proxy.lock().await.get_status().map_err(|e| e.to_string())?;
             let settings = state.settings_service.get_value().await;
-            let (mixed, _, _, _) = state.settings_service.get_core_ports().await;
+            let mixed = effective_proxy_port(state).await?;
             let mode = settings
                 .pointer("/sysProxy/mode")
                 .and_then(|m| m.as_str())
@@ -31,6 +57,7 @@ pub async fn handle(
             })))
         }
         "sysproxy:set" => {
+            let _operation = state.core_operation.lock().await;
             let enable = payload
                 .first()
                 .and_then(|v| v.as_bool())
@@ -47,22 +74,14 @@ pub async fn handle(
                 .await
                 .map_err(|e| e.to_string())?;
 
-            let sp = state.sys_proxy.lock().await;
-            let running = state.process_mgr.get_state().await == crate::core::CoreState::Running;
-            let current_settings = state.settings_service.get_value().await;
-            let (mixed, _, _, _) = state.settings_service.get_core_ports().await;
-
-            if let Err(error) = sp
-                .apply_proxy(enable && running, &current_settings, mixed)
-                .await
-            {
+            if let Err(error) = apply_current_proxy(state).await {
                 let _ = state
                     .settings_service
                     .update_value(serde_json::json!({"sysProxy": {"enable": previous}}))
                     .await;
                 return Err(error.to_string());
             }
-            drop(sp);
+            drop(_operation);
             let _ = app.emit("event:settings-changed", ());
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;

@@ -62,6 +62,14 @@ impl MihomoApiClient {
         Ok(resp)
     }
 
+    pub async fn get_mixed_port(&self) -> Result<u16> {
+        let config = self.get_configs().await?;
+        config["mixed-port"].as_u64()
+            .filter(|port| (1..=65535).contains(port))
+            .map(|port| port as u16)
+            .ok_or_else(|| anyhow::anyhow!("Invalid running core proxy port"))
+    }
+
     pub async fn patch_configs(&self, patch: Value) -> Result<()> {
         let url = format!("{}/configs", self.base_url);
         self.request(self.client.patch(&url).json(&patch)).send().await?.error_for_status()?;
