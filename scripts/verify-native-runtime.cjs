@@ -201,6 +201,15 @@ async function main() {
     const globeLocations = await evaluate('window.api.mihomo.getGlobeLocations()')
     assert.ok(globeLocations && Array.isArray(globeLocations.routes), 'globe locations structure returned')
 
+    const initialProxy = await evaluate('window.api.sysproxy.getStatus()')
+    assert.equal(typeof initialProxy.enabled, 'boolean', 'sysproxy status has boolean enabled')
+    assert.equal(initialProxy.mode, 'manual', 'default sysproxy mode is manual')
+
+    await evaluate('window.api.settings.update({sysProxy:{mode:"pac"}})')
+    const pacProxy = await evaluate('window.api.sysproxy.getStatus()')
+    assert.equal(pacProxy.mode, 'pac', 'sysproxy mode switched to pac')
+    await evaluate('window.api.settings.update({sysProxy:{mode:"manual"}})')
+
     await evaluate('window.api.settings.setShortcutRecording(true)')
     await evaluate('window.api.settings.setShortcutRecording(false)')
     await evaluate('window.api.app.enterCoreOnly()')
