@@ -1,7 +1,7 @@
 use crate::commands::AppState;
 use crate::profile::models::{AddProfileDto, CustomRuleItem, ProfileInfoPatch};
 use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub async fn handle(
     channel: &str,
@@ -21,9 +21,7 @@ pub async fn handle(
         "profile:set-active" => {
             let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
             state.profile_repo.set_active(id).await.map_err(|e| e.to_string())?;
-            if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
-                crate::tray::refresh_tray_menu(app, &tray, state).await;
-            }
+            apply_active_profile(id, state, app).await?;
             Ok(Some(Value::Null))
         }
         "profile:add" => {
@@ -37,7 +35,13 @@ pub async fn handle(
         }
         "profile:delete" => {
             let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
+            let active = state.profile_repo.get_active().await;
             state.profile_repo.delete(id).await.map_err(|e| e.to_string())?;
+            if active.is_some_and(|profile| profile.id == id) && state.process_mgr.get_state().await == crate::core::CoreState::Running {
+                crate::tray::stop_core_internal(state).await?;
+                crate::tray::start_core_internal(app, state).await?;
+            }
+            let _ = app.emit("event:settings-changed", ());
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
             }
@@ -46,6 +50,7 @@ pub async fn handle(
         "profile:update" => {
             let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
             state.profile_repo.update(id).await.map_err(|e| e.to_string())?;
+            apply_active_profile(id, state, app).await?;
             Ok(Some(Value::Null))
         }
         "profile:get-raw-config" => {
@@ -56,7 +61,17 @@ pub async fn handle(
         "profile:save-raw-config" => {
             let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
             let content = payload.get(1).and_then(|v| v.as_str()).unwrap_or_default();
+            if !state.profile_repo.get_list().await.iter().any(|profile| profile.id == id) {
+                return Err("Profile not found".into());
+            }
+            let rules = state.profile_repo.get_custom_rules(id).await.map_err(|e| e.to_string())?;
+            let builder = crate::core::ActiveConfigBuilder::from_settings(state.settings_service.get_value().await);
+            crate::commands::install_geo_resources(app, &state.data_dir);
+            let binary = crate::commands::resolve_mihomo_path(app, &state.data_dir);
+            let checked = crate::core::rule_validation::validate_rules(&builder, content, rules, &binary, &state.data_dir).await.map_err(|e| e.to_string())?;
             state.profile_repo.save_raw_config(id, content).await.map_err(|e| e.to_string())?;
+            state.profile_repo.save_custom_rules(id, checked).await.map_err(|e| e.to_string())?;
+            apply_active_profile(id, state, app).await?;
             Ok(Some(Value::Null))
         }
         "profile:update-info" => {
@@ -71,17 +86,38 @@ pub async fn handle(
             let rules = state.profile_repo.get_custom_rules(id).await.map_err(|e| e.to_string())?;
             Ok(Some(serde_json::to_value(rules).unwrap_or(Value::Array(vec![]))))
         }
-        "profile:save-custom-rules" => {
-            let id = payload.get(0).and_then(|v| v.as_str()).unwrap_or_default();
-            let rules_val = payload.get(1).cloned().unwrap_or(Value::Null);
-            let rules: Vec<CustomRuleItem> = serde_json::from_value(rules_val).map_err(|e| e.to_string())?;
-            state.profile_repo.save_custom_rules(id, rules).await.map_err(|e| e.to_string())?;
+        "profile:save-custom-rules" | "profile:validate-custom-rules" => {
+            let id = payload.first().and_then(|v| v.as_str()).ok_or("Profile ID is required")?;
+            if !state.profile_repo.get_list().await.iter().any(|profile| profile.id == id) {
+                return Err("Profile not found".into());
+            }
+            let rules: Vec<CustomRuleItem> = serde_json::from_value(payload.get(1).cloned().ok_or("Rules are required")?).map_err(|e| e.to_string())?;
+            let profile = state.profile_repo.get_raw_config(id).await.map_err(|e| e.to_string())?.ok_or("Profile file is missing")?;
+            let settings = state.settings_service.get_value().await;
+            let builder = crate::core::ActiveConfigBuilder::from_settings(settings);
+            crate::commands::install_geo_resources(app, &state.data_dir);
+            let binary = crate::commands::resolve_mihomo_path(app, &state.data_dir);
+            let checked = crate::core::rule_validation::validate_rules(&builder, &profile, rules, &binary, &state.data_dir).await.map_err(|e| e.to_string())?;
+            if channel == "profile:validate-custom-rules" {
+                return Ok(Some(serde_json::to_value(checked).map_err(|e| e.to_string())?));
+            }
+            state.profile_repo.save_custom_rules(id, checked).await.map_err(|e| e.to_string())?;
+            apply_active_profile(id, state, app).await?;
             Ok(Some(Value::Null))
-        }
-        "profile:validate-custom-rules" => {
-            let rules_val = payload.get(1).cloned().unwrap_or(Value::Array(vec![]));
-            Ok(Some(rules_val))
         }
         _ => Ok(None),
     }
+}
+
+async fn apply_active_profile(id: &str, state: &AppState, app: &AppHandle) -> Result<(), String> {
+    let active = state.profile_repo.get_active().await;
+    if active.as_ref().is_some_and(|profile| profile.id == id) && state.process_mgr.get_state().await == crate::core::CoreState::Running {
+        crate::tray::stop_core_internal(state).await?;
+        crate::tray::start_core_internal(app, state).await?;
+    }
+    let _ = app.emit("event:settings-changed", ());
+    if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
+        crate::tray::refresh_tray_menu(app, &tray, state).await;
+    }
+    Ok(())
 }
