@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod deeplink;
 pub mod elevation;
 pub mod linux_proxy;
@@ -10,6 +11,7 @@ pub mod startup;
 #[cfg(windows)]
 pub mod process_job;
 
+pub use clipboard::{read_clipboard_text, write_clipboard_text};
 pub use deeplink::{extract_protocol_url, parse_subscription_import_url, PendingProfileImport};
 pub use elevation::*;
 pub use linux_proxy::{

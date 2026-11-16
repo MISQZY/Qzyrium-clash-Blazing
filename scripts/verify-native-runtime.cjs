@@ -210,6 +210,12 @@ async function main() {
     assert.equal(pacProxy.mode, 'pac', 'sysproxy mode switched to pac')
     await evaluate('window.api.settings.update({sysProxy:{mode:"manual"}})')
 
+    const testClipToken = `clip-test-${Date.now()}`
+    const copied = await evaluate(`window.api.app.copyToClipboard(${JSON.stringify(testClipToken)})`)
+    assert.equal(copied, true, 'native clipboard write succeeded')
+    const readBack = await evaluate('window.api.app.readClipboard()')
+    assert.equal(readBack, testClipToken, 'native clipboard read succeeded without browser permission dialog')
+
     await evaluate('window.api.settings.setShortcutRecording(true)')
     await evaluate('window.api.settings.setShortcutRecording(false)')
     await evaluate('window.api.app.enterCoreOnly()')

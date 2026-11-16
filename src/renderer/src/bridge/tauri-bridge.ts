@@ -144,22 +144,8 @@ export const tauriApiBridge: IElectronApi = {
     downloadUpdate: () => callIpc<void>(IPC_CHANNELS.APP_DOWNLOAD_UPDATE),
     getWhatsNew: () => callIpc<WhatsNewPayload | null>(IPC_CHANNELS.APP_GET_WHATS_NEW),
     openUrl: (url: string) => callIpc<void>(IPC_CHANNELS.APP_OPEN_URL, url),
-    copyToClipboard: async (text: string) => {
-      try {
-        await navigator.clipboard.writeText(text)
-        return true
-      } catch {
-        return callIpc<boolean>(IPC_CHANNELS.APP_COPY_TO_CLIPBOARD, text)
-      }
-    },
-    readClipboard: async () => {
-      try {
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-          return await navigator.clipboard.readText()
-        }
-      } catch {}
-      return callIpc<string>(IPC_CHANNELS.APP_READ_CLIPBOARD)
-    },
+    copyToClipboard: (text: string) => callIpc<boolean>(IPC_CHANNELS.APP_COPY_TO_CLIPBOARD, text),
+    readClipboard: () => callIpc<string>(IPC_CHANNELS.APP_READ_CLIPBOARD),
     getBootSnapshot: () => callIpc<BootSnapshot>(IPC_CHANNELS.APP_GET_BOOT_SNAPSHOT),
     completeProfileImport: (id: string) => callIpc<void>(IPC_CHANNELS.APP_COMPLETE_PROFILE_IMPORT, id)
   },

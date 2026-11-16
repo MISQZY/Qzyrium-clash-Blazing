@@ -56,16 +56,7 @@ export async function readClipboard(): Promise<string> {
       const text = await window.api.app.readClipboard()
       if (typeof text === 'string') return text.trim()
     } catch {
-      // Fall through to browser fallback
-    }
-  }
-
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
-    try {
-      const text = await navigator.clipboard.readText()
-      if (typeof text === 'string') return text.trim()
-    } catch {
-      // Ignore fallback errors
+      // Ignore
     }
   }
 

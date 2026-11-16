@@ -104,7 +104,14 @@ pub async fn handle(
             let _ = open::that(&folder_path);
             Ok(Some(Value::Null))
         }
-        "app:copy-to-clipboard" => Ok(Some(serde_json::json!(true))),
+        "app:copy-to-clipboard" => {
+            let ok = if let Some(text) = payload.first().and_then(|v| v.as_str()) {
+                crate::sys::write_clipboard_text(text)
+            } else {
+                false
+            };
+            Ok(Some(serde_json::json!(ok)))
+        }
         "app:set-shortcut-recording" => {
             let recording = payload.first().and_then(|v| v.as_bool()).unwrap_or(false);
             state.shortcut_mgr.set_recording(recording);
@@ -145,7 +152,10 @@ pub async fn handle(
             }
         }
         "app:complete-profile-import" => Ok(Some(Value::Null)),
-        "app:read-clipboard" => Ok(Some(Value::String(String::new()))),
+        "app:read-clipboard" => {
+            let text = crate::sys::read_clipboard_text();
+            Ok(Some(serde_json::json!(text)))
+        },
         "window:set-titlebar-overlay" => Ok(Some(Value::Null)),
         _ => Ok(None),
     }
