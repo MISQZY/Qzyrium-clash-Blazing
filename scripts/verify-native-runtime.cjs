@@ -146,6 +146,20 @@ async function main() {
     await evaluate(`window.api.profiles.delete(${JSON.stringify(alternate.id)})`)
     assert.equal((await evaluate('window.api.profiles.getActive()')).id, profile.id)
     assert.ok((await evaluate('window.api.mihomo.getRules()')).some(rule => rule.payload === 'live.example'), 'deleting active profile applies its replacement')
+    const converted = await evaluate(`window.api.profiles.add(${JSON.stringify({
+      name: 'Converted URIs',
+      type: 'local',
+      content: 'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@example.com:8388/#Proxy1\\nss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@example.com:8389/#Proxy2\\n'
+    })})`)
+    assert.ok(converted.id)
+    const convertedRaw = await evaluate(`window.api.profiles.getRawConfig(${JSON.stringify(converted.id)})`)
+    assert.ok(convertedRaw.includes('Proxy1') && convertedRaw.includes('Proxy2') && convertedRaw.includes('PROXY'), 'subscription proxy URIs converted to Clash YAML')
+    const patched = await evaluate(`window.api.profiles.updateInfo(${JSON.stringify(converted.id)}, { interval: 120, autoUpdate: true, customUA: "CustomUA/1.0" })`)
+    assert.equal(patched.interval, 120)
+    assert.equal(patched.customUA, 'CustomUA/1.0')
+    const ssrfBlocked = await evaluate(`window.api.profiles.add(${JSON.stringify({ type: 'remote', url: 'http://127.0.0.1/sub' })}).then(() => false, () => true)`)
+    assert.ok(ssrfBlocked, 'loopback subscription blocked by SSRF policy')
+    await evaluate(`window.api.profiles.delete(${JSON.stringify(converted.id)})`)
     assert.ok(Array.isArray(await evaluate('window.api.mihomo.getProviders("proxies")')))
     for (let attempt = 0; attempt < 60; attempt++) {
       if (await evaluate('window.__smokeTraffic.length > 0 && window.__smokeLogs.length > 0')) break
@@ -207,7 +221,7 @@ async function main() {
       test.listen(controllerPort, '127.0.0.1', () => test.close(() => resolve(true)))
     })
     assert.ok(portAvailable, 'core controller released after application exit')
-    console.log(`Native runtime passed: profiles, rules, YAML editing, preview, core lifecycle, logs, traffic, navigation, single instance, ${crash ? 'forced parent termination' : 'normal shutdown'}. Artifacts: ${directory}`)
+    console.log(`Native runtime passed: profiles, subscriptions, rules, YAML editing, preview, core lifecycle, logs, traffic, navigation, single instance, ${crash ? 'forced parent termination' : 'normal shutdown'}. Artifacts: ${directory}`)
   } finally {
     if (child.exitCode === null && socket?.readyState === WebSocket.OPEN) {
       await cleanupCore?.().catch(() => {})
