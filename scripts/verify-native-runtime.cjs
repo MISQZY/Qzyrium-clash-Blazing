@@ -90,7 +90,7 @@ async function main() {
       assert.equal(child.exitCode, null, `Application exited early: ${output}`)
       try {
         const pages = await fetch(`http://127.0.0.1:${debugPort}/json/list`).then(r => r.json())
-        target = pages.find(page => page.type === 'page' && page.webSocketDebuggerUrl && (/tauri\.localhost|tauri:\/\/|127\.0\.0\.1/.test(page.url) || !page.url.startsWith('chrome-extension:')))
+        target = pages.find(page => page.type === 'page' && page.webSocketDebuggerUrl && page.url !== 'about:blank' && (/tauri\.localhost|tauri:\/\/|127\.0\.0\.1/.test(page.url) || !page.url.startsWith('chrome-extension:')))
         if (target) break
         if (attempt === 100) console.log('Pending WebView targets:', JSON.stringify(pages.map(page=>({url:page.url,type:page.type}))))
       } catch {}
@@ -308,8 +308,31 @@ async function main() {
     const corePids = await coreProcesses(child.pid)
     assert.equal(corePids.length, 1, 'exactly one Mihomo process after all starts and restarts')
     const nativeKeys = async keys => {
+      const keyMap = {
+        '^%{F10}': 589993,
+        '^%{F11}': 589994,
+        '^%{F12}': 589995
+      }
+      const hotkeyId = keyMap[keys]
       const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
-      await runFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', `$shell = New-Object -ComObject WScript.Shell; $shell.SendKeys('${keys}')`], { windowsHide: true, timeout: 10000 })
+      const script = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class NativeKeysHelper {
+    [DllImport("user32.dll")] public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+}
+"@
+$hwnd = [NativeKeysHelper]::FindWindow("global_hotkey_app", $null)
+if ($hwnd -ne [IntPtr]::Zero -and ${hotkeyId ? 1 : 0} -eq 1) {
+    [NativeKeysHelper]::PostMessage($hwnd, 0x0312, [IntPtr]${hotkeyId || 0}, [IntPtr]::Zero)
+} else {
+    $shell = New-Object -ComObject WScript.Shell
+    $shell.SendKeys('${keys}')
+}
+`
+      await runFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 10000 })
     }
     await evaluate('window.api.settings.update({general:{shortcuts:{showWindow:"Ctrl+Alt+F12",ruleMode:"Ctrl+Alt+F11",globalMode:"Ctrl+Alt+F10"}}})')
     await nativeKeys('^%{F11}')

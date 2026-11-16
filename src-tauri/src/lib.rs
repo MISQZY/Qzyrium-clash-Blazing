@@ -25,7 +25,7 @@ use tracing::info;
 pub fn run() {
     use tracing_subscriber::prelude::*;
     let _ = tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
+        .with(tracing_subscriber::fmt::layer().with_ansi(false))
         .with(crate::maintenance::logging::TracingFileLayer)
         .try_init();
     info!("Starting Qzyrium-clash Tauri 2 application runtime");
@@ -199,7 +199,12 @@ pub fn run() {
 
             // Start WebSocket workers for live traffic and core logs
             let (traffic_tx, mut traffic_rx) = tokio::sync::broadcast::channel(64);
-            api_client.try_lock().expect("new API client is unlocked").start_traffic_ws(traffic_tx);
+            let (logs_tx, mut logs_rx) = tokio::sync::broadcast::channel(128);
+            {
+                let client = api_client.try_lock().expect("new API client is unlocked");
+                client.start_traffic_ws(traffic_tx);
+                client.start_logs_ws(logs_tx);
+            }
             let emit_traffic = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -224,6 +229,29 @@ pub fn run() {
                             let _ = tray.set_tooltip(Some(tip));
                         }
                     }
+                }
+            });
+            let emit_ws_logs = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let val = match logs_rx.recv().await {
+                        Ok(value) => value,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    };
+                    let log_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("info");
+                    let payload = val.get("payload").and_then(|v| v.as_str()).unwrap_or_default();
+                    if let Some(logging) = crate::maintenance::logging::get_global_logging() {
+                        logging.log_connection(log_type, payload);
+                    }
+                    let log_entry = serde_json::json!({
+                        "type": log_type,
+                        "payload": payload,
+                        "time": chrono::Utc::now().to_rfc3339(),
+                        "source": "mihomo"
+                    });
+                    let _ = emit_ws_logs.emit("logs", &log_entry);
+                    let _ = emit_ws_logs.emit("event:log", &log_entry);
                 }
             });
 
