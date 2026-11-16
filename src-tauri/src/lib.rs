@@ -33,12 +33,17 @@ pub fn run() {
 
     let shutdown = Arc::new(AtomicU8::new(0));
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
                 let _ = app.emit("event:window-visibility", true);
+            }
+            for arg in &args {
+                if let Some(import_req) = crate::sys::deeplink::parse_subscription_import_url(arg) {
+                    let _ = app.emit("event:import-profile", import_req);
+                }
             }
         }))
         .plugin(tauri_plugin_opener::init())
@@ -78,9 +83,13 @@ pub fn run() {
                 }
             ));
 
+            let power_mgr = Arc::new(crate::sys::PowerManager::new());
+            let shortcut_mgr = Arc::new(crate::sys::ShortcutManager::new());
+
             // Subscribe to process manager state changes and emit to webview
             let mut state_rx = process_mgr.subscribe_state();
             let emit_handle = app_handle.clone();
+            let pm_state = power_mgr.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     let state = match state_rx.recv().await {
@@ -90,6 +99,15 @@ pub fn run() {
                     };
                     let _ = emit_handle.emit("core:status", state);
                     let _ = emit_handle.emit("event:core-status", state);
+                    if state == crate::core::CoreState::Running {
+                        pm_state.set_desired_running(true);
+                    } else if state == crate::core::CoreState::Stopped {
+                        let h = emit_handle.clone();
+                        let pm_clone = pm_state.clone();
+                        tauri::async_runtime::spawn(async move {
+                            pm_clone.on_unexpected_stop(h).await;
+                        });
+                    }
                     if let Some(tray) = emit_handle.try_state::<tauri::tray::TrayIcon>() {
                         if let Some(app_state) = emit_handle.try_state::<AppState>() {
                             if state == crate::core::CoreState::Stopped {
@@ -174,7 +192,8 @@ pub fn run() {
             let state = AppState {
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 core_operation: Mutex::new(()),
-                process_mgr,
+                core_only: std::sync::atomic::AtomicBool::new(false),
+                process_mgr: process_mgr.clone(),
                 api_client,
                 profile_repo,
                 sys_proxy,
@@ -182,8 +201,33 @@ pub fn run() {
                 theme_store,
                 maintenance_mgr,
                 app_updater,
+                power_mgr: power_mgr.clone(),
+                shortcut_mgr,
                 data_dir,
             };
+
+            #[cfg(windows)]
+            let _ = crate::sys::deeplink::register_protocol_handlers();
+
+            let args: Vec<String> = std::env::args().collect();
+            let is_silent = args.iter().any(|a| a == "--silent")
+                || state.settings_service.get_value_sync().pointer("/general/silentStart").and_then(|v| v.as_bool()).unwrap_or(false);
+            if is_silent {
+                if let Some(window) = app_handle.get_webview_window("main") {
+                    let _ = window.hide();
+                    let _ = app_handle.emit("event:window-visibility", false);
+                }
+            }
+
+            for arg in &args {
+                if let Some(import_req) = crate::sys::deeplink::parse_subscription_import_url(arg) {
+                    let emit_h = app_handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        let _ = emit_h.emit("event:import-profile", import_req);
+                    });
+                }
+            }
 
             // Construct the full menu after setup, when the native event loop can
             // dispatch menu operations from asynchronous workers.

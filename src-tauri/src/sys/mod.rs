@@ -1,7 +1,15 @@
+pub mod deeplink;
 pub mod elevation;
+pub mod power;
 pub mod proxy;
+pub mod shortcuts;
+pub mod startup;
 #[cfg(windows)]
 pub mod process_job;
 
+pub use deeplink::{extract_protocol_url, parse_subscription_import_url, PendingProfileImport};
 pub use elevation::*;
+pub use power::PowerManager;
 pub use proxy::SysProxyService;
+pub use shortcuts::ShortcutManager;
+pub use startup::apply_startup_settings;
