@@ -77,8 +77,7 @@ pub async fn handle(
             crate::commands::install_geo_resources(app, &state.data_dir);
             let binary = crate::commands::resolve_mihomo_path(app, &state.data_dir);
             let checked = crate::core::rule_validation::validate_rules(&builder, content, rules, &binary, &state.data_dir).await.map_err(|e| e.to_string())?;
-            state.profile_repo.save_raw_config(id, content).await.map_err(|e| e.to_string())?;
-            state.profile_repo.save_custom_rules(id, checked).await.map_err(|e| e.to_string())?;
+            state.profile_repo.save_profile_content(id, content, &checked).await.map_err(|e| e.to_string())?;
             drop(_operation);
             apply_active_profile(id, state, app).await?;
             Ok(Some(Value::Null))

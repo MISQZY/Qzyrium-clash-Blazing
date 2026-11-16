@@ -246,6 +246,14 @@ impl ProfileRepository {
         Ok(())
     }
 
+    /// Caller holds the profile guard across validation and this commit.
+    pub async fn save_profile_content(&self, id: &str, content: &str, rules: &[CustomRuleItem]) -> Result<()> {
+        validate_id(id)?;
+        let metadata = self.metadata.lock().await;
+        if !metadata.items.iter().any(|profile| profile.id == id) { bail!("Profile not found"); }
+        self.commit_content(&metadata, id, content, rules)
+    }
+
     pub async fn get_custom_rules(&self, id: &str) -> Result<Vec<CustomRuleItem>> {
         validate_id(id)?;
         let path = self.storage_dir.join(format!("{}.rules.json", id));
@@ -364,6 +372,29 @@ mod tests {
         let patch=serde_json::from_value(serde_json::json!({"updateViaProxy":true})).unwrap();
         repo.update_info("legacy",patch).await.unwrap();
         assert!(repo.update("legacy").await.unwrap_err().to_string().contains("Start the VPN core"));
+    }
+
+    #[tokio::test]
+    async fn editing_profile_rolls_back_yaml_and_rules_when_commit_fails() {
+        let dir = tempdir().unwrap();
+        let repo = test_repository(dir.path());
+        let item = repo.add(AddProfileDto {
+            name: Some("Test".into()), profile_type: "local".into(),
+            content: Some("proxies: []".into()), url: None, send_hwid: None, update_via_proxy: None,
+        }).await.unwrap();
+        let before = repo.get_raw_config(&item.id).await.unwrap();
+        let rules_before = fs::read(dir.path().join(format!("{}.rules.json", item.id))).unwrap();
+        // Fail after both content files have been written.
+        fs::remove_file(dir.path().join("profiles.json")).unwrap();
+        fs::create_dir(dir.path().join("profiles.json")).unwrap();
+        let rules = vec![CustomRuleItem { id: "new".into(), ..Default::default() }];
+        assert!(repo.save_profile_content(&item.id, "proxies: []\nrules: []", &rules).await.is_err());
+        assert_eq!(repo.get_raw_config(&item.id).await.unwrap(), before);
+        assert_eq!(fs::read(dir.path().join(format!("{}.rules.json", item.id))).unwrap(), rules_before);
+        fs::remove_dir(dir.path().join("profiles.json")).unwrap();
+        repo.save_profile_content(&item.id, "proxies: []\nrules: []", &rules).await.unwrap();
+        assert_eq!(repo.get_custom_rules(&item.id).await.unwrap()[0].id, "new");
+        assert!(repo.save_profile_content("missing", "proxies: []", &[]).await.is_err());
     }
 
     #[tokio::test]
