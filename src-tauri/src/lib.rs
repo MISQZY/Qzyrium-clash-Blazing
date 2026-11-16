@@ -56,6 +56,11 @@ pub fn run() {
             if let Err(e) = crate::maintenance::apply_pending_backup(&data_dir) {
                 tracing::error!("Failed to apply pending backup restore: {}", e);
             }
+            for channel in ["stable", "alpha"] {
+                if let Err(e) = crate::core::updater::recover_installation(&data_dir, channel, &serde_json::Value::Null) {
+                    tracing::error!("Failed to recover {channel} core installation: {}", e);
+                }
+            }
 
             crate::commands::install_geo_resources(&app_handle, &data_dir);
 
@@ -165,6 +170,7 @@ pub fn run() {
 
             let theme_store = Arc::new(ThemeStore::new(&data_dir));
             let maintenance_mgr = Arc::new(crate::maintenance::MaintenanceManager::default());
+            let app_updater = Arc::new(crate::maintenance::AppUpdateManager::new());
             let state = AppState {
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 core_operation: Mutex::new(()),
@@ -175,6 +181,7 @@ pub fn run() {
                 settings_service,
                 theme_store,
                 maintenance_mgr,
+                app_updater,
                 data_dir,
             };
 

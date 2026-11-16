@@ -5,7 +5,7 @@ use tauri::{AppHandle, Manager};
 
 pub async fn handle(
     channel: &str,
-    _payload: &[Value],
+    payload: &[Value],
     state: &AppState,
     app: &AppHandle,
 ) -> Result<Option<Value>, String> {
@@ -54,18 +54,33 @@ pub async fn handle(
             Ok(Some(ver))
         }
         "kernel:get-core-info" => {
-            let binary_path = resolve_mihomo_path(app, &state.data_dir);
-            let info = CoreService::get_core_info(&binary_path);
-            Ok(Some(info))
+            let settings = state.settings_service.get_value().await;
+            let current_channel = settings["kernel"]["channel"].as_str().unwrap_or("stable");
+            let info = crate::core::updater::get_core_info(app, &state.data_dir, current_channel);
+            Ok(Some(serde_json::to_value(info).unwrap_or(Value::Null)))
         }
         "kernel:check-core-update" => {
-            let status = CoreService::check_core_update().await;
-            Ok(Some(status))
+            let settings = state.settings_service.get_value().await;
+            let current_channel = settings["kernel"]["channel"].as_str().unwrap_or("stable");
+            let target_channel = payload.first().and_then(|v| v.as_str()).unwrap_or(current_channel);
+            let status = crate::core::updater::check_core_update(app, &state.data_dir, target_channel)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(Some(serde_json::to_value(status).unwrap_or(Value::Null)))
         }
-        "kernel:install-core-update" | "kernel:switch-channel" => {
-            let binary_path = resolve_mihomo_path(app, &state.data_dir);
-            let info = CoreService::get_core_info(&binary_path);
-            Ok(Some(info))
+        "kernel:install-core-update" => {
+            let settings = state.settings_service.get_value().await;
+            let current_channel = settings["kernel"]["channel"].as_str().unwrap_or("stable");
+            let target_channel = payload.first().and_then(|v| v.as_str()).unwrap_or(current_channel);
+            let info = crate::core::updater::switch_or_install_core(app, state, target_channel, true).await?;
+            Ok(Some(serde_json::to_value(info).unwrap_or(Value::Null)))
+        }
+        "kernel:switch-channel" => {
+            let settings = state.settings_service.get_value().await;
+            let current_channel = settings["kernel"]["channel"].as_str().unwrap_or("stable");
+            let target_channel = payload.first().and_then(|v| v.as_str()).unwrap_or(current_channel);
+            let info = crate::core::updater::switch_or_install_core(app, state, target_channel, false).await?;
+            Ok(Some(serde_json::to_value(info).unwrap_or(Value::Null)))
         }
         _ => Ok(None),
     }

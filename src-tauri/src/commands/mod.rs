@@ -28,10 +28,11 @@ pub struct AppState {
     pub settings_service: Arc<SettingService>,
     pub theme_store: Arc<ThemeStore>,
     pub maintenance_mgr: Arc<crate::maintenance::MaintenanceManager>,
+    pub app_updater: Arc<crate::maintenance::AppUpdateManager>,
     pub data_dir: PathBuf,
 }
 
-pub fn resolve_mihomo_path(app: &AppHandle, data_dir: &std::path::Path) -> PathBuf {
+pub fn resolve_bundled_core_path(app: &AppHandle, data_dir: &std::path::Path) -> PathBuf {
     // 1. Data dir override
     let p = data_dir.join("resources").join("sidecar").join("mihomo.exe");
     if p.exists() {
@@ -72,6 +73,19 @@ pub fn resolve_mihomo_path(app: &AppHandle, data_dir: &std::path::Path) -> PathB
     }
 
     data_dir.join("resources").join("sidecar").join("mihomo.exe")
+}
+
+pub fn resolve_mihomo_path(app: &AppHandle, data_dir: &std::path::Path) -> PathBuf {
+    let settings_file = data_dir.join("settings.json");
+    let channel = if settings_file.exists() {
+        std::fs::read_to_string(&settings_file)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.pointer("/kernel/channel").and_then(|c| c.as_str().map(String::from)))
+    } else {
+        None
+    };
+    crate::core::updater::resolve_core_binary_path(app, data_dir, channel.as_deref())
 }
 
 pub fn resolve_files_dir(app: &AppHandle, data_dir: &std::path::Path) -> Option<PathBuf> {
