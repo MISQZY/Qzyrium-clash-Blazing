@@ -183,6 +183,18 @@ async function main() {
     assert.equal(backupImported, true, 'backup restore staged')
     assert.ok(fs.existsSync(path.join(dataDir, 'restore-pending.json')), 'restore-pending staged in data directory')
     fs.rmSync(path.join(dataDir, 'restore-pending.json'), { force: true })
+
+    const coreInfo = await evaluate('window.api.kernel.getCoreInfo()')
+    assert.ok(coreInfo.installedVersion, 'core version info resolved')
+    assert.equal(coreInfo.channel, 'stable', 'default channel is stable')
+    assert.equal(coreInfo.isBundled, true, 'bundled sidecar detected')
+
+    const updaterStatus = await evaluate('window.api.app.getUpdaterStatus()')
+    assert.ok(updaterStatus.state, 'updater status returned')
+
+    const whatsNew = await evaluate('window.api.app.getWhatsNew()')
+    assert.equal(whatsNew, null, 'first launch whats-new is null')
+
     assert.ok(Array.isArray(await evaluate('window.api.mihomo.getProviders("proxies")')))
     for (let attempt = 0; attempt < 60; attempt++) {
       if (await evaluate('window.__smokeTraffic.length > 0 && window.__smokeLogs.length > 0')) break
