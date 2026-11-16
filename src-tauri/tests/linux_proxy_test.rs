@@ -84,3 +84,12 @@ fn test_linux_startup_desktop_entry_creation_and_removal() {
         std::env::set_var("HOME", h);
     }
 }
+
+#[test]
+fn reading_inactive_proxy_status_does_not_capture_or_create_recovery_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let recovery = dir.path().join("proxy.json");
+    let service = qzyrium_clash_lib::sys::linux_proxy::LinuxProxySettings::new(recovery.clone());
+    assert!(!service.get_status().unwrap());
+    assert!(!recovery.exists());
+}

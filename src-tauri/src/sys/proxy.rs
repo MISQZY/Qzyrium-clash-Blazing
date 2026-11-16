@@ -118,7 +118,7 @@ impl SysProxyService {
         }
         #[cfg(not(windows))]
         {
-            Ok(self.linux_proxy.capture().is_ok() && false)
+            self.linux_proxy.get_status()
         }
     }
 
@@ -128,6 +128,8 @@ impl SysProxyService {
         settings: &serde_json::Value,
         effective_port: u16,
     ) -> Result<()> {
+        #[cfg(not(any(windows, target_os = "linux")))]
+        if enable { anyhow::bail!("System proxy integration is supported on Windows and Linux"); }
         let mode = settings
             .pointer("/sysProxy/mode")
             .and_then(|m| m.as_str())

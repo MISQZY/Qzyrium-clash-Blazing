@@ -371,6 +371,18 @@ impl LinuxProxySettings {
         Ok(())
     }
 
+    pub fn get_status(&self) -> Result<bool> {
+        let Some(snapshot) = Self::read_snapshot(&self.recovery_file)? else { return Ok(false); };
+        let output = match snapshot.backend {
+            LinuxBackend::Gnome => Command::new(&snapshot.binary).args(["get", "org.gnome.system.proxy", "mode"]).output()?,
+            LinuxBackend::Kde => Command::new(snapshot.binary.replace("kwriteconfig", "kreadconfig"))
+                .args(["--file", "kioslaverc", "--group", "Proxy Settings", "--key", "ProxyType"]).output()?,
+        };
+        if !output.status.success() { bail!("Cannot read desktop proxy status"); }
+        let value = String::from_utf8_lossy(&output.stdout);
+        Ok(matches!(value.trim().trim_matches('\''), "manual" | "auto" | "1" | "2"))
+    }
+
     pub fn disable(&self) -> Result<()> {
         self.restore()
     }
