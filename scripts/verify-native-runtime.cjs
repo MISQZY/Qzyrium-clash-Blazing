@@ -2,10 +2,26 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const net = require('node:net')
-const { spawn } = require('node:child_process')
+const { spawn, execFile } = require('node:child_process')
+const { promisify } = require('node:util')
 const { once } = require('node:events')
 const root = path.resolve(__dirname, '..')
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const runFile = promisify(execFile)
+async function coreProcesses(parentPid) {
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const { stdout } = await runFile(powershell, ['-NoProfile', '-NonInteractive', '-Command',
+    `Get-CimInstance Win32_Process -Filter "ParentProcessId = ${parentPid} AND Name = 'mihomo.exe'" | Select-Object -ExpandProperty ProcessId | ConvertTo-Json -Compress`
+  ], { windowsHide: true, timeout: 10000 })
+  const result = stdout.trim() ? JSON.parse(stdout) : []
+  return Array.isArray(result) ? result : [result]
+}
+function processAlive(pid) {
+  try { process.kill(pid, 0); return true } catch (error) {
+    if (error.code === 'ESRCH') return false
+    throw error
+  }
+}
 async function freePort() {
   const server = net.createServer()
   server.listen(0, '127.0.0.1')
@@ -157,19 +173,41 @@ async function main() {
     const screenshot = await send('Page.captureScreenshot', { format: 'png' })
     fs.writeFileSync(path.join(directory, 'window.png'), Buffer.from(screenshot.data, 'base64'))
     assert.deepEqual(errors, [], 'no unhandled WebView exceptions')
-    console.log('Closing native application')
-    await send('Runtime.evaluate', { expression: 'window.api.window.close(); true', returnByValue: true })
+    const corePids = await coreProcesses(child.pid)
+    assert.equal(corePids.length, 1, 'exactly one Mihomo process after all starts and restarts')
+    await evaluate('window.api.window.minimize()')
+    const duplicateData = path.join(directory, 'duplicate-data')
+    const duplicate = spawn(binary, [], { cwd: root, windowsHide: true, env: {
+      ...process.env, QZYRIUM_TEST_DATA_DIR: duplicateData
+    }, stdio: 'ignore' })
+    const duplicateDeadline = setTimeout(() => duplicate.kill(), 15000)
+    const [duplicateCode] = await once(duplicate, 'exit')
+    clearTimeout(duplicateDeadline)
+    assert.equal(duplicateCode, 0, 'second instance exits cleanly')
+    assert.ok(!fs.existsSync(duplicateData), 'second instance never initializes application data or core')
+    assert.deepEqual(await coreProcesses(child.pid), corePids, 'second launch leaves exactly the original core')
+    assert.equal(await evaluate('window.__TAURI_INTERNALS__.invoke("plugin:window|is_minimized", {label:"main"})'), false, 'second launch restores the running window')
+    const crash = process.argv.includes('--crash')
+    if (crash) {
+      console.log('Force-killing only the Tauri parent process')
+      child.kill()
+    } else {
+      console.log('Closing native application')
+      await send('Runtime.evaluate', { expression: 'window.api.window.close(); true', returnByValue: true })
+    }
     const timeout = setTimeout(() => child.kill(), 15000)
     const [code] = await exit
     clearTimeout(timeout)
-    assert.equal(code, 0, 'native application exits cleanly')
+    if (!crash) assert.equal(code, 0, 'native application exits cleanly')
+    for (let attempt = 0; attempt < 100 && corePids.some(processAlive); attempt++) await sleep(50)
+    assert.ok(corePids.every(pid => !processAlive(pid)), 'original Mihomo PID has terminated after application exit')
     const portAvailable = await new Promise(resolve => {
       const test = net.createServer()
       test.once('error', () => resolve(false))
       test.listen(controllerPort, '127.0.0.1', () => test.close(() => resolve(true)))
     })
     assert.ok(portAvailable, 'core controller released after application exit')
-    console.log(`Native runtime passed: profiles, rules, YAML editing, preview, core start/restart/stop, logs, traffic, navigation, shutdown. Artifacts: ${directory}`)
+    console.log(`Native runtime passed: profiles, rules, YAML editing, preview, core lifecycle, logs, traffic, navigation, single instance, ${crash ? 'forced parent termination' : 'normal shutdown'}. Artifacts: ${directory}`)
   } finally {
     if (child.exitCode === null && socket?.readyState === WebSocket.OPEN) {
       await cleanupCore?.().catch(() => {})
