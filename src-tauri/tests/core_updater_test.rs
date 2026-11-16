@@ -3,6 +3,18 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
+fn channel_names_cannot_escape_core_storage() {
+    let temp = tempdir().unwrap();
+    for channel in ["", "beta", "../outside", "..\\outside", "C:\\outside", "/outside"] {
+        assert!(CoreChannel::parse(channel).is_err());
+        assert!(recover_installation(temp.path(), channel, &serde_json::Value::Null).is_err());
+    }
+    assert_eq!(CoreChannel::parse("stable").unwrap(), CoreChannel::Stable);
+    assert_eq!(CoreChannel::parse("alpha").unwrap(), CoreChannel::Alpha);
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+}
+
+#[test]
 fn asset_matching_across_platforms_and_architectures() {
     let assets = vec![
         GithubReleaseAsset {

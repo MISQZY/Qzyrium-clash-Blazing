@@ -20,6 +20,14 @@ pub enum CoreChannel {
 }
 
 impl CoreChannel {
+    pub fn parse(value: &str) -> Result<Self> {
+        match value {
+            "stable" => Ok(Self::Stable),
+            "alpha" => Ok(Self::Alpha),
+            _ => Err(anyhow!("Invalid core channel: expected stable or alpha")),
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             CoreChannel::Stable => "stable",
@@ -287,7 +295,7 @@ pub fn resolve_core_binary_path(
     data_dir: &Path,
     channel: Option<&str>,
 ) -> PathBuf {
-    let channel_name = channel.unwrap_or("stable");
+    let channel_name = CoreChannel::from_str_opt(channel).as_str();
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let candidate = data_dir
         .join("cores")
@@ -399,6 +407,7 @@ pub fn recover_installation(
     channel: &str,
     _settings: &serde_json::Value,
 ) -> Result<Option<String>> {
+    CoreChannel::parse(channel)?;
     let channel_dir = data_dir.join("cores").join(channel);
     let journal_file = channel_dir.join("installation.json");
     if !journal_file.exists() {
@@ -447,6 +456,7 @@ pub async fn check_core_update(
     data_dir: &Path,
     target_channel: &str,
 ) -> Result<CoreUpdateStatus> {
+    CoreChannel::parse(target_channel)?;
     let client = reqwest::Client::builder()
         .user_agent("QzyriumVPN")
         .timeout(std::time::Duration::from_secs(15))
@@ -694,6 +704,7 @@ pub async fn switch_or_install_core(
     target_channel: &str,
     force_install: bool,
 ) -> std::result::Result<CoreVersionInfo, String> {
+    CoreChannel::parse(target_channel).map_err(|e| e.to_string())?;
     let _operation = state.core_operation.lock().await;
     let ext = if cfg!(windows) { ".exe" } else { "" };
     let cores_dir = state.data_dir.join("cores");

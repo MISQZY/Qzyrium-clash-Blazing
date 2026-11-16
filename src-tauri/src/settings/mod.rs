@@ -201,6 +201,7 @@ fn validate_config(config: &Value) -> Result<()> {
         if !config[section].is_object() { bail!("Settings section {} must be an object", section); }
     }
     let kernel = &config["kernel"];
+    crate::core::updater::CoreChannel::parse(kernel["channel"].as_str().unwrap_or_default())?;
     let mut ports = std::collections::HashSet::new();
     for key in ["mixedPort", "controllerPort"] {
         let port = kernel[key].as_u64().filter(|p| (1..=65535).contains(p))
@@ -227,6 +228,7 @@ mod tests {
         let disk = fs::read(dir.path().join("settings.json")).unwrap();
         for patch in [Value::Null, serde_json::json!({"kernel": null}),
             serde_json::json!({"kernel": {"mixedPort": 65536}}),
+            serde_json::json!({"kernel": {"channel": "../outside"}}),
             serde_json::json!({"kernel": {"controllerPort": 7895}})] {
             assert!(service.update_value(patch).await.is_err());
             assert_eq!(service.get_value().await, saved);
