@@ -7,7 +7,7 @@ pub mod sysproxy;
 pub mod theme;
 
 use serde_json::Value;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use tracing::warn;
 
 pub use crate::runtime::AppState;

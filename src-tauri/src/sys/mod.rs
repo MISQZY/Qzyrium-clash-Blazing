@@ -24,3 +24,5 @@ pub use process_icon::{get_process_icon, ProcessIconCache};
 pub use proxy::SysProxyService;
 pub use shortcuts::ShortcutManager;
 pub use startup::apply_startup_settings;
+
+pub mod power_events;

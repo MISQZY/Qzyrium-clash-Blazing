@@ -163,7 +163,7 @@ export const generalFields: SettingsField[] = [
     'Проверять обновления при запуске приложения. Ручная проверка остаётся доступной.'
   )),
   field('lowMemoryMode', 'Reduce memory usage', 'Экономия памяти', 'boolean', desc(
-    'Reduce rendering caches while keeping GPU acceleration. Restart required.',
+    'Limit WebView caches and release the hidden interface after 30 seconds. Unsaved changes postpone release. Restart to apply cache limits.',
     'Уменьшить кэши отрисовки, сохраняя аппаратное ускорение. Нужен перезапуск.'
   )),
   field('autoStart', 'Start with Windows', 'Запускать вместе с Windows', 'boolean', desc(

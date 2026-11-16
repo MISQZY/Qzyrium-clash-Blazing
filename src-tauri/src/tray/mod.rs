@@ -55,48 +55,13 @@ pub async fn refresh_tray_menu(app: &AppHandle, tray: &TrayIcon, state: &AppStat
 pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
     match id {
         "open" | "show_window" => {
-            state.core_only.store(false, std::sync::atomic::Ordering::SeqCst);
-            if let Some(window) = app.get_webview_window("main") {
-                let is_minimized = window.is_minimized().unwrap_or(false);
-                let is_visible = window.is_visible().unwrap_or(false);
-                let is_focused = window.is_focused().unwrap_or(false);
-
-                if !is_visible || is_minimized {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                    let _ = app.emit("event:window-visibility", true);
-                } else if !is_focused {
-                    let _ = window.set_focus();
-                } else {
-                    let _ = window.hide();
-                    let _ = app.emit("event:window-visibility", false);
-                }
-            }
-            if let Some(tray) = app.try_state::<TrayIcon>() {
-                refresh_tray_menu(app, &tray, state).await;
-            }
+            if let Err(error) = crate::runtime::windows::toggle(app).await { let _ = app.emit("event:warning", error); }
         }
         "toggle_core_only" => {
-            let current = state.core_only.load(std::sync::atomic::Ordering::SeqCst);
-            let next = !current;
-            state.core_only.store(next, std::sync::atomic::Ordering::SeqCst);
-            if next {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                    let _ = app.emit("event:window-visibility", false);
-                }
-            } else {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                    let _ = app.emit("event:window-visibility", true);
-                }
-            }
-            if let Some(tray) = app.try_state::<TrayIcon>() {
-                refresh_tray_menu(app, &tray, state).await;
-            }
+            let result = if state.core_only.load(std::sync::atomic::Ordering::SeqCst) {
+                crate::runtime::windows::show(app).await
+            } else { crate::runtime::windows::release(app).await };
+            if let Err(error) = result { let _ = app.emit("event:warning", error); }
         }
         "toggle_core" => {
             let current_state = state.process_mgr.get_state().await;
@@ -110,9 +75,7 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
             }
         }
         "restart" | "restart_core" => {
-            let _ = stop_core_internal(state).await;
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            let _ = start_core_internal(app, state).await;
+            if let Err(error) = crate::core::lifecycle::restart_core_internal(app, state).await { let _ = app.emit("event:warning", error); }
             if let Some(tray) = app.try_state::<TrayIcon>() {
                 refresh_tray_menu(app, &tray, state).await;
             }
@@ -167,5 +130,5 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
         }
         _ => {}
     }
+    if let Some(tray) = app.try_state::<TrayIcon>() { refresh_tray_menu(app, &tray, state).await; }
 }
-

@@ -84,6 +84,7 @@ export const IPC_CHANNELS = {
   APP_IS_ELEVATED: 'app:is-elevated',
   APP_RESTART_AS_ADMIN: 'app:restart-as-admin',
   APP_ENTER_CORE_ONLY: 'app:enter-core-only',
+  APP_SET_WINDOW_RELEASE_BLOCKED: 'app:set-window-release-blocked',
 
   // Process Icons & Updates & URLs
   APP_GET_PROCESS_ICON: 'app:get-process-icon',
@@ -199,6 +200,7 @@ export interface IElectronApi {
   }
   window: {
     releaseUnusedMemory?: () => void
+    setReleaseBlocked?: (blocked: boolean) => Promise<void>
     minimize: () => Promise<void>
     maximize: () => Promise<void>
     close: () => Promise<void>

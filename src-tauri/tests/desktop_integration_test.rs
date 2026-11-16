@@ -33,7 +33,7 @@ fn deeplink_url_extraction_and_parsing() {
 }
 
 #[tokio::test]
-async fn shortcut_manager_recording_and_storage() {
+async fn shortcut_manager_recording_and_configuration() {
     let mgr = ShortcutManager::new();
     assert!(!mgr.is_recording());
 
@@ -43,9 +43,10 @@ async fn shortcut_manager_recording_and_storage() {
     mgr.set_recording(false);
     assert!(!mgr.is_recording());
 
-    let mut map = std::collections::HashMap::new();
+    let mut map = std::collections::HashMap::<String, String>::new();
     map.insert("showWindow".into(), "Ctrl+Alt+S".into());
-    mgr.apply_shortcuts(map).await;
+    let parsed = parse_shortcuts(&serde_json::to_value(map).unwrap()).unwrap();
+    assert_eq!(parsed["showWindow"], "Ctrl+Alt+S");
 }
 
 #[tokio::test]

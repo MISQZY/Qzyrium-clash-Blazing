@@ -1,3 +1,4 @@
+import { useWindowReleaseGuard } from './useWindowReleaseGuard'
 import type React from 'react'
 import { useState, useEffect, useCallback, useRef, useMemo, startTransition } from 'react'
 import yaml from 'yaml'
@@ -18,6 +19,7 @@ export interface RuleEditorProps {
 
 
 export function useRuleEditor({ open, profile, onSaved, onOpenChange }: RuleEditorProps) {
+  useWindowReleaseGuard(open)
   const t = useTranslations('profiles')
   const common = useTranslations('common')
   const locale = useLocale()

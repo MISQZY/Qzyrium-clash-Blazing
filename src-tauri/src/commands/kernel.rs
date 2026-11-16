@@ -38,9 +38,7 @@ pub async fn handle(
             Ok(Some(Value::Null))
         }
         "kernel:restart" => {
-            let _ = crate::core::lifecycle::stop_core_internal(state).await;
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            crate::core::lifecycle::start_core_internal(app, state).await?;
+            crate::core::lifecycle::restart_core_internal(app, state).await?;
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
             }

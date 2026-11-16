@@ -1,3 +1,4 @@
+import { useWindowReleaseGuard } from './useWindowReleaseGuard'
 import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react'
 import type { EditorView } from '@uiw/react-codemirror'
 import { useIsDarkTheme } from '../lib/theme'
@@ -25,6 +26,7 @@ export function useProfileFileEditor({
   profile,
   onSaved
 }: UseProfileFileEditorOptions) {
+  useWindowReleaseGuard(open)
   const t = useTranslations('profiles')
 
   const [originalContent, setOriginalContent] = useState('')

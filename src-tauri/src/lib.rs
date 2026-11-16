@@ -44,22 +44,24 @@ pub fn run() {
             context.config_mut().identifier.push_str(&format!(".test-{instance}"));
         }
     }
+    for window in &mut context.config_mut().app.windows {
+        if window.label == "main" { window.create = false; }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                let _ = app.emit("event:window-visibility", true);
-            }
-            for arg in &args {
-                if let Some(import_req) = crate::sys::deeplink::parse_subscription_import_url(arg) {
-                    let _ = app.emit("event:import-profile", import_req);
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                for arg in &args {
+                    if let Some(request) = crate::sys::deeplink::parse_subscription_import_url(arg) {
+                        crate::runtime::imports::enqueue(&handle, request).await;
+                    }
                 }
-            }
+                let _ = crate::runtime::windows::show(&handle).await;
+            });
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--silent"]),
@@ -87,6 +89,14 @@ pub fn run() {
                 tauri::async_runtime::block_on(settings_service.update_value(serde_json::json!({
                     "kernel": { "channel": channel }
                 })))?;
+            }
+            let preferences = settings_service.get_value_sync();
+            crate::runtime::rendering::configure(&preferences);
+            #[cfg(windows)]
+            if preferences["general"]["autoStartAsAdmin"] == true && std::env::args().any(|arg| arg == "--silent") && !crate::sys::is_elevated() {
+                crate::sys::restart_as_admin()?;
+                app_handle.exit(0);
+                return Ok(());
             }
             let (mixed_port, controller_port, secret, _) = settings_service.get_core_ports_sync();
             let process_mgr = Arc::new(MihomoProcessManager::new());
@@ -214,8 +224,11 @@ pub fn run() {
             let globe_resolver = Arc::new(crate::core::GlobeResolver::new());
             let icon_cache = Arc::new(crate::sys::ProcessIconCache::new());
             let state = AppState {
+                pending_imports: Mutex::new(std::collections::VecDeque::new()),
+                import_ready: std::sync::atomic::AtomicBool::new(false),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 core_operation: Mutex::new(()),
+                window_mgr: crate::runtime::windows::WindowManager::new(),
                 core_only: std::sync::atomic::AtomicBool::new(false),
                 process_mgr: process_mgr.clone(),
                 api_client,
@@ -249,11 +262,7 @@ pub fn run() {
 
             for arg in &args {
                 if let Some(import_req) = crate::sys::deeplink::parse_subscription_import_url(arg) {
-                    let emit_h = app_handle.clone();
-                    tauri::async_runtime::spawn(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                        let _ = emit_h.emit("event:import-profile", import_req);
-                    });
+                    state.pending_imports.try_lock().expect("new import queue is unlocked").push_back(import_req);
                 }
             }
 
@@ -287,23 +296,22 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let is_visible = window.is_visible().unwrap_or(false);
-                            let is_focused = window.is_focused().unwrap_or(false);
-                            if is_visible && is_focused {
-                                let _ = window.hide();
-                            } else {
-                                let _ = window.show();
-                                let _ = window.set_focus();
-                            }
-                        }
+                        let app = tray.app_handle().clone();
+                        tauri::async_runtime::spawn(async move { let _ = crate::runtime::windows::toggle(&app).await; });
                     }
                 })
                 .build(app)?;
 
             app.manage(state);
             app.manage(tray);
+            if !is_silent {
+                let show_app = app_handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = crate::runtime::windows::show(&show_app).await { tracing::error!("Cannot create main window: {error}"); }
+                });
+            }
+            tauri::async_runtime::spawn(crate::runtime::desktop::initialize(app_handle.clone()));
+            tauri::async_runtime::spawn(crate::runtime::windows::run(app_handle.clone()));
             tauri::async_runtime::spawn(crate::profile::scheduler::run(app_handle.clone()));
             info!("Application services initialized");
             let menu_app = app_handle.clone();
@@ -334,6 +342,12 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(move |app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
+                if code.is_none() && app.try_state::<AppState>().is_some_and(|state|
+                    state.core_only.load(Ordering::SeqCst) || state.window_mgr.releasing.load(Ordering::SeqCst)) {
+                    api.prevent_exit();
+                    return;
+                }
+
                 if shutdown.load(Ordering::SeqCst) == 2 { return; }
                 api.prevent_exit();
                 if shutdown.compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {

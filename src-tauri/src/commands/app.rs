@@ -110,7 +110,7 @@ pub async fn handle(
         }
         "app:set-shortcut-recording" => {
             let recording = payload.first().and_then(|v| v.as_bool()).unwrap_or(false);
-            state.shortcut_mgr.set_recording(recording);
+            state.shortcut_mgr.set_recording_with_app(app, recording).await?;
             Ok(Some(Value::Null))
         }
         "app:export-backup" => {
@@ -128,12 +128,23 @@ pub async fn handle(
             let saved = state.maintenance_mgr.export_diagnostics(app, state, override_path).await.map_err(|e| e.to_string())?;
             Ok(Some(serde_json::json!(saved)))
         }
+        #[cfg(all(windows, debug_assertions))]
+        "app:test-power-event" if std::env::var_os("QZYRIUM_TEST_DATA_DIR").is_some() => {
+            let suspend = payload.first().and_then(Value::as_bool).ok_or("Power event must be a boolean")?;
+            crate::sys::power_events::inject_test_event(suspend)?;
+            Ok(Some(Value::Null))
+        }
+        "app:set-window-release-blocked" => {
+            let blocked = payload.first().and_then(Value::as_bool).ok_or("Release guard must be a boolean")?;
+            state.window_mgr.release_blocked.store(blocked, std::sync::atomic::Ordering::SeqCst);
+            Ok(Some(Value::Null))
+        }
         "app:enter-core-only" => {
-            state.core_only.store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.hide();
-                let _ = app.emit("event:window-visibility", false);
-            }
+            let release_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                if let Err(error) = crate::runtime::windows::release(&release_app).await { tracing::warn!("Cannot enter core-only mode: {error}"); let _ = release_app.emit("event:warning", error); }
+            });
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
             }
@@ -147,7 +158,15 @@ pub async fn handle(
                 Ok(Some(Value::Null))
             }
         }
-        "app:complete-profile-import" => Ok(Some(Value::Null)),
+        "app:import-renderer-ready" => {
+            crate::runtime::imports::ready(app, state).await;
+            Ok(Some(Value::Null))
+        }
+        "app:complete-profile-import" => {
+            let id = payload.first().and_then(Value::as_str).ok_or("Import ID is required")?;
+            crate::runtime::imports::complete(app, state, id).await;
+            Ok(Some(Value::Null))
+        }
         "app:read-clipboard" => {
             let text = crate::sys::read_clipboard_text();
             Ok(Some(serde_json::json!(text)))

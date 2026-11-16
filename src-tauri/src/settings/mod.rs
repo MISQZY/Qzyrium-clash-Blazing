@@ -195,6 +195,7 @@ fn validate_config(config: &Value) -> Result<()> {
     for section in ["general", "kernel", "sysProxy"] {
         if !config[section].is_object() { bail!("Settings section {} must be an object", section); }
     }
+    crate::sys::shortcuts::parse_shortcuts(&config["general"]["shortcuts"]).map_err(anyhow::Error::msg)?;
     let kernel = &config["kernel"];
     crate::core::updater::CoreChannel::parse(kernel["channel"].as_str().unwrap_or_default())?;
     let mut ports = std::collections::HashSet::new();

@@ -5,6 +5,8 @@ use tauri_plugin_autostart::ManagerExt;
 use tracing::{info, warn};
 
 pub async fn apply_startup_settings(app: &AppHandle, auto_start: bool) -> Result<()> {
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
     let autolaunch = app.autolaunch();
     let current_enabled = autolaunch.is_enabled().unwrap_or(false);
 
@@ -18,15 +20,24 @@ pub async fn apply_startup_settings(app: &AppHandle, auto_start: bool) -> Result
         }
     }
 
-    #[cfg(windows)]
-    let _ = remove_legacy_startup_tasks().await;
+
+        Ok(())
+    }).await??;
 
     Ok(())
 }
 
 #[cfg(windows)]
 pub async fn remove_legacy_startup_tasks() -> Result<()> {
+    tokio::task::spawn_blocking(remove_legacy_startup_tasks_sync).await??;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn remove_legacy_startup_tasks_sync() -> Result<()> {
+    use std::os::windows::process::CommandExt;
     let output = Command::new("schtasks.exe")
+        .creation_flags(0x08000000)
         .args(["/query", "/fo", "csv", "/nh"])
         .output();
 
@@ -45,6 +56,7 @@ pub async fn remove_legacy_startup_tasks() -> Result<()> {
         if let Some(caps) = re.captures(line) {
             let task_name = &caps[1];
             let del_res = Command::new("schtasks.exe")
+                .creation_flags(0x08000000)
                 .args(["/delete", "/tn", task_name, "/f"])
                 .output();
             if let Ok(res) = del_res {

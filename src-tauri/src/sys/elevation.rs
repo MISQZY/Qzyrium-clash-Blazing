@@ -37,7 +37,7 @@ pub fn restart_as_admin() -> Result<()> {
             .collect();
         // The elevated process waits until this owner has stopped its core and
         // released the single-instance lock before initializing Tauri.
-        let parameters = format!("--wait-for-parent {}", std::process::id());
+        let parameters = format!("--wait-for-parent {}{}", std::process::id(), if std::env::args().any(|arg| arg == "--silent") { " --silent" } else { "" });
         let parameters_wide: Vec<u16> = OsStr::new(&parameters)
             .encode_wide()
             .chain(std::iter::once(0))

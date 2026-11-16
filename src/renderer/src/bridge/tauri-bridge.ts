@@ -24,7 +24,7 @@ async function callIpc<T>(channel: string, ...payload: unknown[]): Promise<T> {
   return await invoke<T>('ipc_invoke', { channel, payload })
 }
 
-function subscribeIpc<T>(event: string, callback: (data: T) => void): () => void {
+function subscribeIpc<T>(event: string, callback: (data: T) => void, onReady?: () => void): () => void {
   let disposed = false
   let unlistenFn: (() => void) | null = null
 
@@ -37,6 +37,7 @@ function subscribeIpc<T>(event: string, callback: (data: T) => void): () => void
       unlisten()
     } else {
       unlistenFn = unlisten
+      onReady?.()
     }
   }).catch((err) => {
     console.error(`Failed to subscribe to event ${event}:`, err)
@@ -60,7 +61,7 @@ function normalizeLogs(data: LogEntry | LogEntry[]): LogEntry[] {
 }
 
 export const tauriApiBridge: IElectronApi = {
-  platform: 'win32',
+  platform: typeof navigator === 'undefined' || /Windows/i.test(navigator.userAgent) ? 'win32' : /Macintosh|Mac OS X/i.test(navigator.userAgent) ? 'darwin' : 'linux',
   kernel: {
     getFailure: () => callIpc<KernelFailure | null>(IPC_CHANNELS.KERNEL_GET_FAILURE),
     getRuleWarning: () => callIpc<string | null>(IPC_CHANNELS.KERNEL_GET_RULE_WARNING),
@@ -116,6 +117,7 @@ export const tauriApiBridge: IElectronApi = {
     update: (patch: Partial<AppConfig>) => callIpc<AppConfig>(IPC_CHANNELS.APP_UPDATE_SETTINGS, patch)
   },
   window: {
+    setReleaseBlocked: (blocked: boolean) => callIpc<void>(IPC_CHANNELS.APP_SET_WINDOW_RELEASE_BLOCKED, blocked),
     releaseUnusedMemory: () => {},
     minimize: () => callIpc<void>(IPC_CHANNELS.APP_MINIMIZE),
     maximize: () => callIpc<void>(IPC_CHANNELS.APP_MAXIMIZE),
@@ -160,7 +162,7 @@ export const tauriApiBridge: IElectronApi = {
     onCoreStatus: (callback: (status: CoreState) => void) => subscribeIpc<CoreState>(IPC_CHANNELS.EVENT_CORE_STATUS, callback),
     onCoreUpdateStatus: (callback: (status: CoreUpdateStatus) => void) => subscribeIpc<CoreUpdateStatus>(IPC_CHANNELS.EVENT_CORE_UPDATE_STATUS, callback),
     onTunError: (callback: (errorText: string) => void) => subscribeIpc<string>(IPC_CHANNELS.EVENT_TUN_ERROR, callback),
-    onImportProfile: (callback: (data: { id?: string; url: string; name?: string }) => void) => subscribeIpc<{ id?: string; url: string; name?: string }>(IPC_CHANNELS.EVENT_IMPORT_PROFILE, callback),
+    onImportProfile: (callback: (data: { id?: string; url: string; name?: string }) => void) => subscribeIpc<{ id?: string; url: string; name?: string }>(IPC_CHANNELS.EVENT_IMPORT_PROFILE, callback, () => { void callIpc<void>(IPC_CHANNELS.APP_IMPORT_RENDERER_READY).catch(() => {}) }),
     onWindowVisibility: (callback: (visible: boolean) => void) => subscribeIpc<boolean>(IPC_CHANNELS.EVENT_WINDOW_VISIBILITY, callback)
   }
 }

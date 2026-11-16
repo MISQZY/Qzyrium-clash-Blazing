@@ -1,3 +1,4 @@
+import { useDialogReleaseGuard, useWindowReleaseGuard } from './hooks/useWindowReleaseGuard'
 import { PageContent } from './pages/PageContent'
 import { I18nProvider, useTranslations } from './i18n'
 import { selectedLocalization } from '@shared/custom-localization'
@@ -32,6 +33,7 @@ export default function App() {
 }
 
 function AppContent() {
+  useDialogReleaseGuard()
   const { settings } = useSettings()
   useEffect(() => {
     const onError = (e: ErrorEvent) => {
@@ -53,6 +55,7 @@ function AppContent() {
 
 function Workspace() {
   const { activeTab, setActiveTab, busy, error, dismissError } = useNavigation()
+  useWindowReleaseGuard(busy)
   const { coreStatus } = useKernel()
   const { settings, sysProxy, saveSettings } = useSettings()
   const { activeProfile, updateActiveProfile: fetchActiveProfileUpdate } = useProfiles()

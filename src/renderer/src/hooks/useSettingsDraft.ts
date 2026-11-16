@@ -1,3 +1,4 @@
+import { useWindowReleaseGuard } from './useWindowReleaseGuard'
 import { useEffect, useState, type FormEvent } from 'react'
 import type { AppConfig } from '@shared/app-config'
 import { createSettingsSectionPatch, resetSettingsSection, type SettingsSection } from '@shared/settings-config'
@@ -9,6 +10,7 @@ export function useSettingsDraft(section: SettingsSection, settings: AppConfig,
   const [bypass, setBypass] = useState(settings.sysProxy.bypass.join('\n'))
   const [dnsHijack, setDnsHijack] = useState(settings.kernel.tun.dnsHijack.join('\n'))
   const [dirty, setDirty] = useState(false)
+  useWindowReleaseGuard(dirty)
   const [message, setMessage] = useState<MessageKey<'networksettings'> | ''>('')
 
   useEffect(() => {
