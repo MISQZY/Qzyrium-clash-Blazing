@@ -109,7 +109,7 @@ pub fn run() {
 
             // Start WebSocket workers for live traffic and core logs
             let (traffic_tx, mut traffic_rx) = tokio::sync::broadcast::channel(64);
-            api_client.blocking_lock().start_traffic_ws(traffic_tx);
+            api_client.try_lock().expect("new API client is unlocked").start_traffic_ws(traffic_tx);
             let emit_traffic = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -149,13 +149,12 @@ pub fn run() {
                 data_dir,
             };
 
-            // Build initial rich tray menu matching original Electron application
-            let (initial_menu, initial_tooltip) = tauri::async_runtime::block_on(
-                crate::tray::build_tray_menu(&app_handle, &state)
-            )?;
-
+            // Construct the full menu after setup, when the native event loop can
+            // dispatch menu operations from asynchronous workers.
+            let initial_settings = state.settings_service.get_value_sync();
+            let lang = initial_settings["general"]["language"].as_str().unwrap_or("en");
+            let initial_tooltip = crate::tray::localization::get_tray_tooltip(lang, false, 0, 0);
             let mut tray_builder = TrayIconBuilder::with_id("main")
-                .menu(&initial_menu)
                 .tooltip(initial_tooltip)
                 .show_menu_on_left_click(false);
 
@@ -197,6 +196,13 @@ pub fn run() {
 
             app.manage(state);
             app.manage(tray);
+            info!("Application services initialized");
+            let menu_app = app_handle.clone();
+            tauri::async_runtime::spawn(async move {
+                if let (Some(state), Some(tray)) = (menu_app.try_state::<AppState>(), menu_app.try_state::<tauri::tray::TrayIcon>()) {
+                    crate::tray::refresh_tray_menu(&menu_app, &tray, &state).await;
+                }
+            });
 
             Ok(())
         })
