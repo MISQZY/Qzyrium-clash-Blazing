@@ -1,4 +1,4 @@
-use crate::commands::AppState;
+use crate::runtime::AppState;
 use crate::sys::{is_elevated, restart_as_admin};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
@@ -77,9 +77,7 @@ pub async fn handle(
             let core_status = state.process_mgr.get_state().await;
             let core_failure = state.process_mgr.get_failure().await;
             let session_started = state.process_mgr.get_session_started_at().await;
-            let sp = state.sys_proxy.lock().await;
-            let sp_enabled = sp.get_status().unwrap_or(false);
-            let (mixed, _, _, _) = state.settings_service.get_core_ports().await;
+            let proxy_status = crate::core::system_proxy::status(state).await?;
 
             Ok(Some(serde_json::json!({
                 "coreFailure": core_failure,
@@ -88,12 +86,7 @@ pub async fn handle(
                 "activeProfile": active_profile,
                 "coreStatus": core_status,
                 "sessionStartedAt": session_started,
-                "sysProxy": {
-                    "enabled": sp_enabled,
-                    "mode": settings.pointer("/sysProxy/mode").and_then(|m| m.as_str()).unwrap_or("manual"),
-                    "port": mixed,
-                    "host": settings.pointer("/sysProxy/host").and_then(|h| h.as_str()).unwrap_or("127.0.0.1")
-                }
+                "sysProxy": proxy_status
             })))
         }
         "app:open-folder" => {

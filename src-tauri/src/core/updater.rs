@@ -306,7 +306,7 @@ pub fn resolve_core_binary_path(
         return candidate;
     }
 
-    crate::commands::resolve_bundled_core_path(app, data_dir)
+    crate::core::resources::resolve_bundled_core_path(app, data_dir)
 }
 
 pub fn read_cores_metadata(data_dir: &Path) -> CoresMetadata {
@@ -358,7 +358,7 @@ pub fn get_core_info(app: &AppHandle, data_dir: &Path, current_channel: &str) ->
     let has_alpha = alpha_path.exists();
     let has_custom_stable = stable_custom_path.exists();
 
-    let bundled_path = crate::commands::resolve_bundled_core_path(app, data_dir);
+    let bundled_path = crate::core::resources::resolve_bundled_core_path(app, data_dir);
     let (bundled_ver, bundled_build) = inspect_binary(&bundled_path);
 
     let (stable_ver, stable_build) = if has_custom_stable {
@@ -700,7 +700,7 @@ pub async fn download_and_extract_core(
 
 pub async fn switch_or_install_core(
     app: &AppHandle,
-    state: &crate::commands::AppState,
+    state: &crate::runtime::AppState,
     target_channel: &str,
     force_install: bool,
 ) -> std::result::Result<CoreVersionInfo, String> {
@@ -767,7 +767,7 @@ pub async fn switch_or_install_core(
     } else if target_binary.exists() {
         target_binary.clone()
     } else {
-        crate::commands::resolve_bundled_core_path(app, &state.data_dir)
+        crate::core::resources::resolve_bundled_core_path(app, &state.data_dir)
     };
 
     // 1. Test candidate binary with -t
@@ -825,7 +825,7 @@ pub async fn switch_or_install_core(
         }
         if was_running {
             stopped = true;
-            crate::tray::stop_core_locked(state).await?;
+            crate::core::lifecycle::stop_core_locked(state).await?;
         }
         if let Some((ref temp_path, _, _, _)) = temp_candidate {
             if target_binary.exists() {
@@ -838,7 +838,7 @@ pub async fn switch_or_install_core(
             "kernel": { "channel": target_channel }
         })).await.map_err(|e| e.to_string())?;
         settings_changed = true;
-        if was_running { crate::tray::start_core_locked(app, state).await?; }
+        if was_running { crate::core::lifecycle::start_core_locked(app, state).await?; }
 
         let mut meta = journal.metadata.clone();
         meta.active_channel = target_channel.to_string();
@@ -860,7 +860,7 @@ pub async fn switch_or_install_core(
 
     if let Err(error) = result {
         let rollback = async {
-            if stopped { crate::tray::stop_core_locked(state).await?; }
+            if stopped { crate::core::lifecycle::stop_core_locked(state).await?; }
             if journal_written {
                 recover_installation(&state.data_dir, target_channel, &settings).map_err(|e| e.to_string())?;
             } else if settings_changed {
@@ -871,7 +871,7 @@ pub async fn switch_or_install_core(
                     "kernel": { "channel": previous_channel }
                 })).await.map_err(|e| e.to_string())?;
             }
-            if stopped { crate::tray::start_core_locked(app, state).await?; }
+            if stopped { crate::core::lifecycle::start_core_locked(app, state).await?; }
             Ok::<(), String>(())
         }.await;
         if let Some((ref temp_path, _, _, _)) = temp_candidate { let _ = fs::remove_file(temp_path); }

@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod runtime;
 pub mod commands;
 pub mod core;
 pub mod profile;
@@ -79,7 +80,7 @@ pub fn run() {
                 }
             }
 
-            crate::commands::install_geo_resources(&app_handle, &data_dir);
+            crate::core::resources::install_geo_resources(&app_handle, &data_dir);
 
             let settings_service = Arc::new(SettingService::new(&data_dir));
             if let Some(channel) = recovered_channel {
@@ -96,7 +97,7 @@ pub fn run() {
             let profile_repo = Arc::new(ProfileRepository::new(data_dir.join("profiles")).with_runtime(
                 crate::profile::repository::SubscriptionRuntime {
                     settings: settings_service.clone(), process: process_mgr.clone(), api: api_client.clone(),
-                    binary: crate::commands::resolve_mihomo_path(&app_handle, &data_dir), data_dir: data_dir.clone(),
+                    bundled_binary: crate::core::resources::resolve_bundled_core_path(&app_handle, &data_dir), data_dir: data_dir.clone(),
                 }
             ));
 
@@ -343,7 +344,7 @@ pub fn run() {
                     let shutdown = shutdown.clone();
                     tauri::async_runtime::spawn(async move {
                         if let Some(state) = app.try_state::<AppState>() {
-                            if let Err(error) = crate::tray::stop_core_internal(&state).await {
+                            if let Err(error) = crate::core::lifecycle::stop_core_internal(&state).await {
                                 tracing::error!("Failed to stop core during shutdown: {}", error);
                             }
                         }

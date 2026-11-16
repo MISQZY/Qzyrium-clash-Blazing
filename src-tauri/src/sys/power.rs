@@ -61,7 +61,7 @@ impl PowerManager {
         self.suspended.store(false, Ordering::SeqCst);
         self.cancel_recovery().await;
 
-        let state = match app.try_state::<crate::commands::AppState>() {
+        let state = match app.try_state::<crate::runtime::AppState>() {
             Some(s) => s,
             None => return,
         };
@@ -89,7 +89,7 @@ impl PowerManager {
 
         let handle = tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(delay_seconds)).await;
-            if let Some(state) = app.try_state::<crate::commands::AppState>() {
+            if let Some(state) = app.try_state::<crate::runtime::AppState>() {
                 if !state.power_mgr.can_recover(sequence) { return; }
                 let current_settings = state.settings_service.get_value().await;
                 let enabled = current_settings
@@ -116,7 +116,7 @@ impl PowerManager {
                     }
                 }
 
-                if let Err(e) = crate::tray::recover_core_internal(&app, &state, sequence, true).await {
+                if let Err(e) = crate::core::lifecycle::recover_core_internal(&app, &state, sequence, true).await {
                     error!("Connection recovery after wake-up failed: {e}");
                 }
             }
@@ -130,7 +130,7 @@ impl PowerManager {
             return;
         }
 
-        let state = match app.try_state::<crate::commands::AppState>() {
+        let state = match app.try_state::<crate::runtime::AppState>() {
             Some(s) => s,
             None => return,
         };
@@ -166,8 +166,8 @@ impl PowerManager {
 
         let handle = tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(delay_seconds)).await;
-            if let Some(state) = app.try_state::<crate::commands::AppState>() {
-                if let Err(e) = crate::tray::recover_core_internal(&app, &state, sequence, false).await {
+            if let Some(state) = app.try_state::<crate::runtime::AppState>() {
+                if let Err(e) = crate::core::lifecycle::recover_core_internal(&app, &state, sequence, false).await {
                     error!("Automatic core restart failed: {e}");
                 }
             }

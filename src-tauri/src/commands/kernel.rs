@@ -24,23 +24,23 @@ pub async fn handle(
         }
         "kernel:get-rule-warning" => Ok(Some(Value::Null)),
         "kernel:start" => {
-            crate::tray::start_core_internal(app, state).await?;
+            crate::core::lifecycle::start_core_internal(app, state).await?;
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
             }
             Ok(Some(Value::Null))
         }
         "kernel:stop" => {
-            crate::tray::stop_core_internal(state).await?;
+            crate::core::lifecycle::stop_core_internal(state).await?;
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
             }
             Ok(Some(Value::Null))
         }
         "kernel:restart" => {
-            let _ = crate::tray::stop_core_internal(state).await;
+            let _ = crate::core::lifecycle::stop_core_internal(state).await;
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            crate::tray::start_core_internal(app, state).await?;
+            crate::core::lifecycle::start_core_internal(app, state).await?;
             if let Some(tray) = app.try_state::<tauri::tray::TrayIcon>() {
                 crate::tray::refresh_tray_menu(app, &tray, state).await;
             }

@@ -13,3 +13,8 @@ pub use globe::{GeoIpService, GeoLocation, GeoRoute, GlobeLocations, GlobeResolv
 pub use process::{CoreState, MihomoProcessManager};
 pub use service::CoreService;
 pub use updater::{CoreChannel, CoreUpdateStatus, CoreVersionInfo};
+
+pub mod lifecycle;
+pub mod resources;
+pub mod system_proxy;
+pub mod runtime_settings;

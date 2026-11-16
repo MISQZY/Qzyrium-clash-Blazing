@@ -253,7 +253,7 @@ impl GlobeResolver {
         }
     }
 
-    pub async fn get_locations(&self, state: &crate::commands::AppState) -> GlobeLocations {
+    pub async fn get_locations(&self, state: &crate::runtime::AppState) -> GlobeLocations {
         let is_running = state.process_mgr.get_state().await == crate::core::CoreState::Running;
         let origin = self.geo_ip.get_origin().await;
 

@@ -21,7 +21,7 @@ pub async fn run(app: AppHandle) {
     let mut startup = true;
     let mut attempted = HashMap::<String,i64>::new();
     loop {
-        if let Some(state) = app.try_state::<crate::commands::AppState>() {
+        if let Some(state) = app.try_state::<crate::runtime::AppState>() {
             if state.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { break; }
             let settings = state.settings_service.get_value().await;
             let profiles = state.profile_repo.get_list().await;
@@ -46,8 +46,8 @@ pub async fn run(app: AppHandle) {
             }
             if active_changed && state.process_mgr.get_state().await == crate::core::CoreState::Running {
                 let result = async {
-                    crate::tray::stop_core_internal(&state).await?;
-                    crate::tray::start_core_internal(&app,&state).await
+                    crate::core::lifecycle::stop_core_internal(&state).await?;
+                    crate::core::lifecycle::start_core_internal(&app,&state).await
                 }.await;
                 if let Err(error) = result { let _ = app.emit("event:warning", error); }
             }

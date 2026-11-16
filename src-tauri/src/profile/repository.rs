@@ -18,7 +18,7 @@ pub struct SubscriptionRuntime {
     pub settings: Arc<crate::settings::SettingService>,
     pub process: Arc<crate::core::MihomoProcessManager>,
     pub api: Arc<Mutex<crate::core::MihomoApiClient>>,
-    pub binary: PathBuf,
+    pub bundled_binary: PathBuf,
     pub data_dir: PathBuf,
 }
 
@@ -102,8 +102,11 @@ impl ProfileRepository {
         let content = convert_subscription(content)?;
         let rules = self.get_custom_rules(id).await?;
         let checked = if let Some(runtime) = &self.runtime {
-            let builder = crate::core::ActiveConfigBuilder::from_settings(runtime.settings.get_value().await);
-            crate::core::rule_validation::validate_rules(&builder, &content, rules, &runtime.binary, &runtime.data_dir).await?
+            let settings = runtime.settings.get_value().await;
+            let binary = crate::core::resources::resolve_installed_core(&runtime.data_dir,
+                settings["kernel"]["channel"].as_str().unwrap_or("stable"), &runtime.bundled_binary);
+            let builder = crate::core::ActiveConfigBuilder::from_settings(settings);
+            crate::core::rule_validation::validate_rules(&builder, &content, rules, &binary, &runtime.data_dir).await?
         } else { rules };
         Ok((content, checked))
     }

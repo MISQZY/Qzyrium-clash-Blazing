@@ -36,7 +36,7 @@ impl ShortcutManager {
         }
 
         info!("Triggering shortcut action: {action}");
-        let state = match app.try_state::<crate::commands::AppState>() {
+        let state = match app.try_state::<crate::runtime::AppState>() {
             Some(s) => s,
             None => return,
         };
