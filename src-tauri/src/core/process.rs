@@ -27,6 +27,7 @@ pub struct KernelFailure {
 }
 
 pub struct MihomoProcessManager {
+    lifecycle: Mutex<()>,
     state: Arc<Mutex<CoreState>>,
     stop_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     explicit_stop: Arc<AtomicBool>,
@@ -44,6 +45,7 @@ impl MihomoProcessManager {
         let (failure_tx, _) = broadcast::channel(16);
 
         Self {
+            lifecycle: Mutex::new(()),
             state: Arc::new(Mutex::new(CoreState::Stopped)),
             stop_tx: Arc::new(Mutex::new(None)),
             explicit_stop: Arc::new(AtomicBool::new(false)),
@@ -89,6 +91,7 @@ impl MihomoProcessManager {
     }
 
     pub async fn start(&self, binary_path: PathBuf, config_path: PathBuf, data_dir: PathBuf) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().await;
         let current_state = self.get_state().await;
         if current_state == CoreState::Running || current_state == CoreState::Starting {
             return Ok(());
@@ -118,6 +121,7 @@ impl MihomoProcessManager {
             .arg(&data_dir)
             .arg("-f")
             .arg(&config_path)
+            .kill_on_drop(true)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -198,10 +202,6 @@ impl MihomoProcessManager {
             *started_at_arc.lock().await = None;
             let was_explicit = explicit_stop_arc.load(Ordering::SeqCst);
 
-            let mut state_guard = state_arc.lock().await;
-            *state_guard = CoreState::Stopped;
-            let _ = state_tx_arc.send(CoreState::Stopped);
-
             if !was_explicit {
                 let exit_code = status_opt.and_then(|s| s.code());
                 warn!("Mihomo process terminated unexpectedly with exit code: {:?}", exit_code);
@@ -214,12 +214,16 @@ impl MihomoProcessManager {
                 *failure_arc.lock().await = Some(fail.clone());
                 let _ = failure_tx_arc.send(fail);
             }
+            // Publish Stopped only after all session bookkeeping is complete.
+            *state_arc.lock().await = CoreState::Stopped;
+            let _ = state_tx_arc.send(CoreState::Stopped);
         });
 
         Ok(())
     }
 
     pub async fn stop(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock().await;
         let current_state = self.get_state().await;
         if current_state == CoreState::Stopped || current_state == CoreState::Stopping {
             return Ok(());
@@ -237,17 +241,16 @@ impl MihomoProcessManager {
         // Wait up to 3 seconds for state to change to Stopped
         let mut rx = self.state_tx.subscribe();
         if *self.state.lock().await != CoreState::Stopped {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-                while let Ok(state) = rx.recv().await {
-                    if state == CoreState::Stopped {
-                        break;
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    match rx.recv().await {
+                        Ok(CoreState::Stopped) => return Ok(()),
+                        Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {},
+                        Err(broadcast::error::RecvError::Closed) => return Err("Core state channel closed".to_string()),
                     }
                 }
-            }).await;
+            }).await.map_err(|_| "Timed out waiting for Mihomo to stop".to_string())??;
         }
-
-        *self.session_started_at.lock().await = None;
-        self.set_state(CoreState::Stopped).await;
         Ok(())
     }
 }

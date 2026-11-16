@@ -231,11 +231,13 @@ rules:
     let process_mgr = MihomoProcessManager::new();
     let mut state_rx = process_mgr.subscribe_state();
 
-    // Start core
-    process_mgr
-        .start(binary_path, config_path, data_dir)
-        .await
-        .expect("process started");
+    // Concurrent starts must create exactly one process/session.
+    let (first, second) = tokio::join!(
+        process_mgr.start(binary_path.clone(), config_path.clone(), data_dir.clone()),
+        process_mgr.start(binary_path.clone(), config_path.clone(), data_dir.clone())
+    );
+    first.expect("first start");
+    second.expect("second start");
 
     assert_eq!(process_mgr.get_state().await, CoreState::Running);
 
@@ -255,7 +257,9 @@ rules:
 
     // Perform disconnect and measure stop time (must not deadlock!)
     let start_stop = Instant::now();
-    process_mgr.stop().await.expect("process stopped cleanly");
+    let (first, second) = tokio::join!(process_mgr.stop(), process_mgr.stop());
+    first.expect("first stop");
+    second.expect("second stop");
     let stop_duration = start_stop.elapsed();
 
     println!("Process stopped cleanly in {:?}", stop_duration);
@@ -278,6 +282,13 @@ rules:
         }
     }
     assert!(saw_stopped, "State subscriber should receive CoreState::Stopped");
+    assert!(process_mgr.get_failure().await.is_none());
+    assert!(process_mgr.get_session_started_at().await.is_none());
+
+    // Restart must not race with bookkeeping from the previous supervisor.
+    process_mgr.start(binary_path, config_path, data_dir).await.expect("restart");
+    process_mgr.stop().await.expect("stop restarted core");
+    assert!(process_mgr.get_failure().await.is_none());
 }
 
 #[test]
