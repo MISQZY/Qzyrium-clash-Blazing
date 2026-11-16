@@ -50,11 +50,23 @@ pub async fn handle(
             Ok(Some(Value::Null))
         }
         "app:get-app-version" => Ok(Some(serde_json::json!(app.package_info().version.to_string()))),
-        "app:check-updates" | "app:get-updater-status" => Ok(Some(serde_json::json!({
-            "status": "idle",
-            "updateAvailable": false
-        }))),
-        "app:get-whats-new" => Ok(Some(Value::Null)),
+        "app:check-updates" => {
+            let status = state.app_updater.check_updates(app).await.map_err(|e| e.to_string())?;
+            Ok(Some(serde_json::to_value(status).unwrap_or(Value::Null)))
+        }
+        "app:get-updater-status" => {
+            let status = state.app_updater.get_status().await;
+            Ok(Some(serde_json::to_value(status).unwrap_or(Value::Null)))
+        }
+        "app:download-update" => {
+            state.app_updater.download_update(app).await.map_err(|e| e.to_string())?;
+            Ok(Some(Value::Null))
+        }
+        "app:get-whats-new" => {
+            let ver = app.package_info().version.to_string();
+            let payload = state.app_updater.get_whats_new(&state.data_dir, &ver).await;
+            Ok(Some(serde_json::to_value(payload).unwrap_or(Value::Null)))
+        }
         "app:get-boot-snapshot" => {
             let settings = state.settings_service.get_value().await;
             let profiles = state.profile_repo.get_list().await;

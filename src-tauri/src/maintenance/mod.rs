@@ -1,6 +1,11 @@
+pub mod app_updater;
 pub mod backup;
 pub mod diagnostics;
 
+pub use app_updater::{
+    compare_versions, is_stable_version, AppUpdateManager, AppUpdaterStatus, WhatsNewEntry,
+    WhatsNewPayload,
+};
 pub use backup::{apply_pending_backup, parse_backup, stage_backup_restore, Backup, BackupProfile};
 pub use diagnostics::{create_diagnostics, redact_diagnostic_log, DiagnosticsInput};
 
