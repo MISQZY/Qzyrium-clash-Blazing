@@ -100,6 +100,7 @@ pub fn deep_merge(target: &mut Value, patch: &Value) {
 
 pub struct SettingService {
     config_path: PathBuf,
+    load_error: Option<String>,
     config: Arc<std::sync::RwLock<Value>>,
     operation: Mutex<()>,
 }
@@ -107,23 +108,56 @@ pub struct SettingService {
 impl SettingService {
     pub fn new(data_dir: &Path) -> Self {
         let config_path = data_dir.join("settings.json");
-        let mut config = default_app_config_json();
-
-        if config_path.exists() {
-            if let Ok(file_content) = fs::read_to_string(&config_path) {
-                if let Ok(user_json) = serde_json::from_str::<Value>(&file_content) {
-                    let mut candidate = config.clone();
-                    deep_merge(&mut candidate, &user_json);
-                    if validate_config(&candidate).is_ok() { config = candidate; }
+        let loaded = (|| -> Result<Value> {
+            let bytes = match fs::read(&config_path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(default_app_config_json()),
+                Err(error) => return Err(error.into()),
+            };
+            let result = (|| -> Result<Value> {
+                let stored: Value = serde_json::from_slice(&bytes)?;
+                let mut config = default_app_config_json();
+                deep_merge(&mut config, &stored);
+                validate_config(&config)?;
+                Ok(config)
+            })();
+            match result {
+                Ok(config) => Ok(config),
+                Err(error) => {
+                    use std::io::Write;
+                    let backup = data_dir.join(format!("settings.corrupt-{}.json", uuid::Uuid::new_v4()));
+                    let preserved = (|| -> Result<()> {
+                        let mut options = fs::OpenOptions::new();
+                        options.write(true).create_new(true);
+                        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+                        let mut file = options.open(&backup)?;
+                        file.write_all(&bytes)?;
+                        file.sync_all()?;
+                        Ok(())
+                    })();
+                    match preserved {
+                        Ok(()) => bail!("Invalid settings.json: {error:#}. Original preserved at {}. Restore valid settings before starting the application", backup.display()),
+                        Err(backup_error) => bail!("Invalid settings.json: {error:#}. Backup failed: {backup_error:#}. Original file was not modified"),
+                    }
                 }
             }
-        }
+        })();
+        let (config, load_error) = match loaded {
+            Ok(config) => (config, None),
+            Err(error) => (default_app_config_json(), Some(format!("Cannot load settings: {error:#}"))),
+        };
 
         Self {
             config_path,
+            load_error,
             config: Arc::new(std::sync::RwLock::new(config)),
             operation: Mutex::new(()),
         }
+    }
+
+    pub fn check_storage(&self) -> Result<()> {
+        if let Some(error) = &self.load_error { bail!("{error}"); }
+        Ok(())
     }
 
     pub async fn get_value(&self) -> Value { self.get_value_sync() }
@@ -144,6 +178,7 @@ impl SettingService {
     }
 
     async fn commit(&self, candidate: Value) -> Result<Value> {
+        self.check_storage()?;
         validate_config(&candidate)?;
         if let Some(parent) = self.config_path.parent() { tokio::fs::create_dir_all(parent).await?; }
         let json = serde_json::to_vec_pretty(&candidate)?;
@@ -239,12 +274,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_stored_settings_fall_back_to_defaults() {
-        let dir = tempdir().unwrap();
-        fs::write(dir.path().join("settings.json"), "null").unwrap();
-        let service = SettingService::new(dir.path());
-        assert_eq!(service.get_core_ports().await.0, 7895);
-        assert!(service.get_value().await.is_object());
+    async fn invalid_stored_settings_are_preserved_and_cannot_be_overwritten() {
+        for bytes in [b"null".as_slice(), b"{broken", b"{\"kernel\":{\"mixedPort\":-1}}", &[0xff, 0xfe]] {
+            let dir = tempdir().unwrap();
+            fs::write(dir.path().join("settings.json"), bytes).unwrap();
+            let service = SettingService::new(dir.path());
+            let error = service.check_storage().unwrap_err().to_string();
+            assert!(error.contains("Original preserved"));
+            assert!(service.update_value(serde_json::json!({})).await.is_err());
+            assert!(service.replace_value(default_app_config_json()).await.is_err());
+            assert_eq!(fs::read(dir.path().join("settings.json")).unwrap(), bytes);
+            let backup = fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().path())
+                .find(|path| path.file_name().unwrap().to_string_lossy().starts_with("settings.corrupt-")).unwrap();
+            assert_eq!(fs::read(backup).unwrap(), bytes);
+        }
     }
 
     #[tokio::test]

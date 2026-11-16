@@ -85,6 +85,7 @@ pub fn run() {
             crate::core::resources::install_geo_resources(&app_handle, &data_dir);
 
             let settings_service = Arc::new(SettingService::new(&data_dir));
+            settings_service.check_storage()?;
             if let Some(channel) = recovered_channel {
                 tauri::async_runtime::block_on(settings_service.update_value(serde_json::json!({
                     "kernel": { "channel": channel }
