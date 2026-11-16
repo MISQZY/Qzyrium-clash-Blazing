@@ -38,9 +38,17 @@ Both native scenarios verify exactly one Mihomo process, rejection of a second a
 
 The Rust backend and React interface are still being brought to feature parity with the Electron project. Passing the checks above does not imply full parity. Remaining work includes:
 
-- Startup preferences, shortcuts, deep links, sleep/reconnect and core-only mode.
 - Globe GeoIP resolution and process icons.
 - PAC mode and Linux system integration.
+
+## Desktop integration: startup, shortcuts, deep links, sleep recovery, and core-only mode
+
+Desktop lifecycle features ensure continuous operation across OS power events, application launches, and system integration points:
+- **Startup preferences:** Configurable autostart integration with Windows login items and background cleanup of legacy scheduled tasks (`Qzyrium-clash-Startup-S-*`), plus silent launch to tray with `--silent` or `general.silentStart`.
+- **Shortcuts & recording:** Global shortcut dispatch (`showWindow`, `sysProxy`, `tun`, and routing modes) with an interactive recording guard to prevent hotkey collisions during configuration.
+- **Deep links:** Windows URL protocol registration for `clash://`, `qzyrium://`, and `mihomo://` with argument extraction, forward and single-instance routing via `event:import-profile`.
+- **Power management & sleep recovery:** Tracks core connection state before OS suspend, automatically testing API responsiveness upon wake-up and restarting unresponsive core instances after configurable delays (`reconnectAfterSleep`, `resumeDelaySeconds`). Unexpected core exits trigger bounded restart attempts (`autoRestartCore`, `coreRestartMaxAttempts`).
+- **Core-only mode:** Headless operation keeping Mihomo running while the UI window is hidden and released, accessible from tray menu toggles (`coreOnlyMode`) and IPC (`app:enter-core-only`).
 
 ## Application/core updates and channel management
 
