@@ -297,8 +297,10 @@ pub fn run() {
                 api.prevent_close();
                 let app = window.app_handle();
                 let quit = app.state::<AppState>().settings_service.get_value_sync()["general"]["closeAction"] == "quit";
-                if quit { app.exit(0); }
-                else {
+                if quit {
+                    let _ = window.destroy();
+                    app.exit(0);
+                } else {
                     let _ = window.hide();
                     let _ = app.emit("event:window-visibility", false);
                 }

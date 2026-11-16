@@ -28,6 +28,9 @@ pub async fn handle(
         }
         "app:close" => {
             if state.settings_service.get_value().await["general"]["closeAction"] == "quit" {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.destroy();
+                }
                 app.exit(0);
             } else if let Some(win) = app.get_webview_window("main") {
                 win.hide().map_err(|e| e.to_string())?;
