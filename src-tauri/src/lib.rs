@@ -61,15 +61,21 @@ pub fn run() {
             if let Err(e) = crate::maintenance::apply_pending_backup(&data_dir) {
                 tracing::error!("Failed to apply pending backup restore: {}", e);
             }
+            let mut recovered_channel = None;
             for channel in ["stable", "alpha"] {
-                if let Err(e) = crate::core::updater::recover_installation(&data_dir, channel, &serde_json::Value::Null) {
-                    tracing::error!("Failed to recover {channel} core installation: {}", e);
+                if let Some(previous) = crate::core::updater::recover_installation(&data_dir, channel, &serde_json::Value::Null)? {
+                    recovered_channel = Some(previous);
                 }
             }
 
             crate::commands::install_geo_resources(&app_handle, &data_dir);
 
             let settings_service = Arc::new(SettingService::new(&data_dir));
+            if let Some(channel) = recovered_channel {
+                tauri::async_runtime::block_on(settings_service.update_value(serde_json::json!({
+                    "kernel": { "channel": channel }
+                })))?;
+            }
             let (mixed_port, controller_port, secret, _) = settings_service.get_core_ports_sync();
             let process_mgr = Arc::new(MihomoProcessManager::new());
             let proxy_service = SysProxyService::new(mixed_port, &data_dir);

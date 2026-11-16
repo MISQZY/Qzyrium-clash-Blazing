@@ -321,9 +321,22 @@ pub fn write_cores_metadata(data_dir: &Path, metadata: &CoresMetadata) -> Result
     let dir = data_dir.join("cores");
     fs::create_dir_all(&dir)?;
     let file = dir.join("metadata.json");
-    let content = serde_json::to_string_pretty(metadata)?;
-    fs::write(file, content)?;
-    Ok(())
+    write_installation_json(&file, metadata)
+}
+
+fn write_installation_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    use std::io::Write;
+    let temp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(&serde_json::to_vec_pretty(value)?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&temp); }
+    result
 }
 
 pub fn get_core_info(app: &AppHandle, data_dir: &Path, current_channel: &str) -> CoreVersionInfo {
@@ -406,26 +419,26 @@ pub fn recover_installation(
     if !journal.committed {
         if backup.exists() {
             if binary.exists() {
-                let _ = fs::remove_file(&binary);
+                fs::remove_file(&binary)?;
             }
             fs::rename(&backup, &binary)
                 .map_err(|e| anyhow!("Failed to restore backup binary: {e}"))?;
         } else if !journal.had_binary {
             if binary.exists() {
-                let _ = fs::remove_file(&binary);
+                fs::remove_file(&binary)?;
             }
         } else if !binary.exists() {
             return Err(anyhow!("Cannot recover previous {channel} core: binary and backup missing"));
         }
 
-        let _ = write_cores_metadata(data_dir, &journal.metadata);
+        write_cores_metadata(data_dir, &journal.metadata)?;
         restored_channel = Some(journal.previous_channel.clone());
         warn!("Recovered interrupted {channel} core installation (reverted to {})", journal.previous_channel);
     } else if backup.exists() {
-        let _ = fs::remove_file(&backup);
+        fs::remove_file(&backup)?;
     }
 
-    let _ = fs::remove_file(&journal_file);
+    fs::remove_file(&journal_file)?;
     Ok(restored_channel)
 }
 
@@ -779,131 +792,94 @@ pub async fn switch_or_install_core(
         return Err(test_err.to_string());
     }
 
-    // 2. Perform switch / promotion
+    // Keep the lifecycle lock through promotion, startup and rollback.
     let was_running = state.process_mgr.get_state().await == crate::core::CoreState::Running;
-    let had_binary = target_binary.exists();
     let backup_path = channel_dir.join("mihomo.backup");
     let journal_path = channel_dir.join("installation.json");
-
-    let is_promotion = temp_candidate.is_some();
-
-    if is_promotion {
-        // Write uncommitted journal
-        let journal = InstallationJournal {
-            previous_channel: previous_channel.clone(),
-            had_binary,
-            metadata: read_cores_metadata(&state.data_dir),
-            committed: false,
-        };
-        let _ = std::fs::create_dir_all(&channel_dir);
-        let _ = std::fs::write(&journal_path, serde_json::to_string_pretty(&journal).unwrap());
-
-        if target_binary.exists() {
-            let _ = std::fs::rename(&target_binary, &backup_path);
+    let mut journal = InstallationJournal {
+        previous_channel: previous_channel.clone(),
+        had_binary: target_binary.exists(),
+        metadata: read_cores_metadata(&state.data_dir),
+        committed: false,
+    };
+    let mut journal_written = false;
+    let mut stopped = false;
+    let mut settings_changed = false;
+    let result = async {
+        if temp_candidate.is_some() {
+            fs::create_dir_all(&channel_dir).map_err(|e| e.to_string())?;
+            if backup_path.exists() { return Err("An unrecovered core backup already exists".to_string()); }
+            write_installation_json(&journal_path, &journal).map_err(|e| e.to_string())?;
+            journal_written = true;
         }
-        let (ref temp_path, _, _, _) = temp_candidate.as_ref().unwrap();
-        if let Err(e) = std::fs::rename(temp_path, &target_binary) {
-            // Restore from backup
-            if backup_path.exists() {
-                let _ = std::fs::rename(&backup_path, &target_binary);
-            }
-            let _ = std::fs::remove_file(&journal_path);
-            let _ = app.emit(
-                "event:core-update-status",
-                serde_json::json!({
-                    "state": "error",
-                    "message": format!("Promotion failed: {e}"),
-                    "rolledBack": true
-                }),
-            );
-            return Err(format!("Promotion failed: {e}"));
-        }
-    }
-
-    // Stop current core if running
-    if was_running {
-        let _ = crate::tray::stop_core_internal(state).await;
-    }
-
-    // Try starting new core if was running
-    let mut switch_err = None;
-    if was_running {
-        if let Err(e) = crate::tray::start_core_internal(app, state).await {
-            switch_err = Some(e);
-        }
-    }
-
-    if let Some(err) = switch_err {
-        // Rollback
-        tracing::error!("Failed to start new core, rolling back: {}", err);
-        if is_promotion {
-            if backup_path.exists() {
-                let _ = std::fs::remove_file(&target_binary);
-                let _ = std::fs::rename(&backup_path, &target_binary);
-            } else if !had_binary {
-                let _ = std::fs::remove_file(&target_binary);
-            }
-            let _ = std::fs::remove_file(&journal_path);
-        }
-        // Restore settings
-        let _ = state
-            .settings_service
-            .update_value(serde_json::json!({
-                "kernel": { "channel": previous_channel }
-            }))
-            .await;
-
         if was_running {
-            let _ = crate::tray::start_core_internal(app, state).await;
+            stopped = true;
+            crate::tray::stop_core_locked(state).await?;
         }
-
-        let _ = app.emit(
-            "event:core-update-status",
-            serde_json::json!({
-                "state": "error",
-                "message": format!("Startup failed: {err}"),
-                "rolledBack": true
-            }),
-        );
-        return Err(format!(
-            "Core switch failed: {err}. Rolled back to previous core."
-        ));
-    }
-
-    // Success! Update settings
-    let _ = state
-        .settings_service
-        .update_value(serde_json::json!({
+        if let Some((ref temp_path, _, _, _)) = temp_candidate {
+            if target_binary.exists() {
+                fs::rename(&target_binary, &backup_path).map_err(|e| e.to_string())?;
+            }
+            fs::rename(temp_path, &target_binary).map_err(|e| e.to_string())?;
+        }
+        // Binary resolution reads this setting when starting the candidate.
+        state.settings_service.update_value(serde_json::json!({
             "kernel": { "channel": target_channel }
-        }))
-        .await;
+        })).await.map_err(|e| e.to_string())?;
+        settings_changed = true;
+        if was_running { crate::tray::start_core_locked(app, state).await?; }
 
-    // Update metadata
-    let mut meta = read_cores_metadata(&state.data_dir);
-    meta.active_channel = target_channel.to_string();
-    if let Some((_, ref remote_ver, ref remote_build, ref sha)) = temp_candidate {
-        let channel_meta = CoreChannelMetadata {
-            version: remote_ver.clone(),
-            build: remote_build.clone(),
-            sha256: Some(sha.clone()),
-            installed_at: chrono::Utc::now().to_rfc3339(),
+        let mut meta = journal.metadata.clone();
+        meta.active_channel = target_channel.to_string();
+        if let Some((_, ref version, ref build, ref sha)) = temp_candidate {
+            let channel_meta = CoreChannelMetadata {
+                version: version.clone(), build: build.clone(), sha256: Some(sha.clone()),
+                installed_at: chrono::Utc::now().to_rfc3339(),
+            };
+            if target_channel == "alpha" { meta.alpha = Some(channel_meta); }
+            else { meta.stable = Some(channel_meta); }
+        }
+        write_cores_metadata(&state.data_dir, &meta).map_err(|e| e.to_string())?;
+        if journal_written {
+            journal.committed = true;
+            write_installation_json(&journal_path, &journal).map_err(|e| e.to_string())?;
+        }
+        Ok::<(), String>(())
+    }.await;
+
+    if let Err(error) = result {
+        let rollback = async {
+            if stopped { crate::tray::stop_core_locked(state).await?; }
+            if journal_written {
+                recover_installation(&state.data_dir, target_channel, &settings).map_err(|e| e.to_string())?;
+            } else if settings_changed {
+                write_cores_metadata(&state.data_dir, &journal.metadata).map_err(|e| e.to_string())?;
+            }
+            if settings_changed {
+                state.settings_service.update_value(serde_json::json!({
+                    "kernel": { "channel": previous_channel }
+                })).await.map_err(|e| e.to_string())?;
+            }
+            if stopped { crate::tray::start_core_locked(app, state).await?; }
+            Ok::<(), String>(())
+        }.await;
+        if let Some((ref temp_path, _, _, _)) = temp_candidate { let _ = fs::remove_file(temp_path); }
+        let message = match &rollback {
+            Ok(()) => format!("Core switch failed: {error}. Rolled back to previous core."),
+            Err(recovery) => format!("Core switch failed: {error}. Rollback failed: {recovery}"),
         };
-        if target_channel == "alpha" {
-            meta.alpha = Some(channel_meta);
-        } else {
-            meta.stable = Some(channel_meta);
+        let _ = app.emit("event:core-update-status", serde_json::json!({
+            "state": "error", "message": message, "rolledBack": rollback.is_ok()
+        }));
+        let _ = app.emit("event:settings-changed", ());
+        return Err(message);
+    }
+    if journal_written {
+        // A committed journal is safe to clean up again on the next startup.
+        if let Err(error) = recover_installation(&state.data_dir, target_channel, &settings) {
+            warn!("Core installation cleanup deferred: {error}");
         }
     }
-    let _ = write_cores_metadata(&state.data_dir, &meta);
-
-    // Commit journal
-    if is_promotion {
-        if backup_path.exists() {
-            let _ = std::fs::remove_file(&backup_path);
-        }
-        let _ = std::fs::remove_file(&journal_path);
-    }
-
     let info = get_core_info(app, &state.data_dir, target_channel);
     let _ = app.emit(
         "event:core-update-status",

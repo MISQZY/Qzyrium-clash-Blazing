@@ -150,6 +150,31 @@ a087ace56595d2a12f66518ab690fa9e563c129fe6583936cdd5f1f9b60a7a82  ./mihomo-windo
 }
 
 #[test]
+fn failed_recovery_retains_journal_until_metadata_can_be_restored() {
+    let temp = tempdir().unwrap();
+    let channel_dir = temp.path().join("cores/alpha");
+    fs::create_dir_all(&channel_dir).unwrap();
+    let binary = channel_dir.join(if cfg!(windows) { "mihomo.exe" } else { "mihomo" });
+    let journal_file = channel_dir.join("installation.json");
+    fs::write(&binary, "candidate").unwrap();
+    fs::write(channel_dir.join("mihomo.backup"), "previous").unwrap();
+    let metadata = CoresMetadata { active_channel: "stable".into(), ..Default::default() };
+    fs::write(&journal_file, serde_json::to_vec(&InstallationJournal {
+        previous_channel: "stable".into(), had_binary: true,
+        metadata, committed: false,
+    }).unwrap()).unwrap();
+    let metadata_path = temp.path().join("cores/metadata.json");
+    fs::create_dir(&metadata_path).unwrap();
+    assert!(recover_installation(temp.path(), "alpha", &serde_json::Value::Null).is_err());
+    assert!(journal_file.exists(), "recovery must remain retryable after an I/O error");
+    assert_eq!(fs::read_to_string(&binary).unwrap(), "previous");
+    fs::remove_dir(&metadata_path).unwrap();
+    assert_eq!(recover_installation(temp.path(), "alpha", &serde_json::Value::Null).unwrap().as_deref(), Some("stable"));
+    assert!(!journal_file.exists());
+    assert_eq!(read_cores_metadata(temp.path()).active_channel, "stable");
+}
+
+#[test]
 fn recovery_journal_restores_backup_on_interruption_and_cleans_on_commit() {
     let temp = tempdir().unwrap();
     let data_dir = temp.path();

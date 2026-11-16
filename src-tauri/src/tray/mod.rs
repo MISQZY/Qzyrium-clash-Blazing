@@ -216,6 +216,11 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
 
 pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let _operation = state.core_operation.lock().await;
+    start_core_locked(app, state).await
+}
+
+/// Caller holds core_operation for the entire lifecycle transaction.
+pub(crate) async fn start_core_locked(app: &AppHandle, state: &AppState) -> Result<(), String> {
     if state.shutting_down.load(std::sync::atomic::Ordering::SeqCst) { return Err("Application is shutting down".into()); }
     if state.process_mgr.get_state().await == CoreState::Running { return Ok(()); }
     let settings = state.settings_service.get_value().await;
@@ -283,6 +288,11 @@ pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<()
 
 pub async fn stop_core_internal(state: &AppState) -> Result<(), String> {
     let _operation = state.core_operation.lock().await;
+    stop_core_locked(state).await
+}
+
+/// Caller holds core_operation for the entire lifecycle transaction.
+pub(crate) async fn stop_core_locked(state: &AppState) -> Result<(), String> {
     let settings = state.settings_service.get_value().await;
     let proxy_result = state
         .sys_proxy
