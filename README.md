@@ -26,6 +26,8 @@ Run `pnpm install`, then `pnpm tauri dev` to start the desktop application. `pnp
 
 The native test requires Windows, WebView2 and `resources/sidecar/mihomo.exe`. It creates isolated settings and profiles under `artifacts/native-*`, uses temporary ports, leaves system proxy disabled, and saves a screenshot and runtime log. `QZYRIUM_TEST_DATA_DIR` is honored only in debug builds. Release builds use the normal Tauri application data directory.
 
+Native tests also set `QZYRIUM_TEST_INSTANCE_ID` to isolate their single-instance lock from a running development app. The duplicate-launch check shares this test ID. This override requires a debug build and `QZYRIUM_TEST_DATA_DIR`; test launches skip system URL protocol registration.
+
 ## Process ownership
 
 On Windows, the host joins a non-inheritable `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` job before native setup. Windows assigns its child processes to the job when they are created; there is no interval between spawning Mihomo and assigning it to a job. The host keeps the job handle for its entire lifetime. Windows closes it even if the parent is terminated without running Rust cleanup, killing remaining children. A job setup failure prevents application startup. See [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects).

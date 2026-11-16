@@ -32,6 +32,17 @@ pub fn run() {
     }
 
     let shutdown = Arc::new(AtomicU8::new(0));
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    if std::env::var_os("QZYRIUM_TEST_DATA_DIR").is_some() {
+        if let Ok(instance) = std::env::var("QZYRIUM_TEST_INSTANCE_ID") {
+            assert!(!instance.is_empty() && instance.len() <= 64
+                && instance.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+                "Invalid native test instance ID");
+            context.config_mut().identifier.push_str(&format!(".test-{instance}"));
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -219,7 +230,9 @@ pub fn run() {
             };
 
             #[cfg(windows)]
-            let _ = crate::sys::deeplink::register_protocol_handlers();
+            if !(cfg!(debug_assertions) && std::env::var_os("QZYRIUM_TEST_DATA_DIR").is_some()) {
+                let _ = crate::sys::deeplink::register_protocol_handlers();
+            }
 
             let args: Vec<String> = std::env::args().collect();
             let is_silent = args.iter().any(|a| a == "--silent")
@@ -314,7 +327,7 @@ pub fn run() {
                 }
             }
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(move |app, event| {
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {

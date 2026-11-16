@@ -36,6 +36,7 @@ async function main() {
   const directory = path.join(root, 'artifacts', `native-${Date.now()}`)
   fs.mkdirSync(directory, { recursive: true })
   const dataDir = path.join(directory, 'data')
+  const instanceId = `native-${Date.now()}`
   fs.mkdirSync(dataDir)
   const [debugPort, mixedPort, controllerPort] = await Promise.all([freePort(), freePort(), freePort()])
   fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
@@ -43,7 +44,7 @@ async function main() {
     kernel: { mixedPort, controllerPort, controllerSecret: 'smoke&?#secret' }, sysProxy: { enable: false }
   }))
   const child = spawn(binary, [], { cwd: root, windowsHide: true, env: {
-    ...process.env, QZYRIUM_TEST_DATA_DIR: dataDir,
+    ...process.env, QZYRIUM_TEST_DATA_DIR: dataDir, QZYRIUM_TEST_INSTANCE_ID: instanceId,
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`, RUST_BACKTRACE: '1'
   }, stdio: ['ignore', 'pipe', 'pipe'] })
   fs.writeFileSync(path.join(directory, 'session.json'), JSON.stringify({pid:child.pid,debugPort,mixedPort,controllerPort}))
@@ -244,8 +245,11 @@ async function main() {
     assert.ok(beforeSwitch.every(pid => !processAlive(pid)), 'channel switch terminates previous core')
     await evaluate('window.api.kernel.switchChannel("stable")')
     assert.equal((await evaluate('window.api.settings.get()')).kernel.channel, 'stable')
+    await evaluate('window.api.settings.update({general:{autoRestartCore:true,coreRestartDelaySeconds:0}})')
     await evaluate('window.api.kernel.stop()')
+    await sleep(500)
     assert.equal(await evaluate('window.api.kernel.getStatus()'), 'stopped')
+    await evaluate('window.api.settings.update({general:{autoRestartCore:false}})')
     // Leave the core running to verify cleanup on normal application exit.
     console.log('Starting native core')
     await evaluate('window.api.kernel.start()')
@@ -265,7 +269,7 @@ async function main() {
     await evaluate('window.api.window.minimize()')
     const duplicateData = path.join(directory, 'duplicate-data')
     const duplicate = spawn(binary, [], { cwd: root, windowsHide: true, env: {
-      ...process.env, QZYRIUM_TEST_DATA_DIR: duplicateData
+      ...process.env, QZYRIUM_TEST_DATA_DIR: duplicateData, QZYRIUM_TEST_INSTANCE_ID: instanceId
     }, stdio: 'ignore' })
     const duplicateDeadline = setTimeout(() => duplicate.kill(), 15000)
     const [duplicateCode] = await once(duplicate, 'exit')
