@@ -4,8 +4,10 @@ use serde_json::{json, Value as Json};
 use std::fs;
 use std::path::Path;
 
+#[derive(Clone)]
 pub struct ActiveConfigBuilder {
     settings: Json,
+    rules: Vec<crate::profile::CustomRuleItem>,
 }
 
 impl ActiveConfigBuilder {
@@ -18,7 +20,12 @@ impl ActiveConfigBuilder {
     }
 
     pub fn from_settings(settings: Json) -> Self {
-        Self { settings }
+        Self { settings, rules: Vec::new() }
+    }
+
+    pub fn with_rules(mut self, rules: Vec<crate::profile::CustomRuleItem>) -> Self {
+        self.rules = rules;
+        self
     }
 
     fn parse_profile(profile_yaml: &str) -> Result<Json> {
@@ -62,6 +69,10 @@ impl ActiveConfigBuilder {
     }
 
     pub fn render(&self, profile_yaml: &str) -> Result<String> {
+        self.render_with_rule_ids(profile_yaml).map(|(config, _)| config)
+    }
+
+    pub fn render_with_rule_ids(&self, profile_yaml: &str) -> Result<(String, Vec<Option<String>>)> {
         let mut doc = Self::parse_profile(profile_yaml)?;
         let effective = self.effective_values(profile_yaml)?;
         let kernel = &self.settings["kernel"];
@@ -108,7 +119,9 @@ impl ActiveConfigBuilder {
             }
         } else if doc["tun"].is_object() { doc["tun"]["enable"] = json!(false); }
         else { doc.as_object_mut().unwrap().remove("tun"); }
-        serde_yaml::to_string(&doc).context("Failed to serialize active YAML config")
+        let rule_ids = crate::core::rules::apply_rule_overrides(&mut doc, &self.rules)?;
+        let rendered = serde_yaml::to_string(&doc).context("Failed to serialize active YAML config")?;
+        Ok((rendered, rule_ids))
     }
 
     pub fn build_and_write(&self, profile_yaml: &str, output_path: &Path) -> Result<()> {

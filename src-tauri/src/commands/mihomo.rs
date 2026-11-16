@@ -43,7 +43,11 @@ pub async fn handle(
                     .ok_or_else(|| format!("Profile file is missing: {}", profile.name))?,
                 None => String::new(),
             };
-            let builder = crate::core::config_builder::ActiveConfigBuilder::from_settings(settings);
+            let mut builder = crate::core::config_builder::ActiveConfigBuilder::from_settings(settings);
+            if let Some(profile) = &profile {
+                let rules = state.profile_repo.get_custom_rules(&profile.id).await.map_err(|e| e.to_string())?;
+                builder = builder.with_rules(rules);
+            }
             if channel == "mihomo:get-effective-core" {
                 Ok(Some(builder.effective_values(&original).map_err(|e| e.to_string())?))
             } else {

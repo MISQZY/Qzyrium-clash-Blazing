@@ -52,8 +52,40 @@ pub struct ProfileInfoPatch {
 #[serde(rename_all = "camelCase")]
 pub struct CustomRuleItem {
     pub id: String,
+    #[serde(rename = "type", alias = "ruleType")]
     pub rule_type: String,
+    #[serde(default)]
     pub payload: String,
+    #[serde(rename = "proxy", alias = "target")]
     pub target: String,
+    #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_params: Vec<String>,
+    #[serde(default)]
+    pub is_deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_rule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_occurrence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_rule: Option<String>,
+}
+
+fn enabled_by_default() -> bool { true }
+
+impl Default for CustomRuleItem {
+    fn default() -> Self {
+        Self {
+            id: String::new(), rule_type: String::new(), payload: String::new(), target: String::new(),
+            enabled: true, position: None, validation_error: None, additional_params: Vec::new(),
+            is_deleted: false, offset: None, source_rule: None, source_occurrence: None, replacement_rule: None,
+        }
+    }
 }

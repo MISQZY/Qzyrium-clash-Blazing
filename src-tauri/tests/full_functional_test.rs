@@ -72,6 +72,7 @@ rules:
             payload: "google.com".to_string(),
             target: "PROXY".to_string(),
             enabled: true,
+            ..Default::default()
         },
         CustomRuleItem {
             id: "rule-2".to_string(),
@@ -79,6 +80,7 @@ rules:
             payload: "RU".to_string(),
             target: "DIRECT".to_string(),
             enabled: true,
+            ..Default::default()
         },
     ];
     repo.save_custom_rules(&profile.id, custom_rules.clone())

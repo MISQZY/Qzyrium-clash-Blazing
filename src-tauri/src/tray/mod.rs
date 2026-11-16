@@ -190,7 +190,7 @@ pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<()
     let (_, controller, secret, _) = crate::settings::SettingService::extract_ports(&settings);
     let active_profile = state.profile_repo.get_active().await;
 
-    let profile_yaml = match active_profile {
+    let profile_yaml = match &active_profile {
         Some(p) => state.profile_repo.get_raw_config(&p.id).await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("Profile file is missing: {}", p.name))?,
@@ -199,13 +199,21 @@ pub async fn start_core_internal(app: &AppHandle, state: &AppState) -> Result<()
 
     let config_path = state.data_dir.join("active-config.yaml");
     let proxy_enabled = settings["sysProxy"]["enable"] == true && settings["kernel"]["tun"]["enable"] != true;
-    let builder = ActiveConfigBuilder::from_settings(settings);
+    let mut builder = ActiveConfigBuilder::from_settings(settings);
+    let binary_path = crate::commands::resolve_mihomo_path(app, &state.data_dir);
+    crate::commands::install_geo_resources(app, &state.data_dir);
+    if let Some(profile) = &active_profile {
+        let rules = state.profile_repo.get_custom_rules(&profile.id).await.map_err(|e| e.to_string())?;
+        if !rules.is_empty() {
+            let checked = crate::core::rule_validation::validate_rules(&builder, &profile_yaml, rules, &binary_path, &state.data_dir).await.map_err(|e| e.to_string())?;
+            state.profile_repo.save_custom_rules(&profile.id, checked.clone()).await.map_err(|e| e.to_string())?;
+            builder = builder.with_rules(checked);
+        }
+    }
     let effective = builder.effective_values(&profile_yaml).map_err(|e| e.to_string())?;
     let proxy_port = effective["ports"]["mixed-port"]["value"].as_u64().unwrap() as u16;
     builder.build_and_write(&profile_yaml, &config_path).map_err(|e| e.to_string())?;
 
-    crate::commands::install_geo_resources(app, &state.data_dir);
-    let binary_path = crate::commands::resolve_mihomo_path(app, &state.data_dir);
     let _ = state
         .process_mgr
         .start(binary_path, config_path, state.data_dir.clone())
