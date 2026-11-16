@@ -62,9 +62,11 @@ impl ProfileRepository {
         Ok(())
     }
 
-    fn save_metadata(&self, metadata: &ProfilesMetadata) -> Result<()> {
+    async fn save_metadata(&self, metadata: &ProfilesMetadata) -> Result<()> {
         self.check_storage()?;
-        atomic_write(&self.storage_dir.join("profiles.json"), &serde_json::to_vec_pretty(metadata)?)
+        let path = self.storage_dir.join("profiles.json");
+        let metadata = metadata.clone();
+        tokio::task::spawn_blocking(move || atomic_write(&path, &serde_json::to_vec_pretty(&metadata)?)).await?
     }
 
     pub async fn get_list(&self) -> Vec<ProfileItem> { self.metadata.lock().await.items.clone() }
@@ -77,7 +79,7 @@ impl ProfileRepository {
         let mut metadata = self.metadata.lock().await;
         if !metadata.items.iter().any(|profile| profile.id == id) { bail!("Profile not found"); }
         let mut next = metadata.clone(); next.active_id = Some(id.into());
-        self.save_metadata(&next)?; *metadata = next; Ok(())
+        self.save_metadata(&next).await?; *metadata = next; Ok(())
     }
 
     async fn download_options(&self, custom_ua: Option<String>, via_proxy: bool, send_hwid: bool) -> Result<DownloadOptions> {
@@ -112,23 +114,30 @@ impl ProfileRepository {
     }
 
     // Keep metadata and memory unchanged if any part of a profile save fails.
-    fn commit_content(&self, metadata: &ProfilesMetadata, id: &str, content: &str, rules: &[CustomRuleItem]) -> Result<()> {
+    async fn commit_content(&self, metadata: &ProfilesMetadata, id: &str, content: &str, rules: &[CustomRuleItem]) -> Result<()> {
         self.check_storage()?;
-        let raw_path = self.storage_dir.join(format!("{}.yaml",id));
-        let rules_path = self.storage_dir.join(format!("{}.rules.json",id));
-        let previous_raw = optional_bytes(&raw_path)?;
-        let previous_rules = optional_bytes(&rules_path)?;
-        let result = (|| -> Result<()> {
-            atomic_write(&raw_path, content.as_bytes())?;
-            atomic_write(&rules_path, &serde_json::to_vec_pretty(rules)?)?;
-            self.save_metadata(metadata)
-        })();
-        if let Err(error) = result {
-            restore_file(&raw_path, previous_raw.as_deref()).context("Failed to roll back profile content")?;
-            restore_file(&rules_path, previous_rules.as_deref()).context("Failed to roll back profile rules")?;
-            return Err(error);
-        }
-        Ok(())
+        let storage = self.storage_dir.clone();
+        let metadata = metadata.clone();
+        let id = id.to_string();
+        let content = content.to_string();
+        let rules = rules.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let raw_path = storage.join(format!("{id}.yaml"));
+            let rules_path = storage.join(format!("{id}.rules.json"));
+            let previous_raw = optional_bytes(&raw_path)?;
+            let previous_rules = optional_bytes(&rules_path)?;
+            let result = (|| -> Result<()> {
+                atomic_write(&raw_path, content.as_bytes())?;
+                atomic_write(&rules_path, &serde_json::to_vec_pretty(&rules)?)?;
+                atomic_write(&storage.join("profiles.json"), &serde_json::to_vec_pretty(&metadata)?)
+            })();
+            if let Err(error) = result {
+                restore_file(&raw_path, previous_raw.as_deref()).context("Failed to roll back profile content")?;
+                restore_file(&rules_path, previous_rules.as_deref()).context("Failed to roll back profile rules")?;
+                return Err(error);
+            }
+            Ok(())
+        }).await?
     }
 
     pub async fn add(&self, dto: AddProfileDto) -> Result<ProfileItem> {
@@ -160,7 +169,7 @@ impl ProfileRepository {
         let mut metadata = self.metadata.lock().await;
         let mut next = metadata.clone(); next.items.push(item.clone());
         if next.active_id.is_none() { next.active_id = Some(id.clone()); }
-        self.commit_content(&next, &id, &content, &rules)?; *metadata = next;
+        self.commit_content(&next, &id, &content, &rules).await?; *metadata = next;
         Ok(item)
     }
 
@@ -169,9 +178,9 @@ impl ProfileRepository {
         let mut metadata = self.metadata.lock().await;
         let mut next = metadata.clone(); next.items.retain(|profile| profile.id != id);
         if next.active_id.as_deref()==Some(id) { next.active_id = next.items.first().map(|profile|profile.id.clone()); }
-        self.save_metadata(&next)?; *metadata = next;
-        let _ = fs::remove_file(self.storage_dir.join(format!("{}.yaml",id)));
-        let _ = fs::remove_file(self.storage_dir.join(format!("{}.rules.json",id)));
+        self.save_metadata(&next).await?; *metadata = next;
+        let _ = tokio::fs::remove_file(self.storage_dir.join(format!("{}.yaml",id))).await;
+        let _ = tokio::fs::remove_file(self.storage_dir.join(format!("{}.rules.json",id))).await;
         self.operations.lock().unwrap().remove(id);
         Ok(())
     }
@@ -190,7 +199,7 @@ impl ProfileRepository {
                 if downloaded.send_hwid { item.send_hwid=Some(true); }
                 if downloaded.metadata.support_url.is_some() { item.support_url=downloaded.metadata.support_url; }
                 if downloaded.metadata.announce.is_some() { item.announce=downloaded.metadata.announce; }
-                self.save_metadata(&next)?; *metadata=next;
+                self.save_metadata(&next).await?; *metadata=next;
             }
             bail!("Subscription device status: {}", status);
         }
@@ -208,7 +217,7 @@ impl ProfileRepository {
         if item.name_source.as_deref().is_some_and(|source|source!="manual") {
             if let Some(name)=downloaded.metadata.provider_name {item.name=name;item.name_source=Some("subscription".into());}
         }
-        self.commit_content(&next,id,&content,&rules)?; *metadata=next;
+        self.commit_content(&next,id,&content,&rules).await?; *metadata=next;
         Ok(changed)
     }
 
@@ -225,28 +234,25 @@ impl ProfileRepository {
         if let Some(auto)=patch.auto_update {item.auto_update=Some(auto);}
         if let Some(ua)=patch.custom_ua {let ua=ua.trim();if ua.len()>1024 || reqwest::header::HeaderValue::from_str(ua).is_err(){bail!("Invalid subscription User-Agent");}item.custom_ua=(!ua.is_empty()).then(||ua.into());}
         item.updated_at=chrono::Utc::now().timestamp_millis();
-        let updated=item.clone(); self.save_metadata(&next)?; *metadata=next; Ok(updated)
+        let updated=item.clone(); self.save_metadata(&next).await?; *metadata=next; Ok(updated)
     }
 
     pub async fn get_raw_config(&self, id: &str) -> Result<Option<String>> {
         validate_id(id)?;
         let path = self.storage_dir.join(format!("{}.yaml", id));
-        if !path.exists() {
-            return Ok(None);
+        match tokio::fs::read_to_string(path).await {
+            Ok(content) => Ok(Some(content)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
         }
-        let content = fs::read_to_string(path)?;
-        Ok(Some(content))
     }
 
     pub async fn save_raw_config(&self, id: &str, content: &str) -> Result<()> {
         self.check_storage()?;
         validate_id(id)?;
-        fs::create_dir_all(&self.storage_dir)?;
-        let path = self.storage_dir.join(format!("{}.yaml", id));
-        let temp_path = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-        fs::write(&temp_path, content)?;
-        fs::rename(&temp_path, &path)?;
-        Ok(())
+        let path = self.storage_dir.join(format!("{id}.yaml"));
+        let content = content.to_string();
+        tokio::task::spawn_blocking(move || atomic_write(&path, content.as_bytes())).await?
     }
 
     /// Caller holds the profile guard across validation and this commit.
@@ -254,32 +260,27 @@ impl ProfileRepository {
         validate_id(id)?;
         let metadata = self.metadata.lock().await;
         if !metadata.items.iter().any(|profile| profile.id == id) { bail!("Profile not found"); }
-        self.commit_content(&metadata, id, content, rules)
+        self.commit_content(&metadata, id, content, rules).await
     }
 
     pub async fn get_custom_rules(&self, id: &str) -> Result<Vec<CustomRuleItem>> {
         validate_id(id)?;
         let path = self.storage_dir.join(format!("{}.rules.json", id));
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        let content = fs::read_to_string(path)?;
-        let rules: Vec<CustomRuleItem> = serde_json::from_str(&content).context("Invalid stored custom rules")?;
-        Ok(rules)
+        let content = match tokio::fs::read_to_string(path).await {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        serde_json::from_str(&content).context("Invalid stored custom rules")
     }
 
     pub async fn save_custom_rules(&self, id: &str, rules: Vec<CustomRuleItem>) -> Result<()> {
         self.check_storage()?;
         validate_id(id)?;
-        fs::create_dir_all(&self.storage_dir)?;
-        let path = self.storage_dir.join(format!("{}.rules.json", id));
-        let json = serde_json::to_string_pretty(&rules)?;
-        let temp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-        let result = fs::write(&temp, json).and_then(|_| fs::rename(&temp, &path));
-        if result.is_err() { let _ = fs::remove_file(&temp); }
-        result.context("Failed to save custom rules")?;
-        Ok(())
+        let path = self.storage_dir.join(format!("{id}.rules.json"));
+        tokio::task::spawn_blocking(move || atomic_write(&path, &serde_json::to_vec_pretty(&rules)?)).await?
     }
+
 }
 
 fn load_metadata(path: &Path) -> Result<ProfilesMetadata> {
@@ -289,7 +290,7 @@ fn load_metadata(path: &Path) -> Result<ProfilesMetadata> {
         Err(error) => return Err(error.into()),
     };
     let mut value: serde_json::Value = serde_json::from_str(&data)?;
-    if let Some(items) = value["items"].as_array_mut() {
+    if let Some(items) = value.get_mut("items").and_then(serde_json::Value::as_array_mut) {
         for item in items {
             if item.get("interval").is_none() {
                 if let Some(seconds) = item.get("updateInterval").and_then(|value| value.as_u64()) {
@@ -462,7 +463,7 @@ mod tests {
     #[tokio::test]
     async fn corrupt_metadata_is_preserved_and_blocks_writes() {
         let dir = tempdir().unwrap();
-        for corrupt in ["{broken", "null", r#"{"activeId":"missing","items":[]}"#] {
+        for corrupt in ["{broken", "null", "1", "[]", r#"{"activeId":"missing","items":[]}"#] {
             fs::write(dir.path().join("profiles.json"), corrupt).unwrap();
             let repo = ProfileRepository::new(dir.path().into());
             assert!(repo.check_storage().is_err());

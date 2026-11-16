@@ -13,15 +13,13 @@ impl CoreService {
             }
         }
 
-        if binary_path.exists() {
-            if let Ok(output) = Command::new(binary_path).arg("-v").output() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let ver = Self::parse_version_string(&stdout);
-                return serde_json::json!({
-                    "version": ver,
-                    "meta": true,
-                    "premium": true
-                });
+        let mut command = tokio::process::Command::new(binary_path);
+        command.arg("-v").kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        if let Ok(Ok(output)) = tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await {
+            if output.status.success() {
+                return serde_json::json!({"version": Self::parse_version_string(&String::from_utf8_lossy(&output.stdout)), "meta": true, "premium": true});
             }
         }
 

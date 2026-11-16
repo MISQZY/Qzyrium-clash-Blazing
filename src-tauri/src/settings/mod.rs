@@ -100,7 +100,8 @@ pub fn deep_merge(target: &mut Value, patch: &Value) {
 
 pub struct SettingService {
     config_path: PathBuf,
-    config: Arc<Mutex<Value>>,
+    config: Arc<std::sync::RwLock<Value>>,
+    operation: Mutex<()>,
 }
 
 impl SettingService {
@@ -120,40 +121,41 @@ impl SettingService {
 
         Self {
             config_path,
-            config: Arc::new(Mutex::new(config)),
+            config: Arc::new(std::sync::RwLock::new(config)),
+            operation: Mutex::new(()),
         }
     }
 
-    pub async fn get_value(&self) -> Value {
-        self.config.lock().await.clone()
-    }
+    pub async fn get_value(&self) -> Value { self.get_value_sync() }
 
-    pub fn get_value_sync(&self) -> Value {
-        if let Ok(cfg) = self.config.try_lock() {
-            cfg.clone()
-        } else {
-            default_app_config_json()
-        }
-    }
+    pub fn get_value_sync(&self) -> Value { self.config.read().unwrap().clone() }
 
     pub async fn update_value(&self, patch: Value) -> Result<Value> {
         if !patch.is_object() { bail!("Settings patch must be an object"); }
-        let mut cfg = self.config.lock().await;
-        let mut candidate = cfg.clone();
+        let _operation = self.operation.lock().await;
+        let mut candidate = self.get_value_sync();
         deep_merge(&mut candidate, &patch);
+        self.commit(candidate).await
+    }
+
+    pub async fn replace_value(&self, candidate: Value) -> Result<Value> {
+        let _operation = self.operation.lock().await;
+        self.commit(candidate).await
+    }
+
+    async fn commit(&self, candidate: Value) -> Result<Value> {
         validate_config(&candidate)?;
-
-        if let Some(parent) = self.config_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let json = serde_json::to_string_pretty(&candidate)?;
+        if let Some(parent) = self.config_path.parent() { tokio::fs::create_dir_all(parent).await?; }
+        let json = serde_json::to_vec_pretty(&candidate)?;
         let temp = self.config_path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
-        let result = fs::write(&temp, json).and_then(|_| fs::rename(&temp, &self.config_path));
-        if result.is_err() { let _ = fs::remove_file(&temp); }
+        let result = async {
+            tokio::fs::write(&temp, json).await?;
+            tokio::fs::rename(&temp, &self.config_path).await
+        }.await;
+        if result.is_err() { let _ = tokio::fs::remove_file(&temp).await; }
         result.context("Failed to save settings")?;
-        *cfg = candidate;
-
-        Ok(cfg.clone())
+        *self.config.write().unwrap() = candidate.clone();
+        Ok(candidate)
     }
 
     pub fn extract_ports(cfg: &Value) -> (u16, u16, Option<String>, bool) {
@@ -183,17 +185,10 @@ impl SettingService {
     }
 
     pub fn get_core_ports_sync(&self) -> (u16, u16, Option<String>, bool) {
-        if let Ok(cfg) = self.config.try_lock() {
-            Self::extract_ports(&cfg)
-        } else {
-            (7895, 9095, None, false)
-        }
+        Self::extract_ports(&self.config.read().unwrap())
     }
+    pub async fn get_core_ports(&self) -> (u16, u16, Option<String>, bool) { self.get_core_ports_sync() }
 
-    pub async fn get_core_ports(&self) -> (u16, u16, Option<String>, bool) {
-        let cfg = self.config.lock().await;
-        Self::extract_ports(&cfg)
-    }
 }
 
 fn validate_config(config: &Value) -> Result<()> {
