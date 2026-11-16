@@ -92,9 +92,18 @@ async function main() {
     const profileName = 'Профиль с длинным русским названием для проверки трея'
     const profile = await evaluate(`window.api.profiles.add(${JSON.stringify({ name: profileName, type: 'local', content: 'proxies: []\nrules:\n  - MATCH,DIRECT\n' })})`)
     assert.ok(profile.id)
+    const ruleDraft = [
+      { id: 'native-block', type: 'DOMAIN', payload: 'blocked.example', proxy: 'REJECT', position: 'top' },
+      { id: 'native-invalid', type: 'INVALID-RULE-TYPE', payload: 'bad.example', proxy: 'DIRECT' }
+    ]
+    const checkedRules = await evaluate(`window.api.profiles.validateCustomRules(${JSON.stringify(profile.id)}, ${JSON.stringify(ruleDraft)})`)
+    assert.ok(checkedRules[1].validationError, 'invalid user rule quarantined by Mihomo')
+    await evaluate(`window.api.profiles.saveCustomRules(${JSON.stringify(profile.id)}, ${JSON.stringify(ruleDraft)})`)
     const preview = await evaluate('window.api.mihomo.getConfigPreview({kernel:{mode:"global"}})')
     assert.equal(preview.profileName, profileName)
     assert.match(preview.effective, /mode: global/)
+    assert.match(preview.effective, /DOMAIN,blocked.example,REJECT/)
+    assert.ok(!preview.effective.includes('INVALID-RULE-TYPE'))
     const effective = await evaluate('window.api.mihomo.getEffectiveCore()')
     assert.equal(effective.ports['mixed-port'].value, mixedPort)
     await evaluate('window.__smokeLogs=[]; window.__smokeTraffic=[]; window.api.events.onLogs(logs=>window.__smokeLogs.push(...logs)); window.api.events.onTraffic(value=>window.__smokeTraffic.push(value)); true')
@@ -104,6 +113,23 @@ async function main() {
     assert.equal(await evaluate('window.api.kernel.getStatus()'), 'running')
     const configs = await evaluate('window.api.mihomo.getConfigs()')
     assert.equal(configs['mixed-port'], mixedPort)
+    assert.ok((await evaluate('window.api.mihomo.getRules()')).some(rule => rule.payload === 'blocked.example' && rule.proxy === 'REJECT'), 'saved custom rule reaches live core')
+    const liveDraft = [{ id: 'native-live', type: 'DOMAIN', payload: 'live.example', proxy: 'REJECT' }]
+    await evaluate(`window.api.profiles.saveCustomRules(${JSON.stringify(profile.id)}, ${JSON.stringify(liveDraft)})`)
+    assert.ok((await evaluate('window.api.mihomo.getRules()')).some(rule => rule.payload === 'live.example'), 'rule changes applied to running core')
+    const originalRaw = await evaluate(`window.api.profiles.getRawConfig(${JSON.stringify(profile.id)})`)
+    assert.ok(await evaluate(`window.api.profiles.saveRawConfig(${JSON.stringify(profile.id)}, 'rules: [').then(() => false, () => true)`), 'invalid raw YAML rejected')
+    assert.equal(await evaluate(`window.api.profiles.getRawConfig(${JSON.stringify(profile.id)})`), originalRaw, 'invalid edit preserves profile')
+    assert.equal(await evaluate('window.api.kernel.getStatus()'), 'running')
+    const editedRaw = 'proxies: []\nrules:\n  - DOMAIN,base.example,DIRECT\n  - MATCH,DIRECT\n'
+    await evaluate(`window.api.profiles.saveRawConfig(${JSON.stringify(profile.id)}, ${JSON.stringify(editedRaw)})`)
+    assert.ok((await evaluate('window.api.mihomo.getRules()')).some(rule => rule.payload === 'base.example'), 'raw profile edit applied to running core')
+    const alternate = await evaluate(`window.api.profiles.add(${JSON.stringify({name: 'Alternate profile', type: 'local', content: 'proxies: []\nrules:\n  - DOMAIN,alternate.example,DIRECT\n  - MATCH,DIRECT\n'})})`)
+    await evaluate(`window.api.profiles.setActive(${JSON.stringify(alternate.id)})`)
+    assert.ok((await evaluate('window.api.mihomo.getRules()')).some(rule => rule.payload === 'alternate.example'), 'profile activation applied to running core')
+    await evaluate(`window.api.profiles.delete(${JSON.stringify(alternate.id)})`)
+    assert.equal((await evaluate('window.api.profiles.getActive()')).id, profile.id)
+    assert.ok((await evaluate('window.api.mihomo.getRules()')).some(rule => rule.payload === 'live.example'), 'deleting active profile applies its replacement')
     assert.ok(Array.isArray(await evaluate('window.api.mihomo.getProviders("proxies")')))
     for (let attempt = 0; attempt < 60; attempt++) {
       if (await evaluate('window.__smokeTraffic.length > 0 && window.__smokeLogs.length > 0')) break
@@ -143,7 +169,7 @@ async function main() {
       test.listen(controllerPort, '127.0.0.1', () => test.close(() => resolve(true)))
     })
     assert.ok(portAvailable, 'core controller released after application exit')
-    console.log(`Native runtime passed: import, preview, core start/restart/stop, logs, traffic, shutdown. Artifacts: ${directory}`)
+    console.log(`Native runtime passed: profiles, rules, YAML editing, preview, core start/restart/stop, logs, traffic, navigation, shutdown. Artifacts: ${directory}`)
   } finally {
     if (child.exitCode === null && socket?.readyState === WebSocket.OPEN) {
       await cleanupCore?.().catch(() => {})
