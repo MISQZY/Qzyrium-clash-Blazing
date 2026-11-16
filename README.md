@@ -38,8 +38,14 @@ Both native scenarios verify exactly one Mihomo process, rejection of a second a
 
 The Rust backend and React interface are still being brought to feature parity with the Electron project. Passing the checks above does not imply full parity. Remaining work includes:
 
-- Globe GeoIP resolution and process icons.
 - PAC mode and Linux system integration.
+
+## Globe GeoIP resolution and process icons
+
+3D Globe visualization and connection activity inspection provide geographic routing context and process identity:
+- **Process icon extraction:** Secure executable icon extraction via Win32 Shell and GDI APIs (`SHGetFileInfoW` + `DrawIconEx`). Renders crisp 32x32 32-bit BMP buffers encoded directly as `data:image/bmp;base64,...` without requiring third-party image encoding crates. Incorporates an in-memory LRU cache of 80 entries and executable resolution traversing `System32`, `LOCALAPPDATA`, Squirrel versioned directories (`app-*`), `ProgramFiles`, and Windows Registry `App Paths`.
+- **Security & probe protection:** Enforces strict path validation rejecting UNC network shares, SMB paths (`\\...`, `//...`), Windows device namespaces (`\\?\...`), and null byte injections to prevent remote authentication probing.
+- **GeoIP & Globe location assembly:** Assembles origins and active routing hops for the 3D globe visualization. Validates public IP addresses against private (RFC 1918), link-local, multicast, and loopback ranges. Captures origin locations using public IP discovery services (`ipify`, `checkip.amazonaws`) with geo-lookup fallbacks (`ipwho.is`, `ipapi.co`). Maps active connections, proxy endpoints, and active profile servers into responsive geographic nodes.
 
 ## Desktop integration: startup, shortcuts, deep links, sleep recovery, and core-only mode
 
