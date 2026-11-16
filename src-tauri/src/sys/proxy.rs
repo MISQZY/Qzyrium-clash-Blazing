@@ -63,6 +63,7 @@ pub struct SysProxyService {
     #[cfg(windows)]
     operation: std::sync::Mutex<()>,
     pub linux_proxy: crate::sys::linux_proxy::LinuxProxySettings,
+    pub macos_proxy: crate::sys::macos_proxy::MacosProxySettings,
 }
 
 impl SysProxyService {
@@ -81,6 +82,9 @@ impl SysProxyService {
             operation: std::sync::Mutex::new(()),
             linux_proxy: crate::sys::linux_proxy::LinuxProxySettings::new(
                 data_dir.join("linux-proxy-recovery.json"),
+            ),
+            macos_proxy: crate::sys::macos_proxy::MacosProxySettings::new(
+                data_dir.join("macos-proxy-recovery.json"),
             ),
         }
     }
@@ -116,9 +120,17 @@ impl SysProxyService {
 
             Ok(is_manual || is_pac)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         {
             self.linux_proxy.get_status()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.macos_proxy.get_status()
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
+            Ok(false)
         }
     }
 
@@ -128,8 +140,8 @@ impl SysProxyService {
         settings: &serde_json::Value,
         effective_port: u16,
     ) -> Result<()> {
-        #[cfg(not(any(windows, target_os = "linux")))]
-        if enable { anyhow::bail!("System proxy integration is supported on Windows and Linux"); }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        if enable { anyhow::bail!("System proxy integration is supported on Windows, Linux, and macOS"); }
         let mode = settings
             .pointer("/sysProxy/mode")
             .and_then(|m| m.as_str())
@@ -218,6 +230,27 @@ impl SysProxyService {
             }
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            let res = if enable && mode == "manual" {
+                self.macos_proxy.set_manual(host, effective_port)
+            } else if enable && mode == "pac" {
+                self.macos_proxy.set_auto(&pac_url)
+            } else {
+                self.macos_proxy.disable()
+            };
+
+            if res.is_err() {
+                if !had_server {
+                    let mut server_guard = self.pac_server.lock().await;
+                    if let Some(mut server) = server_guard.take() {
+                        server.stop();
+                    }
+                }
+                return res;
+            }
+        }
+
         if !enable || mode != "pac" {
             let mut server_guard = self.pac_server.lock().await;
             if let Some(mut server) = server_guard.take() {
@@ -244,13 +277,25 @@ impl SysProxyService {
                 "",
             )
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         {
             if enable {
                 self.linux_proxy.set_manual(&self.host, self.port, &[])
             } else {
                 self.linux_proxy.disable()
             }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if enable {
+                self.macos_proxy.set_manual(&self.host, self.port)
+            } else {
+                self.macos_proxy.disable()
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
+            Ok(())
         }
     }
 

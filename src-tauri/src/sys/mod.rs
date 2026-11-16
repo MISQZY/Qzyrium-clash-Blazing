@@ -2,6 +2,7 @@ pub mod clipboard;
 pub mod deeplink;
 pub mod elevation;
 pub mod linux_proxy;
+pub mod macos_proxy;
 pub mod pac;
 pub mod power;
 pub mod process_icon;
