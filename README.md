@@ -38,10 +38,15 @@ Both native scenarios verify exactly one Mihomo process, rejection of a second a
 
 The Rust backend and React interface are still being brought to feature parity with the Electron project. Passing the checks above does not imply full parity. Remaining work includes:
 
-- Application/core update installation and channel management.
 - Startup preferences, shortcuts, deep links, sleep/reconnect and core-only mode.
 - Globe GeoIP resolution and process icons.
 - PAC mode and Linux system integration.
+
+## Application/core updates and channel management
+
+Mihomo core management supports dual-channel (`stable` and `alpha`) installation, verification, and zero-downtime transactional switching. Candidate binaries undergo pre-flight YAML configuration validation (`-t`) before stopping running instances. File promotions employ write-ahead journals (`installation.json`) with backup copies (`mihomo.backup`) ensuring automatic rollbacks and startup crash recovery. Downloads verify SHA-256 checksums from `checksums.txt` or release metadata with real-time progress events.
+
+Application updates track GitHub releases (`MISQZY/Qzyrium-clash`), performing semantic version comparisons and transient network retry handling. What's New release notes compile changelogs across upgraded releases while filtering maintenance commits, tracking state via persistent `app-version.json` and skipping redundant notifications on fresh installations or downgrades.
 
 ## Backup, diagnostics, and file dialogs
 
