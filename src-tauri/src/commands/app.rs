@@ -1,0 +1,99 @@
+use crate::commands::AppState;
+use crate::sys::{is_elevated, restart_as_admin};
+use serde_json::Value;
+use tauri::{AppHandle, Manager};
+
+pub async fn handle(
+    channel: &str,
+    payload: &[Value],
+    state: &AppState,
+    app: &AppHandle,
+) -> Result<Option<Value>, String> {
+    match channel {
+        "app:minimize" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.minimize();
+            }
+            Ok(Some(Value::Null))
+        }
+        "app:maximize" => {
+            if let Some(win) = app.get_webview_window("main") {
+                if win.is_maximized().unwrap_or(false) {
+                    let _ = win.unmaximize();
+                } else {
+                    let _ = win.maximize();
+                }
+            }
+            Ok(Some(Value::Null))
+        }
+        "app:close" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.hide();
+            }
+            Ok(Some(Value::Null))
+        }
+        "app:open-url" => {
+            if let Some(url) = payload.first().and_then(|v| v.as_str()) {
+                let _ = open::that(url);
+            }
+            Ok(Some(Value::Null))
+        }
+        "app:is-elevated" => Ok(Some(serde_json::json!(is_elevated()))),
+        "app:restart-as-admin" => {
+            restart_as_admin().map_err(|e| e.to_string())?;
+            Ok(Some(Value::Null))
+        }
+        "app:get-app-version" => Ok(Some(serde_json::json!("0.3.2"))),
+        "app:check-updates" | "app:get-updater-status" => Ok(Some(serde_json::json!({
+            "status": "idle",
+            "updateAvailable": false
+        }))),
+        "app:get-whats-new" => Ok(Some(Value::Null)),
+        "app:get-boot-snapshot" => {
+            let settings = state.settings_service.get_value().await;
+            let profiles = state.profile_repo.get_list().await;
+            let active_profile = state.profile_repo.get_active().await;
+            let core_status = state.process_mgr.get_state().await;
+            let session_started = state.process_mgr.get_session_started_at().await;
+            let sp = state.sys_proxy.lock().await;
+            let sp_enabled = sp.get_status().unwrap_or(false);
+            let (mixed, _, _, _) = state.settings_service.get_core_ports().await;
+
+            Ok(Some(serde_json::json!({
+                "coreFailure": null,
+                "settings": settings,
+                "profiles": profiles,
+                "activeProfile": active_profile,
+                "coreStatus": core_status,
+                "sessionStartedAt": session_started,
+                "sysProxy": {
+                    "enabled": sp_enabled,
+                    "mode": "manual",
+                    "port": mixed,
+                    "host": "127.0.0.1"
+                }
+            })))
+        }
+        "app:open-folder" => {
+            let target = payload.first().and_then(|v| v.as_str()).unwrap_or("data");
+            let folder_path = match target {
+                "profiles" => state.data_dir.join("profiles"),
+                "logs" | "appLogs" | "connectionLogs" => state.data_dir.join("logs"),
+                _ => state.data_dir.clone(),
+            };
+            let _ = std::fs::create_dir_all(&folder_path);
+            let _ = open::that(&folder_path);
+            Ok(Some(Value::Null))
+        }
+        "app:copy-to-clipboard" => Ok(Some(serde_json::json!(true))),
+        "app:set-shortcut-recording" => Ok(Some(Value::Null)),
+        "app:export-backup" | "app:import-backup" | "app:export-diagnostics" => {
+            Ok(Some(serde_json::json!(false)))
+        }
+        "app:enter-core-only" => Ok(Some(Value::Null)),
+        "app:get-process-icon" => Ok(Some(Value::Null)),
+        "app:complete-profile-import" => Ok(Some(Value::Null)),
+        "window:set-titlebar-overlay" => Ok(Some(Value::Null)),
+        _ => Ok(None),
+    }
+}

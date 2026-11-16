@@ -126,6 +126,14 @@ impl SettingService {
         self.config.lock().await.clone()
     }
 
+    pub fn get_value_sync(&self) -> Value {
+        if let Ok(cfg) = self.config.try_lock() {
+            cfg.clone()
+        } else {
+            default_app_config_json()
+        }
+    }
+
     pub async fn update_value(&self, patch: Value) -> Result<Value> {
         let mut cfg = self.config.lock().await;
         deep_merge(&mut cfg, &patch);

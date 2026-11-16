@@ -41,6 +41,12 @@ impl MihomoApiClient {
         }
     }
 
+    pub async fn get_version(&self) -> Result<Value> {
+        let url = format!("{}/version", self.base_url);
+        let resp = self.request(self.client.get(&url)).send().await?.json::<Value>().await?;
+        Ok(resp)
+    }
+
     pub async fn get_configs(&self) -> Result<Value> {
         let url = format!("{}/configs", self.base_url);
         let resp = self.request(self.client.get(&url)).send().await?.json::<Value>().await?;

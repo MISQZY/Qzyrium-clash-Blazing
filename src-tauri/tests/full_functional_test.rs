@@ -279,3 +279,34 @@ rules:
     }
     assert!(saw_stopped, "State subscriber should receive CoreState::Stopped");
 }
+
+#[test]
+fn test_theme_store_lifecycle() {
+    let tmp_dir = tempfile::tempdir().expect("create temp dir");
+    let store = qzyrium_clash_lib::theme::ThemeStore::new(tmp_dir.path());
+
+    let (initial_themes, skipped) = store.list_themes();
+    assert!(initial_themes.is_empty());
+    assert!(skipped.is_empty());
+
+    let pack = serde_json::json!({
+        "id": "dracula-pack",
+        "name": "Dracula Pack",
+        "author": "MISQZY",
+        "themes": []
+    });
+
+    let themes_after_save = store.save_theme(pack).expect("save theme");
+    assert_eq!(themes_after_save.len(), 1);
+    assert_eq!(themes_after_save[0]["id"], "dracula-pack");
+
+    let themes_after_delete = store.delete_theme("dracula-pack").expect("delete theme");
+    assert!(themes_after_delete.is_empty());
+}
+
+#[test]
+fn test_core_service_version_detection() {
+    let sample_raw = "Mihomo Meta v1.19.33 windows amd64 with go1.26.10 Wed Oct 21 16:44:37 UTC 2026";
+    let ver = qzyrium_clash_lib::core::CoreService::parse_version_string(sample_raw);
+    assert_eq!(ver, "1.19.33");
+}

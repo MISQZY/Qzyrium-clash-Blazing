@@ -5,6 +5,7 @@ pub mod core;
 pub mod profile;
 pub mod settings;
 pub mod sys;
+pub mod theme;
 pub mod tray;
 
 use commands::{ipc_invoke, AppState};
@@ -13,6 +14,7 @@ use profile::ProfileRepository;
 use settings::SettingService;
 use std::sync::Arc;
 use sys::SysProxyService;
+use theme::ThemeStore;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 use tokio::sync::Mutex;
@@ -87,38 +89,34 @@ pub fn run() {
             api_client.blocking_lock().start_traffic_ws(controller_port, secret, traffic_tx);
             let emit_traffic = app_handle.clone();
             tauri::async_runtime::spawn(async move {
-                fn format_speed(bytes_per_sec: u64) -> String {
-                    if bytes_per_sec >= 1024 * 1024 {
-                        format!("{:.1} MB/s", bytes_per_sec as f64 / (1024.0 * 1024.0))
-                    } else if bytes_per_sec >= 1024 {
-                        format!("{:.1} KB/s", bytes_per_sec as f64 / 1024.0)
-                    } else {
-                        format!("{} B/s", bytes_per_sec)
-                    }
-                }
-
                 while let Ok(val) = traffic_rx.recv().await {
                     let _ = emit_traffic.emit("traffic", &val);
                     let _ = emit_traffic.emit("event:traffic", &val);
                     if let Some(tray) = emit_traffic.try_state::<tauri::tray::TrayIcon>() {
-                        let up = val.get("up").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let down = val.get("down").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let tip = format!(
-                            "Qzyrium-clash: Включено (running)\n↓ {}   ↑ {}",
-                            format_speed(down),
-                            format_speed(up)
-                        );
-                        let _ = tray.set_tooltip(Some(tip));
+                        if let Some(state) = emit_traffic.try_state::<AppState>() {
+                            let up = val.get("up").and_then(|v| v.as_u64()).unwrap_or(0);
+                            let down = val.get("down").and_then(|v| v.as_u64()).unwrap_or(0);
+                            let cfg = state.settings_service.get_value_sync();
+                            let lang = cfg
+                                .get("general")
+                                .and_then(|g| g.get("language"))
+                                .and_then(|l| l.as_str())
+                                .unwrap_or("en");
+                            let tip = crate::tray::localization::get_tray_tooltip(lang, true, down, up);
+                            let _ = tray.set_tooltip(Some(tip));
+                        }
                     }
                 }
             });
 
+            let theme_store = Arc::new(ThemeStore::new(&data_dir));
             let state = AppState {
                 process_mgr,
                 api_client,
                 profile_repo,
                 sys_proxy,
                 settings_service,
+                theme_store,
                 data_dir,
             };
 
@@ -142,7 +140,7 @@ pub fn run() {
                     let event_id = event.id.as_ref().to_string();
                     tauri::async_runtime::spawn(async move {
                         if let Some(state) = app_clone.try_state::<AppState>() {
-                            crate::tray::handle_tray_action(&app_clone, &event_id, &state).await;
+                            crate::tray::handle_tray_action(&app_clone, &state, &event_id).await;
                         }
                     });
                 })
