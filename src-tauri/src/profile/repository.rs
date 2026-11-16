@@ -111,6 +111,7 @@ impl ProfileRepository {
     }
 
     pub async fn delete(&self, id: &str) -> Result<()> {
+        validate_id(id)?;
         let mut meta = self.metadata.lock().await;
         meta.items.retain(|p| p.id != id);
         if meta.active_id.as_deref() == Some(id) {
@@ -176,6 +177,7 @@ impl ProfileRepository {
     }
 
     pub async fn get_raw_config(&self, id: &str) -> Result<Option<String>> {
+        validate_id(id)?;
         let path = self.storage_dir.join(format!("{}.yaml", id));
         if !path.exists() {
             return Ok(None);
@@ -185,6 +187,7 @@ impl ProfileRepository {
     }
 
     pub async fn save_raw_config(&self, id: &str, content: &str) -> Result<()> {
+        validate_id(id)?;
         fs::create_dir_all(&self.storage_dir)?;
         let path = self.storage_dir.join(format!("{}.yaml", id));
         let temp_path = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
@@ -194,28 +197,61 @@ impl ProfileRepository {
     }
 
     pub async fn get_custom_rules(&self, id: &str) -> Result<Vec<CustomRuleItem>> {
+        validate_id(id)?;
         let path = self.storage_dir.join(format!("{}.rules.json", id));
         if !path.exists() {
             return Ok(Vec::new());
         }
         let content = fs::read_to_string(path)?;
-        let rules: Vec<CustomRuleItem> = serde_json::from_str(&content).unwrap_or_default();
+        let rules: Vec<CustomRuleItem> = serde_json::from_str(&content).context("Invalid stored custom rules")?;
         Ok(rules)
     }
 
     pub async fn save_custom_rules(&self, id: &str, rules: Vec<CustomRuleItem>) -> Result<()> {
+        validate_id(id)?;
         fs::create_dir_all(&self.storage_dir)?;
         let path = self.storage_dir.join(format!("{}.rules.json", id));
         let json = serde_json::to_string_pretty(&rules)?;
-        fs::write(path, json)?;
+        let temp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+        let result = fs::write(&temp, json).and_then(|_| fs::rename(&temp, &path));
+        if result.is_err() { let _ = fs::remove_file(&temp); }
+        result.context("Failed to save custom rules")?;
         Ok(())
     }
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        bail!("Invalid profile ID");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn profile_files_cannot_escape_storage_and_corrupt_rules_are_reported() {
+        let dir = tempdir().unwrap();
+        let storage = dir.path().join("profiles");
+        let repo = ProfileRepository::new(storage.clone());
+        let outside = dir.path().join("settings.yaml");
+        fs::write(&outside, "preserve me").unwrap();
+        for id in ["../settings", "..\\settings", "C:\\settings", "", "a/b"] {
+            assert!(repo.get_raw_config(id).await.is_err());
+            assert!(repo.save_raw_config(id, "overwrite").await.is_err());
+            assert!(repo.get_custom_rules(id).await.is_err());
+            assert!(repo.save_custom_rules(id, Vec::new()).await.is_err());
+            assert!(repo.delete(id).await.is_err());
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "preserve me");
+        }
+        fs::create_dir_all(&storage).unwrap();
+        fs::write(storage.join("safe.rules.json"), "invalid JSON").unwrap();
+        assert!(repo.get_custom_rules("safe").await.is_err());
+        assert_eq!(fs::read_to_string(storage.join("safe.rules.json")).unwrap(), "invalid JSON");
+    }
 
     #[tokio::test]
     async fn test_profile_repository_lifecycle() {
