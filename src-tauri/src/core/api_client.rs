@@ -3,7 +3,7 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::Value;
 use std::time::Duration;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio_tungstenite::connect_async;
 use tracing::{debug, info};
 
@@ -12,6 +12,7 @@ pub struct MihomoApiClient {
     client: Client,
     base_url: String,
     secret: Option<String>,
+    target_tx: watch::Sender<(u16, Option<String>)>,
 }
 
 impl MihomoApiClient {
@@ -21,7 +22,9 @@ impl MihomoApiClient {
             .build()
             .unwrap_or_default();
 
+        let (target_tx, _) = watch::channel((port, secret.clone()));
         Self {
+            target_tx,
             client,
             base_url: format!("http://127.0.0.1:{}", port),
             secret,
@@ -30,7 +33,13 @@ impl MihomoApiClient {
 
     pub fn update_target(&mut self, port: u16, secret: Option<String>) {
         self.base_url = format!("http://127.0.0.1:{}", port);
-        self.secret = secret;
+        self.secret = secret.clone();
+        self.target_tx.send_if_modified(|target| {
+            let next = (port, secret);
+            if *target == next { return false; }
+            *target = next;
+            true
+        });
     }
 
     fn request(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -43,13 +52,13 @@ impl MihomoApiClient {
 
     pub async fn get_version(&self) -> Result<Value> {
         let url = format!("{}/version", self.base_url);
-        let resp = self.request(self.client.get(&url)).send().await?.json::<Value>().await?;
+        let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
         Ok(resp)
     }
 
     pub async fn get_configs(&self) -> Result<Value> {
         let url = format!("{}/configs", self.base_url);
-        let resp = self.request(self.client.get(&url)).send().await?.json::<Value>().await?;
+        let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
         Ok(resp)
     }
 
@@ -61,7 +70,7 @@ impl MihomoApiClient {
 
     pub async fn get_proxies(&self) -> Result<Value> {
         let url = format!("{}/proxies", self.base_url);
-        let resp = self.request(self.client.get(&url)).send().await?.json::<Value>().await?;
+        let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
         Ok(resp.get("proxies").cloned().unwrap_or(Value::Object(Default::default())))
     }
 
@@ -82,20 +91,21 @@ impl MihomoApiClient {
             urlencoding::encode(test_url),
             timeout_ms
         );
-        let resp = self.request(self.client.get(&endpoint)).send().await?.json::<Value>().await?;
-        let delay = resp.get("delay").and_then(|v| v.as_u64()).unwrap_or(0);
+        let resp = self.request(self.client.get(&endpoint)).send().await?.error_for_status()?.json::<Value>().await?;
+        let delay = resp.get("delay").and_then(|v| v.as_u64())
+            .ok_or_else(|| anyhow::anyhow!("Mihomo returned no delay measurement"))?;
         Ok(delay)
     }
 
     pub async fn get_rules(&self) -> Result<Value> {
         let url = format!("{}/rules", self.base_url);
-        let resp = self.request(self.client.get(&url)).send().await?.json::<Value>().await?;
+        let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
         Ok(resp.get("rules").cloned().unwrap_or(Value::Array(Default::default())))
     }
 
     pub async fn get_connections(&self) -> Result<Value> {
         let url = format!("{}/connections", self.base_url);
-        let resp = self.request(self.client.get(&url)).send().await?.json::<Value>().await?;
+        let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
         Ok(resp)
     }
 
@@ -113,7 +123,7 @@ impl MihomoApiClient {
 
     pub async fn get_providers(&self, kind: &str) -> Result<Value> {
         let url = format!("{}/providers/{}", self.base_url, kind);
-        let resp = self.request(self.client.get(&url)).send().await?.json::<Value>().await?;
+        let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
         Ok(resp.get("providers").cloned().unwrap_or(Value::Object(Default::default())))
     }
 
@@ -123,66 +133,52 @@ impl MihomoApiClient {
         Ok(())
     }
 
-    pub fn start_traffic_ws(&self, port: u16, secret: Option<String>, tx: broadcast::Sender<Value>) {
-        let ws_url = if let Some(ref sec) = secret {
-            format!("ws://127.0.0.1:{}/traffic?token={}", port, sec)
-        } else {
-            format!("ws://127.0.0.1:{}/traffic", port)
-        };
-        tauri::async_runtime::spawn(async move {
-            loop {
-                match connect_async(&ws_url).await {
-                    Ok((ws_stream, _)) => {
-                        info!("Connected to Mihomo traffic WebSocket");
-                        let (_, mut read) = ws_stream.split();
-                        while let Some(msg_result) = read.next().await {
-                            match msg_result {
-                                Ok(msg) if msg.is_text() => {
-                                    if let Ok(val) = serde_json::from_str::<Value>(&msg.to_string()) {
-                                        let _ = tx.send(val);
-                                    }
-                                }
-                                Ok(msg) if msg.is_close() => break,
-                                Err(_) => break,
-                                _ => {}
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        debug!("Traffic WebSocket connection retry in 3s: {}", e);
-                    }
-                }
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-        });
+    pub fn start_traffic_ws(&self, tx: broadcast::Sender<Value>) {
+        self.start_ws("traffic", tx);
     }
 
-    pub fn start_logs_ws(&self, port: u16, tx: broadcast::Sender<Value>) {
-        let ws_url = format!("ws://127.0.0.1:{}/logs", port);
+    pub fn start_logs_ws(&self, tx: broadcast::Sender<Value>) {
+        self.start_ws("logs", tx);
+    }
+
+    fn start_ws(&self, endpoint: &'static str, tx: broadcast::Sender<Value>) {
+        let mut target_rx = self.target_tx.subscribe();
         tauri::async_runtime::spawn(async move {
             loop {
-                match connect_async(&ws_url).await {
-                    Ok((ws_stream, _)) => {
-                        info!("Connected to Mihomo logs WebSocket");
-                        let (_, mut read) = ws_stream.split();
-                        while let Some(msg_result) = read.next().await {
-                            match msg_result {
-                                Ok(msg) if msg.is_text() => {
-                                    if let Ok(val) = serde_json::from_str::<Value>(&msg.to_string()) {
-                                        let _ = tx.send(val);
+                let (port, secret) = target_rx.borrow_and_update().clone();
+                let mut ws_url = format!("ws://127.0.0.1:{}/{}", port, endpoint);
+                if let Some(secret) = secret {
+                    ws_url.push_str("?token=");
+                    ws_url.push_str(&urlencoding::encode(&secret));
+                }
+                // A target change cancels connection, reading, or retry delay immediately.
+                tokio::select! {
+                    changed = target_rx.changed() => {
+                        if changed.is_err() { break; }
+                    }
+                    _ = async {
+                        match tokio::time::timeout(Duration::from_secs(10), connect_async(&ws_url)).await {
+                            Ok(Ok((ws_stream, _))) => {
+                                info!("Connected to Mihomo {} WebSocket", endpoint);
+                                let (_, mut read) = ws_stream.split();
+                                while let Some(msg_result) = read.next().await {
+                                    match msg_result {
+                                        Ok(msg) if msg.is_text() => {
+                                            if let Ok(val) = serde_json::from_str::<Value>(&msg.to_string()) {
+                                                let _ = tx.send(val);
+                                            }
+                                        }
+                                        Ok(msg) if msg.is_close() => break,
+                                        Err(_) => break,
+                                        _ => {}
                                     }
                                 }
-                                Ok(msg) if msg.is_close() => break,
-                                Err(_) => break,
-                                _ => {}
                             }
+                            _ => debug!("Mihomo {} WebSocket unavailable; retrying", endpoint),
                         }
-                    }
-                    Err(e) => {
-                        debug!("Logs WebSocket connection retry in 2s: {}", e);
-                    }
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    } => {}
                 }
-                tokio::time::sleep(Duration::from_secs(2)).await;
             }
         });
     }

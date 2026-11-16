@@ -1,0 +1,61 @@
+use qzyrium_clash_lib::core::MihomoApiClient;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::broadcast;
+use std::time::Duration;
+use futures_util::SinkExt;
+
+async fn http_response(status: &str, body: &str) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let response = format!("HTTP/1.1 {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", status, body.len(), body);
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 4096];
+        stream.read(&mut buf).await.unwrap();
+        stream.write_all(response.as_bytes()).await.unwrap();
+    });
+    port
+}
+
+#[tokio::test]
+async fn rest_rejects_http_errors_and_missing_measurements() {
+    let port = http_response("401 Unauthorized", r#"{"message":"Unauthorized"}"#).await;
+    let client = MihomoApiClient::new(port, None);
+    assert!(client.get_version().await.unwrap_err().to_string().contains("401"));
+    let port = http_response("200 OK", r#"{"message":"no measurement"}"#).await;
+    let client = MihomoApiClient::new(port, None);
+    assert!(client.test_delay("DIRECT", None, None).await.is_err());
+}
+
+#[tokio::test]
+async fn traffic_retargets_an_open_socket_and_encodes_authentication() {
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = MihomoApiClient::new(first.local_addr().unwrap().port(), None);
+    let (tx, mut rx) = broadcast::channel(8);
+    client.start_traffic_ws(tx);
+    let initial = tokio::spawn(async move {
+        let (socket, _) = first.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(r#"{"up":1,"down":2}"#.into())).await.unwrap();
+        // Keep the first connection open until the client switches targets.
+        use futures_util::StreamExt;
+        while ws.next().await.is_some() {}
+    });
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap()["up"], 1);
+    client.update_target(second.local_addr().unwrap().port(), Some("a&b ?#/%".into()));
+    let replacement = tokio::spawn(async move {
+        let (socket, _) = second.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_hdr_async(socket,
+            |request: &tokio_tungstenite::tungstenite::handshake::server::Request, response| {
+                assert_eq!(request.uri().query(), Some("token=a%26b%20%3F%23%2F%25"));
+                Ok(response)
+            }).await.unwrap();
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(r#"{"up":3,"down":4}"#.into())).await.unwrap();
+    });
+    assert_eq!(tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap()["down"], 4);
+    replacement.await.unwrap();
+    drop(client);
+    initial.abort();
+}

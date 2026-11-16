@@ -86,7 +86,7 @@ pub fn run() {
 
             // Start WebSocket workers for live traffic and core logs
             let (traffic_tx, mut traffic_rx) = tokio::sync::broadcast::channel(64);
-            api_client.blocking_lock().start_traffic_ws(controller_port, secret, traffic_tx);
+            api_client.blocking_lock().start_traffic_ws(traffic_tx);
             let emit_traffic = app_handle.clone();
             tauri::async_runtime::spawn(async move {
                 while let Ok(val) = traffic_rx.recv().await {
