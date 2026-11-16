@@ -58,7 +58,9 @@ pub fn run() {
             let (mixed_port, controller_port, secret, _) = settings_service.get_core_ports_sync();
             let profile_repo = Arc::new(ProfileRepository::new(data_dir.join("profiles")));
             let process_mgr = Arc::new(MihomoProcessManager::new());
-            let sys_proxy = Arc::new(Mutex::new(SysProxyService::new(mixed_port)));
+            let proxy_service = SysProxyService::new(mixed_port, &data_dir);
+            proxy_service.recover()?;
+            let sys_proxy = Arc::new(Mutex::new(proxy_service));
             let api_client = Arc::new(Mutex::new(MihomoApiClient::new(controller_port, secret.clone())));
 
             // Subscribe to process manager state changes and emit to webview
