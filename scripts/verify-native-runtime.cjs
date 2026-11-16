@@ -195,6 +195,12 @@ async function main() {
     const whatsNew = await evaluate('window.api.app.getWhatsNew()')
     assert.equal(whatsNew, null, 'first launch whats-new is null')
 
+    const procIcon = await evaluate('window.api.app.getProcessIcon("cmd.exe")')
+    assert.ok(procIcon && procIcon.startsWith('data:image/bmp;base64,'), 'process icon extracted as bmp base64')
+
+    const globeLocations = await evaluate('window.api.mihomo.getGlobeLocations()')
+    assert.ok(globeLocations && Array.isArray(globeLocations.routes), 'globe locations structure returned')
+
     await evaluate('window.api.settings.setShortcutRecording(true)')
     await evaluate('window.api.settings.setShortcutRecording(false)')
     await evaluate('window.api.app.enterCoreOnly()')
