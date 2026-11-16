@@ -91,7 +91,7 @@ impl PowerManager {
                 info!("Recovering core connection after wake-up");
                 let is_running = state.process_mgr.get_state().await == crate::core::CoreState::Running;
                 if is_running {
-                    let client = state.api_client.lock().await;
+                    let client = state.api_client.lock().await.clone();
                     match client.get_version().await {
                         Ok(_) => {
                             info!("Core API responsive after wake-up");

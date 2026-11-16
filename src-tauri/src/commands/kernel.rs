@@ -49,7 +49,7 @@ pub async fn handle(
         "kernel:get-version" => {
             let is_running = state.process_mgr.get_state().await == crate::core::CoreState::Running;
             let binary_path = resolve_mihomo_path(app, &state.data_dir);
-            let client = state.api_client.lock().await;
+            let client = state.api_client.lock().await.clone();
             let ver = CoreService::get_version(&client, is_running, &binary_path).await;
             Ok(Some(ver))
         }

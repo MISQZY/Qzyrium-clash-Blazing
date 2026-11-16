@@ -180,7 +180,7 @@ impl MaintenanceManager {
         let app_version = app.package_info().version.to_string();
         let is_running = state.process_mgr.get_state().await == crate::core::CoreState::Running;
         let core_status = if is_running { "running".into() } else { "stopped".into() };
-        let client = state.api_client.lock().await;
+        let client = state.api_client.lock().await.clone();
         let binary = crate::commands::resolve_mihomo_path(app, &state.data_dir);
         let ver_val = crate::core::service::CoreService::get_version(&client, is_running, &binary).await;
         let core_version = ver_val["version"].as_str().unwrap_or("unknown").to_string();

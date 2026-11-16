@@ -12,7 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub async fn get_cached_proxies(state: &AppState) -> HashMap<String, Value> {
     if state.process_mgr.get_state().await == CoreState::Running {
-        let client = state.api_client.lock().await;
+        let client = state.api_client.lock().await.clone();
         if let Ok(Value::Object(map)) = client.get_proxies().await {
             return map.into_iter().collect();
         }
@@ -170,7 +170,7 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
             });
             let _ = state.settings_service.update_value(patch).await;
             if state.process_mgr.get_state().await == CoreState::Running {
-                let client = state.api_client.lock().await;
+                let client = state.api_client.lock().await.clone();
                 let _ = client
                     .patch_configs(serde_json::json!({ "mode": mode }))
                     .await;
@@ -193,7 +193,7 @@ pub async fn handle_tray_action(app: &AppHandle, state: &AppState, id: &str) {
             let rest = id.trim_start_matches("proxy_select:");
             if let Some((group, node)) = rest.split_once("::") {
                 if state.process_mgr.get_state().await == CoreState::Running {
-                    let client = state.api_client.lock().await;
+                    let client = state.api_client.lock().await.clone();
                     let _ = client.select_proxy(group, node).await;
                     if state.settings_service.get_value().await["general"]["autoCloseConnection"]
                         .as_bool()
@@ -292,7 +292,7 @@ pub async fn stop_core_internal(state: &AppState) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string());
     if state.process_mgr.get_state().await == CoreState::Running {
-        let client = state.api_client.lock().await;
+        let client = state.api_client.lock().await.clone();
         let _ = tokio::time::timeout(
             std::time::Duration::from_millis(600),
             client.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
