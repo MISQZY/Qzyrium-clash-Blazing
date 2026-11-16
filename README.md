@@ -38,11 +38,16 @@ Both native scenarios verify exactly one Mihomo process, rejection of a second a
 
 The Rust backend and React interface are still being brought to feature parity with the Electron project. Passing the checks above does not imply full parity. Remaining work includes:
 
-- Backup import/export, diagnostics export, and native file dialogs.
 - Application/core update installation and channel management.
 - Startup preferences, shortcuts, deep links, sleep/reconnect and core-only mode.
 - Globe GeoIP resolution and process icons.
 - PAC mode and Linux system integration.
+
+## Backup, diagnostics, and file dialogs
+
+Full application backups preserve settings, profile metadata, raw configs, custom rules, runtime recovery states, and tray preferences in a structured v1 JSON format. Staged restores write pending archives with write-ahead journals (`restore-journal.json`) and transactional directory recovery to protect configuration state across crashes and power failures. Obsolete profiles are automatically pruned upon successful restore.
+
+Diagnostic reports compile sanitized configuration details, active core states, process versions, memory metrics, and redacted log archives (`logs/app.log`, `logs/connections.log`) into a compressed zip bundle. Redaction filters scrub sensitive credentials, auth tokens, external IPv4/IPv6 addresses, local system user paths, emails, and provider endpoints before saving. Native OS dialogs (file open/save and folder selection) integrate seamlessly via Tauri dialog APIs with automated test support for end-to-end verification.
 
 ## Subscription management and conversion
 
