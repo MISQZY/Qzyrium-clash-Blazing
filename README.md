@@ -22,8 +22,17 @@ Run `pnpm install`, then `pnpm tauri dev` to start the desktop application. `pnp
 - `pnpm test:rust`: run Rust unit and integration tests, including the real Mihomo lifecycle when the binary is available.
 - `pnpm tauri build --debug --no-bundle`: build a desktop executable with embedded frontend assets.
 - `pnpm test:native`: run the built Windows executable through WebView2/CDP, exercising navigation, profile import/switching/deletion, rule validation and application, YAML editing, configuration previews, applying settings to a running core, traffic, logs, restart and shutdown.
+- `pnpm test:native:crash`: run the same scenario, then force-kill only the Tauri parent and verify that Mihomo's PID terminates and its controller port is released.
 
 The native test requires Windows, WebView2 and `resources/sidecar/mihomo.exe`. It creates isolated settings and profiles under `artifacts/native-*`, uses temporary ports, leaves system proxy disabled, and saves a screenshot and runtime log. `QZYRIUM_TEST_DATA_DIR` is honored only in debug builds. Release builds use the normal Tauri application data directory.
+
+## Process ownership
+
+On Windows, the host joins a non-inheritable `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` job before native setup. Windows assigns its child processes to the job when they are created; there is no interval between spawning Mihomo and assigning it to a job. The host keeps the job handle for its entire lifetime. Windows closes it even if the parent is terminated without running Rust cleanup, killing remaining children. A job setup failure prevents application startup. See [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects).
+
+The [Tauri single-instance plugin](https://v2.tauri.app/plugin/single-instance/) is registered first: another launch exits before application setup and shows, restores and focuses the existing window. Elevated restart waits for the previous process to finish normal shutdown before acquiring the instance lock. Core starts/stops are serialized, and a new core cannot start while the previous process is still stopping.
+
+Both native scenarios verify exactly one Mihomo process, rejection of a second application instance, restoration of a minimized window, termination of the original core PID and release of its port. Rust tests also force-kill a helper host and wait on an OS handle to its child, and verify restart handover waits for the old owner to exit.
 
 ## Migration status
 
