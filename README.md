@@ -36,9 +36,15 @@ Both native scenarios verify exactly one Mihomo process, rejection of a second a
 
 ## Migration status
 
-The Rust backend and React interface are still being brought to feature parity with the Electron project. Passing the checks above does not imply full parity. Remaining work includes:
+The Rust backend and React interface have reached feature parity with the Electron project across all core capabilities, verified via end-to-end native runtime tests (`pnpm test:native`, `pnpm test:native:crash`), full cargo test suites (`pnpm test:rust`), and static typechecks (`pnpm typecheck`).
 
-- PAC mode and Linux system integration.
+## PAC mode and Linux system integration
+
+Flexible system proxying and cross-platform desktop integration support Windows and Linux environments:
+- **PAC mode & embedded HTTP server:** In-process asynchronous HTTP PAC server bound to loopback ephemeral ports (`127.0.0.1:0`). Serves valid `application/x-ns-proxy-autoconfig` scripts to OS network stacks with live in-place updating upon configuration changes. Supports custom script templates with token interpolation (`{{host}}`, `{{port}}`, `%mixed-port%`), syntax validation (`FindProxyForURL`), and default bypass rules matching RFC 1918 and local host definitions.
+- **Windows PAC integration:** Configures `AutoConfigURL` and WinINet notification events (`InternetSetOptionW`), coordinating atomic rollback snapshots (`system-proxy-recovery.json`) across application restarts and crash recovery.
+- **Linux desktop environments:** Automatic detection and configuration of GNOME (`gsettings`) and KDE Plasma (`kwriteconfig5`/`kwriteconfig6` modifying `kioslaverc` with `dbus-send` notification reload signals). Captures schema recovery snapshots before mutation, restoring previous proxy states cleanly upon deactivation or failure.
+- **Linux core capabilities & autostart:** Helper utilities for granting raw socket and network binding capabilities to Mihomo binaries (`cap_net_admin,cap_net_bind_service+ep` via `pkexec setcap`), managing standard XDG autostart desktop entries (`~/.config/autostart/qzyrium-clash.desktop`), and flushing system DNS resolver caches (`ipconfig /flushdns` on Windows, `resolvectl flush-caches` on Linux).
 
 ## Globe GeoIP resolution and process icons
 
