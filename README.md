@@ -43,8 +43,8 @@ The Rust backend and React interface are still being brought to feature parity w
 - Subscription conversion, refresh scheduling and complete metadata handling.
 - Startup preferences, shortcuts, deep links, sleep/reconnect and core-only mode.
 - Globe GeoIP resolution and process icons.
-- PAC mode, crash recovery for system proxy settings and Linux system integration.
+- PAC mode and Linux system integration.
 
-System proxy restoration currently covers normal disconnect, core exit and application exit within the current process. Recovery after forced process termination still requires a persistent ownership snapshot.
+Before changing Windows proxy values, the application atomically saves and flushes a recovery snapshot. Startup restores owned values after a crash, including absent values and changes interrupted by another crash. Proxy activation is restored last. External endpoint/PAC replacements and independently edited bypass values are preserved. An unreadable or corrupt recovery file prevents proxy writes and is retained for investigation. Recovery tests use an isolated registry key and include forced process termination.
 
 Custom rules use the renderer's `type`/`proxy` contract, including legacy Rust field aliases, source occurrences, replacement/deletion, offsets, disabled rules and additional parameters. Mihomo validates candidate configurations before rule saves or raw YAML edits. Invalid user changes remain in the editor with `validationError`; failures in the underlying profile remain fatal. Saving rules, editing YAML or switching the active profile applies the resulting configuration to a running core.
