@@ -1,124 +1,48 @@
-import { selectedLocalization } from '@shared/custom-localization'
-import { useEffect, useMemo, useState } from 'react'
-import { useLocale, useTranslations } from '../i18n'
+import { useTranslations } from '../i18n'
 import { ExternalLink, HelpCircle, LoaderCircle, Power } from 'lucide-react'
-import type { CoreState, TrafficStats, TunnelMode } from '@shared/types'
+import type { CoreState } from '@shared/types'
 import type { ProfileItem } from '@shared/profile'
 import type { AppConfig } from '@shared/app-config'
-import type { ConnectionsSnapshot, MihomoRule, ProxyNode } from '@shared/mihomo'
-import type { GlobeLocations } from '@shared/geo'
 import type { SysProxyStatus } from '@shared/ipc'
 import type { NavTab } from '../lib/navigation'
-import { connectionRoutes } from '../lib/globe'
-import { ConnectionGlobe } from '../components/ConnectionGlobe'
 import { Button } from '../components/ui/button'
-import { SubscriptionUsageBar } from '../components/SubscriptionUsageBar'
-import { subscriptionUsage, subscriptionTrafficKey } from '@shared/subscription-health'
 import { SessionDuration } from '../components/dashboard/SessionDuration'
-import { SessionTrafficMetrics } from '../components/dashboard/SessionTrafficMetrics'
+import { DashboardTrafficMetrics, DashboardQuota } from '../components/dashboard/DashboardTraffic'
+import { DashboardRoutesProvider, DashboardGlobe, DashboardMapNotes } from '../components/dashboard/DashboardRoutes'
 
 interface DashboardPageProps {
   visible?: boolean
-  coreStatus: CoreState; traffic: TrafficStats; activeProfile: ProfileItem | null
+  coreStatus: CoreState
+  activeProfile: ProfileItem | null
   sessionStartedAt: number | null
-  profiles: ProfileItem[]; proxies: Record<string, ProxyNode>; delays: Record<string, number>
-  settings: AppConfig; connections: ConnectionsSnapshot; sysProxy: SysProxyStatus; busy: boolean
-  subscriptionTraffic?: ConnectionsSnapshot['subscriptionTraffic']
-  rules?: MihomoRule[]
-  onRestart: () => void; onToggleKernel: () => void; onToggleSysProxy: () => void
-  onToggleTun: () => void; onUpdateMode: (mode: TunnelMode) => void; onNavigate?: (tab: NavTab) => void
-  onSwitchProfile: (id: string) => unknown; onUpdateDelays: (delays: Record<string, number>) => void
-  onToggleOnlyVpn?: () => void
+  settings: AppConfig
+  sysProxy: SysProxyStatus
+  busy: boolean
+  onToggleKernel: () => void
+  onToggleSysProxy: () => void
+  onNavigate?: (tab: NavTab) => void
 }
-const EMPTY_LOCATIONS: GlobeLocations = { origin: null, routes: [] }
 
 export function DashboardPage({
   coreStatus,
   sessionStartedAt,
-  traffic,
   activeProfile,
-  proxies,
-  delays,
   settings,
-  connections,
-  subscriptionTraffic,
+  sysProxy,
   busy,
-  rules,
   onToggleKernel,
-  onUpdateDelays,
+  onToggleSysProxy,
+  onNavigate,
   visible = true
 }: DashboardPageProps) {
   const t = useTranslations('dashboard')
-  const locale = useLocale()
   const running = coreStatus === 'running'
   const connecting = coreStatus === 'starting'
   const switching = busy || connecting
   const powerState = switching ? 'pending' : coreStatus === 'error' ? 'error' : running ? 'running' : 'stopped'
   const liteMode = Boolean(settings.general.liteDashboard)
-  const [locations, setLocations] = useState<GlobeLocations>(EMPTY_LOCATIONS)
-  const [locating, setLocating] = useState(false)
-  const selectionKey = JSON.stringify(Object.entries(proxies).filter(([, node]) => node.now).map(([name, node]) => [name, node.now]))
-
-  const runtimeVpnDelta = activeProfile && subscriptionTraffic?.key === subscriptionTrafficKey(activeProfile)
-    ? subscriptionTraffic.runtimeDeltaBytes
-    : 0
-
-  useEffect(() => {
-    if (!running) {
-      setLocations(EMPTY_LOCATIONS)
-      setLocating(false)
-      return
-    }
-    if (!visible || liteMode || !window.api?.mihomo.getGlobeLocations) return
-    setLocating(true)
-    let disposed = false
-    let timer: ReturnType<typeof setTimeout>
-    const poll = async () => {
-      try {
-        const result = await window.api.mihomo.getGlobeLocations()
-        if (!disposed && result) setLocations(result)
-      } catch { if (!disposed) setLocations((previous) => ({ ...previous, status: 'geoip-unavailable' })) }
-      finally { if (!disposed) setLocating(false) }
-      if (!disposed) { timer = setTimeout(poll, running ? 10_000 : 30_000) }
-    }
-    void poll()
-    return () => { disposed = true; clearTimeout(timer) }
-  }, [visible, liteMode, running, connecting, activeProfile?.id, activeProfile?.updatedAt, settings.kernel.mode, selectionKey])
-
-  const shouldShowRoutes = running && settings.kernel.mode !== 'direct'
-  const routes = useMemo(
-    () => shouldShowRoutes ? connectionRoutes(locations, proxies, delays, connections, settings.kernel.mode, rules, locale, undefined, selectedLocalization(settings.general)) : [],
-    [shouldShowRoutes, locations, proxies, delays, connections, settings.kernel.mode, rules, locale, settings.general]
-  )
-
-  const routeNames = JSON.stringify(routes.map((route) => route.node).sort())
-  const statusMessage = locations.status === 'origin-unavailable' ? t('originUnavailable') : locations.status === 'server-unavailable' ? t('serverUnavailable') : locations.status === 'geoip-unavailable' ? t('geoipUnavailable') : locations.status === 'direct' ? t('directConnection') : routes.length ? routes.some((route) => route.approximate) ? t('localGeoipLocations') : t('geoipLocations') : t('noLocatedRoutes')
-
-  useEffect(() => {
-    if (!visible || liteMode || !running || !window.api || routeNames === '[]') return
-    let disposed = false
-    let timer: ReturnType<typeof setTimeout>
-    const measure = async () => {
-      const nodes = JSON.parse(routeNames) as string[]
-      const results: PromiseSettledResult<number>[] = new Array(nodes.length)
-      let next = 0
-      await Promise.all(Array.from({ length: Math.min(settings.general.delayTestConcurrency ?? 6, nodes.length) }, async () => {
-        while (!disposed && next < nodes.length) {
-          const index = next++
-          try { results[index] = { status: 'fulfilled', value: await window.api.mihomo.testDelay(nodes[index]) } }
-          catch (reason) { results[index] = { status: 'rejected', reason } }
-        }
-      }))
-      if (disposed) return
-      const measured: Record<string, number> = {}
-      results.forEach((result, index) => { measured[nodes[index]] = result.status === 'fulfilled' ? result.value : 0 })
-      onUpdateDelays(measured)
-      timer = setTimeout(measure, 60_000)
-    }
-    void measure()
-    return () => { disposed = true; clearTimeout(timer) }
-  }, [visible, liteMode, running, routeNames, onUpdateDelays, settings.general.delayTestConcurrency])
-
+  // The core can be running before the configured system proxy finishes enabling.
+  const isTrafficUnprotected = running && !switching && !settings.kernel.tun.enable && !settings.sysProxy.enable && !sysProxy.enabled
   const statusLabel =
     connecting || (busy && !running)
       ? t('pleaseWait')
@@ -139,6 +63,7 @@ export function DashboardPage({
   ) : null
 
   return (
+    <DashboardRoutesProvider running={running} connecting={connecting} settings={settings} activeProfile={activeProfile} visible={visible}>
     <section className="page-scroll overview-page">
       <header className="page-heading">
         <h1 className="text-xl font-semibold tracking-tight">{t('overview')}</h1>
@@ -146,11 +71,7 @@ export function DashboardPage({
       </header>
       <div className={`overview-layout${liteMode ? ' is-lite' : ''}`}>
         {!liteMode && visible && (
-          <ConnectionGlobe
-            running={running}
-            routes={routes}
-            pendingNodes={locations.pendingNodes}
-          />
+          <DashboardGlobe running={running} />
         )}
         <div className="overview-panel-column">
           {liteMode && announcePill}
@@ -175,17 +96,34 @@ export function DashboardPage({
               </div>
             </div>
 
-            <SessionTrafficMetrics
-              connections={connections}
-              traffic={traffic}
-              onlyVpnTraffic={settings.general.onlyVpnTraffic !== false}
-            />
-
-            {subscriptionUsage(activeProfile?.userInfo, runtimeVpnDelta) && (
-              <div className="overview-panel-section overview-quota-section">
-                <SubscriptionUsageBar info={activeProfile?.userInfo} runtimeDelta={runtimeVpnDelta} compact />
+            {isTrafficUnprotected && (
+              <div className="overview-panel-section overview-capture-notice rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-500 text-xs flex flex-col gap-2" role="status">
+                <span>{t('localProxyIsAvailableEnableACaptureModeBelow')}</span>
+                <div className="overview-capture-actions">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="text-xs border-amber-500/30 text-amber-500 hover:bg-amber-500/20"
+                    onClick={onToggleSysProxy}
+                  >
+                    {t('systemProxy')}
+                  </Button>
+                  {onNavigate && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-xs text-amber-500 hover:bg-amber-500/10"
+                      onClick={() => onNavigate('settings')}
+                    >
+                      {t('connectionSettings')}
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
+
+            <DashboardTrafficMetrics onlyVpnTraffic={settings.general.onlyVpnTraffic !== false} />
+            <DashboardQuota activeProfile={activeProfile} />
 
             {activeProfile?.supportUrl?.startsWith('https://') && (
               <div className="overview-panel-section overview-support-section">
@@ -208,12 +146,11 @@ export function DashboardPage({
             )}
           </aside>
           {!liteMode && (
-            <div className={`overview-map-notes${running ? '' : ' invisible'}`} role="status" aria-hidden={!running}>
-              <p>{locating ? t('locatingRoutes') : statusMessage}</p>
-            </div>
+            <DashboardMapNotes running={running} />
           )}
         </div>
       </div>
     </section>
+    </DashboardRoutesProvider>
   )
 }

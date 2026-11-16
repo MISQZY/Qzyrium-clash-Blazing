@@ -2,7 +2,7 @@ import { GlobeRouteOverlay } from './globe/GlobeRouteOverlay'
 import { GlobeRouteList } from './globe/GlobeRouteList'
 import { useGlobeRenderer } from '../hooks/useGlobeRenderer'
 
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useTranslations } from '../i18n'
 
@@ -54,7 +54,13 @@ export function ConnectionGlobe({
     [activeId, projected]
   )
 
-  const family = sceneRef.current ? getComputedStyle(sceneRef.current).fontFamily : 'sans-serif'
+  const familyRef = useRef('sans-serif')
+  useEffect(() => {
+    if (sceneRef.current) {
+      familyRef.current = getComputedStyle(sceneRef.current).fontFamily || 'sans-serif'
+    }
+  }, [sceneRef])
+  const family = familyRef.current
   const toggleEndpoint = (ids: string[]) => {
     setExpandedId((current) => current !== null && ids.includes(current) ? null : ids[0])
   }
@@ -82,6 +88,14 @@ export function ConnectionGlobe({
           camera.current.phi += (event.clientX - drag.current.x) * 0.005
           camera.current.theta = Math.max(-1.45, Math.min(1.45, camera.current.theta + (event.clientY - drag.current.y) * 0.005))
           drag.current = { x: event.clientX, y: event.clientY }
+          invalidate.current()
+        }}
+        onWheel={(event) => {
+          event.preventDefault()
+          const factor = event.ctrlKey
+            ? Math.max(0.5, Math.min(1.5, 1 - event.deltaY * 0.01))
+            : (event.deltaY < 0 ? 1.1 : 0.9)
+          camera.current.scale = Math.max(0.8, Math.min(2, camera.current.scale * factor))
           invalidate.current()
         }}
         onKeyDown={(event) => {

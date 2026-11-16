@@ -1,10 +1,12 @@
 import { ProxyGroupCard } from '../components/ProxyGroupCard'
+import { ServiceCheckDialog } from '../components/proxies/ServiceCheckDialog'
+import { DEFAULT_SERVICE_CHECK_TARGETS, type ServiceCheckTarget } from '@shared/service-check'
 import { useProxyLatency } from '../hooks/useProxyLatency'
 import { useTranslations } from '../i18n'
-import React, { useState, useEffect, useMemo } from 'react'
+import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { ArrowUpDown, CheckCircle2, ChevronsUpDown, Search, X } from 'lucide-react'
 import { LatencyIcon } from '../lib/icons'
-import type { ProxyGroup, ProxyNode, MihomoRule } from '@shared/mihomo'
+import { isProxyGroup, type ProxyGroup, type ProxyNode, type MihomoRule } from '@shared/mihomo'
 import type { TunnelMode } from '@shared/types'
 import { Button } from '../components/ui/button'
 
@@ -27,6 +29,7 @@ interface ProxiesPageProps {
   testConcurrency?: number
   onRefresh?: () => Promise<unknown>
   profileId?: string
+  serviceCheckTargets?: ServiceCheckTarget[]
 }
 
 export const ProxiesPage: React.FC<ProxiesPageProps> = ({
@@ -39,7 +42,8 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
   onSelectNode,
   testConcurrency = 6,
   onRefresh,
-  profileId
+  profileId,
+  serviceCheckTargets = DEFAULT_SERVICE_CHECK_TARGETS
 }) => {
   const t = useTranslations('proxies')
 
@@ -72,20 +76,28 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
   const [query, setQuery] = useState('')
   const [sortMode, setSortMode] = useState<ProxySortMode>('default')
   const [onlyAvailable, setOnlyAvailable] = useState(false)
+  const [serviceCheckNode, setServiceCheckNode] = useState<{ name: string; profileId?: string } | null>(null)
+  useEffect(() => { setServiceCheckNode(null) }, [profileId, running, serviceCheckTargets])
+  const handleCheckServices = useCallback(
+    (name: string) => setServiceCheckNode({ name, profileId }),
+    [profileId]
+  )
 
   // Collect all unique nodes across eligible groups
   const allNodes = useMemo(() => {
     const set = new Set<string>()
     for (const name of groupNames) {
-      const group = proxies[name] as unknown as ProxyGroup
-      for (const node of group.all || []) {
-        set.add(node)
+      const group = proxies[name]
+      if (isProxyGroup(group)) {
+        for (const node of group.all || []) {
+          set.add(node)
+        }
       }
     }
     return Array.from(set)
   }, [proxies, groupNames])
 
-  const toggleGroup = (name: string) => {
+  const toggleGroup = useCallback((name: string) => {
     setExpandedGroups((prev) => {
       const next = new Set(prev)
       if (next.has(name)) {
@@ -95,7 +107,7 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
       }
       return next
     })
-  }
+  }, [])
 
   const allExpanded = groupNames.length > 0 && groupNames.every((g) => expandedGroups.has(g))
 
@@ -118,8 +130,8 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
     }
 
     return groupNames.filter((name) => {
-      const group = proxies[name] as unknown as ProxyGroup
-      const groupNodes = group?.all || []
+      const group = proxies[name]
+      const groupNodes = isProxyGroup(group) ? group.all : []
 
       if (trimmedQuery) {
         const matchesQuery =
@@ -138,6 +150,9 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
 
   return (
     <div className="page-scroll">
+      {running && serviceCheckNode && serviceCheckNode.profileId === profileId && proxies[serviceCheckNode.name] &&
+        <ServiceCheckDialog key={`${profileId}:${serviceCheckNode.name}`} nodeName={serviceCheckNode.name} targets={serviceCheckTargets}
+          onClose={() => setServiceCheckNode(null)} />}
       {/* Top Header */}
       <div data-tour="proxies" className="page-heading">
         <div>
@@ -291,7 +306,8 @@ export const ProxiesPage: React.FC<ProxiesPageProps> = ({
             isExpanded={!!trimmedQuery || expandedGroups.has(groupName)} trimmedQuery={trimmedQuery} sortMode={sortMode}
             onlyAvailable={onlyAvailable}
             running={running} testingGroups={testingGroups} testingAll={testingAll} testingNodes={testingNodes}
-            onToggle={toggleGroup} onTest={testGroup} onSelect={onSelectNode} />)}
+            onToggle={toggleGroup} onTest={testGroup} onSelect={onSelectNode}
+            onCheckServices={handleCheckServices} />)}
         </div>
       ) : groupNames.length > 0 ? (
         <p className="empty-state">{t('noProxyNodesMatchYourSearch')}</p>

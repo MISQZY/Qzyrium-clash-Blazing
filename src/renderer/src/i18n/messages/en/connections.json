@@ -70,5 +70,22 @@
   "resume": "Resume",
   "pauseLiveUpdates": "Pause live updates",
   "resumeLiveUpdates": "Resume live updates",
-  "livePaused": "Live updates paused"
+  "livePaused": "Live updates paused",
+  "createRule": "Create rule",
+  "quickRule": "Quick rule",
+  "quickRuleDescription": "Create a routing rule based on this connection",
+  "ruleTarget": "Condition",
+  "ruleType": "Rule type",
+  "ruleAction": "Action",
+  "directDescription": "Direct",
+  "proxyDescription": "Through proxy",
+  "rejectDescription": "Block",
+  "ruleCreated": "Rule created successfully",
+  "noActiveProfile": "No active profile to save rule to",
+  "positionTop": "At the beginning",
+  "positionBottom": "At the end",
+  "position": "Priority",
+  "domainSuffixMatch": "Domain and subdomains",
+  "exactDomainMatch": "Exact domain",
+  "processPathMatch": "Application path"
 }

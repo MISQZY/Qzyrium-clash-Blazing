@@ -5,7 +5,7 @@
   "trafficNearlyExhausted": "No more than 10% of traffic remaining",
   "trafficExhausted": "Traffic allowance exhausted",
   "sendHwid": "Send device identifier (HWID)",
-  "sendHwidHint": "Sends an installation identifier and OS to this subscription's server. Enable only if required by your provider.",
+  "sendHwidHint": "Sends an installation identifier and OS to this subscription's server. Enabled automatically when the provider requests HWID; you can also enable it manually.",
   "deviceLimitNotice": "Device limit reached. Your saved configuration is preserved.",
   "hwidRequiredNotice": "The provider requires HWID. Enable it in this subscription's settings and update again.",
   "providerSupport": "Contact provider support",
@@ -122,7 +122,8 @@
   "visualMode": "Visual Mode",
   "yAMLContent": "YAML Content",
   "yamlMode": "YAML Mode",
-  "importUrlPlaceholder": "https://... or clash://install-config?url=...",
+  "importUrlPlaceholder": "https://…",
+  "supportedImportFormats": "Supported formats",
   "yamlModeSummary": "YAML mode • prepend / append / delete",
   "yamlProfileHint": "Mihomo YAML: proxies, proxy-groups, rules, rule-providers",
   "yamlRulesComment": "Custom routing rules for this profile",
@@ -131,5 +132,9 @@
   "yamlDeleteComment": "Rules in delete remove matching subscription rules",
   "yamlExamplesComment": "Examples:",
   "ruleValidationError": "Rule disabled due to an error. Click the row to edit. Save checks the rule again.",
-  "runtimeTrafficDelta": "Session: +{delta}"
+  "runtimeTrafficDelta": "Session: +{delta}",
+  "subscriptionDetected": "Subscription link detected",
+  "subscriptionDetectedDesc": "Found subscription link in clipboard",
+  "importSubscription": "Import profile",
+  "dismiss": "Dismiss"
 }

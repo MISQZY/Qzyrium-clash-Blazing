@@ -59,7 +59,7 @@ export function ProcessIcon({
   processPath,
   processName,
   className = 'size-4.5',
-  fallbackClassName = 'size-4.5'
+  fallbackClassName = className
 }: {
   processPath?: string
   processName?: string
@@ -85,34 +85,33 @@ export function ProcessIcon({
     )
   }
 
-  return <FileProcessIcon processPath={processPath} name={name} className={className} fallbackClassName={fallbackClassName} />
+  return <FileProcessIcon processPath={processPath || name} name={name} className={className} fallbackClassName={fallbackClassName} />
 }
 
 function FileProcessIcon({ processPath, name, className, fallbackClassName }: {
   processPath?: string; name: string; className: string; fallbackClassName: string
 }) {
-  const [iconUrl, setIconUrl] = useState<string | null>(() => {
-    if (!processPath) return null
-    return clientIconCache.get(processPath) || null
-  })
+  const [loadedIcon, setLoadedIcon] = useState<{ path: string; url: string } | null>(null)
+  const iconUrl = processPath
+    ? clientIconCache.has(processPath) ? clientIconCache.get(processPath) || null
+      : loadedIcon?.path === processPath ? loadedIcon.url : null
+    : null
 
   useEffect(() => {
     if (!processPath || !window.api?.app?.getProcessIcon) return
     if (clientIconCache.has(processPath)) {
-      setIconUrl(clientIconCache.get(processPath) || null)
+      setLoadedIcon({ path: processPath, url: clientIconCache.get(processPath) || '' })
       return
     }
     let active = true
     window.api.app.getProcessIcon(processPath).then((url) => {
       if (active) {
-        setClientIcon(processPath, url || '')
         if (url) {
-          setIconUrl(url)
+          setClientIcon(processPath, url)
+          setLoadedIcon({ path: processPath, url })
         }
       }
-    }).catch(() => {
-      setClientIcon(processPath, '')
-    })
+    }).catch(() => {})
     return () => {
       active = false
     }
@@ -127,8 +126,8 @@ function FileProcessIcon({ processPath, name, className, fallbackClassName }: {
         alt={name}
         className={`${className} object-contain rounded-xs select-none`}
         onError={() => {
-          setClientIcon(processPath || '', '')
-          setIconUrl(null)
+          clientIconCache.delete(processPath || '')
+          setLoadedIcon({ path: processPath || '', url: '' })
         }}
       />
     )

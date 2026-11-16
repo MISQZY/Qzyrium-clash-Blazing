@@ -74,5 +74,22 @@
   "resume": "Возобновить",
   "pauseLiveUpdates": "Приостановить обновление",
   "resumeLiveUpdates": "Возобновить обновление",
-  "livePaused": "Обновление на паузе"
+  "livePaused": "Обновление на паузе",
+  "createRule": "Создать правило",
+  "quickRule": "Быстрое правило",
+  "quickRuleDescription": "Создать правило маршрутизации на основе этого соединения",
+  "ruleTarget": "Условие",
+  "ruleType": "Тип правила",
+  "ruleAction": "Действие",
+  "directDescription": "Напрямую",
+  "proxyDescription": "Через прокси",
+  "rejectDescription": "Заблокировать",
+  "ruleCreated": "Правило успешно добавлено",
+  "noActiveProfile": "Нет активного профиля для добавления правила",
+  "positionTop": "В начало",
+  "positionBottom": "В конец",
+  "position": "Приоритет",
+  "domainSuffixMatch": "Домен и поддомены",
+  "exactDomainMatch": "Точный домен",
+  "processPathMatch": "Путь приложения"
 }

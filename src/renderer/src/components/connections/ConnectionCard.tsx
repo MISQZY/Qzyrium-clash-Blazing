@@ -1,7 +1,9 @@
+import { memo } from 'react'
+import { useCopyFeedback } from '../../hooks/useCopyFeedback'
 import { ProcessIcon } from '../ProcessIcon'
 import { getProcessDisplayName, getNetworkBadgeClass, formatChain } from '../../lib/connections'
 import { useTranslations } from '../../i18n'
-import { Copy, Check, Clock } from 'lucide-react'
+import { Copy, Check, Clock, ShieldPlus } from 'lucide-react'
 import { DisconnectIcon } from '../../lib/icons'
 import type { ConnectionItem } from '@shared/mihomo'
 import { Button } from '../ui/button'
@@ -14,12 +16,15 @@ import type { ConnectionActions } from '../../hooks/useConnectionActions'
 
 interface ConnectionCardProps {
   item: ConnectionItem
-  actions: Pick<ConnectionActions, 'setSelectedConnection' | 'handleCopy' | 'copiedKey' | 'closing' | 'close'>
+  actions: Pick<ConnectionActions, 'setSelectedConnection' | 'closing' | 'close'> & {
+    onQuickRule?: (item: ConnectionItem) => void
+  }
 }
 
-export function ConnectionCard({ item, actions }: ConnectionCardProps) {
+export const ConnectionCard = memo(function ConnectionCard({ item, actions }: ConnectionCardProps) {
+  const { handleCopy, copiedKey } = useCopyFeedback()
   const t = useTranslations('connections')
-  const { setSelectedConnection, handleCopy, copiedKey, closing, close } = actions
+  const { setSelectedConnection, closing, close } = actions
 
   const procName = getProcessDisplayName(item.metadata.processPath, item.metadata.process, t('system'))
   const duration = formatDurationFromStart(item.start)
@@ -115,6 +120,22 @@ export function ConnectionCard({ item, actions }: ConnectionCardProps) {
             </span>
           </div>
 
+          {actions.onQuickRule && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              title={t('createRule')}
+              aria-label={t('createRule')}
+              onClick={(e) => {
+                e.stopPropagation()
+                actions.onQuickRule!(item)
+              }}
+              className="text-muted-foreground hover:text-primary hover:bg-primary/10"
+            >
+              <ShieldPlus className="size-3.5" />
+            </Button>
+          )}
+
           <Button
             variant="ghost"
             size="icon-sm"
@@ -132,4 +153,4 @@ export function ConnectionCard({ item, actions }: ConnectionCardProps) {
       </div>
     </Card>
   )
-}
+})

@@ -16,6 +16,7 @@ import { KernelFailure } from '@shared/kernel-failure'
 import { CoreChannel, CoreUpdateStatus, CoreVersionInfo } from '@shared/core-version'
 import { AppUpdaterStatus, WhatsNewPayload } from '@shared/updater'
 import { EffectiveCoreValues, ConfigPreview } from '@shared/effective-core'
+import { ServiceCheckResult } from '@shared/service-check'
 import { GlobeLocations } from '@shared/geo'
 import { ConnectionsSnapshot, MihomoRule, ProviderKind, ProviderSummary, ProxyNode } from '@shared/mihomo'
 
@@ -84,6 +85,7 @@ export const tauriApiBridge: IElectronApi = {
     updateProvider: (kind: ProviderKind, name: string) => callIpc<void>(IPC_CHANNELS.MIHOMO_UPDATE_PROVIDER, kind, name),
     selectProxy: (group: string, proxy: string) => callIpc<void>(IPC_CHANNELS.MIHOMO_SELECT_PROXY, group, proxy),
     testDelay: (name: string, url?: string, timeout?: number) => callIpc<number>(IPC_CHANNELS.MIHOMO_TEST_DELAY, name, url, timeout),
+    checkServices: (name: string) => callIpc<ServiceCheckResult[]>(IPC_CHANNELS.MIHOMO_CHECK_SERVICES, name),
     getRules: (scope?: 'summary') => callIpc<MihomoRule[]>(IPC_CHANNELS.MIHOMO_GET_RULES, scope),
     getConnections: () => callIpc<ConnectionsSnapshot>(IPC_CHANNELS.MIHOMO_GET_CONNECTIONS),
     getGlobeLocations: () => callIpc<GlobeLocations>(IPC_CHANNELS.MIHOMO_GET_GLOBE_LOCATIONS),
@@ -149,6 +151,14 @@ export const tauriApiBridge: IElectronApi = {
       } catch {
         return callIpc<boolean>(IPC_CHANNELS.APP_COPY_TO_CLIPBOARD, text)
       }
+    },
+    readClipboard: async () => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+          return await navigator.clipboard.readText()
+        }
+      } catch {}
+      return callIpc<string>(IPC_CHANNELS.APP_READ_CLIPBOARD)
     },
     getBootSnapshot: () => callIpc<BootSnapshot>(IPC_CHANNELS.APP_GET_BOOT_SNAPSHOT),
     completeProfileImport: (id: string) => callIpc<void>(IPC_CHANNELS.APP_COMPLETE_PROFILE_IMPORT, id)
