@@ -71,7 +71,7 @@ impl MihomoApiClient {
     pub async fn get_proxies(&self) -> Result<Value> {
         let url = format!("{}/proxies", self.base_url);
         let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
-        Ok(resp.get("proxies").cloned().unwrap_or(Value::Object(Default::default())))
+        Ok(resp.get("proxies").filter(|value| value.is_object()).cloned().unwrap_or(Value::Object(Default::default())))
     }
 
     pub async fn select_proxy(&self, group: &str, proxy: &str) -> Result<()> {
@@ -100,12 +100,15 @@ impl MihomoApiClient {
     pub async fn get_rules(&self) -> Result<Value> {
         let url = format!("{}/rules", self.base_url);
         let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
-        Ok(resp.get("rules").cloned().unwrap_or(Value::Array(Default::default())))
+        Ok(resp.get("rules").filter(|value| value.is_array()).cloned().unwrap_or(Value::Array(Default::default())))
     }
 
     pub async fn get_connections(&self) -> Result<Value> {
         let url = format!("{}/connections", self.base_url);
-        let resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
+        let mut resp = self.request(self.client.get(&url)).send().await?.error_for_status()?.json::<Value>().await?;
+        if !resp.is_object() { anyhow::bail!("Invalid connections response"); }
+        // Mihomo serializes an empty Go slice as null; the renderer requires an array.
+        if !resp["connections"].is_array() { resp["connections"] = serde_json::json!([]); }
         Ok(resp)
     }
 

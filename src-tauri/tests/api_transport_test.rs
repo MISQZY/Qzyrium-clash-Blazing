@@ -29,6 +29,15 @@ async fn rest_rejects_http_errors_and_missing_measurements() {
 }
 
 #[tokio::test]
+async fn empty_core_collections_are_arrays_in_the_renderer_contract() {
+    let port = http_response("200 OK", r#"{"connections":null,"uploadTotal":0,"downloadTotal":0}"#).await;
+    let client = MihomoApiClient::new(port, None);
+    assert_eq!(client.get_connections().await.unwrap()["connections"], serde_json::json!([]));
+    let port = http_response("200 OK", r#"{"rules":null}"#).await;
+    assert_eq!(MihomoApiClient::new(port, None).get_rules().await.unwrap(), serde_json::json!([]));
+}
+
+#[tokio::test]
 async fn providers_return_only_summary_metadata() {
     let port = http_response("200 OK", r#"{"providers":{"subscription":{"vehicleType":"HTTP","updatedAt":"2026-11-16","proxies":[{"name":"secret node","password":"private-password"}]}}}"#).await;
     let client = MihomoApiClient::new(port, None);
