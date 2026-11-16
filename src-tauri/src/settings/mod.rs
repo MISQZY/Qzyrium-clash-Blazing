@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -111,7 +111,9 @@ impl SettingService {
         if config_path.exists() {
             if let Ok(file_content) = fs::read_to_string(&config_path) {
                 if let Ok(user_json) = serde_json::from_str::<Value>(&file_content) {
-                    deep_merge(&mut config, &user_json);
+                    let mut candidate = config.clone();
+                    deep_merge(&mut candidate, &user_json);
+                    if validate_config(&candidate).is_ok() { config = candidate; }
                 }
             }
         }
@@ -135,14 +137,21 @@ impl SettingService {
     }
 
     pub async fn update_value(&self, patch: Value) -> Result<Value> {
+        if !patch.is_object() { bail!("Settings patch must be an object"); }
         let mut cfg = self.config.lock().await;
-        deep_merge(&mut cfg, &patch);
+        let mut candidate = cfg.clone();
+        deep_merge(&mut candidate, &patch);
+        validate_config(&candidate)?;
 
         if let Some(parent) = self.config_path.parent() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(&*cfg)?;
-        fs::write(&self.config_path, json)?;
+        let json = serde_json::to_string_pretty(&candidate)?;
+        let temp = self.config_path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4()));
+        let result = fs::write(&temp, json).and_then(|_| fs::rename(&temp, &self.config_path));
+        if result.is_err() { let _ = fs::remove_file(&temp); }
+        result.context("Failed to save settings")?;
+        *cfg = candidate;
 
         Ok(cfg.clone())
     }
@@ -187,10 +196,58 @@ impl SettingService {
     }
 }
 
+fn validate_config(config: &Value) -> Result<()> {
+    for section in ["general", "kernel", "sysProxy"] {
+        if !config[section].is_object() { bail!("Settings section {} must be an object", section); }
+    }
+    let kernel = &config["kernel"];
+    let mut ports = std::collections::HashSet::new();
+    for key in ["mixedPort", "controllerPort"] {
+        let port = kernel[key].as_u64().filter(|p| (1..=65535).contains(p))
+            .with_context(|| format!("Invalid {}: expected a port between 1 and 65535", key))?;
+        if !ports.insert(port) { bail!("Listening ports must be unique"); }
+    }
+    if !kernel["tun"].is_object() { bail!("TUN settings must be an object"); }
+    if !["rule", "global", "direct"].contains(&kernel["mode"].as_str().unwrap_or_default()) { bail!("Invalid routing mode"); }
+    if !["debug", "info", "warning", "error", "silent"].contains(&kernel["logLevel"].as_str().unwrap_or_default()) { bail!("Invalid log level"); }
+    if !kernel["controllerSecret"].is_string() { bail!("Controller secret must be a string"); }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn invalid_updates_preserve_memory_and_disk() {
+        let dir = tempdir().unwrap();
+        let service = SettingService::new(dir.path());
+        let saved = service.update_value(serde_json::json!({})).await.unwrap();
+        let disk = fs::read(dir.path().join("settings.json")).unwrap();
+        for patch in [Value::Null, serde_json::json!({"kernel": null}),
+            serde_json::json!({"kernel": {"mixedPort": 65536}}),
+            serde_json::json!({"kernel": {"controllerPort": 7895}})] {
+            assert!(service.update_value(patch).await.is_err());
+            assert_eq!(service.get_value().await, saved);
+            assert_eq!(fs::read(dir.path().join("settings.json")).unwrap(), disk);
+        }
+        // A failed disk write must not commit the candidate in memory.
+        fs::remove_file(dir.path().join("settings.json")).unwrap();
+        fs::create_dir(dir.path().join("settings.json")).unwrap();
+        assert!(service.update_value(serde_json::json!({"kernel": {"mixedPort": 8123}})).await.is_err());
+        assert_eq!(service.get_value().await, saved);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "temporary file cleaned up");
+    }
+
+    #[tokio::test]
+    async fn invalid_stored_settings_fall_back_to_defaults() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("settings.json"), "null").unwrap();
+        let service = SettingService::new(dir.path());
+        assert_eq!(service.get_core_ports().await.0, 7895);
+        assert!(service.get_value().await.is_object());
+    }
 
     #[tokio::test]
     async fn test_setting_service_defaults_and_updates() {
