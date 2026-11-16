@@ -25,10 +25,21 @@ pub fn run() {
     info!("Starting Qzyrium-clash Tauri 2 application runtime");
 
     #[cfg(windows)]
-    crate::sys::process_job::ensure_child_job().expect("Cannot protect application child processes");
+    {
+        crate::sys::elevation::wait_for_restart_parent().expect("Cannot complete application handover");
+        crate::sys::process_job::ensure_child_job().expect("Cannot protect application child processes");
+    }
 
     let shutdown = Arc::new(AtomicU8::new(0));
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+                let _ = app.emit("event:window-visibility", true);
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,

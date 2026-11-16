@@ -43,7 +43,10 @@ pub async fn handle(
         }
         "app:is-elevated" => Ok(Some(serde_json::json!(is_elevated()))),
         "app:restart-as-admin" => {
+            if is_elevated() { return Ok(Some(Value::Null)); }
             restart_as_admin().map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            app.exit(0);
             Ok(Some(Value::Null))
         }
         "app:get-app-version" => Ok(Some(serde_json::json!(app.package_info().version.to_string()))),
