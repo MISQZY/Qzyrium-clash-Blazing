@@ -28,6 +28,36 @@ pub async fn initialize(app: AppHandle) {
             tracing::debug!("Automatic update check failed: {error}");
         }
     }
+
+    let (traffic_tx, mut traffic_rx) = tokio::sync::broadcast::channel(64);
+    let (logs_tx, mut logs_rx) = tokio::sync::broadcast::channel(128);
+    {
+        let client = state.api_client.lock().await;
+        client.start_traffic_ws(traffic_tx);
+        client.start_logs_ws(logs_tx);
+    }
+    let traffic_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Ok(val) = traffic_rx.recv().await {
+            let _ = traffic_app.emit("event:traffic", val);
+        }
+    });
+    let logs_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Ok(val) = logs_rx.recv().await {
+            let log_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("info");
+            let payload = val.get("payload").and_then(|v| v.as_str()).unwrap_or_default();
+            if let Some(logging) = crate::maintenance::logging::get_global_logging() {
+                logging.log_connection(log_type, payload);
+            }
+            let _ = logs_app.emit("event:log", serde_json::json!({
+                "type": log_type,
+                "payload": payload,
+                "time": chrono::Utc::now().to_rfc3339(),
+                "source": "mihomo"
+            }));
+        }
+    });
 }
 
 pub async fn apply_preferences(

@@ -23,7 +23,11 @@ use tokio::sync::Mutex;
 use tracing::info;
 
 pub fn run() {
-    tracing_subscriber::fmt::init();
+    use tracing_subscriber::prelude::*;
+    let _ = tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer())
+        .with(crate::maintenance::logging::TracingFileLayer)
+        .try_init();
     info!("Starting Qzyrium-clash Tauri 2 application runtime");
 
     #[cfg(windows)]
@@ -92,6 +96,10 @@ pub fn run() {
                 })))?;
             }
             let preferences = settings_service.get_value_sync();
+            let logging = Arc::new(crate::maintenance::logging::AppLogging::new(data_dir.join("logs")));
+            logging.configure(&preferences["general"]);
+            logging.init();
+            crate::maintenance::logging::set_global_logging(logging.clone());
             crate::runtime::rendering::configure(&preferences);
             #[cfg(windows)]
             if preferences["general"]["autoStartAsAdmin"] == true && std::env::args().any(|arg| arg == "--silent") && !crate::sys::is_elevated() {

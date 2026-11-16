@@ -26,6 +26,9 @@ pub async fn update(app: &AppHandle, state: &AppState, patch: Value) -> Result<V
         if desktop_changed {
             crate::runtime::desktop::apply_preferences(app, state, &updated).await?;
         }
+        if let Some(logging) = crate::maintenance::logging::get_global_logging() {
+            logging.configure(&updated["general"]);
+        }
         if running && restart_required {
             crate::core::lifecycle::stop_core_locked(state).await?;
         }
