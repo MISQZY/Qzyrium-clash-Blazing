@@ -195,6 +195,10 @@ async function main() {
     const whatsNew = await evaluate('window.api.app.getWhatsNew()')
     assert.equal(whatsNew, null, 'first launch whats-new is null')
 
+    await evaluate('window.api.settings.setShortcutRecording(true)')
+    await evaluate('window.api.settings.setShortcutRecording(false)')
+    await evaluate('window.api.app.enterCoreOnly()')
+
     assert.ok(Array.isArray(await evaluate('window.api.mihomo.getProviders("proxies")')))
     for (let attempt = 0; attempt < 60; attempt++) {
       if (await evaluate('window.__smokeTraffic.length > 0 && window.__smokeLogs.length > 0')) break
