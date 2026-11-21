@@ -102,6 +102,10 @@ impl IpcDispatcher {
                 let _ = self.event_proxy.send_event(AppEvent::Minimize);
                 Ok(Value::Null)
             }
+            "window:start-dragging" => {
+                let _ = self.event_proxy.send_event(AppEvent::DragWindow);
+                Ok(Value::Null)
+            }
             "app:maximize" => {
                 let _ = self.event_proxy.send_event(AppEvent::Maximize);
                 Ok(Value::Null)

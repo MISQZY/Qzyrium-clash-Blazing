@@ -154,6 +154,7 @@ pub const PRELOAD_SCRIPT: &str = r#"
       minimize: () => invoke('app:minimize'),
       maximize: () => invoke('app:maximize'),
       close: () => invoke('app:close'),
+      startDragging: () => invoke('window:start-dragging'),
       openFolder: (target) => invoke('app:open-folder', target),
       setTitleBarOverlay: (overlay) => invoke('window:set-titlebar-overlay', overlay)
     },
@@ -198,5 +199,18 @@ pub const PRELOAD_SCRIPT: &str = r#"
       onWindowVisibility: (cb) => addEventListener('event:window-visibility', cb)
     }
   };
+
+  document.addEventListener('mousedown', (e) => {
+    const target = e.target;
+    if (!target) return;
+    const dragElem = target.closest && target.closest('.app-titlebar-content, [style*="drag"]');
+    if (dragElem && !target.closest('button, a, input, select, textarea, [style*="no-drag"]')) {
+      if (e.detail === 2) {
+        window.api.window.maximize();
+      } else if (e.button === 0) {
+        window.api.window.startDragging();
+      }
+    }
+  });
 })();
 "#;

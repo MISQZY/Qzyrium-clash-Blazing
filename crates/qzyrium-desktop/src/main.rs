@@ -16,7 +16,10 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use tracing::{error, info};
-use wry::WebViewBuilder;
+use wry::{WebContext, WebViewBuilder};
+
+#[cfg(windows)]
+use wry::WebViewBuilderExtWindows;
 
 fn get_app_data_dir() -> PathBuf {
     #[cfg(windows)]
@@ -63,14 +66,27 @@ fn locate_sidecar(data_dir: &std::path::Path) -> PathBuf {
     local
 }
 
-fn main() -> Result<()> {
+fn main() {
     tracing_subscriber::fmt()
         .with_env_filter("info")
         .init();
 
+    if let Err(e) = run_app() {
+        error!("Fatal application error: {:?}", e);
+        eprintln!("Fatal application error: {:?}", e);
+    }
+}
+
+fn run_app() -> Result<()> {
     info!("Starting Qzyrium VPN Native Host (Rust + Wry Native Architecture)...");
 
-    // 1. Windows Job Object (100% guarantees child process termination on exit/crash)
+    // 1. Group processes under AppUserModelID and enforce Windows Job Object
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::w;
+        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!("com.qzyrium.vpn"));
+    }
+
     #[cfg(windows)]
     if let Err(e) = ensure_child_job() {
         error!("Windows Job Object initialization warning: {}", e);
@@ -116,7 +132,8 @@ fn main() -> Result<()> {
         .with_title("Qzyrium-clash")
         .with_inner_size(LogicalSize::new(1060.0, 720.0))
         .with_min_inner_size(LogicalSize::new(800.0, 560.0))
-        .with_decorations(true)
+        .with_decorations(false)
+        .with_resizable(true)
         .build(&event_loop)?;
 
     // 4. Create IPC Dispatcher
@@ -133,13 +150,25 @@ fn main() -> Result<()> {
     // 5. Spawn background tasks (traffic & logs streaming)
     spawn_background_streams(api_client.clone(), event_proxy.clone());
 
-    // 6. Build Wry WebView
+    // 6. Build Wry WebView with dedicated WebContext & browser grouping
     let dispatcher_clone = dispatcher.clone();
     let tokio_handle = tokio_rt.handle().clone();
 
-    let webview = WebViewBuilder::new()
+    let webview_data_dir = data_dir.join("webview_data");
+    let mut web_context = WebContext::new(Some(webview_data_dir));
+
+    let mut builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_custom_protocol("qzyrium".to_string(), handle_qzyrium_request)
-        .with_initialization_script(qzyrium_ui::PRELOAD_SCRIPT)
+        .with_initialization_script(qzyrium_ui::PRELOAD_SCRIPT);
+
+    #[cfg(windows)]
+    {
+        builder = builder.with_additional_browser_args(
+            "--app-name=Qzyrium-clash --title=Qzyrium-clash --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        );
+    }
+
+    let webview = builder
         .with_ipc_handler(move |req| {
             let body = req.body().to_string();
             let d = dispatcher_clone.clone();
@@ -167,6 +196,9 @@ fn main() -> Result<()> {
             Event::UserEvent(app_event) => match app_event {
                 AppEvent::EvaluateScript(script) => {
                     let _ = webview.evaluate_script(&script);
+                }
+                AppEvent::DragWindow => {
+                    let _ = window.drag_window();
                 }
                 AppEvent::Minimize => {
                     window.set_minimized(true);

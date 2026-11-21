@@ -17,34 +17,32 @@ export const TitleBar = memo(function TitleBar() {
           Qzyrium <span className="text-muted-foreground font-normal">- clash</span>
         </span>
       </div>
-      {!isWindows && (
-        <div className="flex items-center h-full shrink-0" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}>
-          <button
-            type="button"
-            onClick={() => window.api?.window.minimize()}
-            className="inline-flex h-full w-10 items-center justify-center text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
-            aria-label={common('minimize')}
-          >
-            <Minus className="size-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => window.api?.window.maximize()}
-            className="inline-flex h-full w-10 items-center justify-center text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
-            aria-label={common('maximize')}
-          >
-            <Square className="size-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => window.api?.window.close()}
-            className="inline-flex h-full w-10 items-center justify-center text-muted-foreground hover:bg-destructive hover:text-destructive-foreground transition-colors"
-            aria-label={common('close')}
-          >
-            <X className="size-3.5" />
-          </button>
-        </div>
-      )}
+      <div className="flex items-center h-full shrink-0" style={{ WebkitAppRegion: 'no-drag' } as CSSProperties}>
+        <button
+          type="button"
+          onClick={() => window.api?.window.minimize()}
+          className="inline-flex h-full w-10 items-center justify-center text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
+          aria-label={common('minimize')}
+        >
+          <Minus className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => window.api?.window.maximize()}
+          className="inline-flex h-full w-10 items-center justify-center text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors"
+          aria-label={common('maximize')}
+        >
+          <Square className="size-3" />
+        </button>
+        <button
+          type="button"
+          onClick={() => window.api?.window.close()}
+          className="inline-flex h-full w-10 items-center justify-center text-muted-foreground hover:bg-destructive hover:text-destructive-foreground transition-colors"
+          aria-label={common('close')}
+        >
+          <X className="size-3.5" />
+        </button>
+      </div>
     </div>
   )
 })
