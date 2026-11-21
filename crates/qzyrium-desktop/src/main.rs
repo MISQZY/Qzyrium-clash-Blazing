@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use anyhow::Result;
 use qzyrium_core::{MihomoApiClient, ProfileManager, SettingService};
 use qzyrium_desktop::{
@@ -78,6 +80,7 @@ fn main() -> Result<()> {
     let tokio_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    let _tokio_guard = tokio_rt.enter();
 
     let data_dir = get_app_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);

@@ -111,6 +111,13 @@ impl IpcDispatcher {
                 Ok(Value::Null)
             }
             "app:get-app-version" => Ok(json!("0.5.3")),
+            "app:get-whats-new" => Ok(Value::Null),
+            "app:get-updater-status" => Ok(json!({ "state": "idle" })),
+            "app:check-updates" => Ok(Value::Null),
+            "app:download-update" => Ok(Value::Null),
+            "app:import-renderer-ready" => Ok(Value::Null),
+            "app:complete-profile-import" => Ok(Value::Null),
+            "window:set-titlebar-overlay" => Ok(Value::Null),
             "app:is-elevated" => Ok(json!(false)),
             "app:open-folder" => {
                 if let Some(path) = args.first().and_then(|v| v.as_str()) {
@@ -179,9 +186,14 @@ impl IpcDispatcher {
             "kernel:get-core-info" => self.api_client.get_version().await.map(|v| json!(v)),
             "kernel:get-rule-warning" => Ok(Value::Null),
             "kernel:update-geo-data" => Ok(Value::Null),
+            "kernel:check-core-update" => Ok(json!({ "updateAvailable": false })),
+            "kernel:install-core-update" => Ok(Value::Null),
+            "kernel:switch-channel" => Ok(Value::Null),
 
             // Mihomo Core API
             "mihomo:get-configs" => self.api_client.get_configs().await.map(|c| json!(c)),
+            "mihomo:get-effective-core" => Ok(Value::Null),
+            "mihomo:get-config-preview" => Ok(Value::Null),
             "mihomo:patch-configs" => {
                 if let Some(patch) = args.into_iter().next() {
                     self.api_client.patch_configs(patch).await?;
@@ -223,6 +235,8 @@ impl IpcDispatcher {
             }
             "mihomo:get-rules" => self.api_client.get_rules().await.map(|r| json!({ "rules": r })),
             "mihomo:get-connections" => self.api_client.get_connections().await.map(|c| json!({ "connections": c })),
+            "mihomo:get-globe-locations" => Ok(json!({ "origin": null, "routes": [], "status": "ready" })),
+            "mihomo:check-services" => Ok(json!([])),
             "mihomo:close-connection" => {
                 if let Some(conn_id) = args.first().and_then(|v| v.as_str()) {
                     self.api_client.close_connection(conn_id).await?;
@@ -279,6 +293,10 @@ impl IpcDispatcher {
                 self.profiles.save_profile_content(id, content).await?;
                 Ok(Value::Null)
             }
+            "profile:get-custom-rules" => Ok(json!([])),
+            "profile:save-custom-rules" => Ok(Value::Null),
+            "profile:validate-custom-rules" => Ok(json!({ "valid": true })),
+            "profile:update-info" => Ok(Value::Null),
 
             // SysProxy
             "sysproxy:get-status" => {
