@@ -1,0 +1,43 @@
+[workspace]
+members = [
+    "crates/qzyrium-core",
+    "crates/qzyrium-ui",
+    "crates/qzyrium-desktop",
+    "crates/qzyrium-mobile",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.4.0"
+edition = "2021"
+authors = ["MISQZY <npershutov@gmail.com>"]
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "socks"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-native-roots"] }
+futures-util = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1.0"
+thiserror = "2.0"
+chrono = { version = "0.4", features = ["serde"] }
+base64 = "0.22"
+urlencoding = "2.1"
+wry = "0.57"
+tao = "0.37"
+rust-embed = { version = "8.14", features = ["mime-guess"] }
+mime_guess = "2.0"
+qzyrium-core = { path = "crates/qzyrium-core" }
+qzyrium-ui = { path = "crates/qzyrium-ui" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

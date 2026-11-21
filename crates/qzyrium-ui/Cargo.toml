@@ -1,0 +1,10 @@
+[package]
+name = "qzyrium-ui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+rust-embed = { workspace = true }
+mime_guess = { workspace = true }
