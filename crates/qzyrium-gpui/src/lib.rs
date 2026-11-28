@@ -132,6 +132,12 @@ impl Render for QzyriumRootView {
                         cx,
                     )
                     .into_any_element(),
+                    NavTab::Proxies => pages::proxies::render_proxies(
+                        self.state.clone(),
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
                     _ => div()
                         .flex_1()
                         .p(px(24.0))

@@ -5,11 +5,12 @@ use crate::theme::{CustomThemePack, QzyriumPalette};
 use anyhow::Result;
 use gpui::{BorrowAppContext, Context, EventEmitter, Window};
 use qzyrium_core::{
-    AddProfileDto, LogMessage, MihomoApiClient, ProfileItem, ProfileManager, RuleItem,
-    SettingService, TrafficSample,
+    AddProfileDto, LogMessage, MihomoApiClient, ProfileItem, ProfileManager, ProxyGroup, ProxyNode,
+    RuleItem, SettingService, TrafficSample,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -183,6 +184,56 @@ pub struct CoreServices {
 
 pub struct StateChanged;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxySortMode {
+    Default,
+    Latency,
+    Name,
+}
+
+impl ProxySortMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Default => Self::Latency,
+            Self::Latency => Self::Name,
+            Self::Name => Self::Default,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProxiesUiState {
+    pub groups: Vec<ProxyGroup>,
+    pub nodes: HashMap<String, ProxyNode>,
+    pub delays: HashMap<String, i64>,
+    pub expanded_groups: HashSet<String>,
+    pub testing_groups: HashSet<String>,
+    pub testing_nodes: HashSet<String>,
+    pub search_query: String,
+    pub sort_mode: ProxySortMode,
+    pub only_available: bool,
+    pub providers_open: bool,
+    pub service_check_node: Option<String>,
+}
+
+impl Default for ProxiesUiState {
+    fn default() -> Self {
+        Self {
+            groups: Vec::new(),
+            nodes: HashMap::new(),
+            delays: HashMap::new(),
+            expanded_groups: HashSet::new(),
+            testing_groups: HashSet::new(),
+            testing_nodes: HashSet::new(),
+            search_query: String::new(),
+            sort_mode: ProxySortMode::Default,
+            only_available: false,
+            providers_open: false,
+            service_check_node: None,
+        }
+    }
+}
+
 pub struct AppState {
     pub services: Arc<CoreServices>,
     pub active_tab: NavTab,
@@ -205,6 +256,7 @@ pub struct AppState {
     pub session_download: u64,
     pub memory_inuse: u64,
     pub proxies_raw: Value,
+    pub proxies_ui: ProxiesUiState,
     pub proxy_providers: Value,
     pub rule_providers: Value,
     pub connections_raw: Value,
@@ -245,6 +297,7 @@ impl AppState {
             session_download: 0,
             memory_inuse: 0,
             proxies_raw: json!({ "proxies": {} }),
+            proxies_ui: ProxiesUiState::default(),
             proxy_providers: json!({ "providers": {} }),
             rule_providers: json!({ "providers": {} }),
             connections_raw: json!({ "connections": [], "uploadTotal": 0, "downloadTotal": 0 }),
@@ -297,7 +350,136 @@ impl AppState {
 
     pub fn set_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
+        if tab == NavTab::Proxies && self.core_status == CoreState::Running {
+            self.fetch_proxies(cx);
+        }
         cx.notify();
+    }
+
+    pub fn fetch_proxies(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move { services.api_client.get_proxies().await });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok((groups, nodes))) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    if state.proxies_ui.expanded_groups.is_empty() {
+                        if let Some(first) = groups.first() {
+                            state.proxies_ui.expanded_groups.insert(first.name.clone());
+                        }
+                    }
+                    state.proxies_ui.groups = groups;
+                    state.proxies_ui.nodes.clear();
+                    for n in nodes {
+                        if let Some(d) = n.delay {
+                            state.proxies_ui.delays.insert(n.name.clone(), d as i64);
+                        }
+                        state.proxies_ui.nodes.insert(n.name.clone(), n);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn select_proxy_node(&mut self, group: String, node: String, cx: &mut Context<Self>) {
+        if let Some(g) = self.proxies_ui.groups.iter_mut().find(|g| g.name == group) {
+            g.now = node.clone();
+        }
+        cx.notify();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move { services.api_client.select_proxy(&group, &node).await });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Err(e)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn test_proxy_node(&mut self, node: String, cx: &mut Context<Self>) {
+        self.proxies_ui.testing_nodes.insert(node.clone());
+        cx.notify();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let node_c = node.clone();
+        let fut = tokio.spawn(async move {
+            services
+                .api_client
+                .test_delay(&node_c, Some("https://www.gstatic.com/generate_204"), Some(5000))
+                .await
+        });
+        cx.spawn(async move |_, cx| {
+            let res = fut.await;
+            let _ = weak.update(cx, |state, cx| {
+                state.proxies_ui.testing_nodes.remove(&node);
+                match res {
+                    Ok(Ok(ms)) => {
+                        state.proxies_ui.delays.insert(node, ms as i64);
+                    }
+                    _ => {
+                        state.proxies_ui.delays.insert(node, -1);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn test_proxy_group(&mut self, group: String, cx: &mut Context<Self>) {
+        let members = self
+            .proxies_ui
+            .groups
+            .iter()
+            .find(|g| g.name == group)
+            .map(|g| g.all.clone())
+            .unwrap_or_default();
+        if members.is_empty() {
+            return;
+        }
+        self.proxies_ui.testing_groups.insert(group.clone());
+        for m in &members {
+            self.proxies_ui.testing_nodes.insert(m.clone());
+        }
+        cx.notify();
+
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            let mut results = Vec::with_capacity(members.len());
+            for m in members {
+                let delay = services
+                    .api_client
+                    .test_delay(&m, Some("https://www.gstatic.com/generate_204"), Some(5000))
+                    .await
+                    .map(|d| d as i64)
+                    .unwrap_or(-1);
+                results.push((m, delay));
+            }
+            results
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(results) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.proxies_ui.testing_groups.remove(&group);
+                    for (m, d) in results {
+                        state.proxies_ui.testing_nodes.remove(&m);
+                        state.proxies_ui.delays.insert(m, d);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
