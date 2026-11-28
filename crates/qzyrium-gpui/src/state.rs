@@ -1,0 +1,567 @@
+//! Central application state and Tokio-to-GPUI async bridge.
+
+use crate::i18n::I18n;
+use crate::theme::{CustomThemePack, QzyriumPalette};
+use anyhow::Result;
+use gpui::{BorrowAppContext, Context, EventEmitter, Window};
+use qzyrium_core::{
+    AddProfileDto, LogMessage, MihomoApiClient, ProfileItem, ProfileManager, RuleItem,
+    SettingService, TrafficSample,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use tokio::runtime::Handle as TokioHandle;
+
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NavTab {
+    Dashboard,
+    Proxies,
+    Profiles,
+    Connections,
+    Rules,
+    Logs,
+    SysProxy,
+    Tun,
+    Dns,
+    Sniffer,
+    Resources,
+    Mihomo,
+    Settings,
+}
+
+impl NavTab {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Dashboard => "dashboard",
+            Self::Proxies => "proxies",
+            Self::Profiles => "profiles",
+            Self::Connections => "connections",
+            Self::Rules => "rules",
+            Self::Logs => "logs",
+            Self::SysProxy => "sysproxy",
+            Self::Tun => "tun",
+            Self::Dns => "dns",
+            Self::Sniffer => "sniffer",
+            Self::Resources => "resources",
+            Self::Mihomo => "mihomo",
+            Self::Settings => "settings",
+        }
+    }
+
+    pub fn is_network_subtab(self) -> bool {
+        matches!(
+            self,
+            Self::SysProxy | Self::Tun | Self::Dns | Self::Sniffer | Self::Resources | Self::Mihomo
+        )
+    }
+
+    pub fn sidebar_workspace_tabs() -> &'static [NavTab] {
+        &[
+            NavTab::Dashboard,
+            NavTab::Proxies,
+            NavTab::Profiles,
+            NavTab::Connections,
+            NavTab::Rules,
+            NavTab::Logs,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreState {
+    Stopped,
+    Starting,
+    Running,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarPosition {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl SidebarPosition {
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "right" => Self::Right,
+            "top" => Self::Top,
+            "bottom" => Self::Bottom,
+            _ => Self::Left,
+        }
+    }
+
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Self::Top | Self::Bottom)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunnelMode {
+    Rule,
+    Global,
+}
+
+impl TunnelMode {
+    pub fn from_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("global") {
+            Self::Global
+        } else {
+            Self::Rule
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rule => "rule",
+            Self::Global => "global",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToastMessage {
+    pub id: u64,
+    pub message: String,
+    pub kind: ToastKind,
+}
+
+/// Platform hooks implemented by `qzyrium-desktop` (process supervisor, system proxy).
+pub trait DesktopHooks: Send + Sync {
+    fn start_core(&self) -> BoxFuture<Result<()>>;
+    fn stop_core(&self) -> BoxFuture<Result<()>>;
+    fn restart_core(&self) -> BoxFuture<Result<()>>;
+    fn set_sys_proxy(&self, enabled: bool) -> BoxFuture<Result<()>>;
+    fn is_core_running(&self) -> BoxFuture<bool>;
+}
+
+pub struct NoopDesktopHooks;
+
+impl DesktopHooks for NoopDesktopHooks {
+    fn start_core(&self) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop_core(&self) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn restart_core(&self) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn set_sys_proxy(&self, _enabled: bool) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn is_core_running(&self) -> BoxFuture<bool> {
+        Box::pin(async { false })
+    }
+}
+
+pub struct CoreServices {
+    pub tokio: TokioHandle,
+    pub data_dir: PathBuf,
+    pub settings: Arc<SettingService>,
+    pub profiles: Arc<ProfileManager>,
+    pub api_client: Arc<MihomoApiClient>,
+    pub hooks: Arc<dyn DesktopHooks>,
+}
+
+pub struct StateChanged;
+
+pub struct AppState {
+    pub services: Arc<CoreServices>,
+    pub active_tab: NavTab,
+    pub sidebar_open: bool,
+    pub sidebar_position: SidebarPosition,
+    pub core_status: CoreState,
+    pub busy: bool,
+    pub session_started_at: Option<u64>,
+    pub error: Option<String>,
+    pub warning: Option<String>,
+    pub mode: TunnelMode,
+    pub tun_enabled: bool,
+    pub sys_proxy_enabled: bool,
+    pub lite_dashboard: bool,
+    pub settings: Value,
+    pub profiles: Vec<ProfileItem>,
+    pub active_profile_id: Option<String>,
+    pub traffic: TrafficSample,
+    pub session_upload: u64,
+    pub session_download: u64,
+    pub memory_inuse: u64,
+    pub proxies_raw: Value,
+    pub proxy_providers: Value,
+    pub rule_providers: Value,
+    pub connections_raw: Value,
+    pub logs: Vec<LogMessage>,
+    pub rules: Vec<RuleItem>,
+    pub toasts: Vec<ToastMessage>,
+    next_toast_id: u64,
+    pub custom_themes: Vec<CustomThemePack>,
+    pub tour_open: bool,
+    pub tour_step: usize,
+    pub whats_new_open: bool,
+    pub updating_profile: bool,
+}
+
+impl EventEmitter<StateChanged> for AppState {}
+
+impl AppState {
+    pub fn new(services: Arc<CoreServices>, _cx: &mut Context<Self>) -> Self {
+        Self {
+            services,
+            active_tab: NavTab::Dashboard,
+            sidebar_open: true,
+            sidebar_position: SidebarPosition::Left,
+            core_status: CoreState::Stopped,
+            busy: false,
+            session_started_at: None,
+            error: None,
+            warning: None,
+            mode: TunnelMode::Rule,
+            tun_enabled: false,
+            sys_proxy_enabled: false,
+            lite_dashboard: false,
+            settings: json!({}),
+            profiles: Vec::new(),
+            active_profile_id: None,
+            traffic: TrafficSample::default(),
+            session_upload: 0,
+            session_download: 0,
+            memory_inuse: 0,
+            proxies_raw: json!({ "proxies": {} }),
+            proxy_providers: json!({ "providers": {} }),
+            rule_providers: json!({ "providers": {} }),
+            connections_raw: json!({ "connections": [], "uploadTotal": 0, "downloadTotal": 0 }),
+            logs: Vec::with_capacity(1024),
+            rules: Vec::new(),
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            custom_themes: Vec::new(),
+            tour_open: false,
+            tour_step: 0,
+            whats_new_open: false,
+            updating_profile: false,
+        }
+    }
+
+    pub fn active_profile(&self) -> Option<&ProfileItem> {
+        let id = self.active_profile_id.as_deref()?;
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    pub fn push_toast(&mut self, message: impl Into<String>, kind: ToastKind, cx: &mut Context<Self>) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(ToastMessage {
+            id,
+            message: message.into(),
+            kind,
+        });
+        if self.toasts.len() > 5 {
+            self.toasts.remove(0);
+        }
+        cx.notify();
+
+        let weak = cx.entity().downgrade();
+        let timer = cx.background_executor().timer(std::time::Duration::from_secs(4));
+        cx.spawn(async move |_, cx| {
+            timer.await;
+            let _ = weak.update(cx, |state, cx| {
+                state.toasts.retain(|t| t.id != id);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.toasts.retain(|t| t.id != id);
+        cx.notify();
+    }
+
+    pub fn set_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        self.active_tab = tab;
+        cx.notify();
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if !self.sidebar_position.is_horizontal() {
+            self.sidebar_open = !self.sidebar_open;
+            cx.notify();
+        }
+    }
+
+    pub fn load_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let appearance = window.appearance();
+        let weak = cx.entity().downgrade();
+
+        let fut = tokio.spawn(async move {
+            let settings = services.settings.get_value().await;
+            let profiles = services.profiles.get_profiles().await;
+            let active_id = services.profiles.get_active_profile_id().await;
+            let running = services.hooks.is_core_running().await;
+            (settings, profiles, active_id, running)
+        });
+
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok((settings, profiles, active_id, running)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.apply_settings_snapshot(settings, appearance, cx);
+                    state.profiles = profiles;
+                    state.active_profile_id = active_id;
+                    state.core_status = if running {
+                        CoreState::Running
+                    } else {
+                        CoreState::Stopped
+                    };
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn apply_settings_snapshot(
+        &mut self,
+        settings: Value,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pos) = settings["general"]["sidebarPosition"].as_str() {
+            self.sidebar_position = SidebarPosition::from_str(pos);
+        }
+        self.lite_dashboard = settings["general"]["liteDashboard"]
+            .as_bool()
+            .unwrap_or(false);
+        self.tun_enabled = settings["kernel"]["tun"]["enable"]
+            .as_bool()
+            .unwrap_or(false);
+        self.sys_proxy_enabled = settings["sysProxy"]["enable"]
+            .as_bool()
+            .unwrap_or(false);
+        if let Some(m) = settings["kernel"]["mode"].as_str() {
+            self.mode = TunnelMode::from_str(m);
+        }
+
+        if let Some(lang) = settings["general"]["language"].as_str() {
+            cx.update_global::<I18n, _>(|i18n, _| i18n.set_locale(lang));
+        }
+
+        let theme_pref = settings["general"]["theme"].as_str().unwrap_or("dark");
+        let palette = QzyriumPalette::resolve(theme_pref, appearance, &self.custom_themes);
+        palette.apply(cx);
+
+        self.settings = settings;
+    }
+
+    pub fn toggle_kernel(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.core_status == CoreState::Starting {
+            return;
+        }
+        let currently_running = self.core_status == CoreState::Running;
+        self.busy = true;
+        if !currently_running {
+            self.core_status = CoreState::Starting;
+        }
+        self.error = None;
+        cx.notify();
+
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            if currently_running {
+                services.hooks.stop_core().await
+            } else {
+                services.hooks.start_core().await
+            }
+        });
+
+        cx.spawn(async move |_, cx| {
+            let res = fut.await;
+            let _ = weak.update(cx, |state, cx| {
+                state.busy = false;
+                match res {
+                    Ok(Ok(())) => {
+                        if currently_running {
+                            state.core_status = CoreState::Stopped;
+                            state.session_started_at = None;
+                            state.traffic = TrafficSample::default();
+                            state.session_upload = 0;
+                            state.session_download = 0;
+                        } else {
+                            state.core_status = CoreState::Running;
+                            state.session_started_at = Some(
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0),
+                            );
+                        }
+                    }
+                    Ok(Err(e)) => {
+                        state.core_status = CoreState::Error;
+                        state.error = Some(e.to_string());
+                    }
+                    Err(e) => {
+                        state.core_status = CoreState::Error;
+                        state.error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn update_mode(&mut self, mode: TunnelMode, cx: &mut Context<Self>) {
+        if self.busy || self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        cx.notify();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let mode_str = mode.as_str().to_string();
+        let _ = tokio.spawn(async move {
+            let _ = services
+                .settings
+                .update_value(json!({ "kernel": { "mode": mode_str } }))
+                .await;
+            let _ = services
+                .api_client
+                .patch_configs(json!({ "mode": mode_str }))
+                .await;
+        });
+    }
+
+    pub fn toggle_sys_proxy(&mut self, cx: &mut Context<Self>) {
+        let next = !self.sys_proxy_enabled;
+        self.sys_proxy_enabled = next;
+        cx.notify();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            let _ = services
+                .settings
+                .update_value(json!({ "sysProxy": { "enable": next } }))
+                .await;
+            services.hooks.set_sys_proxy(next).await
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Err(e)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn save_settings_patch(
+        &mut self,
+        patch: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let appearance = window.appearance();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move { services.settings.update_value(patch).await });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(updated)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.apply_settings_snapshot(updated, appearance, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn refresh_profiles(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            let list = services.profiles.get_profiles().await;
+            let active = services.profiles.get_active_profile_id().await;
+            (list, active)
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok((list, active)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.profiles = list;
+                    state.active_profile_id = active;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn add_profile(&mut self, dto: AddProfileDto, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            let item = services.profiles.add_profile(dto).await?;
+            let list = services.profiles.get_profiles().await;
+            let active = services.profiles.get_active_profile_id().await;
+            Ok::<_, anyhow::Error>((item, list, active))
+        });
+        cx.spawn(async move |_, cx| match fut.await {
+            Ok(Ok((item, list, active))) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.profiles = list;
+                    state.active_profile_id = active;
+                    state.push_toast(
+                        format!("Added profile: {}", item.name),
+                        ToastKind::Success,
+                        cx,
+                    );
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+            Err(e) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn push_log(&mut self, msg: LogMessage, cx: &mut Context<Self>) {
+        self.logs.push(msg);
+        if self.logs.len() > 1000 {
+            let overflow = self.logs.len() - 1000;
+            self.logs.drain(0..overflow);
+        }
+        cx.notify();
+    }
+}

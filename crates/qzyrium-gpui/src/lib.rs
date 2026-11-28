@@ -4,19 +4,29 @@
 
 pub mod assets;
 pub mod i18n;
+pub mod state;
 pub mod theme;
 
-use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*};
+use gpui::{App, Context, Entity, IntoElement, Render, Window, div, prelude::*};
+use std::sync::Arc;
 
 pub use assets::{QzyriumAssets, register_fonts};
 pub use i18n::{ActiveI18n, I18n};
+pub use state::{
+    AppState, CoreServices, CoreState, DesktopHooks, NavTab, NoopDesktopHooks, SidebarPosition,
+    ToastKind, ToastMessage, TunnelMode,
+};
 pub use theme::{ActiveQzyriumPalette, CustomThemePack, QzyriumPalette, ThemeModeKind};
 
-pub struct QzyriumRootView;
+pub struct QzyriumRootView {
+    pub state: Entity<AppState>,
+}
 
 impl QzyriumRootView {
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self
+    pub fn new(services: Arc<CoreServices>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = cx.new(|cx| AppState::new(services, cx));
+        state.update(cx, |s, cx| s.load_initial(window, cx));
+        Self { state }
     }
 }
 
