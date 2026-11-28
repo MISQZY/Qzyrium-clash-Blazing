@@ -301,6 +301,8 @@ pub struct RulesUiState {
     pub split_tunneling_open: bool,
     pub new_rule_type: String,
     pub new_rule_target: String,
+    pub editing_rule_idx: Option<usize>,
+    pub editing_rule_target: String,
 }
 
 pub struct AppState {
@@ -1319,6 +1321,63 @@ impl AppState {
             self.persist_rules_to_active_profile(cx);
             cx.notify();
         }
+    }
+
+    pub fn update_rule_and_persist(
+        &mut self,
+        idx: usize,
+        rule_type: String,
+        payload: String,
+        proxy: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(r) = self.rules.get_mut(idx) {
+            r.rule_type = rule_type;
+            r.payload = payload;
+            r.proxy = proxy;
+            self.rules_ui.editing_rule_idx = None;
+            self.persist_rules_to_active_profile(cx);
+            self.push_toast("Rule updated", ToastKind::Success, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn download_geo_resource(&mut self, filename: &'static str, url: &'static str, cx: &mut Context<Self>) {
+        self.push_toast(format!("Downloading {}...", filename), ToastKind::Info, cx);
+        let dest = self.services.data_dir.join("run").join(filename);
+        let tokio = self.services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            let resp = reqwest::get(url).await?.error_for_status()?;
+            let bytes = resp.bytes().await?;
+            if let Some(parent) = dest.parent() {
+                tokio::fs::create_dir_all(parent).await?;
+            }
+            tokio::fs::write(&dest, &bytes).await?;
+            Ok::<_, anyhow::Error>(bytes.len())
+        });
+        cx.spawn(async move |_, cx| match fut.await {
+            Ok(Ok(sz)) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(
+                        format!("Downloaded {} ({} KB)", filename, sz / 1024),
+                        ToastKind::Success,
+                        cx,
+                    );
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+            Err(e) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn persist_rules_to_active_profile(&mut self, cx: &mut Context<Self>) {

@@ -15,8 +15,10 @@ pub struct RulesPageView {
     pub state: Entity<AppState>,
     pub search_input: Entity<InputState>,
     pub payload_input: Entity<InputState>,
+    pub edit_payload_input: Entity<InputState>,
     pub yaml_editor: Entity<EditorState>,
     pub split_process_input: Entity<InputState>,
+    last_edit_idx: Option<usize>,
 }
 
 impl RulesPageView {
@@ -25,6 +27,8 @@ impl RulesPageView {
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter rules..."));
         let payload_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("example.com or 192.168.0.0/16"));
+        let edit_payload_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Rule payload..."));
         let yaml_editor = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
         let split_process_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("chrome.exe"));
@@ -32,33 +36,52 @@ impl RulesPageView {
             state,
             search_input,
             payload_input,
+            edit_payload_input,
             yaml_editor,
             split_process_input,
+            last_edit_idx: None,
         }
     }
 
-    pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let query = self.search_input.read(cx).value().to_lowercase();
-        let s = self.state.read(cx);
-        let yaml_mode = s.rules_ui.yaml_mode;
-        let split_open = s.rules_ui.split_tunneling_open;
-        let rule_type = s.rules_ui.new_rule_type.clone();
-        let rule_target = s.rules_ui.new_rule_target.clone();
+        let (yaml_mode, split_open, rule_type, rule_target, editing_idx, editing_target, filtered) = {
+            let s = self.state.read(cx);
+            let f: Vec<_> = s
+                .rules
+                .iter()
+                .filter(|r| {
+                    if query.is_empty() {
+                        return true;
+                    }
+                    r.rule_type.to_lowercase().contains(&query)
+                        || r.payload.to_lowercase().contains(&query)
+                        || r.proxy.to_lowercase().contains(&query)
+                })
+                .cloned()
+                .collect();
+            (
+                s.rules_ui.yaml_mode,
+                s.rules_ui.split_tunneling_open,
+                s.rules_ui.new_rule_type.clone(),
+                s.rules_ui.new_rule_target.clone(),
+                s.rules_ui.editing_rule_idx,
+                s.rules_ui.editing_rule_target.clone(),
+                f,
+            )
+        };
 
-        let filtered: Vec<_> = s
-            .rules
-            .iter()
-            .filter(|r| {
-                if query.is_empty() {
-                    return true;
+        if editing_idx != self.last_edit_idx {
+            self.last_edit_idx = editing_idx;
+            if let Some(idx) = editing_idx {
+                if let Some(rule) = filtered.get(idx) {
+                    let payload_val = rule.payload.clone();
+                    self.edit_payload_input
+                        .update(cx, |i, cx| i.set_value(payload_val, window, cx));
                 }
-                r.rule_type.to_lowercase().contains(&query)
-                    || r.payload.to_lowercase().contains(&query)
-                    || r.proxy.to_lowercase().contains(&query)
-            })
-            .cloned()
-            .collect();
+            }
+        }
 
         let total = filtered.len();
         let split_ent = self.state.clone();
@@ -337,6 +360,9 @@ impl RulesPageView {
                     .into_any_element()
             } else {
                 let rules_state_ent = self.state.clone();
+                let edit_inp = self.edit_payload_input.clone();
+                let ed_idx = editing_idx;
+                let ed_tgt = editing_target.clone();
                 div()
                     .flex_1()
                     .min_h(px(0.0))
@@ -345,11 +371,13 @@ impl RulesPageView {
                     .border_color(p.border)
                     .bg(p.card)
                     .p(px(8.0))
-                    .child(
+                    .child({
+                        let list_rules = filtered.clone();
+                        let list_ent = rules_state_ent.clone();
                         uniform_list("rules-list", total, move |range, _window, _cx| {
                             range
                                 .map(|idx| {
-                                    let r = &filtered[idx];
+                                    let r = &list_rules[idx];
                                     div()
                                         .id(("rule-row", idx))
                                         .px(px(10.0))
@@ -394,13 +422,38 @@ impl RulesPageView {
                                         )
                                         .child(
                                             div()
+                                                .id(("rule-edit", idx))
+                                                .p(px(4.0))
+                                                .rounded(px(4.0))
+                                                .cursor_pointer()
+                                                .hover(move |st| st.bg(p.muted))
+                                                .on_click({
+                                                    let ed_ent = list_ent.clone();
+                                                    let cur_tgt = r.proxy.clone();
+                                                    move |_, _, cx| {
+                                                        ed_ent.update(cx, |s, cx| {
+                                                            s.rules_ui.editing_rule_idx = Some(idx);
+                                                            s.rules_ui.editing_rule_target =
+                                                                cur_tgt.clone();
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                                .child(lucide_icon(
+                                                    "pencil",
+                                                    px(12.0),
+                                                    p.muted_foreground,
+                                                )),
+                                        )
+                                        .child(
+                                            div()
                                                 .id(("rule-del", idx))
                                                 .p(px(4.0))
                                                 .rounded(px(4.0))
                                                 .cursor_pointer()
                                                 .hover(move |st| st.bg(p.destructive.opacity(0.15)))
                                                 .on_click({
-                                                    let del_ent = rules_state_ent.clone();
+                                                    let del_ent = list_ent.clone();
                                                     move |_, _, cx| {
                                                         del_ent.update(cx, |s, cx| {
                                                             s.delete_rule_and_persist(idx, cx);
@@ -416,8 +469,111 @@ impl RulesPageView {
                                 })
                                 .collect()
                         })
-                        .size_full(),
-                    )
+                        .size_full()
+                    })
+                    .when_some(ed_idx, |wrap, idx| {
+                        let save_ent = rules_state_ent.clone();
+                        let cancel_ent = rules_state_ent.clone();
+                        let cyc_ent = rules_state_ent.clone();
+                        let rt_orig = filtered
+                            .get(idx)
+                            .map(|r| r.rule_type.clone())
+                            .unwrap_or_else(|| "DOMAIN-SUFFIX".into());
+                        let inp_c = edit_inp.clone();
+                        let tgt_disp = if ed_tgt.is_empty() {
+                            "DIRECT".to_string()
+                        } else {
+                            ed_tgt.clone()
+                        };
+                        wrap.child(
+                            div()
+                                .mt(px(8.0))
+                                .p(px(10.0))
+                                .rounded(px(10.0))
+                                .border_1()
+                                .border_color(p.primary.opacity(0.5))
+                                .bg(p.card)
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .text_color(p.primary)
+                                        .child(format!("Edit #{}: {}", idx + 1, rt_orig)),
+                                )
+                                .child(div().flex_1().child(Input::new(&edit_inp)))
+                                .child(
+                                    div()
+                                        .id("edit-rule-tgt")
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .on_click(move |_, _, cx| {
+                                            cyc_ent.update(cx, |s, cx| {
+                                                let next = match s.rules_ui.editing_rule_target.as_str() {
+                                                    "DIRECT" => "REJECT",
+                                                    "REJECT" => "PROXY",
+                                                    _ => "DIRECT",
+                                                };
+                                                s.rules_ui.editing_rule_target = next.to_string();
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(tgt_disp.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id("edit-rule-save")
+                                        .px(px(12.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .bg(p.primary)
+                                        .text_xs()
+                                        .text_color(p.primary_foreground)
+                                        .cursor_pointer()
+                                        .on_click(move |_, _, cx| {
+                                            let val = inp_c.read(cx).value().trim().to_string();
+                                            if !val.is_empty() {
+                                                save_ent.update(cx, |s, cx| {
+                                                    let tgt = s.rules_ui.editing_rule_target.clone();
+                                                    s.update_rule_and_persist(
+                                                        idx,
+                                                        rt_orig.clone(),
+                                                        val,
+                                                        tgt,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        })
+                                        .child(cx.t("common", "save")),
+                                )
+                                .child(
+                                    div()
+                                        .id("edit-rule-cancel")
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .on_click(move |_, _, cx| {
+                                            cancel_ent.update(cx, |s, cx| {
+                                                s.rules_ui.editing_rule_idx = None;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(cx.t("app", "cancel")),
+                                ),
+                        )
+                    })
                     .into_any_element()
             })
             // SplitTunnelingDialog

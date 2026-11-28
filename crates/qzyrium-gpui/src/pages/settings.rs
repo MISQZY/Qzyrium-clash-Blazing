@@ -22,6 +22,8 @@ pub enum SettingsSubTab {
     Sniffer,
     Resources,
     Mihomo,
+    Shortcuts,
+    Localization,
     Backup,
 }
 
@@ -35,6 +37,8 @@ impl SettingsSubTab {
             (Self::Sniffer, "Sniffer"),
             (Self::Resources, "Resources"),
             (Self::Mihomo, "Mihomo Core"),
+            (Self::Shortcuts, "Shortcuts"),
+            (Self::Localization, "Localization"),
             (Self::Backup, "Backup & Diagnostics"),
         ]
     }
@@ -473,7 +477,79 @@ impl SettingsPageView {
                 )
                 .into_any_element(),
 
-            SettingsSubTab::Resources => div()
+            SettingsSubTab::Resources => {
+                let geoip_ent = self.state.clone();
+                let geosite_ent = self.state.clone();
+                div()
+                    .p(px(18.0))
+                    .rounded(px(14.0))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.card)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(div().text_sm().font_semibold().text_color(p.foreground).child("GeoIP & GeoSite Resources"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted_foreground)
+                            .child(format!("Data directory: {}", data_dir.display())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("dl-geoip")
+                                    .px(px(12.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.primary)
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(p.primary_foreground)
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        geoip_ent.update(cx, |s, cx| {
+                                            s.download_geo_resource(
+                                                "Country.mmdb",
+                                                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .child("Update Country.mmdb"),
+                            )
+                            .child(
+                                div()
+                                    .id("dl-geosite")
+                                    .px(px(12.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.background)
+                                    .text_xs()
+                                    .text_color(p.foreground)
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        geosite_ent.update(cx, |s, cx| {
+                                            s.download_geo_resource(
+                                                "geosite.dat",
+                                                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .child("Update geosite.dat"),
+                            ),
+                    )
+                    .into_any_element()
+            }
+
+            SettingsSubTab::Shortcuts => div()
                 .p(px(18.0))
                 .rounded(px(14.0))
                 .border_1()
@@ -482,12 +558,44 @@ impl SettingsPageView {
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
-                .child(div().text_sm().font_semibold().text_color(p.foreground).child("GeoIP & GeoSite Resources"))
+                .child(div().text_sm().font_semibold().text_color(p.foreground).child("Keyboard Shortcuts"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .py(px(6.0))
+                        .border_b_1()
+                        .border_color(p.border)
+                        .child(div().text_xs().text_color(p.foreground).child("Toggle Sidebar"))
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(6.0))
+                                .bg(p.muted)
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .child("Ctrl + B"),
+                        ),
+                )
+                .into_any_element(),
+
+            SettingsSubTab::Localization => div()
+                .p(px(18.0))
+                .rounded(px(14.0))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.card)
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(div().text_sm().font_semibold().text_color(p.foreground).child("Custom Localization"))
                 .child(
                     div()
                         .text_xs()
                         .text_color(p.muted_foreground)
-                        .child(format!("Data directory: {}", data_dir.display())),
+                        .child("Built-in English and Russian catalogs loaded from embedded assets (10 namespaces)."),
                 )
                 .into_any_element(),
 
