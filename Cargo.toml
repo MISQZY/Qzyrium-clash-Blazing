@@ -1,7 +1,6 @@
 [workspace]
 members = [
     "crates/qzyrium-core",
-    "crates/qzyrium-ui",
     "crates/qzyrium-gpui",
     "crates/qzyrium-desktop",
     "crates/qzyrium-mobile",
@@ -29,12 +28,9 @@ thiserror = "2.0"
 chrono = { version = "0.4", features = ["serde"] }
 base64 = "0.22"
 urlencoding = "2.1"
-wry = "0.57"
-tao = "0.37"
 rust-embed = { version = "8.14", features = ["mime-guess"] }
 mime_guess = "2.0"
 qzyrium-core = { path = "crates/qzyrium-core" }
-qzyrium-ui = { path = "crates/qzyrium-ui" }
 qzyrium-gpui = { path = "crates/qzyrium-gpui" }
 gpui = { version = "=0.3.14", package = "gpui-pre" }
 gpui-platform = { version = "=0.3.14", package = "gpui-pre-platform" }

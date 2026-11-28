@@ -5173,14 +5173,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qzyrium-ui"
-version = "0.4.0"
-dependencies = [
- "mime_guess",
- "rust-embed",
-]
-
-[[package]]
 name = "r-efi"
 version = "5.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
