@@ -234,6 +234,17 @@ impl Default for ProxiesUiState {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ProfilesUiState {
+    pub add_dialog_open: bool,
+    pub add_is_remote: bool,
+    pub delete_target_id: Option<String>,
+    pub info_target_id: Option<String>,
+    pub editing_profile_id: Option<String>,
+    pub editing_content: String,
+    pub updating_ids: HashSet<String>,
+}
+
 pub struct AppState {
     pub services: Arc<CoreServices>,
     pub active_tab: NavTab,
@@ -251,6 +262,7 @@ pub struct AppState {
     pub settings: Value,
     pub profiles: Vec<ProfileItem>,
     pub active_profile_id: Option<String>,
+    pub profiles_ui: ProfilesUiState,
     pub traffic: TrafficSample,
     pub session_upload: u64,
     pub session_download: u64,
@@ -292,6 +304,10 @@ impl AppState {
             settings: json!({}),
             profiles: Vec::new(),
             active_profile_id: None,
+            profiles_ui: ProfilesUiState {
+                add_is_remote: true,
+                ..Default::default()
+            },
             traffic: TrafficSample::default(),
             session_upload: 0,
             session_download: 0,
@@ -722,6 +738,130 @@ impl AppState {
                         ToastKind::Success,
                         cx,
                     );
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+            Err(e) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn activate_profile(&mut self, id: String, cx: &mut Context<Self>) {
+        self.active_profile_id = Some(id.clone());
+        cx.notify();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let _ = tokio.spawn(async move {
+            services.profiles.set_active_profile_id(Some(id)).await;
+        });
+    }
+
+    pub fn update_profile_by_id(&mut self, id: String, cx: &mut Context<Self>) {
+        self.profiles_ui.updating_ids.insert(id.clone());
+        cx.notify();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let id_c = id.clone();
+        let fut = tokio.spawn(async move {
+            let updated = services.profiles.update_profile(&id_c).await?;
+            let list = services.profiles.get_profiles().await;
+            Ok::<_, anyhow::Error>((updated, list))
+        });
+        cx.spawn(async move |_, cx| {
+            let res = fut.await;
+            let _ = weak.update(cx, |state, cx| {
+                state.profiles_ui.updating_ids.remove(&id);
+                match res {
+                    Ok(Ok((item, list))) => {
+                        state.profiles = list;
+                        state.push_toast(
+                            format!("Updated: {}", item.name),
+                            ToastKind::Success,
+                            cx,
+                        );
+                    }
+                    Ok(Err(e)) => state.push_toast(e.to_string(), ToastKind::Error, cx),
+                    Err(e) => state.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_profile_by_id(&mut self, id: String, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            services.profiles.delete_profile(&id).await?;
+            let list = services.profiles.get_profiles().await;
+            let active = services.profiles.get_active_profile_id().await;
+            Ok::<_, anyhow::Error>((list, active))
+        });
+        cx.spawn(async move |_, cx| match fut.await {
+            Ok(Ok((list, active))) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.profiles = list;
+                    state.active_profile_id = active;
+                    state.profiles_ui.delete_target_id = None;
+                    cx.notify();
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+            Err(e) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn open_profile_editor(&mut self, id: String, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let id_c = id.clone();
+        let fut = tokio.spawn(async move { services.profiles.get_profile_content(&id_c).await });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(content)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.profiles_ui.editing_profile_id = Some(id);
+                    state.profiles_ui.editing_content = content;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn save_profile_editor(&mut self, id: String, content: String, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            services.profiles.save_profile_content(&id, &content).await
+        });
+        cx.spawn(async move |_, cx| match fut.await {
+            Ok(Ok(())) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.profiles_ui.editing_profile_id = None;
+                    state.push_toast("Profile saved", ToastKind::Success, cx);
+                    cx.notify();
                 });
             }
             Ok(Err(e)) => {

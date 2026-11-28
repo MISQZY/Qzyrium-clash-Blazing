@@ -30,6 +30,7 @@ actions!(qzyrium, [ToggleSidebar]);
 pub struct QzyriumRootView {
     pub state: Entity<AppState>,
     pub globe: Entity<components::globe::GlobeView>,
+    pub profiles_view: Entity<pages::profiles::ProfilesPageView>,
     focus_handle: FocusHandle,
 }
 
@@ -44,10 +45,15 @@ impl QzyriumRootView {
         let state = cx.new(|cx| AppState::new(services, cx));
         state.update(cx, |s, cx| s.load_initial(window, cx));
         let globe = cx.new(components::globe::GlobeView::new);
+        let profiles_view = {
+            let st = state.clone();
+            cx.new(|cx| pages::profiles::ProfilesPageView::new(st, window, cx))
+        };
         let focus_handle = cx.focus_handle();
         Self {
             state,
             globe,
+            profiles_view,
             focus_handle,
         }
     }
@@ -138,6 +144,9 @@ impl Render for QzyriumRootView {
                         cx,
                     )
                     .into_any_element(),
+                    NavTab::Profiles => self
+                        .profiles_view
+                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
                     _ => div()
                         .flex_1()
                         .p(px(24.0))
