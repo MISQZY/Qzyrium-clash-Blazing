@@ -2,6 +2,7 @@ pub mod globe;
 pub mod sidebar;
 pub mod titlebar;
 pub mod toast;
+pub mod tour;
 
 use gpui::{Hsla, IntoElement, Pixels, Styled, svg};
 

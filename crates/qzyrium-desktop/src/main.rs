@@ -1,36 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use anyhow::Result;
-use qzyrium_core::{MihomoApiClient, ProfileManager, SettingService};
-use qzyrium_desktop::{
-    background_tasks::spawn_background_streams, ensure_child_job, events::AppEvent,
-    ipc_dispatcher::{IpcDispatcher, IpcRequest}, protocol::handle_qzyrium_request,
-    MihomoSupervisor,
+use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui_component::{Root, TitleBar};
+use qzyrium_core::{
+    ActiveConfigBuilder, MihomoApiClient, ProfileManager, SettingService, TrafficSample,
+};
+use qzyrium_desktop::{ensure_child_job, DesktopSysProxy, MihomoSupervisor};
+use qzyrium_gpui::state::BoxFuture;
+use qzyrium_gpui::{
+    CoreServices, DesktopHooks, QzyriumAssets, QzyriumRootView, init_gpui,
 };
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tao::dpi::LogicalSize;
-use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::window::WindowBuilder;
 use tracing::{error, info};
-use wry::{WebContext, WebViewBuilder};
-
-#[cfg(windows)]
-use wry::WebViewBuilderExtWindows;
 
 fn get_app_data_dir() -> PathBuf {
     #[cfg(windows)]
     if let Ok(roaming) = std::env::var("APPDATA") {
-        let p = PathBuf::from(roaming).join("Qzyrium-clash");
-        return p;
+        return PathBuf::from(roaming).join("Qzyrium-clash");
     }
-    dirs_fallback()
-}
-
-fn dirs_fallback() -> PathBuf {
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("artifacts")
@@ -38,39 +27,107 @@ fn dirs_fallback() -> PathBuf {
 }
 
 fn locate_sidecar(data_dir: &std::path::Path) -> PathBuf {
+    let bin = if cfg!(windows) {
+        "mihomo.exe"
+    } else {
+        "mihomo"
+    };
     let local = std::env::current_dir()
         .unwrap_or_default()
         .join("resources")
         .join("sidecar")
-        .join(if cfg!(windows) { "mihomo.exe" } else { "mihomo" });
+        .join(bin);
     if local.exists() {
         return local;
     }
-
     let extra = std::env::current_dir()
         .unwrap_or_default()
         .join("extra")
         .join("sidecar")
-        .join(if cfg!(windows) { "mihomo.exe" } else { "mihomo" });
+        .join(bin);
     if extra.exists() {
         return extra;
     }
+    data_dir.join("cores").join(bin)
+}
 
-    let installed = data_dir
-        .join("cores")
-        .join(if cfg!(windows) { "mihomo.exe" } else { "mihomo" });
-    if installed.exists() {
-        return installed;
+struct DesktopBridgeHooks {
+    settings: Arc<SettingService>,
+    profiles: Arc<ProfileManager>,
+    supervisor: Arc<MihomoSupervisor>,
+    run_dir: PathBuf,
+    config_path: PathBuf,
+}
+
+impl DesktopHooks for DesktopBridgeHooks {
+    fn start_core(&self) -> BoxFuture<Result<()>> {
+        let settings = self.settings.clone();
+        let profiles = self.profiles.clone();
+        let supervisor = self.supervisor.clone();
+        let run_dir = self.run_dir.clone();
+        let config_path = self.config_path.clone();
+        Box::pin(async move {
+            let s = settings.get_value().await;
+            let mixed_port = s["kernel"]["mixedPort"].as_u64().unwrap_or(7895) as u16;
+            let controller_port = s["kernel"]["controllerPort"].as_u64().unwrap_or(9095) as u16;
+            let secret = s["kernel"]["controllerSecret"]
+                .as_str()
+                .map(String::from);
+            let tun_enable = s["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
+            let sys_proxy_enable = s["sysProxy"]["enable"].as_bool().unwrap_or(false);
+
+            let profile_yaml = profiles
+                .get_active_profile_content()
+                .await
+                .unwrap_or_else(|_| "proxies: []\nrules:\n  - MATCH,DIRECT\n".to_string());
+            let builder =
+                ActiveConfigBuilder::new(mixed_port, controller_port, secret, tun_enable);
+            let rendered = builder.render(&profile_yaml)?;
+            tokio::fs::create_dir_all(&run_dir).await?;
+            tokio::fs::write(&config_path, rendered).await?;
+
+            supervisor.start(&run_dir, &config_path).await?;
+            if sys_proxy_enable {
+                let _ = DesktopSysProxy::set_proxy(true, "127.0.0.1", mixed_port);
+            }
+            Ok(())
+        })
     }
 
-    local
+    fn stop_core(&self) -> BoxFuture<Result<()>> {
+        let supervisor = self.supervisor.clone();
+        Box::pin(async move {
+            let _ = DesktopSysProxy::set_proxy(false, "127.0.0.1", 0);
+            supervisor.stop().await
+        })
+    }
+
+    fn restart_core(&self) -> BoxFuture<Result<()>> {
+        let stop = self.stop_core();
+        let start = self.start_core();
+        Box::pin(async move {
+            let _ = stop.await;
+            start.await
+        })
+    }
+
+    fn set_sys_proxy(&self, enabled: bool) -> BoxFuture<Result<()>> {
+        let settings = self.settings.clone();
+        Box::pin(async move {
+            let s = settings.get_value().await;
+            let mixed_port = s["kernel"]["mixedPort"].as_u64().unwrap_or(7895) as u16;
+            DesktopSysProxy::set_proxy(enabled, "127.0.0.1", mixed_port)
+        })
+    }
+
+    fn is_core_running(&self) -> BoxFuture<bool> {
+        let supervisor = self.supervisor.clone();
+        Box::pin(async move { supervisor.is_running().await })
+    }
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter("info")
-        .init();
-
+    tracing_subscriber::fmt().with_env_filter("info").init();
     if let Err(e) = run_app() {
         error!("Fatal application error: {:?}", e);
         eprintln!("Fatal application error: {:?}", e);
@@ -78,13 +135,13 @@ fn main() {
 }
 
 fn run_app() -> Result<()> {
-    info!("Starting Qzyrium VPN Native Host (Rust + Wry Native Architecture)...");
+    info!("Starting Qzyrium VPN Native GPUI Host...");
 
-    // 1. Group processes under AppUserModelID and enforce Windows Job Object
     #[cfg(windows)]
     unsafe {
         use windows::core::w;
-        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!("com.qzyrium.vpn"));
+        let _ =
+            windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!("com.qzyrium.vpn"));
     }
 
     #[cfg(windows)]
@@ -92,134 +149,117 @@ fn run_app() -> Result<()> {
         error!("Windows Job Object initialization warning: {}", e);
     }
 
-    // 2. Setup Tokio Runtime on dedicated threadpool for async core
     let tokio_rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let _tokio_guard = tokio_rt.enter();
+    let tokio_handle = tokio_rt.handle().clone();
 
     let data_dir = get_app_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
     let run_dir = data_dir.join("run");
     let _ = std::fs::create_dir_all(&run_dir);
+    let config_path = run_dir.join("config.yaml");
 
     let settings = Arc::new(SettingService::new(&data_dir));
     let profiles = Arc::new(ProfileManager::new(&data_dir));
 
-    let (_mixed_port, controller_port, secret) = tokio_rt.block_on(async {
+    let (controller_port, secret, locale, theme_pref) = tokio_rt.block_on(async {
         let s = settings.get_value().await;
-        let mp = s["kernel"]["mixedPort"].as_u64().unwrap_or(7895) as u16;
         let cp = s["kernel"]["controllerPort"].as_u64().unwrap_or(9095) as u16;
         let sec = s["kernel"]["controllerSecret"].as_str().map(String::from);
-        (mp, cp, sec)
+        let lang = s["general"]["language"]
+            .as_str()
+            .unwrap_or("en")
+            .to_string();
+        let theme = s["general"]["theme"]
+            .as_str()
+            .unwrap_or("dark")
+            .to_string();
+        (cp, sec, lang, theme)
     });
 
     let sidecar_bin = locate_sidecar(&data_dir);
     let supervisor = Arc::new(MihomoSupervisor::with_binary(sidecar_bin));
-    let api_client = Arc::new(MihomoApiClient::new(controller_port, secret));
-    let session_start = Arc::new(AtomicU64::new(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64,
-    ));
+    let api_client = Arc::new(MihomoApiClient::new(controller_port, secret.clone()));
 
-    // 3. Create Tao Event Loop with AppEvent
-    let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
-    let event_proxy = event_loop.create_proxy();
+    let hooks = Arc::new(DesktopBridgeHooks {
+        settings: settings.clone(),
+        profiles: profiles.clone(),
+        supervisor: supervisor.clone(),
+        run_dir,
+        config_path,
+    });
 
-    let window = WindowBuilder::new()
-        .with_title("Qzyrium-clash")
-        .with_inner_size(LogicalSize::new(1060.0, 720.0))
-        .with_min_inner_size(LogicalSize::new(800.0, 560.0))
-        .with_decorations(false)
-        .with_resizable(true)
-        .build(&event_loop)?;
+    let services = Arc::new(CoreServices {
+        tokio: tokio_handle.clone(),
+        data_dir,
+        settings,
+        profiles,
+        api_client,
+        hooks,
+    });
 
-    // 4. Create IPC Dispatcher
-    let dispatcher = Arc::new(IpcDispatcher::new(
-        settings.clone(),
-        profiles.clone(),
-        supervisor.clone(),
-        api_client.clone(),
-        event_proxy.clone(),
-        data_dir.clone(),
-        session_start.clone(),
-    ));
+    let (traffic_tx, mut traffic_rx) = tokio::sync::mpsc::channel::<TrafficSample>(32);
 
-    // 5. Spawn background tasks (traffic & logs streaming)
-    spawn_background_streams(api_client.clone(), event_proxy.clone());
-
-    // 6. Build Wry WebView with dedicated WebContext & browser grouping
-    let dispatcher_clone = dispatcher.clone();
-    let tokio_handle = tokio_rt.handle().clone();
-
-    let webview_data_dir = data_dir.join("webview_data");
-    let mut web_context = WebContext::new(Some(webview_data_dir));
-
-    let mut builder = WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_custom_protocol("qzyrium".to_string(), handle_qzyrium_request)
-        .with_initialization_script(qzyrium_ui::PRELOAD_SCRIPT);
-
-    #[cfg(windows)]
-    {
-        builder = builder.with_additional_browser_args(
-            "--app-name=Qzyrium-clash --title=Qzyrium-clash --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
-        );
-    }
-
-    let webview = builder
-        .with_ipc_handler(move |req| {
-            let body = req.body().to_string();
-            let d = dispatcher_clone.clone();
-            tokio_handle.spawn(async move {
-                match serde_json::from_str::<IpcRequest>(&body) {
-                    Ok(parsed) => {
-                        d.dispatch(parsed).await;
-                    }
-                    Err(e) => {
-                        error!("Failed to parse IPC message '{}': {}", body, e);
-                    }
+    // Background traffic WebSocket stream into GPUI
+    tokio_handle.spawn(async move {
+        let mut backoff = std::time::Duration::from_secs(1);
+        loop {
+            let mut url = format!("ws://127.0.0.1:{}/traffic", controller_port);
+            if let Some(ref sec) = secret {
+                if !sec.is_empty() {
+                    url.push_str(&format!("?token={}", urlencoding::encode(sec)));
                 }
-            });
-        })
-        .with_url("qzyrium://localhost/index.html")
-        .build(&window)?;
-
-    info!("Native Wry WebView initialized successfully.");
-
-    // 7. Run Tao Main Event Loop
-    event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-
-        match event {
-            Event::UserEvent(app_event) => match app_event {
-                AppEvent::EvaluateScript(script) => {
-                    let _ = webview.evaluate_script(&script);
-                }
-                AppEvent::DragWindow => {
-                    let _ = window.drag_window();
-                }
-                AppEvent::Minimize => {
-                    window.set_minimized(true);
-                }
-                AppEvent::Maximize => {
-                    window.set_maximized(!window.is_maximized());
-                }
-                AppEvent::Close => {
-                    *control_flow = ControlFlow::Exit;
-                }
-                AppEvent::Quit => {
-                    *control_flow = ControlFlow::Exit;
-                }
-            },
-            Event::WindowEvent {
-                event: WindowEvent::CloseRequested,
-                ..
-            } => {
-                *control_flow = ControlFlow::Exit;
             }
-            _ => (),
+            if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&url).await {
+                use futures_util::StreamExt;
+                backoff = std::time::Duration::from_secs(1);
+                while let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) =
+                    ws.next().await
+                {
+                    if let Ok(sample) = serde_json::from_str::<TrafficSample>(&text) {
+                        if traffic_tx.send(sample).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(10));
         }
     });
+
+    let app = gpui_platform::application().with_assets(QzyriumAssets);
+    app.run(move |cx| {
+        init_gpui(cx, &locale, &theme_pref, &[]);
+
+        let bounds = Bounds::centered(None, size(px(1160.0), px(760.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(860.0), px(580.0))),
+            ..TitleBar::window_options()
+        };
+
+        cx.open_window(options, |window, cx| {
+            let root_view = cx.new(|cx| QzyriumRootView::new(services.clone(), window, cx));
+            let state_entity = root_view.read(cx).state.clone();
+
+            cx.spawn(async move |cx| {
+                while let Some(sample) = traffic_rx.recv().await {
+                    let _ = state_entity.update(cx, |s, cx| {
+                        s.session_upload += sample.up;
+                        s.session_download += sample.down;
+                        s.traffic = sample;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+
+            cx.new(|cx| Root::new(root_view, window, cx))
+        })
+        .expect("Failed to open Qzyrium GPUI window");
+    });
+
+    Ok(())
 }

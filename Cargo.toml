@@ -37,6 +37,7 @@ qzyrium-core = { path = "crates/qzyrium-core" }
 qzyrium-ui = { path = "crates/qzyrium-ui" }
 qzyrium-gpui = { path = "crates/qzyrium-gpui" }
 gpui = { version = "=0.3.14", package = "gpui-pre" }
+gpui-platform = { version = "=0.3.14", package = "gpui-pre-platform" }
 gpui-component = { version = "0.11.0", features = ["tree-sitter-yaml", "tree-sitter-diff"] }
 
 [profile.release]

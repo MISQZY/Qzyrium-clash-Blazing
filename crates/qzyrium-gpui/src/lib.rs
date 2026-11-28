@@ -89,6 +89,7 @@ impl Render for QzyriumRootView {
         let sidebar_el = components::sidebar::render_sidebar(self.state.clone(), window, cx);
         let titlebar_el = components::titlebar::render_titlebar(window, cx);
         let toasts_el = components::toast::render_toasts(self.state.clone(), window, cx);
+        let tour_el = components::tour::render_tour_overlay(self.state.clone(), window, cx);
 
         let page_title = cx.t("common", active_tab.id());
         let main_content = div()
@@ -174,6 +175,19 @@ impl Render for QzyriumRootView {
                     NavTab::Rules => self
                         .rules_view
                         .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
+                    NavTab::Settings
+                    | NavTab::SysProxy
+                    | NavTab::Tun
+                    | NavTab::Dns
+                    | NavTab::Sniffer
+                    | NavTab::Resources
+                    | NavTab::Mihomo => pages::settings::render_settings(
+                        self.state.clone(),
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
+                    #[allow(unreachable_patterns)]
                     _ => div()
                         .flex_1()
                         .p(px(24.0))
@@ -235,6 +249,7 @@ impl Render for QzyriumRootView {
             .child(titlebar_el)
             .child(workspace)
             .child(toasts_el)
+            .child(tour_el)
     }
 }
 
