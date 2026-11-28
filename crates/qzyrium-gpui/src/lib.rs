@@ -86,6 +86,35 @@ impl Render for QzyriumRootView {
         let error = s.error.clone();
         let warning = s.warning.clone();
 
+        let running = s.core_status == CoreState::Running;
+        let globe_routes: Vec<components::globe::GlobeRoute> = if running {
+            let mut seen = std::collections::HashSet::new();
+            s.connections_ui
+                .items
+                .iter()
+                .filter_map(|conn| {
+                    let chain = conn.chains.first()?;
+                    let (lon, lat, code) = components::globe::GlobeView::infer_coords(chain)?;
+                    if !seen.insert(code) {
+                        return None;
+                    }
+                    Some(components::globe::GlobeRoute {
+                        id: conn.id.clone(),
+                        from: (37.62, 55.75),
+                        to: (lon, lat),
+                        color: p.primary,
+                        country: Some(code.to_string()),
+                        connecting: false,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.globe.update(cx, |g, cx| {
+            g.set_state(running, globe_routes, cx);
+        });
+
         let sidebar_el = components::sidebar::render_sidebar(self.state.clone(), window, cx);
         let titlebar_el = components::titlebar::render_titlebar(window, cx);
         let toasts_el = components::toast::render_toasts(self.state.clone(), window, cx);

@@ -4,7 +4,8 @@ use anyhow::Result;
 use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use gpui_component::{Root, TitleBar};
 use qzyrium_core::{
-    ActiveConfigBuilder, MihomoApiClient, ProfileManager, SettingService, TrafficSample,
+    ActiveConfigBuilder, LogMessage, MihomoApiClient, ProfileManager, SettingService,
+    TrafficSample,
 };
 use qzyrium_desktop::{ensure_child_job, DesktopSysProxy, MihomoSupervisor};
 use qzyrium_gpui::state::BoxFuture;
@@ -200,13 +201,16 @@ fn run_app() -> Result<()> {
     });
 
     let (traffic_tx, mut traffic_rx) = tokio::sync::mpsc::channel::<TrafficSample>(32);
+    let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<LogMessage>(128);
+    let (memory_tx, mut memory_rx) = tokio::sync::mpsc::channel::<u64>(16);
 
-    // Background traffic WebSocket stream into GPUI
+    // Background /traffic WebSocket stream
+    let secret_t = secret.clone();
     tokio_handle.spawn(async move {
         let mut backoff = std::time::Duration::from_secs(1);
         loop {
             let mut url = format!("ws://127.0.0.1:{}/traffic", controller_port);
-            if let Some(ref sec) = secret {
+            if let Some(ref sec) = secret_t {
                 if !sec.is_empty() {
                     url.push_str(&format!("?token={}", urlencoding::encode(sec)));
                 }
@@ -220,6 +224,71 @@ fn run_app() -> Result<()> {
                     if let Ok(sample) = serde_json::from_str::<TrafficSample>(&text) {
                         if traffic_tx.send(sample).await.is_err() {
                             return;
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(10));
+        }
+    });
+
+    // Background /logs WebSocket stream
+    let secret_l = secret.clone();
+    tokio_handle.spawn(async move {
+        let mut backoff = std::time::Duration::from_secs(1);
+        loop {
+            let mut url = format!("ws://127.0.0.1:{}/logs?level=info", controller_port);
+            if let Some(ref sec) = secret_l {
+                if !sec.is_empty() {
+                    url.push_str(&format!("&token={}", urlencoding::encode(sec)));
+                }
+            }
+            if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&url).await {
+                use futures_util::StreamExt;
+                backoff = std::time::Duration::from_secs(1);
+                while let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) =
+                    ws.next().await
+                {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                        let msg = LogMessage {
+                            log_type: v["type"].as_str().unwrap_or("info").to_string(),
+                            payload: v["payload"].as_str().unwrap_or("").to_string(),
+                            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                        };
+                        if log_tx.send(msg).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(10));
+        }
+    });
+
+    // Background /memory WebSocket stream
+    let secret_m = secret.clone();
+    tokio_handle.spawn(async move {
+        let mut backoff = std::time::Duration::from_secs(1);
+        loop {
+            let mut url = format!("ws://127.0.0.1:{}/memory", controller_port);
+            if let Some(ref sec) = secret_m {
+                if !sec.is_empty() {
+                    url.push_str(&format!("?token={}", urlencoding::encode(sec)));
+                }
+            }
+            if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&url).await {
+                use futures_util::StreamExt;
+                backoff = std::time::Duration::from_secs(1);
+                while let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) =
+                    ws.next().await
+                {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if let Some(inuse) = v["inuse"].as_u64() {
+                            if memory_tx.send(inuse).await.is_err() {
+                                return;
+                            }
                         }
                     }
                 }
@@ -244,15 +313,48 @@ fn run_app() -> Result<()> {
             let root_view = cx.new(|cx| QzyriumRootView::new(services.clone(), window, cx));
             let state_entity = root_view.read(cx).state.clone();
 
+            let st_t = state_entity.clone();
             cx.spawn(async move |cx| {
                 while let Some(sample) = traffic_rx.recv().await {
-                    let _ = state_entity.update(cx, |s, cx| {
+                    let _ = st_t.update(cx, |s, cx| {
                         s.session_upload += sample.up;
                         s.session_download += sample.down;
                         s.traffic = sample;
                         cx.notify();
                     });
                 }
+            })
+            .detach();
+
+            let st_l = state_entity.clone();
+            cx.spawn(async move |cx| {
+                while let Some(msg) = log_rx.recv().await {
+                    let _ = st_l.update(cx, |s, cx| s.push_log(msg, cx));
+                }
+            })
+            .detach();
+
+            let st_m = state_entity.clone();
+            cx.spawn(async move |cx| {
+                while let Some(inuse) = memory_rx.recv().await {
+                    let _ = st_m.update(cx, |s, cx| {
+                        s.memory_inuse = inuse;
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+
+            let st_c = state_entity;
+            cx.spawn(async move |cx| loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                let _ = st_c.update(cx, |s, cx| {
+                    if s.core_status == qzyrium_gpui::CoreState::Running {
+                        s.fetch_connections(cx);
+                    }
+                });
             })
             .detach();
 

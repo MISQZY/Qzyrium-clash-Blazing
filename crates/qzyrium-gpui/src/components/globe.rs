@@ -118,9 +118,52 @@ impl GlobeView {
     }
 
     pub fn set_state(&mut self, running: bool, routes: Vec<GlobeRoute>, cx: &mut Context<Self>) {
+        let changed = self.running != running || self.routes.len() != routes.len();
         self.running = running;
         self.routes = routes;
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Map proxy node/country hint to approximate `(lon, lat)` coordinates for globe arcs.
+    pub fn infer_coords(label: &str) -> Option<(f32, f32, &'static str)> {
+        let s = label.to_uppercase();
+        if s.contains("DE") || s.contains("GERMANY") || s.contains("FRANKFURT") || s.contains("🇩🇪") {
+            Some((8.68, 50.11, "DE"))
+        } else if s.contains("NL") || s.contains("NETHERLANDS") || s.contains("AMSTERDAM") || s.contains("🇳🇱") {
+            Some((4.90, 52.37, "NL"))
+        } else if s.contains("US") || s.contains("USA") || s.contains("AMERICA") || s.contains("🇺🇸") {
+            Some((-77.04, 38.90, "US"))
+        } else if s.contains("GB") || s.contains("UK") || s.contains("LONDON") || s.contains("🇬🇧") {
+            Some((-0.12, 51.51, "GB"))
+        } else if s.contains("FR") || s.contains("FRANCE") || s.contains("PARIS") || s.contains("🇫🇷") {
+            Some((2.35, 48.86, "FR"))
+        } else if s.contains("FI") || s.contains("FINLAND") || s.contains("HELSINKI") || s.contains("🇫🇮") {
+            Some((24.94, 60.17, "FI"))
+        } else if s.contains("SE") || s.contains("SWEDEN") || s.contains("STOCKHOLM") || s.contains("🇸🇪") {
+            Some((18.07, 59.33, "SE"))
+        } else if s.contains("PL") || s.contains("POLAND") || s.contains("WARSAW") || s.contains("🇵🇱") {
+            Some((21.01, 52.23, "PL"))
+        } else if s.contains("SG") || s.contains("SINGAPORE") || s.contains("🇸🇬") {
+            Some((103.82, 1.35, "SG"))
+        } else if s.contains("JP") || s.contains("JAPAN") || s.contains("TOKYO") || s.contains("🇯🇵") {
+            Some((139.69, 35.69, "JP"))
+        } else if s.contains("HK") || s.contains("HONG") || s.contains("🇭🇰") {
+            Some((114.17, 22.32, "HK"))
+        } else if s.contains("CA") || s.contains("CANADA") || s.contains("TORONTO") || s.contains("🇨🇦") {
+            Some((-79.38, 43.65, "CA"))
+        } else if s.contains("TR") || s.contains("TURKEY") || s.contains("ISTANBUL") || s.contains("🇹🇷") {
+            Some((28.98, 41.01, "TR"))
+        } else if s.contains("LV") || s.contains("LATVIA") || s.contains("RIGA") || s.contains("🇱🇻") {
+            Some((24.11, 56.95, "LV"))
+        } else if s.contains("EE") || s.contains("ESTONIA") || s.contains("TALLINN") || s.contains("🇪🇪") {
+            Some((24.75, 59.44, "EE"))
+        } else if s.contains("CH") || s.contains("SWITZ") || s.contains("ZURICH") || s.contains("🇨🇭") {
+            Some((8.54, 47.37, "CH"))
+        } else {
+            None
+        }
     }
 }
 

@@ -55,6 +55,7 @@ pub fn render_dashboard(
     let traffic_down = format_speed(s.traffic.down);
     let total_up = format_bytes(s.session_upload);
     let total_down = format_bytes(s.session_download);
+    let memory_str = format_bytes(s.memory_inuse);
 
     let quota_info = s.active_profile().and_then(|prof| {
         let info = prof.extra.as_ref()?;
@@ -287,6 +288,25 @@ pub fn render_dashboard(
                                         .text_color(p.muted_foreground)
                                         .child(total_down),
                                 ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .bg(p.muted.opacity(0.45))
+                        .text_size(px(11.0))
+                        .text_color(p.muted_foreground)
+                        .child("RAM")
+                        .child(
+                            div()
+                                .font_medium()
+                                .text_color(p.foreground)
+                                .child(memory_str),
                         ),
                 ),
         )
