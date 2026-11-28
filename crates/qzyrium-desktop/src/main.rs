@@ -7,7 +7,9 @@ use qzyrium_core::{
     ActiveConfigBuilder, LogMessage, MihomoApiClient, ProfileManager, SettingService,
     TrafficSample,
 };
-use qzyrium_desktop::{ensure_child_job, DesktopSysProxy, MihomoSupervisor};
+use qzyrium_desktop::{
+    DesktopSysProxy, MihomoSupervisor, TrayAction, TrayController, ensure_child_job,
+};
 use qzyrium_gpui::state::BoxFuture;
 use qzyrium_gpui::{
     CoreServices, DesktopHooks, QzyriumAssets, QzyriumRootView, init_gpui,
@@ -299,6 +301,7 @@ fn run_app() -> Result<()> {
     });
 
     let app = gpui_platform::application().with_assets(QzyriumAssets);
+    let tray = TrayController::new().ok();
     app.run(move |cx| {
         init_gpui(cx, &locale, &theme_pref, &[]);
 
@@ -345,7 +348,7 @@ fn run_app() -> Result<()> {
             })
             .detach();
 
-            let st_c = state_entity;
+            let st_c = state_entity.clone();
             cx.spawn(async move |cx| loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(1500))
@@ -357,6 +360,33 @@ fn run_app() -> Result<()> {
                 });
             })
             .detach();
+
+            if let Some(tray_ctrl) = tray {
+                let st_tray = state_entity;
+                let win_handle = window.window_handle();
+                cx.spawn(async move |cx| loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(150))
+                        .await;
+                    while let Some(action) = tray_ctrl.poll_action() {
+                        match action {
+                            TrayAction::Open => {
+                                let _ = win_handle.update(cx, |_, window, _| {
+                                    window.activate_window();
+                                });
+                            }
+                            TrayAction::ToggleVpn => {
+                                let _ = st_tray.update(cx, |s, cx| s.toggle_kernel(cx));
+                            }
+                            TrayAction::Quit => {
+                                let _ = cx.update(|cx| cx.quit());
+                                return;
+                            }
+                        }
+                    }
+                })
+                .detach();
+            }
 
             cx.new(|cx| Root::new(root_view, window, cx))
         })
