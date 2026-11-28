@@ -17,8 +17,12 @@ pub struct ProfilesPageView {
     pub state: Entity<AppState>,
     pub url_input: Entity<InputState>,
     pub name_input: Entity<InputState>,
+    pub meta_name_input: Entity<InputState>,
+    pub meta_url_input: Entity<InputState>,
+    pub meta_interval_input: Entity<InputState>,
     pub yaml_input: Entity<EditorState>,
     last_editing_id: Option<String>,
+    last_meta_id: Option<String>,
 }
 
 impl ProfilesPageView {
@@ -27,13 +31,20 @@ impl ProfilesPageView {
             InputState::new(window, cx).placeholder("https://example.com/sub.yaml")
         });
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("My Profile"));
+        let meta_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Profile Name"));
+        let meta_url_input = cx.new(|cx| InputState::new(window, cx).placeholder("Subscription URL"));
+        let meta_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("60 (minutes)"));
         let yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
         Self {
             state,
             url_input,
             name_input,
+            meta_name_input,
+            meta_url_input,
+            meta_interval_input,
             yaml_input,
             last_editing_id: None,
+            last_meta_id: None,
         }
     }
 
@@ -52,6 +63,26 @@ impl ProfilesPageView {
                 self.yaml_input.update(cx, |inp, cx| {
                     inp.set_value(content, window, cx);
                 });
+            }
+        }
+
+        if ui.edit_meta_target_id != self.last_meta_id {
+            self.last_meta_id = ui.edit_meta_target_id.clone();
+            if let Some(ref tid) = ui.edit_meta_target_id {
+                if let Some(prof) = profiles.iter().find(|p| &p.id == tid) {
+                    let pname = prof.name.clone();
+                    let purl = prof.url.clone().unwrap_or_default();
+                    let pint = prof
+                        .update_interval
+                        .map(|v| v.to_string())
+                        .unwrap_or_default();
+                    self.meta_name_input
+                        .update(cx, |i, cx| i.set_value(pname, window, cx));
+                    self.meta_url_input
+                        .update(cx, |i, cx| i.set_value(purl, window, cx));
+                    self.meta_interval_input
+                        .update(cx, |i, cx| i.set_value(pint, window, cx));
+                }
             }
         }
 
@@ -165,12 +196,16 @@ impl ProfilesPageView {
                         let pid_act = prof.id.clone();
                         let pid_upd = prof.id.clone();
                         let pid_edit = prof.id.clone();
+                        let pid_meta = prof.id.clone();
+                        let pid_diff = prof.id.clone();
                         let pid_info = prof.id.clone();
                         let pid_del = prof.id.clone();
 
                         let act_ent = self.state.clone();
                         let upd_ent = self.state.clone();
                         let edit_ent = self.state.clone();
+                        let meta_ent = self.state.clone();
+                        let diff_ent = self.state.clone();
                         let info_ent = self.state.clone();
                         let del_ent = self.state.clone();
 
@@ -322,6 +357,44 @@ impl ProfilesPageView {
                                                 });
                                             })
                                             .child(lucide_icon("info", px(14.0), p.muted_foreground)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("prof-meta", idx))
+                                            .p(px(6.0))
+                                            .rounded(px(6.0))
+                                            .hover(move |st| st.bg(p.muted))
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                meta_ent.update(cx, |s, cx| {
+                                                    s.profiles_ui.edit_meta_target_id =
+                                                        Some(pid_meta.clone());
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .child(lucide_icon(
+                                                "pencil",
+                                                px(14.0),
+                                                p.muted_foreground,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("prof-diff", idx))
+                                            .p(px(6.0))
+                                            .rounded(px(6.0))
+                                            .hover(move |st| st.bg(p.muted))
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                diff_ent.update(cx, |s, cx| {
+                                                    s.open_profile_diff(pid_diff.clone(), cx);
+                                                });
+                                            })
+                                            .child(lucide_icon(
+                                                "git-compare",
+                                                px(14.0),
+                                                p.muted_foreground,
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -753,6 +826,333 @@ impl ProfilesPageView {
                                         .flex_1()
                                         .min_h(px(0.0))
                                         .child(Editor::new(&self.yaml_input).h_full()),
+                                ),
+                        ),
+                )
+            })
+            // ProfileInfoDialog
+            .when_some(
+                ui.info_target_id
+                    .as_deref()
+                    .and_then(|id| profiles.iter().find(|pr| pr.id == id).cloned()),
+                |el, prof| {
+                    let close_ent = self.state.clone();
+                    let extra = prof.extra.unwrap_or_default();
+                    let up = format_bytes(extra.upload.unwrap_or(0));
+                    let down = format_bytes(extra.download.unwrap_or(0));
+                    let total = extra
+                        .total
+                        .map(format_bytes)
+                        .unwrap_or_else(|| "Unlimited".into());
+                    let kv = |k: &str, v: String| {
+                        div()
+                            .flex()
+                            .justify_between()
+                            .py(px(6.0))
+                            .border_b_1()
+                            .border_color(p.border)
+                            .child(div().text_xs().text_color(p.muted_foreground).child(k.to_string()))
+                            .child(div().text_xs().font_medium().text_color(p.foreground).child(v))
+                    };
+                    el.child(
+                        div()
+                            .id("prof-info-backdrop")
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::black().opacity(0.55))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(move |_, _, cx| {
+                                close_ent.update(cx, |s, cx| {
+                                    s.profiles_ui.info_target_id = None;
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                div()
+                                    .id("prof-info-card")
+                                    .w(px(460.0))
+                                    .p(px(20.0))
+                                    .rounded(px(16.0))
+                                    .bg(p.popover)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .shadow_lg()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.0))
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .pb(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_semibold()
+                                                    .text_color(p.foreground)
+                                                    .child(prof.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("prof-info-close")
+                                                    .p(px(4.0))
+                                                    .cursor_pointer()
+                                                    .on_click({
+                                                        let c = self.state.clone();
+                                                        move |_, _, cx| {
+                                                            c.update(cx, |s, cx| {
+                                                                s.profiles_ui.info_target_id = None;
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    })
+                                                    .child(lucide_icon(
+                                                        "x",
+                                                        px(16.0),
+                                                        p.muted_foreground,
+                                                    )),
+                                            ),
+                                    )
+                                    .child(kv("ID", prof.id))
+                                    .child(kv("Type", prof.profile_type))
+                                    .child(kv("URL", prof.url.unwrap_or_else(|| "—".into())))
+                                    .child(kv("Upload", up))
+                                    .child(kv("Download", down))
+                                    .child(kv("Total Quota", total)),
+                            ),
+                    )
+                },
+            )
+            // ProfileEditorDialog (Metadata)
+            .when_some(
+                ui.edit_meta_target_id
+                    .as_deref()
+                    .and_then(|id| profiles.iter().find(|pr| pr.id == id).cloned()),
+                |el, prof| {
+                    let close_ent = self.state.clone();
+                    let save_ent = self.state.clone();
+                    let m_name = self.meta_name_input.clone();
+                    let m_url = self.meta_url_input.clone();
+                    let m_int = self.meta_interval_input.clone();
+                    el.child(
+                        div()
+                            .id("prof-meta-backdrop")
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::black().opacity(0.55))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .on_click(move |_, _, cx| {
+                                close_ent.update(cx, |s, cx| {
+                                    s.profiles_ui.edit_meta_target_id = None;
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                div()
+                                    .id("prof-meta-card")
+                                    .w(px(460.0))
+                                    .p(px(20.0))
+                                    .rounded(px(16.0))
+                                    .bg(p.popover)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .shadow_lg()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(12.0))
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(p.foreground)
+                                            .child("Edit Profile Settings"),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .child(div().text_xs().text_color(p.muted_foreground).child("Name"))
+                                            .child(Input::new(&self.meta_name_input)),
+                                    )
+                                    .when(prof.profile_type == "remote", |col| {
+                                        col.child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(div().text_xs().text_color(p.muted_foreground).child("URL"))
+                                                .child(Input::new(&self.meta_url_input)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(p.muted_foreground)
+                                                        .child("Update Interval (minutes)"),
+                                                )
+                                                .child(Input::new(&self.meta_interval_input)),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_end()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .id("prof-meta-save")
+                                                    .px(px(14.0))
+                                                    .py(px(7.0))
+                                                    .rounded(px(8.0))
+                                                    .bg(p.primary)
+                                                    .text_xs()
+                                                    .font_medium()
+                                                    .text_color(p.primary_foreground)
+                                                    .cursor_pointer()
+                                                    .on_click(move |_, _, cx| {
+                                                        let mut updated = prof.clone();
+                                                        let n = m_name.read(cx).value().trim().to_string();
+                                                        if !n.is_empty() {
+                                                            updated.name = n;
+                                                        }
+                                                        let u = m_url.read(cx).value().trim().to_string();
+                                                        if !u.is_empty() {
+                                                            updated.url = Some(u);
+                                                        }
+                                                        if let Ok(mins) = m_int.read(cx).value().trim().parse::<u32>() {
+                                                            updated.update_interval = Some(mins);
+                                                        }
+                                                        save_ent.update(cx, |s, cx| {
+                                                            s.save_profile_metadata(updated, cx);
+                                                        });
+                                                    })
+                                                    .child(cx.t("common", "save")),
+                                            ),
+                                    ),
+                            ),
+                    )
+                },
+            )
+            // ProfileConfigDiffDialog (Profile YAML vs Rendered Active Config)
+            .when_some(ui.diff_profile_id.clone(), |el, _| {
+                let close_ent = self.state.clone();
+                let diff = similar::TextDiff::from_lines(&ui.diff_original, &ui.diff_rendered);
+                let lines: Vec<_> = diff
+                    .iter_all_changes()
+                    .take(250)
+                    .map(|c| {
+                        let tag = match c.tag() {
+                            similar::ChangeTag::Delete => '-',
+                            similar::ChangeTag::Insert => '+',
+                            similar::ChangeTag::Equal => ' ',
+                        };
+                        (tag, c.to_string_lossy().trim_end_matches('\n').to_string())
+                    })
+                    .collect();
+
+                el.child(
+                    div()
+                        .id("prof-diff-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(gpui::black().opacity(0.6))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_click(move |_, _, cx| {
+                            close_ent.update(cx, |s, cx| {
+                                s.profiles_ui.diff_profile_id = None;
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .id("prof-diff-card")
+                                .w(px(760.0))
+                                .h(px(560.0))
+                                .p(px(20.0))
+                                .rounded(px(16.0))
+                                .bg(p.popover)
+                                .border_1()
+                                .border_color(p.border)
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_semibold()
+                                                .text_color(p.foreground)
+                                                .child("Config Diff (Raw Profile → Active Mihomo Config)"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("prof-diff-close")
+                                                .p(px(4.0))
+                                                .cursor_pointer()
+                                                .on_click({
+                                                    let c = self.state.clone();
+                                                    move |_, _, cx| {
+                                                        c.update(cx, |s, cx| {
+                                                            s.profiles_ui.diff_profile_id = None;
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                                .child(lucide_icon(
+                                                    "x",
+                                                    px(16.0),
+                                                    p.muted_foreground,
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("prof-diff-scroll")
+                                        .flex_1()
+                                        .min_h(px(0.0))
+                                        .overflow_y_scroll()
+                                        .rounded(px(10.0))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .bg(p.background)
+                                        .p(px(10.0))
+                                        .flex()
+                                        .flex_col()
+                                        .children(lines.into_iter().map(|(tag, text)| {
+                                            let (bg, fg) = match tag {
+                                                '+' => (p.success.opacity(0.14), p.success),
+                                                '-' => (p.destructive.opacity(0.14), p.destructive),
+                                                _ => (gpui::transparent_black(), p.muted_foreground),
+                                            };
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .bg(bg)
+                                                .text_size(px(11.0))
+                                                .text_color(fg)
+                                                .whitespace_nowrap()
+                                                .child(format!("{} {}", tag, text))
+                                        })),
                                 ),
                         ),
                 )

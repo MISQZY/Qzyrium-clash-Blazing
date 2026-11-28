@@ -257,8 +257,12 @@ pub struct ProfilesUiState {
     pub add_is_remote: bool,
     pub delete_target_id: Option<String>,
     pub info_target_id: Option<String>,
+    pub edit_meta_target_id: Option<String>,
     pub editing_profile_id: Option<String>,
     pub editing_content: String,
+    pub diff_profile_id: Option<String>,
+    pub diff_original: String,
+    pub diff_rendered: String,
     pub updating_ids: HashSet<String>,
 }
 
@@ -1119,6 +1123,72 @@ impl AppState {
                 let _ = weak.update(cx, |state, cx| {
                     state.profiles_ui.editing_profile_id = Some(id);
                     state.profiles_ui.editing_content = content;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn save_profile_metadata(&mut self, updated: ProfileItem, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            let item = services.profiles.update_profile_item(updated).await?;
+            let list = services.profiles.get_profiles().await;
+            Ok::<_, anyhow::Error>((item, list))
+        });
+        cx.spawn(async move |_, cx| match fut.await {
+            Ok(Ok((item, list))) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.profiles = list;
+                    state.profiles_ui.edit_meta_target_id = None;
+                    state.push_toast(format!("Saved: {}", item.name), ToastKind::Success, cx);
+                    cx.notify();
+                });
+            }
+            Ok(Err(e)) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+            Err(e) => {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn open_profile_diff(&mut self, id: String, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let id_c = id.clone();
+        let s_val = self.settings.clone();
+        let fut = tokio.spawn(async move {
+            let original = services.profiles.get_profile_content(&id_c).await?;
+            let mixed_port = s_val["kernel"]["mixedPort"].as_u64().unwrap_or(7895) as u16;
+            let controller_port = s_val["kernel"]["controllerPort"].as_u64().unwrap_or(9095) as u16;
+            let secret = s_val["kernel"]["controllerSecret"].as_str().map(String::from);
+            let tun = s_val["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
+            let builder = qzyrium_core::ActiveConfigBuilder::new(
+                mixed_port,
+                controller_port,
+                secret,
+                tun,
+            );
+            let rendered = builder.render(&original).unwrap_or_else(|_| original.clone());
+            Ok::<_, anyhow::Error>((original, rendered))
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok((original, rendered))) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.profiles_ui.diff_profile_id = Some(id);
+                    state.profiles_ui.diff_original = original;
+                    state.profiles_ui.diff_rendered = rendered;
                     cx.notify();
                 });
             }

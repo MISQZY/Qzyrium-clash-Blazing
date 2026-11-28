@@ -20,3 +20,4 @@ tracing = { workspace = true }
 chrono = { workspace = true }
 rust-embed = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
+similar = "2"

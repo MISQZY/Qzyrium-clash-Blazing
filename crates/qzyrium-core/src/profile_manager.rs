@@ -192,6 +192,17 @@ impl ProfileManager {
         Ok(updated_item)
     }
 
+    pub async fn update_profile_item(&self, updated: ProfileItem) -> Result<ProfileItem> {
+        let mut lock = self.profiles.lock().await;
+        let profile = lock
+            .iter_mut()
+            .find(|p| p.id == updated.id)
+            .ok_or_else(|| anyhow::anyhow!("Profile not found: {}", updated.id))?;
+        *profile = updated.clone();
+        self.save_profiles_locked(&lock)?;
+        Ok(updated)
+    }
+
     pub async fn delete_profile(&self, id: &str) -> Result<()> {
         let mut lock = self.profiles.lock().await;
         if let Some(pos) = lock.iter().position(|p| p.id == id) {
