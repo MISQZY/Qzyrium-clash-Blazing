@@ -2,7 +2,15 @@
 //!
 //! Ported 1-to-1 from the QzyriumVPN React/Tailwind/Radix design system.
 
+pub mod assets;
+pub mod i18n;
+pub mod theme;
+
 use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*};
+
+pub use assets::{QzyriumAssets, register_fonts};
+pub use i18n::{ActiveI18n, I18n};
+pub use theme::{ActiveQzyriumPalette, CustomThemePack, QzyriumPalette, ThemeModeKind};
 
 pub struct QzyriumRootView;
 
@@ -13,16 +21,23 @@ impl QzyriumRootView {
 }
 
 impl Render for QzyriumRootView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette().clone();
         div()
             .size_full()
+            .bg(p.background)
+            .text_color(p.foreground)
             .flex()
             .items_center()
             .justify_center()
-            .child("Qzyrium VPN GPUI")
+            .child(cx.t("dashboard", "overview"))
     }
 }
 
-pub fn init_gpui(cx: &mut App) {
+pub fn init_gpui(cx: &mut App, locale: &str, theme_pref: &str, custom_themes: &[CustomThemePack]) {
     gpui_component::init(cx);
+    register_fonts(cx);
+    I18n::init(cx, locale);
+    let palette = QzyriumPalette::resolve(theme_pref, cx.window_appearance(), custom_themes);
+    palette.apply(cx);
 }
