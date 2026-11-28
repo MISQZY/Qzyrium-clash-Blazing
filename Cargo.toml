@@ -2,6 +2,7 @@
 members = [
     "crates/qzyrium-core",
     "crates/qzyrium-ui",
+    "crates/qzyrium-gpui",
     "crates/qzyrium-desktop",
     "crates/qzyrium-mobile",
 ]
@@ -34,6 +35,9 @@ rust-embed = { version = "8.14", features = ["mime-guess"] }
 mime_guess = "2.0"
 qzyrium-core = { path = "crates/qzyrium-core" }
 qzyrium-ui = { path = "crates/qzyrium-ui" }
+qzyrium-gpui = { path = "crates/qzyrium-gpui" }
+gpui = { version = "=0.3.14", package = "gpui-pre" }
+gpui-component = { version = "0.11.0", features = ["tree-sitter-yaml", "tree-sitter-diff"] }
 
 [profile.release]
 opt-level = 3
