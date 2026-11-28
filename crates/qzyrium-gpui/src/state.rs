@@ -202,6 +202,15 @@ impl ProxySortMode {
 }
 
 #[derive(Debug, Clone)]
+pub struct ProviderItem {
+    pub name: String,
+    pub vehicle_type: String,
+    pub count: usize,
+    pub updated_at: String,
+    pub is_proxy: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct ProxiesUiState {
     pub groups: Vec<ProxyGroup>,
     pub nodes: HashMap<String, ProxyNode>,
@@ -213,7 +222,11 @@ pub struct ProxiesUiState {
     pub sort_mode: ProxySortMode,
     pub only_available: bool,
     pub providers_open: bool,
+    pub providers_list: Vec<ProviderItem>,
+    pub updating_providers: HashSet<String>,
     pub service_check_node: Option<String>,
+    pub service_check_running: bool,
+    pub service_check_results: HashMap<String, Result<u64, String>>,
 }
 
 impl Default for ProxiesUiState {
@@ -229,7 +242,11 @@ impl Default for ProxiesUiState {
             sort_mode: ProxySortMode::Default,
             only_available: false,
             providers_open: false,
+            providers_list: Vec::new(),
+            updating_providers: HashSet::new(),
             service_check_node: None,
+            service_check_running: false,
+            service_check_results: HashMap::new(),
         }
     }
 }
@@ -561,6 +578,151 @@ impl AppState {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    pub fn fetch_providers(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            let p_res = services.api_client.get_proxy_providers().await.ok();
+            let r_res = services.api_client.get_rule_providers().await.ok();
+            (p_res, r_res)
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok((p_res, r_res)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    let mut items = Vec::new();
+                    if let Some(obj) = p_res.as_ref().and_then(|v| v["providers"].as_object()) {
+                        for (name, val) in obj {
+                            let vehicle = val["vehicleType"].as_str().unwrap_or("HTTP").to_string();
+                            if vehicle == "Compatible" {
+                                continue;
+                            }
+                            let count = val["proxies"].as_array().map(|a| a.len()).unwrap_or(0);
+                            let updated = val["updatedAt"].as_str().unwrap_or("").to_string();
+                            items.push(ProviderItem {
+                                name: name.clone(),
+                                vehicle_type: vehicle,
+                                count,
+                                updated_at: updated,
+                                is_proxy: true,
+                            });
+                        }
+                    }
+                    if let Some(obj) = r_res.as_ref().and_then(|v| v["providers"].as_object()) {
+                        for (name, val) in obj {
+                            let vehicle = val["vehicleType"].as_str().unwrap_or("HTTP").to_string();
+                            let count = val["ruleCount"].as_u64().unwrap_or(0) as usize;
+                            let updated = val["updatedAt"].as_str().unwrap_or("").to_string();
+                            items.push(ProviderItem {
+                                name: name.clone(),
+                                vehicle_type: vehicle,
+                                count,
+                                updated_at: updated,
+                                is_proxy: false,
+                            });
+                        }
+                    }
+                    state.proxies_ui.providers_list = items;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn update_provider(&mut self, is_proxy: bool, name: String, cx: &mut Context<Self>) {
+        self.proxies_ui.updating_providers.insert(name.clone());
+        cx.notify();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let name_c = name.clone();
+        let fut = tokio.spawn(async move {
+            if is_proxy {
+                services.api_client.update_proxy_provider(&name_c).await
+            } else {
+                services.api_client.update_rule_provider(&name_c).await
+            }
+        });
+        cx.spawn(async move |_, cx| {
+            let res = fut.await;
+            let _ = weak.update(cx, |state, cx| {
+                state.proxies_ui.updating_providers.remove(&name);
+                match res {
+                    Ok(Ok(())) => {
+                        state.push_toast(format!("Updated provider: {}", name), ToastKind::Success, cx);
+                        state.fetch_providers(cx);
+                    }
+                    Ok(Err(e)) => state.push_toast(e.to_string(), ToastKind::Error, cx),
+                    Err(e) => state.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn run_service_check(&mut self, node: String, cx: &mut Context<Self>) {
+        self.proxies_ui.service_check_node = Some(node);
+        self.proxies_ui.service_check_running = true;
+        self.proxies_ui.service_check_results.clear();
+        cx.notify();
+
+        let mixed_port = self.settings["kernel"]["mixedPort"].as_u64().unwrap_or(7895) as u16;
+        let tokio = self.services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            let targets = [
+                ("YouTube", "https://www.youtube.com/generate_204"),
+                ("ChatGPT", "https://chatgpt.com"),
+                ("Netflix", "https://www.netflix.com"),
+                ("Google", "https://www.google.com/generate_204"),
+                ("GitHub", "https://github.com"),
+            ];
+            let proxy_url = format!("http://127.0.0.1:{}", mixed_port);
+            let client = reqwest::Client::builder()
+                .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
+                .timeout(std::time::Duration::from_secs(6))
+                .build();
+            let mut out = HashMap::new();
+            match client {
+                Ok(c) => {
+                    for (label, url) in targets {
+                        let start = std::time::Instant::now();
+                        match c.get(url).send().await {
+                            Ok(resp) if resp.status().as_u16() < 500 => {
+                                out.insert(label.to_string(), Ok(start.elapsed().as_millis() as u64));
+                            }
+                            Ok(resp) => {
+                                out.insert(label.to_string(), Err(format!("HTTP {}", resp.status())));
+                            }
+                            Err(e) => {
+                                out.insert(label.to_string(), Err(e.to_string()));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    for (label, _) in targets {
+                        out.insert(label.to_string(), Err(e.to_string()));
+                    }
+                }
+            }
+            out
+        });
+
+        cx.spawn(async move |_, cx| {
+            if let Ok(results) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.proxies_ui.service_check_running = false;
+                    state.proxies_ui.service_check_results = results;
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }

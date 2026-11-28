@@ -179,6 +179,56 @@ impl MihomoApiClient {
         Ok(())
     }
 
+    pub async fn get_proxy_providers(&self) -> Result<Value> {
+        let url = format!("{}/providers/proxies", self.base_url);
+        let resp = self
+            .request(self.client.get(&url))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        Ok(resp)
+    }
+
+    pub async fn update_proxy_provider(&self, name: &str) -> Result<()> {
+        let url = format!(
+            "{}/providers/proxies/{}",
+            self.base_url,
+            urlencoding::encode(name)
+        );
+        self.request(self.client.put(&url))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn get_rule_providers(&self) -> Result<Value> {
+        let url = format!("{}/providers/rules", self.base_url);
+        let resp = self
+            .request(self.client.get(&url))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        Ok(resp)
+    }
+
+    pub async fn update_rule_provider(&self, name: &str) -> Result<()> {
+        let url = format!(
+            "{}/providers/rules/{}",
+            self.base_url,
+            urlencoding::encode(name)
+        );
+        self.request(self.client.put(&url))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
     pub fn start_traffic_stream(&self) -> watch::Receiver<TrafficSample> {
         let (tx, rx) = watch::channel(TrafficSample::default());
         let ws_url = format!("{}/traffic", self.ws_url);

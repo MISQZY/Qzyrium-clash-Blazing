@@ -30,6 +30,7 @@ actions!(qzyrium, [ToggleSidebar]);
 pub struct QzyriumRootView {
     pub state: Entity<AppState>,
     pub globe: Entity<components::globe::GlobeView>,
+    pub proxies_view: Entity<pages::proxies::ProxiesPageView>,
     pub profiles_view: Entity<pages::profiles::ProfilesPageView>,
     pub connections_view: Entity<pages::connections::ConnectionsPageView>,
     pub logs_view: Entity<pages::logs::LogsPageView>,
@@ -48,6 +49,10 @@ impl QzyriumRootView {
         let state = cx.new(|cx| AppState::new(services, cx));
         state.update(cx, |s, cx| s.load_initial(window, cx));
         let globe = cx.new(components::globe::GlobeView::new);
+        let proxies_view = {
+            let st = state.clone();
+            cx.new(|cx| pages::proxies::ProxiesPageView::new(st, window, cx))
+        };
         let profiles_view = {
             let st = state.clone();
             cx.new(|cx| pages::profiles::ProfilesPageView::new(st, window, cx))
@@ -68,6 +73,7 @@ impl QzyriumRootView {
         Self {
             state,
             globe,
+            proxies_view,
             profiles_view,
             connections_view,
             logs_view,
@@ -186,12 +192,9 @@ impl Render for QzyriumRootView {
                         cx,
                     )
                     .into_any_element(),
-                    NavTab::Proxies => pages::proxies::render_proxies(
-                        self.state.clone(),
-                        window,
-                        cx,
-                    )
-                    .into_any_element(),
+                    NavTab::Proxies => self
+                        .proxies_view
+                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
                     NavTab::Profiles => self
                         .profiles_view
                         .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
