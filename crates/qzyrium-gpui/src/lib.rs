@@ -35,6 +35,7 @@ pub struct QzyriumRootView {
     pub connections_view: Entity<pages::connections::ConnectionsPageView>,
     pub logs_view: Entity<pages::logs::LogsPageView>,
     pub rules_view: Entity<pages::rules::RulesPageView>,
+    pub settings_view: Entity<pages::settings::SettingsPageView>,
     focus_handle: FocusHandle,
 }
 
@@ -69,6 +70,10 @@ impl QzyriumRootView {
             let st = state.clone();
             cx.new(|cx| pages::rules::RulesPageView::new(st, window, cx))
         };
+        let settings_view = {
+            let st = state.clone();
+            cx.new(|cx| pages::settings::SettingsPageView::new(st, window, cx))
+        };
         let focus_handle = cx.focus_handle();
         Self {
             state,
@@ -78,6 +83,7 @@ impl QzyriumRootView {
             connections_view,
             logs_view,
             rules_view,
+            settings_view,
             focus_handle,
         }
     }
@@ -213,12 +219,9 @@ impl Render for QzyriumRootView {
                     | NavTab::Dns
                     | NavTab::Sniffer
                     | NavTab::Resources
-                    | NavTab::Mihomo => pages::settings::render_settings(
-                        self.state.clone(),
-                        window,
-                        cx,
-                    )
-                    .into_any_element(),
+                    | NavTab::Mihomo => self
+                        .settings_view
+                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
                     #[allow(unreachable_patterns)]
                     _ => div()
                         .flex_1()
