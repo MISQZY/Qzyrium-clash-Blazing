@@ -307,15 +307,9 @@ impl RulesPageView {
                                     return;
                                 }
                                 add_ent.update(cx, |s, cx| {
-                                    s.rules.insert(
-                                        0,
-                                        qzyrium_core::RuleItem {
-                                            rule_type: s.rules_ui.new_rule_type.clone(),
-                                            payload,
-                                            proxy: s.rules_ui.new_rule_target.clone(),
-                                        },
-                                    );
-                                    cx.notify();
+                                    let rt = s.rules_ui.new_rule_type.clone();
+                                    let tgt = s.rules_ui.new_rule_target.clone();
+                                    s.add_rule_and_persist(rt, payload, tgt, cx);
                                 });
                             })
                             .child(cx.t("rules", "add")),
@@ -342,6 +336,7 @@ impl RulesPageView {
                     .child(cx.t("rules", "noRules"))
                     .into_any_element()
             } else {
+                let rules_state_ent = self.state.clone();
                 div()
                     .flex_1()
                     .min_h(px(0.0))
@@ -396,6 +391,27 @@ impl RulesPageView {
                                                 .font_medium()
                                                 .text_color(p.primary)
                                                 .child(r.proxy.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("rule-del", idx))
+                                                .p(px(4.0))
+                                                .rounded(px(4.0))
+                                                .cursor_pointer()
+                                                .hover(move |st| st.bg(p.destructive.opacity(0.15)))
+                                                .on_click({
+                                                    let del_ent = rules_state_ent.clone();
+                                                    move |_, _, cx| {
+                                                        del_ent.update(cx, |s, cx| {
+                                                            s.delete_rule_and_persist(idx, cx);
+                                                        });
+                                                    }
+                                                })
+                                                .child(lucide_icon(
+                                                    "trash-2",
+                                                    px(12.0),
+                                                    p.muted_foreground,
+                                                )),
                                         )
                                 })
                                 .collect()

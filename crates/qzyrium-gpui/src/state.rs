@@ -271,8 +271,11 @@ pub struct ConnectionsUiState {
     pub items: Vec<ConnectionItem>,
     pub search_query: String,
     pub paused: bool,
+    pub group_by_process: bool,
     pub selected_id: Option<String>,
     pub quick_rule_host: Option<String>,
+    pub quick_rule_type: String,
+    pub quick_rule_target: String,
 }
 
 #[derive(Debug, Clone)]
@@ -375,7 +378,11 @@ impl AppState {
             proxy_providers: json!({ "providers": {} }),
             rule_providers: json!({ "providers": {} }),
             connections_raw: json!({ "connections": [], "uploadTotal": 0, "downloadTotal": 0 }),
-            connections_ui: ConnectionsUiState::default(),
+            connections_ui: ConnectionsUiState {
+                quick_rule_type: "DOMAIN-SUFFIX".into(),
+                quick_rule_target: "DIRECT".into(),
+                ..Default::default()
+            },
             logs: Vec::with_capacity(1024),
             logs_ui: LogsUiState::default(),
             rules: Vec::new(),
@@ -1240,5 +1247,76 @@ impl AppState {
     pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
         self.logs.clear();
         cx.notify();
+    }
+
+    pub fn add_rule_and_persist(
+        &mut self,
+        rule_type: String,
+        payload: String,
+        proxy: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.rules.insert(
+            0,
+            RuleItem {
+                rule_type: rule_type.clone(),
+                payload: payload.clone(),
+                proxy: proxy.clone(),
+            },
+        );
+        self.persist_rules_to_active_profile(cx);
+        self.push_toast(
+            format!("Rule added: {},{},{}", rule_type, payload, proxy),
+            ToastKind::Success,
+            cx,
+        );
+    }
+
+    pub fn delete_rule_and_persist(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx < self.rules.len() {
+            self.rules.remove(idx);
+            self.persist_rules_to_active_profile(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn persist_rules_to_active_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(active_id) = self.active_profile_id.clone() else {
+            return;
+        };
+        let rules_snapshot: Vec<String> = self
+            .rules
+            .iter()
+            .map(|r| format!("{},{},{}", r.rule_type, r.payload, r.proxy))
+            .collect();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move {
+            let content = services.profiles.get_profile_content(&active_id).await?;
+            let mut doc: serde_yaml::Value =
+                serde_yaml::from_str(&content).unwrap_or(serde_yaml::Value::Mapping(Default::default()));
+            if let serde_yaml::Value::Mapping(ref mut map) = doc {
+                let seq = rules_snapshot
+                    .into_iter()
+                    .map(serde_yaml::Value::String)
+                    .collect();
+                map.insert(
+                    serde_yaml::Value::String("rules".into()),
+                    serde_yaml::Value::Sequence(seq),
+                );
+            }
+            let updated = serde_yaml::to_string(&doc)?;
+            services.profiles.save_profile_content(&active_id, &updated).await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Err(e)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
+        })
+        .detach();
     }
 }
