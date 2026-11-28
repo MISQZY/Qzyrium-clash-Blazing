@@ -271,6 +271,14 @@ impl Default for LogsUiState {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RulesUiState {
+    pub yaml_mode: bool,
+    pub split_tunneling_open: bool,
+    pub new_rule_type: String,
+    pub new_rule_target: String,
+}
+
 pub struct AppState {
     pub services: Arc<CoreServices>,
     pub active_tab: NavTab,
@@ -302,6 +310,7 @@ pub struct AppState {
     pub logs: Vec<LogMessage>,
     pub logs_ui: LogsUiState,
     pub rules: Vec<RuleItem>,
+    pub rules_ui: RulesUiState,
     pub toasts: Vec<ToastMessage>,
     next_toast_id: u64,
     pub custom_themes: Vec<CustomThemePack>,
@@ -349,6 +358,11 @@ impl AppState {
             logs: Vec::with_capacity(1024),
             logs_ui: LogsUiState::default(),
             rules: Vec::new(),
+            rules_ui: RulesUiState {
+                new_rule_type: "DOMAIN-SUFFIX".into(),
+                new_rule_target: "DIRECT".into(),
+                ..Default::default()
+            },
             toasts: Vec::new(),
             next_toast_id: 1,
             custom_themes: Vec::new(),
@@ -400,8 +414,26 @@ impl AppState {
             self.fetch_proxies(cx);
         } else if tab == NavTab::Connections && self.core_status == CoreState::Running {
             self.fetch_connections(cx);
+        } else if tab == NavTab::Rules && self.core_status == CoreState::Running {
+            self.fetch_rules(cx);
         }
         cx.notify();
+    }
+
+    pub fn fetch_rules(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move { services.api_client.get_rules().await });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(rules)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.rules = rules;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn fetch_connections(&mut self, cx: &mut Context<Self>) {

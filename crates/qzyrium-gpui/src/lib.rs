@@ -33,6 +33,7 @@ pub struct QzyriumRootView {
     pub profiles_view: Entity<pages::profiles::ProfilesPageView>,
     pub connections_view: Entity<pages::connections::ConnectionsPageView>,
     pub logs_view: Entity<pages::logs::LogsPageView>,
+    pub rules_view: Entity<pages::rules::RulesPageView>,
     focus_handle: FocusHandle,
 }
 
@@ -59,6 +60,10 @@ impl QzyriumRootView {
             let st = state.clone();
             cx.new(|cx| pages::logs::LogsPageView::new(st, window, cx))
         };
+        let rules_view = {
+            let st = state.clone();
+            cx.new(|cx| pages::rules::RulesPageView::new(st, window, cx))
+        };
         let focus_handle = cx.focus_handle();
         Self {
             state,
@@ -66,6 +71,7 @@ impl QzyriumRootView {
             profiles_view,
             connections_view,
             logs_view,
+            rules_view,
             focus_handle,
         }
     }
@@ -164,6 +170,9 @@ impl Render for QzyriumRootView {
                         .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
                     NavTab::Logs => self
                         .logs_view
+                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
+                    NavTab::Rules => self
+                        .rules_view
                         .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
                     _ => div()
                         .flex_1()
