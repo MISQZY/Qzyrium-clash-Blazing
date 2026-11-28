@@ -4,7 +4,9 @@
 
 pub mod assets;
 pub mod components;
+pub mod format;
 pub mod i18n;
+pub mod pages;
 pub mod state;
 pub mod theme;
 
@@ -27,6 +29,7 @@ actions!(qzyrium, [ToggleSidebar]);
 
 pub struct QzyriumRootView {
     pub state: Entity<AppState>,
+    pub globe: Entity<components::globe::GlobeView>,
     focus_handle: FocusHandle,
 }
 
@@ -40,9 +43,11 @@ impl QzyriumRootView {
     pub fn new(services: Arc<CoreServices>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| AppState::new(services, cx));
         state.update(cx, |s, cx| s.load_initial(window, cx));
+        let globe = cx.new(components::globe::GlobeView::new);
         let focus_handle = cx.focus_handle();
         Self {
             state,
+            globe,
             focus_handle,
         }
     }
@@ -118,18 +123,28 @@ impl Render for QzyriumRootView {
                         .child(warn_msg),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .p(px(24.0))
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_semibold()
-                            .text_color(p.foreground)
-                            .child(page_title),
-                    ),
-            );
+            .child(div().flex_1().min_h(px(0.0)).min_w(px(0.0)).child(
+                match active_tab {
+                    NavTab::Dashboard => pages::dashboard::render_dashboard(
+                        self.state.clone(),
+                        self.globe.clone(),
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
+                    _ => div()
+                        .flex_1()
+                        .p(px(24.0))
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_semibold()
+                                .text_color(p.foreground)
+                                .child(page_title),
+                        )
+                        .into_any_element(),
+                },
+            ));
 
         let workspace = match position {
             SidebarPosition::Left => div()

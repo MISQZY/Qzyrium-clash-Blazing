@@ -1,3 +1,4 @@
+pub mod globe;
 pub mod sidebar;
 pub mod titlebar;
 pub mod toast;
