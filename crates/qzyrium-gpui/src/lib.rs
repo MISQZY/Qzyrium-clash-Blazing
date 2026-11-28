@@ -131,6 +131,8 @@ impl Render for QzyriumRootView {
         let titlebar_el = components::titlebar::render_titlebar(window, cx);
         let toasts_el = components::toast::render_toasts(self.state.clone(), window, cx);
         let tour_el = components::tour::render_tour_overlay(self.state.clone(), window, cx);
+        let whats_new_el = components::tour::render_whats_new_dialog(self.state.clone(), window, cx);
+        let clipboard_el = components::tour::render_smart_clipboard_banner(self.state.clone(), window, cx);
 
         let page_title = cx.t("common", active_tab.id());
         let main_content = div()
@@ -140,6 +142,7 @@ impl Render for QzyriumRootView {
             .flex()
             .flex_col()
             .bg(p.background)
+            .child(clipboard_el)
             .when_some(error, |el, err| {
                 let st = self.state.clone();
                 el.child(
@@ -285,6 +288,7 @@ impl Render for QzyriumRootView {
             .child(workspace)
             .child(toasts_el)
             .child(tour_el)
+            .child(whats_new_el)
     }
 }
 

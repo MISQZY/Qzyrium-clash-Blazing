@@ -1,5 +1,7 @@
 //! TourMascot (theme-adaptive SVG) and TourOverlay ported from `TourMascot.tsx` & `TourOverlay.tsx`.
 
+use crate::assets::register_dynamic_asset;
+use crate::components::lucide_icon;
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::{ActiveQzyriumPalette, hsla_to_hex};
@@ -65,13 +67,186 @@ pub fn render_tour_mascot(pose: &str, size_px: f32, cx: &App) -> impl IntoElemen
 </svg>"##
     );
 
-    // Note: GPUI `svg().path(...)` loads from AssetSource, so for dynamic SVG we pass a data/temp or fallback icon;
-    // Actually we can write a tiny temp/cache or use `brand/druse.svg` if AssetSource is static, OR register dynamic bytes!
-    let _ = svg_markup;
+    let key = format!("dynamic/mascot/{}-{}.svg", pose, primary.trim_start_matches('#'));
+    register_dynamic_asset(key.clone(), svg_markup.into_bytes());
     svg()
-        .path("brand/druse.svg")
+        .path(key)
         .size(px(size_px))
         .flex_shrink_0()
+}
+
+pub fn render_whats_new_dialog(
+    state_entity: Entity<AppState>,
+    _window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let p = cx.palette().clone();
+    if !state_entity.read(cx).whats_new_open {
+        return div().hidden().into_any_element();
+    }
+    let close_ent = state_entity.clone();
+    div()
+        .id("whats-new-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(gpui::black().opacity(0.55))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_click(move |_, _, cx| {
+            close_ent.update(cx, |s, cx| {
+                s.whats_new_open = false;
+                cx.notify();
+            });
+        })
+        .child(
+            div()
+                .id("whats-new-card")
+                .w(px(460.0))
+                .p(px(20.0))
+                .rounded(px(16.0))
+                .bg(p.popover)
+                .border_1()
+                .border_color(p.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .text_color(p.foreground)
+                                .child("What's New in Qzyrium GPUI"),
+                        )
+                        .child(
+                            div()
+                                .id("whats-new-close")
+                                .p(px(4.0))
+                                .cursor_pointer()
+                                .on_click({
+                                    let c = state_entity.clone();
+                                    move |_, _, cx| {
+                                        c.update(cx, |s, cx| {
+                                            s.whats_new_open = false;
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted_foreground)
+                        .child("• Native GPU-accelerated GPUI interface with zero WebView overhead"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted_foreground)
+                        .child("• Interactive 3D Globe with live proxy route arcs and OKLCH themes"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted_foreground)
+                        .child("• Virtualized Connections & Logs, YAML & Diff editors, Service Checks"),
+                ),
+        )
+        .into_any_element()
+}
+
+pub fn render_smart_clipboard_banner(
+    state_entity: Entity<AppState>,
+    _window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let p = cx.palette().clone();
+    let Some(url) = state_entity.read(cx).clipboard_import_url.clone() else {
+        return div().hidden().into_any_element();
+    };
+    let import_ent = state_entity.clone();
+    let dismiss_ent = state_entity.clone();
+    let url_c = url.clone();
+
+    div()
+        .mx(px(16.0))
+        .mt(px(12.0))
+        .px(px(14.0))
+        .py(px(10.0))
+        .rounded(px(10.0))
+        .bg(p.primary.opacity(0.10))
+        .border_1()
+        .border_color(p.primary.opacity(0.35))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_xs()
+                .text_color(p.foreground)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(format!("Subscription link detected in clipboard: {}", url)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .id("clip-import-btn")
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .bg(p.primary)
+                        .text_xs()
+                        .font_medium()
+                        .text_color(p.primary_foreground)
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            import_ent.update(cx, |s, cx| {
+                                s.clipboard_import_url = None;
+                                s.add_profile(
+                                    qzyrium_core::AddProfileDto {
+                                        name: None,
+                                        url: Some(url_c.clone()),
+                                        profile_type: "remote".into(),
+                                        content: None,
+                                    },
+                                    cx,
+                                );
+                            });
+                        })
+                        .child("Import"),
+                )
+                .child(
+                    div()
+                        .id("clip-dismiss-btn")
+                        .p(px(4.0))
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            dismiss_ent.update(cx, |s, cx| {
+                                s.clipboard_import_url = None;
+                                cx.notify();
+                            });
+                        })
+                        .child(lucide_icon("x", px(14.0), p.muted_foreground)),
+                ),
+        )
+        .into_any_element()
 }
 
 pub fn render_tour_overlay(

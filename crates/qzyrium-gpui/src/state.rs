@@ -341,6 +341,7 @@ pub struct AppState {
     pub tour_open: bool,
     pub tour_step: usize,
     pub whats_new_open: bool,
+    pub clipboard_import_url: Option<String>,
     pub updating_profile: bool,
 }
 
@@ -397,6 +398,7 @@ impl AppState {
             tour_open: false,
             tour_step: 0,
             whats_new_open: false,
+            clipboard_import_url: None,
             updating_profile: false,
         }
     }
