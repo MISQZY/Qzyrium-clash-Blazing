@@ -130,7 +130,9 @@ impl SettingsPageView {
             .to_string();
         let data_dir = s.services.data_dir.clone();
 
+        let custom_themes = s.custom_themes.clone();
         let tour_ent = self.state.clone();
+        let whats_new_ent = self.state.clone();
         let self_ent = cx.entity().clone();
         let current_sub = self.sub_tab;
 
@@ -208,21 +210,33 @@ impl SettingsPageView {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .gap(px(6.0))
-                                .children(["dark", "light", "system"].into_iter().enumerate().map(|(i, th)| {
-                                    let ent = self.state.clone();
-                                    let th_str = th.to_string();
-                                    pill_btn(("theme-opt", i), cx.t("common", th), theme_pref == th)
-                                        .on_click(move |_, window, cx| {
-                                            ent.update(cx, |s, cx| {
-                                                s.save_settings_patch(
-                                                    json!({ "general": { "theme": th_str } }),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        })
-                                })),
+                                .children(
+                                    [
+                                        ("dark".to_string(), cx.t("common", "dark")),
+                                        ("light".to_string(), cx.t("common", "light")),
+                                        ("system".to_string(), cx.t("common", "system")),
+                                    ]
+                                    .into_iter()
+                                    .chain(custom_themes.into_iter().map(|ct| (ct.id, ct.name)))
+                                    .enumerate()
+                                    .map(|(i, (tid, label))| {
+                                        let ent = self.state.clone();
+                                        let active = theme_pref == tid;
+                                        pill_btn(("theme-opt", i), label, active).on_click(
+                                            move |_, window, cx| {
+                                                ent.update(cx, |s, cx| {
+                                                    s.save_settings_patch(
+                                                        json!({ "general": { "theme": tid } }),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        )
+                                    }),
+                                ),
                         ),
                 )
                 .child(
@@ -673,29 +687,60 @@ impl SettingsPageView {
                     )
                     .child(
                         div()
-                            .id("settings-start-tour")
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.card)
-                            .text_xs()
-                            .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
-                            .on_click(move |_, _, cx| {
-                                tour_ent.update(cx, |s, cx| {
-                                    s.tour_step = 0;
-                                    s.tour_open = true;
-                                    cx.notify();
-                                });
-                            })
-                            .child(lucide_icon("sparkles", px(14.0), p.primary))
-                            .child("Interactive Tour"),
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("settings-whats-new")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(8.0))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.card)
+                                    .text_xs()
+                                    .text_color(p.foreground)
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.muted))
+                                    .on_click(move |_, _, cx| {
+                                        whats_new_ent.update(cx, |s, cx| {
+                                            s.whats_new_open = true;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(lucide_icon("bell", px(14.0), p.muted_foreground))
+                                    .child("What's New"),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-start-tour")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(8.0))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .bg(p.card)
+                                    .text_xs()
+                                    .text_color(p.foreground)
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.muted))
+                                    .on_click(move |_, _, cx| {
+                                        tour_ent.update(cx, |s, cx| {
+                                            s.tour_step = 0;
+                                            s.tour_open = true;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(lucide_icon("sparkles", px(14.0), p.primary))
+                                    .child("Interactive Tour"),
+                            ),
                     ),
             )
             // Sub-tab bar

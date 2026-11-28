@@ -48,7 +48,10 @@ impl Focusable for QzyriumRootView {
 impl QzyriumRootView {
     pub fn new(services: Arc<CoreServices>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| AppState::new(services, cx));
-        state.update(cx, |s, cx| s.load_initial(window, cx));
+        state.update(cx, |s, cx| {
+            s.load_initial(window, cx);
+            s.check_clipboard(cx);
+        });
         let globe = cx.new(components::globe::GlobeView::new);
         let proxies_view = {
             let st = state.clone();

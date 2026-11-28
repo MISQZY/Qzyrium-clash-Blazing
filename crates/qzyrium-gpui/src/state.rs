@@ -342,6 +342,7 @@ pub struct AppState {
     pub tour_step: usize,
     pub whats_new_open: bool,
     pub clipboard_import_url: Option<String>,
+    pub last_clipboard_seen: Option<String>,
     pub updating_profile: bool,
 }
 
@@ -399,6 +400,7 @@ impl AppState {
             tour_step: 0,
             whats_new_open: false,
             clipboard_import_url: None,
+            last_clipboard_seen: None,
             updating_profile: false,
         }
     }
@@ -806,12 +808,27 @@ impl AppState {
             let profiles = services.profiles.get_profiles().await;
             let active_id = services.profiles.get_active_profile_id().await;
             let running = services.hooks.is_core_running().await;
-            (settings, profiles, active_id, running)
+            let themes_dir = services.data_dir.join("themes");
+            let mut custom_themes = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&themes_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                        if let Ok(raw) = std::fs::read_to_string(&path) {
+                            if let Ok(pack) = serde_json::from_str::<CustomThemePack>(&raw) {
+                                custom_themes.push(pack);
+                            }
+                        }
+                    }
+                }
+            }
+            (settings, profiles, active_id, running, custom_themes)
         });
 
         cx.spawn_in(window, async move |_, cx| {
-            if let Ok((settings, profiles, active_id, running)) = fut.await {
+            if let Ok((settings, profiles, active_id, running, custom_themes)) = fut.await {
                 let _ = weak.update(cx, |state, cx| {
+                    state.custom_themes = custom_themes;
                     state.apply_settings_snapshot(settings, appearance, cx);
                     state.profiles = profiles;
                     state.active_profile_id = active_id;
@@ -825,6 +842,28 @@ impl AppState {
             }
         })
         .detach();
+    }
+
+    pub fn check_clipboard(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(text) = item.text() else {
+            return;
+        };
+        let trimmed = text.trim();
+        let is_sub = trimmed.starts_with("https://")
+            || trimmed.starts_with("http://")
+            || trimmed.starts_with("clash://")
+            || trimmed.starts_with("vless://")
+            || trimmed.starts_with("vmess://")
+            || trimmed.starts_with("trojan://")
+            || trimmed.starts_with("ss://");
+        if is_sub && self.last_clipboard_seen.as_deref() != Some(trimmed) {
+            self.last_clipboard_seen = Some(trimmed.to_string());
+            self.clipboard_import_url = Some(trimmed.to_string());
+            cx.notify();
+        }
     }
 
     pub fn apply_settings_snapshot(
