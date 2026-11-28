@@ -5,8 +5,8 @@ use crate::theme::{CustomThemePack, QzyriumPalette};
 use anyhow::Result;
 use gpui::{BorrowAppContext, Context, EventEmitter, Window};
 use qzyrium_core::{
-    AddProfileDto, LogMessage, MihomoApiClient, ProfileItem, ProfileManager, ProxyGroup, ProxyNode,
-    RuleItem, SettingService, TrafficSample,
+    AddProfileDto, ConnectionItem, LogMessage, MihomoApiClient, ProfileItem, ProfileManager,
+    ProxyGroup, ProxyNode, RuleItem, SettingService, TrafficSample,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -245,6 +245,32 @@ pub struct ProfilesUiState {
     pub updating_ids: HashSet<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ConnectionsUiState {
+    pub items: Vec<ConnectionItem>,
+    pub search_query: String,
+    pub paused: bool,
+    pub selected_id: Option<String>,
+    pub quick_rule_host: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LogsUiState {
+    pub level_filter: String,
+    pub search_query: String,
+    pub paused: bool,
+}
+
+impl Default for LogsUiState {
+    fn default() -> Self {
+        Self {
+            level_filter: "all".into(),
+            search_query: String::new(),
+            paused: false,
+        }
+    }
+}
+
 pub struct AppState {
     pub services: Arc<CoreServices>,
     pub active_tab: NavTab,
@@ -272,7 +298,9 @@ pub struct AppState {
     pub proxy_providers: Value,
     pub rule_providers: Value,
     pub connections_raw: Value,
+    pub connections_ui: ConnectionsUiState,
     pub logs: Vec<LogMessage>,
+    pub logs_ui: LogsUiState,
     pub rules: Vec<RuleItem>,
     pub toasts: Vec<ToastMessage>,
     next_toast_id: u64,
@@ -317,7 +345,9 @@ impl AppState {
             proxy_providers: json!({ "providers": {} }),
             rule_providers: json!({ "providers": {} }),
             connections_raw: json!({ "connections": [], "uploadTotal": 0, "downloadTotal": 0 }),
+            connections_ui: ConnectionsUiState::default(),
             logs: Vec::with_capacity(1024),
+            logs_ui: LogsUiState::default(),
             rules: Vec::new(),
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -368,8 +398,61 @@ impl AppState {
         self.active_tab = tab;
         if tab == NavTab::Proxies && self.core_status == CoreState::Running {
             self.fetch_proxies(cx);
+        } else if tab == NavTab::Connections && self.core_status == CoreState::Running {
+            self.fetch_connections(cx);
         }
         cx.notify();
+    }
+
+    pub fn fetch_connections(&mut self, cx: &mut Context<Self>) {
+        if self.connections_ui.paused {
+            return;
+        }
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let weak = cx.entity().downgrade();
+        let fut = tokio.spawn(async move { services.api_client.get_connections().await });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(items)) = fut.await {
+                let _ = weak.update(cx, |state, cx| {
+                    state.connections_ui.items = items;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn close_connection(&mut self, id: String, cx: &mut Context<Self>) {
+        self.connections_ui.items.retain(|c| c.id != id);
+        if self.connections_ui.selected_id.as_deref() == Some(&id) {
+            self.connections_ui.selected_id = None;
+        }
+        cx.notify();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let _ = tokio.spawn(async move {
+            let _ = services.api_client.close_connection(&id).await;
+        });
+    }
+
+    pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .connections_ui
+            .items
+            .iter()
+            .map(|c| c.id.clone())
+            .collect();
+        self.connections_ui.items.clear();
+        self.connections_ui.selected_id = None;
+        cx.notify();
+        let services = self.services.clone();
+        let tokio = services.tokio.clone();
+        let _ = tokio.spawn(async move {
+            for id in ids {
+                let _ = services.api_client.close_connection(&id).await;
+            }
+        });
     }
 
     pub fn fetch_proxies(&mut self, cx: &mut Context<Self>) {
@@ -879,11 +962,19 @@ impl AppState {
     }
 
     pub fn push_log(&mut self, msg: LogMessage, cx: &mut Context<Self>) {
+        if self.logs_ui.paused {
+            return;
+        }
         self.logs.push(msg);
         if self.logs.len() > 1000 {
             let overflow = self.logs.len() - 1000;
             self.logs.drain(0..overflow);
         }
+        cx.notify();
+    }
+
+    pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
+        self.logs.clear();
         cx.notify();
     }
 }
