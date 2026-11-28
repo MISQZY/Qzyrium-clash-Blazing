@@ -316,6 +316,13 @@ fn run_app() -> Result<()> {
             let root_view = cx.new(|cx| QzyriumRootView::new(services.clone(), window, cx));
             let state_entity = root_view.read(cx).state.clone();
 
+            if tray.is_some() {
+                window.on_window_should_close(cx, |window, _cx| {
+                    window.minimize_window();
+                    false
+                });
+            }
+
             let st_t = state_entity.clone();
             cx.spawn(async move |cx| {
                 while let Some(sample) = traffic_rx.recv().await {
