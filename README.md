@@ -1,75 +1,82 @@
-# QzyriumVPN: Native Cross-Platform Rust Architecture
+# Qzyrium-clash Blazing
 
-High-performance, memory-efficient native Rust VPN application with 100% visual and functional parity with original Qzyrium-clash.
+Native Rust and GPUI desktop client for Mihomo (Clash.Meta), based on Qzyrium-clash Classic.
 
 ## Architecture Overview
 
 ```
-                                  +-----------------------------------------------+
-                                  |   Original React 19 + Tailwind v4 + Cobe 3D   |
-                                  |     CodeMirror 6 YAML Diff + Nord/Cyberpunk   |
-                                  +-----------------------------------------------+
-                                                         |  (Embedded Assets & window.api)
-                                                         v
-                                  +-----------------------------------------------+
-                                  |     Wry / Tao Native Host (qzyrium-desktop)   |
-                                  |         (WebView2 / WebKitGTK / WebKit)       |
-                                  |        Single Native Binary: ~6.2 MB RAM      |
-                                  +-----------------------------------------------+
-                                                         |  (IPC Channel)
-                                                         v
-+---------------------------------------------------------------------------------------------------+
-|                                        qzyrium-core                                               |
-|  - ActiveConfigBuilder (Mihomo runtime configuration & tun/ports injection)                       |
-|  - Subscription Parser & Converter (VLESS, VMess, Trojan, SS, TUIC, Hysteria 1/2 -> Clash YAML)   |
-|  - ProfileManager (Remote subscription update, metadata parsing, quota calculation)               |
-|  - MihomoApiClient (Async REST & WebSocket streams: traffic, logs, connections, delay)            |
-|  - SettingService (Thread-safe JSON config management with deep merge)                            |
-+---------------------------------------------------------------------------------------------------+
-       |                                                                            |
-       v                                                                            v
-+-----------------------------+                             +---------------------------------------+
-|    qzyrium-desktop (OS)     |                             |      qzyrium-mobile (FFI / JNI)       |
-| - Windows Job Objects (Kill)|                             | - Android JNI (VpnService bridge)     |
-| - WinINet System Proxy Roll |                             | - iOS C-ABI (NetworkExtension bridge) |
-| - Sidecar Supervisor        |                             | - Standalone Core RAM: < 8 MB         |
-+-----------------------------+                             +---------------------------------------+
+                    +-------------------------------------------------+
+                    |      qzyrium-gpui (Native GPU-Accelerated UI)   |
+                    |  GPUI + gpui-component | Themes | 3D Globe |    |
+                    |  Dashboard, Proxies, Profiles, Connections,     |
+                    |  Rules, ProfileConfig, Logs, Settings, Tour     |
+                    +-------------------------------------------------+
+                                            |
+                                            v
++---------------------------------------------------------------------------------+
+|                                  qzyrium-core                                   |
+|  - ActiveConfigBuilder (full Mihomo synthesis: TUN, DNS, Sniffer, Resources)    |
+|  - RuleEditor & Validator (33 Mihomo rule types, non-destructive overrides)     |
+|  - Subscription Client & Converter (VLESS/VMess/Trojan/SS/SSR/Hy1-2/TUIC/WG)    |
+|  - ProfileManager (remote metadata, HWID, proxy updates, atomic persistence)    |
+|  - MihomoApiClient (REST & WebSocket streams, TrafficAccounting, delay tests)   |
+|  - GeoIP & Globe Route Resolver (Country.mmdb + multi-hop chains)               |
+|  - ServiceCheck, Backup/Restore, Diagnostics, Core/App Updates, Themes & i18n   |
++---------------------------------------------------------------------------------+
+               |                                                |
+               v                                                v
++--------------------------------------+      +-----------------------------------+
+|      qzyrium-desktop (OS Host)       |      |     qzyrium-mobile (FFI / JNI)    |
+|  - Mihomo Supervisor + Job Objects   |      |  - Android JNI (VpnService)       |
+|  - WinINet SysProxy + Local PAC HTTP |      |  - iOS C-ABI (NetworkExtension)   |
+|  - UAC Elevation, Autostart, Hotkeys |      +-----------------------------------+
+|  - Native Tray + TrayPopup, FileLog  |
++--------------------------------------+
 ```
-
----
 
 ## Workspace Crates
 
-| Crate | Role | Target Platform | Dependencies |
-| :--- | :--- | :--- | :--- |
-| **`crates/qzyrium-core`** | Platform-agnostic domain engine | Windows, Linux, macOS, Android, iOS | `tokio`, `reqwest`, `serde`, `serde_yaml` |
-| **`crates/qzyrium-ui`** | Embedded React 19 bundle & IPC shim | All Desktop & Embedded Targets | `rust-embed`, `mime_guess` |
-| **`crates/qzyrium-desktop`** | Native Host, Window & OS Supervisor | Windows (Win32), Linux (GTK), macOS | `tao`, `wry`, `windows`, `winreg` |
-| **`crates/qzyrium-mobile`** | FFI & JNI bindings for mobile | Android (JNI), iOS (C-ABI) | `jni` |
+| Crate | Role |
+| :--- | :--- |
+| **`crates/qzyrium-core`** | Platform-agnostic VPN domain engine, config synthesis, rule editor, subscription converter, GeoIP, backup/diagnostics, updater |
+| **`crates/qzyrium-gpui`** | Native GPUI interface with full light/dark/custom OKLCH themes, localization (`en`/`ru` + custom packs), 3D interactive globe, YAML/Diff editors |
+| **`crates/qzyrium-desktop`** | Desktop host, Mihomo sidecar lifecycle, Job Objects, System Proxy & PAC server, UAC elevation, global shortcuts, autostart, system tray |
+| **`crates/qzyrium-mobile`** | FFI & JNI bindings for mobile targets |
 
----
+## Building and testing
 
-## Resource Consumption
+Use stable Rust, Python 3.11 or later and curl on an x64 host. On Windows, install
+the MSVC C++ build tools and Windows SDK. On Ubuntu, install the packages listed in
+the Linux desktop dependencies step of [.github/workflows/ci.yml](.github/workflows/ci.yml).
 
-| State | Electron Original | Rust + Wry Native Architecture |
-| :--- | :--- | :--- |
-| **Executable Size** | ~180 MB | **6.2 MB** (`qzyrium-vpn.exe`) |
-| **Active Window RAM (3D Globe + Editor)** | ~250–320 MB | **~85–110 MB** (System native WebView) |
-| **Closed to Tray (Background Core)** | ~180–220 MB | **~12–18 MB** (Tokio core + sidecar) |
-| **Mobile Standalone Core** | N/A (Cannot run) | **< 8 MB** (Embedded VPN Engine) |
-| **Zombie Process Protection** | Process tree scanning | **100% Kernel-guaranteed** (Windows Job Objects) |
-
----
-
-## Building and Testing
-
-### Run Test Suite
 ```bash
-cargo test --workspace
+python scripts/release.py prepare
+cargo test --locked --workspace
+cargo build --release --locked -p qzyrium-desktop --bin qzyrium-vpn
 ```
 
-### Build Production Release Binary
-```bash
-cargo build --release
-```
-The resulting single standalone binary will be located at `target/release/qzyrium-vpn.exe`.
+The resource step checks the archive, executable and geodata against
+[`scripts/resources.lock.json`](scripts/resources.lock.json). It leaves mismatched local
+files untouched. Use `--dest target/verified-resources` to prepare a separate copy.
+The desktop lifecycle test expects the default `resources/sidecar` location.
+
+## Packaging and CI
+
+Run `python scripts/release.py package --tag v0.1.0` after building, replacing the tag
+with the current workspace version prefixed by `v`. The output is under
+`dist/<platform>/<version>/`. Packaging checks the bundled resources without opening
+the VPN interface or changing system proxy settings.
+
+- Windows x64 requires NSIS 3. Set `MAKENSIS` to its executable if necessary.
+  The per-user installer and the portable EXE include Mihomo and geodata.
+  Portable mode extracts to a temporary directory and still uses the normal application
+  data directory. Use the installed build for autostart.
+- Linux x64 packaging requires `dpkg-deb`, `rpmbuild` and `mksquashfs`. It produces
+  AppImage, deb, rpm and tar.gz packages. Linux support is experimental. Use the local
+  proxy port. Windows system proxy control, elevation, tray and autostart are unavailable.
+
+Pushes and pull requests run Rust checks and tests, including a real Mihomo lifecycle
+test. Windows also captures the GPUI pages in Russian and English. Formatting differences
+are reported without blocking CI. Only a pushed version tag matching Cargo.toml triggers
+packaging and publication. Both platforms must pass before GitHub Release creation.
+Tags such as `v0.1.0-beta.1` create prereleases. Manual runs only execute checks.

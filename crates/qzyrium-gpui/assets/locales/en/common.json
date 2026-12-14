@@ -59,6 +59,7 @@
   "silent": "Silent",
   "warn": "Warning",
   "close": "Close",
+  "clear": "Clear",
   "minimize": "Minimize",
   "maximize": "Maximize",
   "saveError": "Settings could not be saved. See the message above.",
@@ -83,5 +84,9 @@
   "search": "Search",
   "attention": "Warning",
   "details": "Details",
-  "hideDetails": "Hide"
+  "hideDetails": "Hide",
+  "trayRoutingOff": "Off",
+  "trayRoutingType": "Routing type",
+  "trayRoutingProxy": "Proxy",
+  "trayOpenApp": "Open App"
 }

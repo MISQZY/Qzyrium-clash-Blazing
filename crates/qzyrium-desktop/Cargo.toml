@@ -31,23 +31,27 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 urlencoding = { workspace = true }
+open = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
-[dev-dependencies]
 tempfile = "3"
 
 [build-dependencies]
 winres = "0.1"
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinInet",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_System_Threading"
 ] }
@@ -55,3 +59,13 @@ winreg = "0.52"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui-platform = { workspace = true, features = ["x11", "wayland"] }
+
+[features]
+ui-snapshots = ["gpui-platform/test-support"]
+
+[[example]]
+name = "ui_snapshots"
+required-features = ["ui-snapshots"]

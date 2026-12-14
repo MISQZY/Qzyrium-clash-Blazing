@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "mihomo": {
+    "version": "v1.19.35",
+    "targets": {
+      "windows": {
+        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-windows-amd64-v1-v1.19.35.zip",
+        "archiveSha256": "41c6bb95874d4975a4438e7afbebbb148cfc3167bf81d421a7243ceb9a338962",
+        "sha256": "91252a65f22b21fe9185872f38b58e793c994bd2a3749df2327612c827eef292"
+      },
+      "linux": {
+        "url": "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-linux-amd64-v1-v1.19.35.gz",
+        "archiveSha256": "9380a643f794c115f4ac25ee6a78267e88992290222dea2b3e3523ae5e622ccb",
+        "sha256": "183f7f842cd7cd5d545e663c83dfa40af50dd82ed1984670157297ad1f3aa6d4"
+      }
+    }
+  },
+  "geodata": {
+    "commit": "7a54c461fff10e272c404c49a1d6dc3b9cc9a9f0",
+    "files": [
+      {
+        "name": "country.mmdb",
+        "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/7a54c461fff10e272c404c49a1d6dc3b9cc9a9f0/country-lite.mmdb",
+        "sha256": "34ab186513e2cb0d817aafbeb5378df779fc1bd43e2eff7f64067e8330aea38c"
+      },
+      {
+        "name": "geosite.dat",
+        "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/7a54c461fff10e272c404c49a1d6dc3b9cc9a9f0/geosite.dat",
+        "sha256": "aaf8ba4aeabebdffdccf2d4b4a0a4a50e62f2aaca27586c4e9f6525a878b3d9e"
+      },
+      {
+        "name": "geoip.dat",
+        "url": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/7a54c461fff10e272c404c49a1d6dc3b9cc9a9f0/geoip.dat",
+        "sha256": "304ac8a1cbcc8166e4f5a4f32955e4d0fb77a1bd713583e371b30ee27f3659d8"
+      }
+    ]
+  }
+}

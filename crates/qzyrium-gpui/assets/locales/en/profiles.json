@@ -16,7 +16,7 @@
   "trafficNearlyExhausted": "No more than 10% of traffic remaining",
   "trafficExhausted": "Traffic allowance exhausted",
   "sendHwid": "Send device identifier (HWID)",
-  "sendHwidHint": "Sends an installation identifier and OS to this subscription's server. Enabled automatically when the provider requests HWID; you can also enable it manually.",
+  "sendHwidHint": "Sends an installation identifier and OS to this subscription's server when enabled.",
   "deviceLimitNotice": "Device limit reached. Your saved configuration is preserved.",
   "hwidRequiredNotice": "The provider requires HWID. Enable it in this subscription's settings and update again.",
   "providerSupport": "Contact provider support",
@@ -161,5 +161,15 @@
   "noCustomRules": "Standard",
   "localYAMLConfigDesc": "Local configuration on device",
   "enabledShort": "On",
-  "disabledShort": "Off"
+  "disabledShort": "Off",
+  "subscriptionUrlRequired": "Subscription URL is required",
+  "rulesSaved": "Rules saved",
+  "profileAdded": "Added: {name}",
+  "profileUpdated": "Updated: {name}",
+  "profileDeleted": "Profile deleted",
+  "profileSettingsSaved": "Profile settings saved",
+  "profileYamlSaved": "Profile YAML saved",
+  "updatedSubscriptionsCount": "Updated {count} subscription(s)",
+  "updatedSubscriptionsPartial": "Updated {ok}, failed {failed}",
+  "minutesShort": "{count} min"
 }

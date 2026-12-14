@@ -4,7 +4,221 @@ pub mod titlebar;
 pub mod toast;
 pub mod tour;
 
-use gpui::{Hsla, IntoElement, Pixels, Styled, svg};
+use crate::theme::QzyriumPalette;
+use gpui::{
+    AnyView, App, Bounds, BoxShadow, Corners, ElementId, Hsla, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, PathBuilder, Pixels, SharedString, Stateful, Styled, StyledImage,
+    Window, canvas, div, img, point, prelude::FluentBuilder as _, px, size, svg,
+};
+use gpui_component::tooltip::Tooltip;
+use qzyrium_core::split_emoji_segments;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// Build a native `gpui_component::tooltip::Tooltip` closure suitable for `.tooltip(...)`.
+pub fn app_tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let label: SharedString = text.into();
+    move |window, cx| {
+        if has_flag(&label) {
+            let label = label.clone();
+            Tooltip::element(move |_, _| {
+                div().flex().flex_col().children(label.lines().map(flag_text))
+            }).build(window, cx)
+        } else {
+            Tooltip::new(label.clone()).build(window, cx)
+        }
+    }
+}
+
+/// Render text with inline Twemoji SVG flag/emoji glyphs (matching Electron `EmojiText.tsx`).
+pub fn render_emoji_text(
+    text: &str,
+    emoji_paths: &HashMap<String, PathBuf>,
+    icon_px: f32,
+) -> impl IntoElement {
+    let parts = split_emoji_segments(text);
+    let mut row = div()
+        .flex()
+        .items_center()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .whitespace_nowrap();
+    for (is_emoji, seg) in parts {
+        if is_emoji {
+            if let Some(path) = crate::assets::bundled_flag(&seg) {
+                row = row.child(
+                    img(path).size(px(icon_px)).flex_shrink_0().object_fit(ObjectFit::Contain),
+                );
+            } else if let Some(path) = emoji_paths.get(&seg) {
+                row = row.child(
+                    img(path.clone())
+                        .size(px(icon_px))
+                        .flex_shrink_0()
+                        .object_fit(ObjectFit::Contain),
+                );
+            } else {
+                row = row.child(qzyrium_core::converter::flag_code(&seg).unwrap_or(seg));
+            }
+        } else {
+            row = row.child(div().min_w(px(0.)).truncate().child(seg));
+        }
+    }
+    row
+}
+
+pub fn has_flag(text: &str) -> bool {
+    text.chars().any(|c| matches!(c, '\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3f3}' | '\u{1f3f4}'))
+}
+
+/// Preserve native paragraph layout when a label needs no embedded flag.
+pub fn flag_text(text: &str) -> gpui::AnyElement {
+    if !has_flag(text) {
+        return text.to_owned().into_any_element();
+    }
+    render_emoji_text(text, &HashMap::new(), 13.0).into_any_element()
+}
+
+/// Invisible overlay probe that records its parent element's exact window bounds
+/// for the interactive onboarding Tour spotlight cutout. Zero cost when `active` is false.
+pub fn tour_target_probe(name: &'static str, active: bool) -> impl IntoElement {
+    div().absolute().inset_0().when(active, |el| {
+        el.child(
+            canvas(
+                |bounds, _window, _cx| bounds,
+                move |bounds, _, _window, _cx| {
+                    crate::components::tour::record_tour_target(name, bounds);
+                },
+            )
+            .size_full(),
+        )
+    })
+}
+
+/// GPU-painted circular spinner matching Electron `.latency-loader` (`12px` ring + spinning arc).
+pub fn render_latency_spinner(color: Hsla, size_px: f32, phase_rad: f32) -> impl IntoElement {
+    let track = color.opacity(0.2);
+    canvas(
+        |_bounds, _window, _cx| {},
+        move |bounds: Bounds<Pixels>, _, window, _cx| {
+            let cx_f: f32 = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy_f: f32 = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+
+            let stroke_w = (size_px * 0.125).clamp(1.5, 2.0);
+            let r = ((size_px - stroke_w) * 0.5).max(2.0);
+
+            // Track ring (full 360°)
+            let mut track_pb = PathBuilder::stroke(px(stroke_w));
+            let segs = 24usize;
+            for i in 0..=segs {
+                let a = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                let pt = point(px(cx_f + r * a.cos()), px(cy_f + r * a.sin()));
+                if i == 0 {
+                    track_pb.move_to(pt);
+                } else {
+                    track_pb.line_to(pt);
+                }
+            }
+            if let Ok(path) = track_pb.build() {
+                window.paint_path(path, track);
+            }
+
+            // Active spinning arc (115°)
+            let arc_len = std::f32::consts::FRAC_PI_2;
+            let arc_segs = 12usize;
+            let mut arc_pb = PathBuilder::stroke(px(stroke_w));
+            for i in 0..=arc_segs {
+                let a = phase_rad + (i as f32 / arc_segs as f32) * arc_len;
+                let pt = point(px(cx_f + r * a.cos()), px(cy_f + r * a.sin()));
+                if i == 0 {
+                    arc_pb.move_to(pt);
+                } else {
+                    arc_pb.line_to(pt);
+                }
+            }
+            if let Ok(path) = arc_pb.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(size_px))
+    .flex_shrink_0()
+}
+
+const PANEL_MS: u64 = 180;
+const OVERLAY_MS: u64 = 260;
+pub(crate) const DIALOG_DURATION: Duration = Duration::from_millis(PANEL_MS + OVERLAY_MS);
+
+fn dialog_opacity(t: f32, closing: bool) -> (f32, f32) {
+    let ms = t * DIALOG_DURATION.as_millis() as f32;
+    let panel = |elapsed: f32| cubic_bezier(elapsed / PANEL_MS as f32, 0.25, 0.1, 0.25, 1.);
+    let overlay = |elapsed: f32| cubic_bezier(elapsed / OVERLAY_MS as f32, 0.42, 0., 0.58, 1.);
+    if closing {
+        (1. - panel(ms - OVERLAY_MS as f32), 1. - overlay(ms))
+    } else {
+        (panel(ms), overlay(ms - PANEL_MS as f32))
+    }
+}
+
+pub fn modal_backdrop(
+    id: &'static str,
+    closing_id: Option<&str>,
+    panel: impl IntoElement + Styled + 'static,
+) -> Stateful<gpui::Div> {
+    let closing = closing_id == Some(id);
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .p(px(16.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(modal_dim(closing))
+        .child(if reduced_motion() {
+            panel.into_any_element()
+        } else {
+            panel
+                .with_animation(
+                    if closing { "panel-out" } else { "panel-in" },
+                    Animation::new(DIALOG_DURATION),
+                    move |el, t| el.opacity(dialog_opacity(t, closing).0),
+                )
+                .into_any_element()
+        })
+        .when(closing, |el| el.child(div().absolute().inset_0().occlude()))
+}
+
+pub fn modal_dim(closing: bool) -> impl IntoElement {
+    let dim = div().absolute().inset_0().bg(gpui::black().opacity(0.7));
+    if reduced_motion() {
+        return dim.into_any_element();
+    }
+    dim.with_animation(
+        if closing { "dim-out" } else { "dim-in" },
+        Animation::new(DIALOG_DURATION),
+        move |el, t| el.opacity(dialog_opacity(t, closing).1),
+    )
+    .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dialog_exit_reverses_the_order_of_the_layers() {
+        assert_eq!(dialog_opacity(0., false), (0., 0.));
+        assert_eq!(dialog_opacity(180. / 440., false), (1., 0.));
+        assert_eq!(dialog_opacity(1., false), (1., 1.));
+        assert_eq!(dialog_opacity(0., true), (1., 1.));
+        assert_eq!(dialog_opacity(260. / 440., true), (1., 0.));
+        assert_eq!(dialog_opacity(1., true), (0., 0.));
+    }
+}
 
 /// Render any Lucide SVG icon from `gpui-kit-assets` (`icons/<name>.svg`).
 pub fn lucide_icon(name: &str, size: Pixels, color: Hsla) -> impl IntoElement {
@@ -13,4 +227,226 @@ pub fn lucide_icon(name: &str, size: Pixels, color: Hsla) -> impl IntoElement {
         .size(size)
         .flex_shrink_0()
         .text_color(color)
+}
+
+/// Exact Electron shadcn/ui `Switch` (`36x20px` pill with `16px` thumb).
+pub fn render_switch_visual(checked: bool, p: &QzyriumPalette) -> impl IntoElement {
+    SwitchVisual {
+        checked,
+        track: [p.input.opacity(0.8), p.primary],
+        thumb: [p.background, p.primary_foreground],
+    }
+}
+
+#[derive(IntoElement)]
+struct SwitchVisual {
+    checked: bool,
+    track: [Hsla; 2],
+    thumb: [Hsla; 2],
+}
+
+impl RenderOnce for SwitchVisual {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Parent controls have distinct element IDs. Keep progress local to each switch.
+        let target = if self.checked { 1.0 } else { 0.0 };
+        let now = Instant::now();
+        let state = window.use_keyed_state("switch-motion", cx, |_, _| (target, target, now));
+        let (from, to, start) = *state.read(cx);
+        let t = (now.duration_since(start).as_secs_f32() / 0.15).min(1.);
+        let progress = if reduced_motion() {
+            target
+        } else {
+            from + (to - from) * cubic_bezier(t, 0.4, 0., 0.2, 1.)
+        };
+        if to != target {
+            state.update(cx, |v, _| *v = (progress, target, now));
+        }
+        if progress != target {
+            window.request_animation_frame();
+        }
+        div()
+            .w(px(36.))
+            .h(px(20.))
+            .rounded_full()
+            .flex_shrink_0()
+            .bg(crate::theme::mix_hsla(
+                self.track[1],
+                progress,
+                self.track[0],
+            ))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .size(px(16.))
+                    .rounded_full()
+                    .shadow_md()
+                    .bg(crate::theme::mix_hsla(
+                        self.thumb[1],
+                        progress,
+                        self.thumb[0],
+                    ))
+                    .ml(px(3. + 14. * progress)),
+            )
+    }
+}
+
+/// Paint subtle top-right & bottom-left emerald ambient radial glows matching
+/// Electron `.app-main::before` / `.app-main::after` (`--glow-secondary`).
+/// Uses GPUI's native hardware Gaussian `paint_shadows` inside `paint_layer`
+/// (2 primitives total instead of 12 giant overlapping quads -> zero overdraw).
+pub fn render_ambient_glows(glow_color: Hsla) -> impl IntoElement {
+    canvas(
+        |_bounds, _window, _cx| {},
+        move |bounds: Bounds<Pixels>, _, window, _cx| {
+            let w: f32 = bounds.size.width.into();
+            let h: f32 = bounds.size.height.into();
+            if w < 80.0 || h < 80.0 {
+                return;
+            }
+            let ox: f32 = bounds.origin.x.into();
+            let oy: f32 = bounds.origin.y.into();
+
+            window.paint_layer(|window| {
+                // Top-right soft ambient glow
+                let tr_bounds = Bounds::new(
+                    point(px(ox + w - 120.0), px(oy - 80.0)),
+                    size(px(240.0), px(160.0)),
+                );
+                window.paint_drop_shadows(
+                    tr_bounds,
+                    Corners::all(px(80.0)),
+                    &[BoxShadow {
+                        color: glow_color,
+                        offset: point(px(0.0), px(0.0)),
+                        blur_radius: px(160.0),
+                        spread_radius: px(24.0),
+                        inset: false,
+                    }],
+                );
+
+                // Bottom-left soft ambient glow
+                let bl_bounds = Bounds::new(
+                    point(px(ox - 120.0), px(oy + h - 80.0)),
+                    size(px(240.0), px(160.0)),
+                );
+                window.paint_drop_shadows(
+                    bl_bounds,
+                    Corners::all(px(80.0)),
+                    &[BoxShadow {
+                        color: glow_color,
+                        offset: point(px(0.0), px(0.0)),
+                        blur_radius: px(160.0),
+                        spread_radius: px(24.0),
+                        inset: false,
+                    }],
+                );
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+use gpui::{Animation, AnimationExt, RenderOnce, Transformation, percentage};
+use std::time::{Duration, Instant};
+
+pub fn reduced_motion() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+        };
+        static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *REDUCED.get_or_init(|| {
+            let mut enabled = 1i32;
+            // SPI_GETCLIENTAREAANIMATION writes one Win32 BOOL.
+            unsafe {
+                SystemParametersInfoW(
+                    SPI_GETCLIENTAREAANIMATION,
+                    0,
+                    Some(std::ptr::addr_of_mut!(enabled).cast()),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                )
+            }
+            .is_ok()
+                && enabled == 0
+        })
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+pub fn cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    if t <= 0. || t >= 1. {
+        return t.clamp(0., 1.);
+    }
+    let curve = |u: f32, a: f32, b: f32| {
+        let v = 1. - u;
+        u * (3. * v * (v * a + u * b) + u * u)
+    };
+    // CSS time is the x coordinate, so invert it before evaluating y.
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..16 {
+        let mid = (lo + hi) * 0.5;
+        if curve(mid, x1, x2) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    curve((lo + hi) * 0.5, y1, y2)
+}
+
+pub fn ease_ui(t: f32) -> f32 {
+    cubic_bezier(t, 0.22, 1., 0.36, 1.)
+}
+
+pub fn page_spacing(window: &Window) -> (Pixels, Pixels) {
+    if window.viewport_size().width <= px(900.) {
+        (px(18.), px(16.))
+    } else {
+        (px(24.), px(20.))
+    }
+}
+
+pub fn page_heading(label: impl Into<SharedString>, p: &QzyriumPalette) -> impl IntoElement {
+    let label = label.into();
+    let heading = div()
+        .text_size(px(20.))
+        .line_height(px(28.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(p.foreground)
+        .child(label.clone());
+    if reduced_motion() {
+        return heading.into_any_element();
+    }
+    heading
+        .with_animation(
+            label,
+            Animation::new(Duration::from_millis(140)).with_easing(ease_ui),
+            |el, t| el.opacity(0.45 + 0.55 * t),
+        )
+        .into_any_element()
+}
+
+pub fn rotating_icon(
+    id: impl Into<ElementId>,
+    name: &str,
+    size: Pixels,
+    color: Hsla,
+) -> impl IntoElement {
+    let icon = svg()
+        .path(format!("icons/{name}.svg"))
+        .size(size)
+        .flex_shrink_0()
+        .text_color(color);
+    if reduced_motion() {
+        return icon.into_any_element();
+    }
+    icon.with_animation(
+        id,
+        Animation::new(Duration::from_secs(1)).repeat(),
+        |el, t| el.with_transformation(Transformation::rotate(percentage(t))),
+    )
+    .into_any_element()
 }

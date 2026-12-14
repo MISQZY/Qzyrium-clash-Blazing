@@ -1,10 +1,27 @@
-use super::models::SubscriptionUserinfo;
+use crate::atomic::write_atomic;
+use crate::models::{ProxyGroup, ProxyNode, QuotaHealth, SubscriptionHealth, SubscriptionUserinfo};
 use anyhow::{bail, Result};
 use base64::{engine::general_purpose, Engine};
+use hmac::{Hmac, Mac};
+use regex::RegexBuilder;
 use reqwest::header::HeaderMap;
 use reqwest::Url;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+type HmacSha256 = Hmac<Sha256>;
+
+const BUILTIN_PROXY_NAMES: &[&str] = &[
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "COMPATIBLE",
+    "GLOBAL",
+];
 
 #[derive(Clone, Debug, Default)]
 pub struct SubscriptionMetadata {
@@ -12,17 +29,26 @@ pub struct SubscriptionMetadata {
     pub user_info: Option<SubscriptionUserinfo>,
     pub server_interval: Option<u32>,
     pub profile_logo: Option<String>,
+    pub announce: Option<String>,
+    pub support_url: Option<String>,
+    pub display_mode: Option<String>,
+    pub protocols_hidden: Option<bool>,
+    pub device_status: Option<String>,
 }
 
 pub fn decode_base64(raw: &str) -> Option<String> {
     let text: String = raw.chars().filter(|ch| !ch.is_whitespace()).collect();
     let text = text.trim_end_matches('=');
     let bytes = general_purpose::STANDARD_NO_PAD
-        .decode(&text)
-        .or_else(|_| general_purpose::URL_SAFE_NO_PAD.decode(&text))
+        .decode(text)
+        .or_else(|_| general_purpose::URL_SAFE_NO_PAD.decode(text))
         .ok()?;
     let value = String::from_utf8(bytes).ok()?;
-    if value.is_empty() || value.chars().any(|ch| ch.is_control() && !['\n', '\r', '\t'].contains(&ch)) {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|ch| ch.is_control() && !['\n', '\r', '\t'].contains(&ch))
+    {
         return None;
     }
     Some(value)
@@ -46,25 +72,39 @@ fn number(value: &Value, fallback: u64) -> u64 {
 }
 
 fn transport(node: &mut Value, network: &str, path: &str, host: &str, service: &str) {
+    if network.is_empty() || network == "tcp" {
+        return;
+    }
     node["network"] = json!(network);
     match network {
         "ws" => {
-            node["ws-opts"] = json!({"path": path});
+            node["ws-opts"] = json!({"path": if path.is_empty() { "/" } else { path }});
             if !host.is_empty() {
                 node["ws-opts"]["headers"] = json!({"Host": host});
             }
         }
-        "grpc" => node["grpc-opts"] = json!({"grpc-service-name": service}),
+        "grpc" => {
+            node["grpc-opts"] = json!({"grpc-service-name": service});
+        }
         "h2" => {
-            node["h2-opts"] = json!({"path": path});
+            node["h2-opts"] = json!({"path": if path.is_empty() { "/" } else { path }});
             if !host.is_empty() {
                 node["h2-opts"]["host"] = json!(host.split(',').map(str::trim).collect::<Vec<_>>());
             }
         }
         "http" => {
-            node["http-opts"] = json!({"path": [path]});
+            node["http-opts"] = json!({"path": [if path.is_empty() { "/" } else { path }]});
             if !host.is_empty() {
                 node["http-opts"]["headers"] = json!({"Host": [host]});
+            }
+        }
+        "httpupgrade" => {
+            node["ws-opts"] = json!({
+                "path": if path.is_empty() { "/" } else { path },
+                "v2ray-http-upgrade": true
+            });
+            if !host.is_empty() {
+                node["ws-opts"]["headers"] = json!({"Host": host});
             }
         }
         _ => {}
@@ -100,15 +140,30 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             .unwrap_or("auto");
         let mut node = json!({
             "name": if name.trim().is_empty() { format!("{}:{}", server, port) } else { name.trim().into() },
-            "type": "vmess", "server": server, "port": port, "uuid": uuid, "cipher": cipher,
-            "alterId": number(&source["aid"], 0), "udp": true,
+            "type": "vmess",
+            "server": server,
+            "port": port,
+            "uuid": uuid,
+            "cipher": cipher,
+            "alterId": number(&source["aid"], 0),
+            "udp": true,
             "tls": source["tls"] == "tls" || source["tls"] == "1" || source["tls"] == true
         });
         if let Some(sni) = source["sni"].as_str().or_else(|| source["host"].as_str()) {
-            node["servername"] = json!(sni);
+            if !sni.is_empty() {
+                node["servername"] = json!(sni);
+            }
         }
         if let Some(fp) = source["fp"].as_str() {
-            node["client-fingerprint"] = json!(fp);
+            if !fp.is_empty() {
+                node["client-fingerprint"] = json!(fp);
+            }
+        }
+        if let Some(alpn) = source["alpn"].as_str() {
+            let list: Vec<&str> = alpn.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            if !list.is_empty() {
+                node["alpn"] = json!(list);
+            }
         }
         let network = source["net"].as_str().unwrap_or("tcp").to_ascii_lowercase();
         let path = source["path"].as_str().unwrap_or("/");
@@ -117,17 +172,64 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             &network,
             path,
             string(&source, "host"),
-            source["path"]
+            source["serviceName"]
                 .as_str()
-                .or_else(|| source["serviceName"].as_str())
+                .or_else(|| source["path"].as_str())
                 .unwrap_or(""),
         );
         return Some(node);
     }
 
+    if scheme == "ssr" {
+        let decoded = decode_base64(body)?;
+        let (main_part, query_part) = decoded.split_once("/?").unwrap_or((&decoded, ""));
+        let fields: Vec<&str> = main_part.split(':').collect();
+        if fields.len() < 6 {
+            return None;
+        }
+        let server = fields[0].trim_matches(['[', ']']);
+        let port = fields[1].parse::<u16>().ok()?;
+        let protocol = fields[2];
+        let cipher = fields[3];
+        let obfs = fields[4];
+        let password = decode_base64(fields[5])?;
+        let mut params = HashMap::new();
+        for pair in query_part.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                params.insert(k, v);
+            }
+        }
+        let name = params
+            .get("remarks")
+            .and_then(|v| decode_base64(v))
+            .unwrap_or_else(|| format!("{}:{}", server, port));
+        let mut node = json!({
+            "name": if name.trim().is_empty() { format!("{}:{}", server, port) } else { name.trim().into() },
+            "type": "ssr",
+            "server": server,
+            "port": port,
+            "cipher": cipher,
+            "password": password,
+            "obfs": obfs,
+            "protocol": protocol,
+            "udp": true
+        });
+        if let Some(op) = params.get("obfsparam").and_then(|v| decode_base64(v)) {
+            if !op.is_empty() {
+                node["obfs-param"] = json!(op);
+            }
+        }
+        if let Some(pp) = params.get("protoparam").and_then(|v| decode_base64(v)) {
+            if !pp.is_empty() {
+                node["protocol-param"] = json!(pp);
+            }
+        }
+        return Some(node);
+    }
+
     if scheme == "ss" {
         let (body, name) = body.split_once('#').unwrap_or((body, ""));
-        let (main, _) = body.split_once('?').unwrap_or((body, ""));
+        let (main, query) = body.split_once('?').unwrap_or((body, ""));
         let decoded_main;
         let main = if main.contains('@') {
             main
@@ -155,17 +257,56 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
         }
         let server = server.trim_matches(['[', ']']);
         let name = decode_url(name);
-        return Some(json!({
+        let mut node = json!({
             "name": if name.trim().is_empty() { format!("{}:{}", server, port) } else { name.trim().into() },
-            "type": "ss", "server": server, "port": port, "cipher": cipher, "password": password, "udp": true
-        }));
+            "type": "ss",
+            "server": server,
+            "port": port,
+            "cipher": cipher,
+            "password": password,
+            "udp": true
+        });
+        // SIP002 plugin query support
+        if !query.is_empty() {
+            for pair in query.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "plugin" {
+                        let plugin_raw = decode_url(v);
+                        let mut parts = plugin_raw.split(';');
+                        if let Some(plugin_name) = parts.next() {
+                            let pname = if plugin_name == "simple-obfs" || plugin_name == "obfs-local" {
+                                "obfs"
+                            } else {
+                                plugin_name
+                            };
+                            node["plugin"] = json!(pname);
+                            let mut opts = serde_json::Map::new();
+                            for kv in parts {
+                                if let Some((pk, pv)) = kv.split_once('=') {
+                                    let mapped_k = match pk {
+                                        "obfs" => "mode",
+                                        "obfs-host" => "host",
+                                        other => other,
+                                    };
+                                    opts.insert(mapped_k.to_string(), json!(pv));
+                                }
+                            }
+                            if !opts.is_empty() {
+                                node["plugin-opts"] = Value::Object(opts);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return Some(node);
     }
 
     let url = Url::parse(raw).ok()?;
     let server = url.host_str()?.trim_matches(['[', ']']);
     let default_port = match scheme.as_str() {
-        "trojan" | "hysteria2" | "hy2" | "hysteria" | "tuic" | "https" => 443,
-        "wireguard" => 51820,
+        "trojan" | "hysteria2" | "hy2" | "hysteria" | "tuic" | "https" | "vless" => 443,
+        "wireguard" | "wg" => 51820,
         "http" => 80,
         "socks" | "socks5" => 1080,
         _ => 0,
@@ -186,32 +327,185 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
         "hy2" => "hysteria2",
         "socks" => "socks5",
         "https" => "http",
+        "wg" => "wireguard",
         _ => &scheme,
     };
 
     let mut node = json!({
         "name": if name.trim().is_empty() { format!("{}:{}", server, port) } else { name.trim().into() },
-        "type": kind, "server": server, "port": port, "udp": true
+        "type": kind,
+        "server": server,
+        "port": port,
+        "udp": true
     });
 
     match kind {
-        "vless" | "tuic" => {
+        "vless" => {
             if user.is_empty() {
                 return None;
             }
             node["uuid"] = json!(user);
+            if !p("flow").is_empty() {
+                node["flow"] = json!(p("flow"));
+            }
+            if !p("packetEncoding").is_empty() {
+                node["packet-encoding"] = json!(p("packetEncoding"));
+            }
+            let network = p("type").to_ascii_lowercase();
+            transport(&mut node, &network, p("path"), p("host"), p("serviceName"));
+            if !p("fp").is_empty() {
+                node["client-fingerprint"] = json!(p("fp"));
+            }
+            if !p("alpn").is_empty() {
+                let list: Vec<&str> = p("alpn").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+                if !list.is_empty() {
+                    node["alpn"] = json!(list);
+                }
+            }
         }
-        "trojan" | "hysteria2" => {
+        "tuic" => {
             if user.is_empty() {
                 return None;
             }
-            node["password"] = json!(if kind == "hysteria2" {
-                url.password()
-                    .map(|pw| format!("{}:{}", user, decode_url(pw)))
-                    .unwrap_or(user)
-            } else {
-                user
-            });
+            node["uuid"] = json!(user);
+            if let Some(pw) = url.password() {
+                node["password"] = json!(decode_url(pw));
+            }
+            if !p("congestion_control").is_empty() {
+                node["congestion-controller"] = json!(p("congestion_control"));
+            }
+            if !p("udp_relay_mode").is_empty() {
+                node["udp-relay-mode"] = json!(p("udp_relay_mode"));
+            }
+            if !p("alpn").is_empty() {
+                let list: Vec<&str> = p("alpn").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+                if !list.is_empty() {
+                    node["alpn"] = json!(list);
+                }
+            }
+        }
+        "trojan" => {
+            if user.is_empty() {
+                return None;
+            }
+            node["password"] = json!(user);
+            let network = p("type").to_ascii_lowercase();
+            transport(&mut node, &network, p("path"), p("host"), p("serviceName"));
+            if !p("fp").is_empty() {
+                node["client-fingerprint"] = json!(p("fp"));
+            }
+            if !p("alpn").is_empty() {
+                let list: Vec<&str> = p("alpn").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+                if !list.is_empty() {
+                    node["alpn"] = json!(list);
+                }
+            }
+        }
+        "hysteria2" => {
+            if user.is_empty() {
+                return None;
+            }
+            node["password"] = json!(url
+                .password()
+                .map(|pw| format!("{}:{}", user, decode_url(pw)))
+                .unwrap_or(user));
+            if !p("obfs").is_empty() && p("obfs") != "none" {
+                node["obfs"] = json!(p("obfs"));
+                if !p("obfs-password").is_empty() {
+                    node["obfs-password"] = json!(p("obfs-password"));
+                }
+            }
+            if !p("mport").is_empty() {
+                node["ports"] = json!(p("mport"));
+            }
+            if !p("up").is_empty() {
+                node["up"] = json!(p("up"));
+            }
+            if !p("down").is_empty() {
+                node["down"] = json!(p("down"));
+            }
+            if !p("pinSHA256").is_empty() {
+                node["fingerprint"] = json!(p("pinSHA256"));
+            }
+            if !p("alpn").is_empty() {
+                let list: Vec<&str> = p("alpn").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+                if !list.is_empty() {
+                    node["alpn"] = json!(list);
+                }
+            }
+        }
+        "hysteria" => {
+            if !p("auth").is_empty() {
+                node["auth-str"] = json!(p("auth"));
+            }
+            if !p("upmbps").is_empty() {
+                node["up"] = json!(format!("{} Mbps", p("upmbps")));
+            }
+            if !p("downmbps").is_empty() {
+                node["down"] = json!(format!("{} Mbps", p("downmbps")));
+            }
+            if !p("protocol").is_empty() {
+                node["protocol"] = json!(p("protocol"));
+            }
+            if !p("obfsParam").is_empty() {
+                node["obfs"] = json!(p("obfsParam"));
+            }
+            if !p("alpn").is_empty() {
+                let list: Vec<&str> = p("alpn").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+                if !list.is_empty() {
+                    node["alpn"] = json!(list);
+                }
+            }
+        }
+        "wireguard" => {
+            if !user.is_empty() {
+                node["private-key"] = json!(user);
+            }
+            if !p("publickey").is_empty() {
+                node["public-key"] = json!(p("publickey"));
+            }
+            if !p("address").is_empty() {
+                for addr in p("address").split(',') {
+                    let a = addr.trim().split('/').next().unwrap_or("");
+                    if a.contains(':') {
+                        node["ipv6"] = json!(a);
+                    } else if !a.is_empty() {
+                        node["ip"] = json!(a);
+                    }
+                }
+            }
+            if !p("mtu").is_empty() {
+                if let Ok(mtu) = p("mtu").parse::<u16>() {
+                    node["mtu"] = json!(mtu);
+                }
+            }
+            if !p("reserved").is_empty() {
+                let res: Vec<u8> = p("reserved").split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                if !res.is_empty() {
+                    node["reserved"] = json!(res);
+                }
+            }
+        }
+        "snell" => {
+            if !user.is_empty() {
+                node["psk"] = json!(user);
+            }
+            if !p("version").is_empty() {
+                if let Ok(v) = p("version").parse::<u8>() {
+                    node["version"] = json!(v);
+                }
+            }
+        }
+        "socks5" | "http" => {
+            if !user.is_empty() {
+                node["username"] = json!(user);
+            }
+            if let Some(pw) = url.password() {
+                node["password"] = json!(decode_url(pw));
+            }
+            if scheme == "https" {
+                node["tls"] = json!(true);
+            }
         }
         _ => {}
     }
@@ -226,7 +520,7 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
     if !sni.is_empty() {
         node[if kind == "vless" { "servername" } else { "sni" }] = json!(sni);
     }
-    if p("insecure") == "1" || p("allowInsecure") == "1" {
+    if p("insecure") == "1" || p("allowInsecure") == "1" || p("skip-cert-verify") == "true" {
         node["skip-cert-verify"] = json!(true);
     }
     if kind == "vless" && ["tls", "reality"].contains(&p("security")) {
@@ -267,12 +561,15 @@ pub fn convert_subscription(content: &str) -> Result<String> {
     }
 
     let mut names: Vec<Value> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<String> = BUILTIN_PROXY_NAMES
+        .iter()
+        .map(|s| s.to_ascii_uppercase())
+        .collect();
     for node in &mut nodes {
         let base_name = string(node, "name").trim().to_string();
         let mut name = base_name.clone();
         let mut suffix = 1;
-        while !seen.insert(name.clone()) {
+        while !seen.insert(name.to_ascii_uppercase()) {
             suffix += 1;
             name = format!("{} ({})", base_name, suffix);
         }
@@ -280,8 +577,8 @@ pub fn convert_subscription(content: &str) -> Result<String> {
         names.push(json!(name));
     }
 
-    let select = "PROXY";
-    let auto = "AUTO";
+    let select = if seen.contains("PROXY") { "QZYRIUM-PROXY" } else { "PROXY" };
+    let auto = if seen.contains("AUTO") { "QZYRIUM-AUTO" } else { "AUTO" };
     let mut options = vec![json!(auto)];
     options.extend(names.clone());
 
@@ -295,30 +592,864 @@ pub fn convert_subscription(content: &str) -> Result<String> {
     }))?)
 }
 
-pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
-    let mut user_info = SubscriptionUserinfo::default();
-    if let Some(raw) = headers.get("subscription-userinfo").and_then(|v| v.to_str().ok()) {
-        for field in raw.split(';') {
-            let Some((name, value)) = field.trim().split_once('=') else { continue; };
-            let Some(val) = value.trim().parse::<u64>().ok() else { continue; };
-            match name.trim().to_ascii_lowercase().as_str() {
-                "upload" => user_info.upload = Some(val),
-                "download" => user_info.download = Some(val),
-                "total" => user_info.total = Some(val),
-                "expire" => user_info.expire = Some(val),
-                _ => {}
+fn decode_header_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(b64) = trimmed
+        .strip_prefix("base64:")
+        .or_else(|| trimmed.strip_prefix("BASE64:"))
+    {
+        if let Some(decoded) = decode_base64(b64) {
+            return decoded.trim().to_string();
+        }
+    }
+    decode_url(trimmed).trim().to_string()
+}
+
+fn header_str(headers: &HeaderMap, names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Some(val) = headers.get(*name).and_then(|v| v.to_str().ok()) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
             }
         }
     }
-    let provider_name = headers
-        .get("profile-title")
+    None
+}
+
+fn parse_content_disposition_filename(cd: &str) -> Option<String> {
+    if let Some(idx) = cd.to_ascii_lowercase().find("filename*=") {
+        let rest = &cd[idx + 10..];
+        let val = rest.split(';').next().unwrap_or("").trim().trim_matches('"');
+        let cleaned = val
+            .strip_prefix("UTF-8''")
+            .or_else(|| val.strip_prefix("utf-8''"))
+            .unwrap_or(val);
+        let decoded = decode_url(cleaned);
+        let stem = decoded
+            .trim_end_matches(".yaml")
+            .trim_end_matches(".yml")
+            .trim();
+        if !stem.is_empty() {
+            return Some(stem.to_string());
+        }
+    }
+    if let Some(idx) = cd.to_ascii_lowercase().find("filename=") {
+        let rest = &cd[idx + 9..];
+        let val = rest.split(';').next().unwrap_or("").trim().trim_matches('"');
+        let stem = decode_url(val)
+            .trim_end_matches(".yaml")
+            .trim_end_matches(".yml")
+            .trim()
+            .to_string();
+        if !stem.is_empty() {
+            return Some(stem);
+        }
+    }
+    None
+}
+
+pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
+    let user_info = headers
+        .get("subscription-userinfo")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string());
+        .and_then(|raw| {
+            let mut ui = SubscriptionUserinfo::default();
+            let mut found = false;
+            for field in raw.split(';') {
+                let Some((name, value)) = field.trim().split_once('=') else {
+                    continue;
+                };
+                let Some(val) = value.trim().parse::<u64>().ok() else {
+                    continue;
+                };
+                match name.trim().to_ascii_lowercase().as_str() {
+                    "upload" => {
+                        ui.upload = Some(val);
+                        found = true;
+                    }
+                    "download" => {
+                        ui.download = Some(val);
+                        found = true;
+                    }
+                    "total" => {
+                        ui.total = Some(val);
+                        found = true;
+                    }
+                    "expire" => {
+                        ui.expire = Some(val);
+                        found = true;
+                    }
+                    _ => {}
+                }
+            }
+            if found { Some(ui) } else { None }
+        });
+
+    let provider_name = header_str(headers, &["profile-title", "x-profile-title"])
+        .map(|s| decode_header_text(&s))
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            header_str(headers, &["content-disposition"])
+                .and_then(|cd| parse_content_disposition_filename(&cd))
+        });
+
+    let server_interval = header_str(headers, &["profile-update-interval"])
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|hours| hours.saturating_mul(60)); // Mihomo/Clash header is in hours -> minutes
+
+    let profile_logo = header_str(headers, &["profile-logo", "x-profile-logo"])
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://") || u.starts_with("data:image/"));
+
+    let announce = header_str(headers, &["announce", "profile-announce", "x-announce"])
+        .map(|s| decode_header_text(&s))
+        .filter(|s| !s.is_empty());
+
+    let support_url = header_str(headers, &["support-url", "profile-web-page-url"])
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://") || u.starts_with("tg://"));
+
+    let display_mode = header_str(headers, &["display-mode", "x-display-mode"]).and_then(|m| {
+        match m.to_ascii_lowercase().as_str() {
+            "single" => Some("single".to_string()),
+            "full" => Some("full".to_string()),
+            _ => None,
+        }
+    });
+
+    let protocols_hidden = header_str(headers, &["protocols-hidden", "x-protocols-hidden"]).map(|v| {
+        matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+    });
+
+    let device_status = if header_str(headers, &["x-hwid-max-devices-reached"])
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        Some("limit".to_string())
+    } else if header_str(headers, &["x-hwid-not-supported"])
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        Some("hwid".to_string())
+    } else {
+        None
+    };
 
     SubscriptionMetadata {
         provider_name,
-        user_info: Some(user_info),
-        server_interval: None,
-        profile_logo: None,
+        user_info,
+        server_interval,
+        profile_logo,
+        announce,
+        support_url,
+        display_mode,
+        protocols_hidden,
+        device_status,
+    }
+}
+
+/// Extract `#profile-title: ...` comment from YAML content as fallback name.
+pub fn extract_yaml_comment_title(content: &str) -> Option<String> {
+    for line in content.lines().take(12) {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let rest = rest.trim();
+            if let Some((k, v)) = rest.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("profile-title")
+                    || k.trim().eq_ignore_ascii_case("name")
+                {
+                    let name = decode_header_text(v);
+                    if !name.is_empty() {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parse `clash://install-config?url=...&name=...`, `mihomo://...`, `qzyrium://...` deep links.
+pub fn parse_clash_deep_link(raw: &str) -> Option<(String, Option<String>)> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("clash://")
+        || lower.starts_with("mihomo://")
+        || lower.starts_with("qzyrium://"))
+    {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    let mut sub_url: Option<String> = None;
+    let mut name: Option<String> = None;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "url" => sub_url = Some(v.into_owned()),
+            "name" => {
+                let n = v.trim().to_string();
+                if !n.is_empty() {
+                    name = Some(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    let u = sub_url?;
+    if u.starts_with("http://") || u.starts_with("https://") {
+        Some((u, name))
+    } else {
+        None
+    }
+}
+
+/// Strict heuristic matching Electron's `isProbableSubscriptionUrl` so clipboard auto-detect avoids false positives.
+pub fn is_probable_subscription_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    if parse_clash_deep_link(trimmed).is_some() {
+        return true;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_l = host.to_ascii_lowercase();
+    if host_l == "localhost"
+        || host_l == "127.0.0.1"
+        || host_l == "::1"
+        || host_l.ends_with(".local")
+        || host_l.starts_with("192.168.")
+        || host_l.starts_with("10.")
+    {
+        return false;
+    }
+
+    let path_l = parsed.path().to_ascii_lowercase();
+    let query_l = parsed.query().unwrap_or("").to_ascii_lowercase();
+
+    // Common subscription markers
+    let markers = [
+        "/sub/",
+        "/sub",
+        "/subscribe",
+        "/subscription",
+        "/clash",
+        "/mihomo",
+        "/v2ray",
+        "/link/",
+        "/api/v1/client/subscribe",
+        "token=",
+        "flag=clash",
+        "flag=meta",
+        ".yaml",
+        ".yml",
+    ];
+    markers
+        .iter()
+        .any(|m| path_l.contains(m) || query_l.contains(m))
+        || host_l.starts_with("sub.")
+        || host_l.contains("vpn")
+        || host_l.contains("clash")
+}
+
+/// Compute deterministic per-origin HMAC-SHA256 hardware device ID header (`x-hwid`).
+pub fn compute_hwid_header(url_str: &str, machine_salt: &str) -> String {
+    let origin = Url::parse(url_str)
+        .map(|u| format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")))
+        .unwrap_or_else(|_| url_str.to_string());
+    let mut mac = HmacSha256::new_from_slice(machine_salt.as_bytes())
+        .expect("HMAC accepts any key length");
+    mac.update(origin.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Compute subscription quota/expiry health matching Electron's `subscription-health.ts`.
+pub fn compute_subscription_health(
+    info: &SubscriptionUserinfo,
+    runtime_vpn_delta: u64,
+) -> SubscriptionHealth {
+    let base_used = info
+        .upload
+        .unwrap_or(0)
+        .saturating_add(info.download.unwrap_or(0));
+    let used = base_used.saturating_add(runtime_vpn_delta);
+    let total = info.total.unwrap_or(0);
+    let remaining = total.saturating_sub(used);
+    let percent = if total > 0 {
+        ((used as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let quota_state = if total > 0 {
+        if used >= total {
+            Some(QuotaHealth::Exhausted)
+        } else if percent >= 85.0 {
+            Some(QuotaHealth::Near)
+        } else {
+            Some(QuotaHealth::Normal)
+        }
+    } else {
+        None
+    };
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (days_remaining, is_expired, is_expiring_soon) = match info.expire {
+        Some(exp) if exp > 0 => {
+            let diff = (exp as i64) - now_secs;
+            if diff <= 0 {
+                (Some(0), true, false)
+            } else {
+                let days = (diff + 86399) / 86400;
+                (Some(days), false, days <= 7)
+            }
+        }
+        _ => (None, false, false),
+    };
+
+    SubscriptionHealth {
+        used,
+        total,
+        remaining,
+        percent,
+        quota_state,
+        days_remaining,
+        is_expired,
+        is_expiring_soon,
+    }
+}
+
+/// Deterministic local cache path for a subscription logo URL (e.g. `<logos_dir>/<sha256_16>.<ext>`).
+pub fn logo_cache_path(url: &str, logos_dir: &Path) -> PathBuf {
+    let mut hasher = Sha256::new();
+    hasher.update(url.as_bytes());
+    let hash = hex::encode(hasher.finalize());
+    let short = &hash[..16];
+    let lower = url.to_ascii_lowercase();
+    let ext = if lower.starts_with("data:image/svg") || lower.contains(".svg") {
+        "svg"
+    } else if lower.starts_with("data:image/webp") || lower.contains(".webp") {
+        "webp"
+    } else if lower.starts_with("data:image/jpeg")
+        || lower.starts_with("data:image/jpg")
+        || lower.contains(".jpg")
+        || lower.contains(".jpeg")
+    {
+        "jpg"
+    } else if lower.starts_with("data:image/gif") || lower.contains(".gif") {
+        "gif"
+    } else {
+        "png"
+    };
+    logos_dir.join(format!("{}.{}", short, ext))
+}
+
+/// Download and atomically cache a subscription logo (`https://`, `http://`, or `data:image/...;base64,...`).
+pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBuf> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        bail!("Empty profile logo URL");
+    }
+    let dest = logo_cache_path(trimmed, logos_dir);
+    if dest.exists() {
+        if let Ok(meta) = std::fs::metadata(&dest) {
+            if meta.len() > 0 {
+                return Ok(dest);
+            }
+        }
+    }
+    let _ = std::fs::create_dir_all(logos_dir);
+
+    let bytes: Vec<u8> = if let Some(rest) = trimmed.strip_prefix("data:image/") {
+        let Some((_, b64)) = rest.split_once("base64,") else {
+            bail!("Unsupported data:image URI");
+        };
+        let cleaned: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+        general_purpose::STANDARD
+            .decode(cleaned.as_bytes())
+            .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(cleaned.trim_end_matches('=').as_bytes()))?
+    } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        let resp = client.get(trimmed).send().await?.error_for_status()?;
+        let raw = resp.bytes().await?;
+        if raw.is_empty() || raw.len() > 4 * 1024 * 1024 {
+            bail!("Profile logo size out of bounds");
+        }
+        raw.to_vec()
+    } else {
+        bail!("Unsupported profile logo URL scheme");
+    };
+
+    if bytes.is_empty() {
+        bail!("Empty profile logo payload");
+    }
+    write_atomic(&dest, &bytes, false)?;
+    Ok(dest)
+}
+
+fn compile_proxy_filter(pattern: Option<&str>) -> Option<regex::Regex> {
+    let raw = pattern?.trim();
+    if raw.is_empty() || raw.len() > 500 {
+        return None;
+    }
+    let case_insensitive = raw.contains("(?i)");
+    let cleaned = raw.replace("(?i)", "");
+    RegexBuilder::new(&cleaned)
+        .case_insensitive(case_insensitive)
+        .size_limit(256 * 1024)
+        .build()
+        .ok()
+}
+
+/// Parse proxy groups and nodes directly from an active profile's YAML (plus cached proxy-provider files)
+/// so the Proxies page displays groups & allows node selection even when Mihomo is offline.
+/// Ported 1-to-1 from Electron `src/main/utils/offline-proxies.ts`.
+pub fn parse_offline_proxies(
+    yaml_str: &str,
+    mihomo_run_dir: &Path,
+    selected: &HashMap<String, String>,
+) -> (Vec<ProxyGroup>, Vec<ProxyNode>) {
+    let Ok(root) = serde_yaml::from_str::<Value>(yaml_str) else {
+        return (Vec::new(), Vec::new());
+    };
+    let Some(root_obj) = root.as_object() else {
+        return (Vec::new(), Vec::new());
+    };
+
+    let mut nodes_map: HashMap<String, ProxyNode> = HashMap::new();
+    let mut inline_names: Vec<String> = Vec::new();
+    let mut real_names: Vec<String> = Vec::new();
+
+    let mut add_node = |item: &serde_json::Map<String, Value>, prefix: &str, suffix: &str| -> Option<String> {
+        let base_name = item.get("name")?.as_str()?;
+        let node_type = item.get("type")?.as_str()?;
+        if base_name.is_empty() {
+            return None;
+        }
+        let full_name = if prefix.is_empty() && suffix.is_empty() {
+            base_name.to_string()
+        } else {
+            format!("{}{}{}", prefix, base_name, suffix)
+        };
+        let udp = item.get("udp").and_then(|v| v.as_bool()).unwrap_or(true);
+        let icon = item
+            .get("icon")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        if !nodes_map.contains_key(&full_name) {
+            real_names.push(full_name.clone());
+        }
+        nodes_map.insert(
+            full_name.clone(),
+            ProxyNode {
+                name: full_name.clone(),
+                node_type: node_type.to_ascii_uppercase(),
+                delay: None,
+                udp,
+                icon,
+                hidden: false,
+            },
+        );
+        Some(full_name)
+    };
+
+    if let Some(arr) = root_obj.get("proxies").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(obj) = item.as_object() {
+                if let Some(name) = add_node(obj, "", "") {
+                    inline_names.push(name);
+                }
+            }
+        }
+    }
+
+    // Parse proxy-providers (inline payload + already-downloaded provider YAML under mihomo_run_dir)
+    let mut providers_map: HashMap<String, Vec<String>> = HashMap::new();
+    if let Some(prov_obj) = root_obj.get("proxy-providers").and_then(|v| v.as_object()) {
+        for (prov_name, prov_val) in prov_obj {
+            let Some(p_map) = prov_val.as_object() else {
+                continue;
+            };
+            let override_map = p_map.get("override").and_then(|v| v.as_object());
+            let prefix = override_map
+                .and_then(|o| o.get("additional-prefix"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let suffix = override_map
+                .and_then(|o| o.get("additional-suffix"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+
+            let mut prov_nodes: Vec<String> = Vec::new();
+            if let Some(payload) = p_map.get("payload").and_then(|v| v.as_array()) {
+                for item in payload {
+                    if let Some(obj) = item.as_object() {
+                        if let Some(n) = add_node(obj, prefix, suffix) {
+                            prov_nodes.push(n);
+                        }
+                    }
+                }
+            }
+
+            if let Some(rel_path) = p_map.get("path").and_then(|v| v.as_str()) {
+                let candidate = mihomo_run_dir.join(rel_path);
+                if let Ok(meta) = std::fs::metadata(&candidate) {
+                    if meta.len() <= 8 * 1024 * 1024 {
+                        if let Ok(raw) = std::fs::read_to_string(&candidate) {
+                            if let Ok(parsed) = serde_yaml::from_str::<Value>(&raw) {
+                                if let Some(arr) = parsed.get("proxies").and_then(|v| v.as_array()) {
+                                    for item in arr {
+                                        if let Some(obj) = item.as_object() {
+                                            if let Some(n) = add_node(obj, prefix, suffix) {
+                                                prov_nodes.push(n);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            providers_map.insert(prov_name.clone(), prov_nodes);
+        }
+    }
+
+    // Built-in outbounds
+    for (name, typ) in [
+        ("DIRECT", "Direct"),
+        ("REJECT", "Reject"),
+        ("REJECT-DROP", "Reject"),
+        ("PASS", "Pass"),
+        ("COMPATIBLE", "Compatible"),
+    ] {
+        nodes_map.insert(
+            name.to_string(),
+            ProxyNode {
+                name: name.to_string(),
+                node_type: typ.to_string(),
+                delay: None,
+                udp: true,
+                icon: None,
+                hidden: false,
+            },
+        );
+    }
+
+    let raw_groups: Vec<&serde_json::Map<String, Value>> = root_obj
+        .get("proxy-groups")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_object())
+                .filter(|g| g.get("name").and_then(|n| n.as_str()).is_some())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let group_names: Vec<String> = raw_groups
+        .iter()
+        .filter_map(|g| g.get("name").and_then(|n| n.as_str()).map(String::from))
+        .collect();
+
+    let mut available: HashSet<String> = nodes_map.keys().cloned().collect();
+    for gn in &group_names {
+        available.insert(gn.clone());
+    }
+
+    let mut groups: Vec<ProxyGroup> = Vec::with_capacity(raw_groups.len() + 1);
+    let mut has_global = false;
+
+    for g in raw_groups {
+        let Some(name) = g.get("name").and_then(|v| v.as_str()).map(String::from) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("GLOBAL") {
+            has_global = true;
+        }
+        let raw_type = g.get("type").and_then(|v| v.as_str()).unwrap_or("select");
+        let group_type = match raw_type.to_ascii_lowercase().as_str() {
+            "select" => "Selector".to_string(),
+            "url-test" => "URLTest".to_string(),
+            "fallback" => "Fallback".to_string(),
+            "load-balance" => "LoadBalance".to_string(),
+            "relay" => "Relay".to_string(),
+            _ => raw_type.to_string(),
+        };
+
+        let include_all = g.get("include-all").and_then(|v| v.as_bool()).unwrap_or(false);
+        let include_all_providers = g
+            .get("include-all-providers")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let include_all_proxies = g
+            .get("include-all-proxies")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let mut candidates: Vec<String> = Vec::new();
+        if include_all || include_all_providers {
+            for plist in providers_map.values() {
+                candidates.extend(plist.iter().cloned());
+            }
+        } else if let Some(use_arr) = g.get("use").and_then(|v| v.as_array()) {
+            for u in use_arr {
+                if let Some(pname) = u.as_str() {
+                    if let Some(plist) = providers_map.get(pname) {
+                        candidates.extend(plist.iter().cloned());
+                    }
+                }
+            }
+        }
+        if include_all || include_all_proxies {
+            candidates.extend(inline_names.iter().cloned());
+        }
+
+        let inc_re = compile_proxy_filter(g.get("filter").and_then(|v| v.as_str()));
+        let exc_re = compile_proxy_filter(g.get("exclude-filter").and_then(|v| v.as_str()));
+        let exclude_types: Vec<String> = g
+            .get("exclude-type")
+            .and_then(|v| v.as_str())
+            .map(|s| {
+                s.split('|')
+                    .map(|p| p.trim().to_ascii_lowercase())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut all: Vec<String> = Vec::new();
+
+        if let Some(explicit) = g.get("proxies").and_then(|v| v.as_array()) {
+            for item in explicit {
+                if let Some(cname) = item.as_str() {
+                    if cname != name && available.contains(cname) && seen.insert(cname.to_string()) {
+                        all.push(cname.to_string());
+                    }
+                }
+            }
+        }
+
+        for cand in candidates {
+            if cand == name || !available.contains(&cand) {
+                continue;
+            }
+            if let Some(ref re) = inc_re {
+                if !re.is_match(&cand) {
+                    continue;
+                }
+            }
+            if let Some(ref re) = exc_re {
+                if re.is_match(&cand) {
+                    continue;
+                }
+            }
+            if !exclude_types.is_empty() {
+                let ctype = nodes_map
+                    .get(&cand)
+                    .map(|n| n.node_type.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if exclude_types.iter().any(|et| et == &ctype) {
+                    continue;
+                }
+            }
+            if seen.insert(cand.clone()) {
+                all.push(cand);
+            }
+        }
+
+        let now = selected
+            .get(&name)
+            .filter(|sel| all.iter().any(|x| x == *sel))
+            .cloned()
+            .or_else(|| all.first().cloned())
+            .unwrap_or_default();
+
+        let hidden = g.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false);
+        let icon = g.get("icon").and_then(|v| v.as_str()).map(String::from);
+
+        groups.push(ProxyGroup {
+            name,
+            group_type,
+            now,
+            all,
+            icon,
+            hidden,
+        });
+    }
+
+    if !has_global && (!group_names.is_empty() || !real_names.is_empty()) {
+        let mut all: Vec<String> = Vec::new();
+        let mut seen = HashSet::new();
+        for n in group_names.into_iter().chain(real_names) {
+            if seen.insert(n.clone()) {
+                all.push(n);
+            }
+        }
+        if seen.insert("DIRECT".to_string()) {
+            all.push("DIRECT".to_string());
+        }
+        let now = selected
+            .get("GLOBAL")
+            .filter(|sel| all.iter().any(|x| x == *sel))
+            .cloned()
+            .or_else(|| all.first().cloned())
+            .unwrap_or_else(|| "DIRECT".to_string());
+        groups.push(ProxyGroup {
+            name: "GLOBAL".to_string(),
+            group_type: "Selector".to_string(),
+            now,
+            all,
+            icon: None,
+            hidden: false,
+        });
+    }
+
+    let nodes: Vec<ProxyNode> = nodes_map.into_values().collect();
+    (groups, nodes)
+}
+
+/// Decode exactly one regional-indicator pair, without changing its display text.
+pub fn flag_code(flag: &str) -> Option<String> {
+    let mut chars = flag.trim_end_matches('\u{fe0f}').chars();
+    let pair = [chars.next()?, chars.next()?];
+    if chars.next().is_some() || !pair.iter().all(|c| ('\u{1f1e6}'..='\u{1f1ff}').contains(c)) {
+        return None;
+    }
+    Some(pair.map(|c| (b'A' + (c as u32 - 0x1f1e6) as u8) as char).into_iter().collect())
+}
+
+pub fn country_flag(code: &str) -> Option<String> {
+    if code.len() != 2 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    code.bytes().map(|b| char::from_u32(0x1f1e6 + u32::from(b.to_ascii_uppercase() - b'A'))).collect()
+}
+
+/// Use the same grapheme boundaries and Unicode properties as Electron's emojiParts.
+pub fn split_emoji_segments(text: &str) -> Vec<(bool, String)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    static EMOJI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[\p{Extended_Pictographic}\p{Regional_Indicator}\x{20e3}]").unwrap()
+    });
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if text.is_ascii() || !EMOJI.is_match(text) {
+        return vec![(false, text.to_owned())];
+    }
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (offset, cluster) in text.grapheme_indices(true) {
+        if EMOJI.is_match(cluster) {
+            if start < offset {
+                parts.push((false, text[start..offset].to_owned()));
+            }
+            parts.push((true, cluster.to_owned()));
+            start = offset + cluster.len();
+        }
+    }
+    if start < text.len() {
+        parts.push((false, text[start..].to_owned()));
+    }
+    parts
+}
+
+/// Hex codepoint filename stem for a Twemoji SVG asset (matching Electron `emojiAsset`).
+pub fn emoji_hex_id(emoji: &str) -> String {
+    let has_zwj = emoji.contains('\u{200D}');
+    emoji
+        .chars()
+        .filter(|&c| has_zwj || c != '\u{FE0F}')
+        .map(|c| format!("{:x}", c as u32))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Local cache path for a Twemoji SVG glyph (`<emoji_dir>/<hex>.svg`).
+pub fn emoji_cache_path(emoji: &str, emoji_dir: &Path) -> PathBuf {
+    emoji_dir.join(format!("{}.svg", emoji_hex_id(emoji)))
+}
+
+/// Download and cache a Twemoji SVG glyph matching Electron `lib/emoji.ts`.
+pub async fn download_emoji_svg(emoji: &str, emoji_dir: &Path) -> Result<PathBuf> {
+    let hex = emoji_hex_id(emoji);
+    if hex.is_empty() {
+        bail!("Empty emoji codepoints");
+    }
+    let dest = emoji_dir.join(format!("{}.svg", hex));
+    if dest.exists()
+        && std::fs::metadata(&dest)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    {
+        return Ok(dest);
+    }
+    let _ = std::fs::create_dir_all(emoji_dir);
+    let url = format!(
+        "https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/{}.svg",
+        hex
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    let bytes = client
+        .get(&url)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+        bail!("Invalid emoji SVG size");
+    }
+    write_atomic(&dest, &bytes, false)?;
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod emoji_tests {
+    use super::*;
+
+    #[test]
+    fn flags_are_whole_graphemes_and_preserve_original_names() {
+        let de = country_flag("de").unwrap();
+        let jp = country_flag("JP").unwrap();
+        let name = format!("A{de}{jp}\u{fe0f} B");
+        let parts = split_emoji_segments(&name);
+        assert_eq!(parts.len(), 4);
+        assert_eq!(parts[1], (true, de));
+        assert_eq!(flag_code(&parts[2].1).as_deref(), Some("JP"));
+        assert_eq!(emoji_hex_id(&parts[2].1), "1f1ef-1f1f5");
+        assert_eq!(parts.into_iter().map(|(_, s)| s).collect::<String>(), name);
+        assert!(flag_code("\u{1f1e6}").is_none());
+        assert!(country_flag("U1").is_none());
+        assert!(country_flag("USA").is_none());
+    }
+
+    #[test]
+    fn subdivision_flags_zwj_and_keycaps_stay_intact() {
+        for emoji in [
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+            "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+            "1\u{fe0f}\u{20e3}",
+        ] {
+            assert_eq!(split_emoji_segments(emoji), vec![(true, emoji.to_owned())]);
+        }
+        assert_eq!(split_emoji_segments("DE -> JP"), vec![(false, "DE -> JP".into())]);
     }
 }

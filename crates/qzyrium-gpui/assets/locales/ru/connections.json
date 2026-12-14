@@ -8,6 +8,8 @@
   "destination": "Назначение",
   "networkApp": "Сеть / приложение",
   "transfer": "Трафик",
+  "download": "Загрузка",
+  "upload": "Отдача",
   "route": "Маршрут",
   "actions": "Действия",
   "unknownHost": "Неизвестный адрес",
@@ -91,5 +93,6 @@
   "position": "Приоритет",
   "domainSuffixMatch": "Домен и поддомены",
   "exactDomainMatch": "Точный домен",
-  "processPathMatch": "Путь приложения"
+  "processPathMatch": "Путь приложения",
+  "metadata": "Метаданные"
 }

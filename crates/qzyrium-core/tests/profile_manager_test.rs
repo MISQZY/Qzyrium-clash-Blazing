@@ -11,6 +11,7 @@ async fn test_profile_manager_lifecycle() {
         url: None,
         profile_type: "local".into(),
         content: Some("proxies:\n  - name: TestProxy\n    type: ss\n    server: 1.1.1.1\n    port: 8388\n    cipher: aes-128-gcm\n    password: pass\nrules:\n  - MATCH,TestProxy\n".into()),
+        ..Default::default()
     };
 
     let item = mgr.add_profile(dto).await.expect("add profile");

@@ -16,7 +16,7 @@
   "trafficNearlyExhausted": "Осталось не более 10% трафика",
   "trafficExhausted": "Лимит трафика исчерпан",
   "sendHwid": "Передавать идентификатор устройства (HWID)",
-  "sendHwidHint": "Передаёт идентификатор установки и ОС серверу этой подписки. Включается автоматически по запросу провайдера; можно включить вручную.",
+  "sendHwidHint": "Передаёт идентификатор установки и ОС серверу этой подписки, если настройка включена.",
   "deviceLimitNotice": "Достигнут лимит устройств. Сохранённая конфигурация не изменена.",
   "hwidRequiredNotice": "Провайдеру нужен HWID. Включите его в настройках этой подписки и обновите её ещё раз.",
   "providerSupport": "Связаться с поддержкой провайдера",
@@ -161,5 +161,15 @@
   "noCustomRules": "Стандартные",
   "localYAMLConfigDesc": "Локальная конфигурация на устройстве",
   "enabledShort": "Вкл.",
-  "disabledShort": "Выкл."
+  "disabledShort": "Выкл.",
+  "subscriptionUrlRequired": "Укажите ссылку на подписку",
+  "rulesSaved": "Правила сохранены",
+  "profileAdded": "Добавлен профиль: {name}",
+  "profileUpdated": "Обновлён профиль: {name}",
+  "profileDeleted": "Профиль удалён",
+  "profileSettingsSaved": "Настройки профиля сохранены",
+  "profileYamlSaved": "Файл профиля сохранён",
+  "updatedSubscriptionsCount": "Обновлено подписок: {count}",
+  "updatedSubscriptionsPartial": "Обновлено: {ok}, ошибок: {failed}",
+  "minutesShort": "{count} мин."
 }

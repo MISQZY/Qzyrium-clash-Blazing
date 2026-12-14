@@ -1,20 +1,33 @@
 //! Qzyrium Core Library
-//! Platform-agnostic VPN, Mihomo client, and subscription management engine.
+//! Platform-agnostic VPN, Mihomo client, subscription, GeoIP, rule editor, backup & updater engine.
 
 pub mod api_client;
+pub mod atomic;
+pub mod backup;
 pub mod config_builder;
 pub mod converter;
+pub mod geo;
 pub mod models;
 pub mod profile_manager;
+pub mod rule_editor;
+pub mod service_check;
 pub mod settings;
+pub mod themes;
 pub mod traits;
+pub mod updater;
 
 pub use api_client::MihomoApiClient;
 pub use config_builder::ActiveConfigBuilder;
-pub use converter::{convert_subscription, parse_metadata, parse_proxy_uri, SubscriptionMetadata};
+pub use converter::{
+    compute_hwid_header, compute_subscription_health, convert_subscription, download_emoji_svg,
+    download_profile_logo, emoji_cache_path, is_probable_subscription_url, logo_cache_path,
+    parse_clash_deep_link, parse_metadata, parse_offline_proxies, parse_proxy_uri,
+    split_emoji_segments, SubscriptionMetadata,
+};
 pub use models::*;
-pub use profile_manager::ProfileManager;
+pub use profile_manager::{ProfileFetchOptions, ProfileManager};
 pub use settings::SettingService;
+pub use themes::{CustomLocalizationStore, CustomThemePack, ThemeStore};
 pub use traits::{SysProxyDriver, VpnTunnelDriver};
 
 pub fn core_version() -> &'static str {

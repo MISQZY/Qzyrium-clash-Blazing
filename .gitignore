@@ -36,6 +36,13 @@ extra/
 data/
 
 # Build artifacts & logs
+/build/
+/builds/
+/release/
+/releases/
+/docs/
+/scratch*.txt
+__pycache__/
 artifacts/
 *.log
 *.tsbuildinfo

@@ -1,4 +1,4 @@
-//! OKLCH / OKLab theme engine ported 1-to-1 from `QzyriumVPN/src/shared/theme.ts`.
+//! OKLCH / OKLab theme engine ported 1-to-1 from `QzyriumVPN/src/shared/theme.ts` and `lib/contrast.ts`.
 
 use gpui::{App, Global, Hsla, Rgba, WindowAppearance};
 use gpui_component::{Theme, ThemeMode};
@@ -16,9 +16,25 @@ pub enum ThemeModeKind {
 pub struct CustomThemePack {
     pub id: String,
     pub name: String,
+    #[serde(alias = "base")]
     pub mode: ThemeModeKind,
-    #[serde(default)]
+    #[serde(default, alias = "tokens")]
     pub colors: HashMap<String, String>,
+}
+
+impl From<qzyrium_core::CustomThemePack> for CustomThemePack {
+    fn from(p: qzyrium_core::CustomThemePack) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            mode: if p.base.eq_ignore_ascii_case("light") {
+                ThemeModeKind::Light
+            } else {
+                ThemeModeKind::Dark
+            },
+            colors: p.tokens,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -47,6 +63,7 @@ pub struct QzyriumPalette {
     pub destructive_foreground: Hsla,
     pub success: Hsla,
     pub warning: Hsla,
+    pub info: Hsla,
     pub border: Hsla,
     pub input: Hsla,
     pub ring: Hsla,
@@ -60,6 +77,17 @@ pub struct QzyriumPalette {
     pub globe_active: Hsla,
     pub globe_inactive: Hsla,
     pub globe_surface: Hsla,
+    // Log presentation semantic tokens
+    pub log_debug: Hsla,
+    pub log_info: Hsla,
+    pub log_warning: Hsla,
+    pub log_error: Hsla,
+    pub log_arrow: Hsla,
+    pub log_destination: Hsla,
+    pub log_rule: Hsla,
+    pub log_source: Hsla,
+    pub log_proxy: Hsla,
+    pub log_node: Hsla,
     // TourMascot theme-adaptive colors
     pub mascot_fur_top: Hsla,
     pub mascot_fur_bottom: Hsla,
@@ -70,9 +98,25 @@ pub struct QzyriumPalette {
     pub mascot_visor: Hsla,
     pub mascot_eye_white: Hsla,
     pub mascot_glitch: Hsla,
+    pub radius: f32,
 }
 
 impl Global for QzyriumPalette {}
+
+/// 12 distinct globe route accent colors matching Electron's `globe-palette.ts` (precomputed OnceLock LUT).
+pub fn globe_route_color(index: usize, is_dark: bool) -> Hsla {
+    static DARK_LUT: std::sync::OnceLock<[Hsla; 12]> = std::sync::OnceLock::new();
+    static LIGHT_LUT: std::sync::OnceLock<[Hsla; 12]> = std::sync::OnceLock::new();
+    const HUES: [f32; 12] = [
+        149.0, 210.0, 38.0, 285.0, 345.0, 180.0, 82.0, 250.0, 15.0, 315.0, 120.0, 200.0,
+    ];
+    let lut = if is_dark {
+        DARK_LUT.get_or_init(|| std::array::from_fn(|i| oklch(0.76, 0.17, HUES[i], 1.0)))
+    } else {
+        LIGHT_LUT.get_or_init(|| std::array::from_fn(|i| oklch(0.56, 0.17, HUES[i], 1.0)))
+    };
+    lut[index % 12]
+}
 
 /// Convert OKLCH (L in 0..1, C >= 0, H in degrees, alpha 0..1) to sRGB `Hsla`.
 pub fn oklch(l: f32, c: f32, h_deg: f32, alpha: f32) -> Hsla {
@@ -113,7 +157,6 @@ pub fn oklab_to_hsla(l: f32, a: f32, b: f32, alpha: f32) -> Hsla {
     .into()
 }
 
-/// Mix two sRGB colors linearly (approximating CSS `color-mix(in oklch, a p%, b)`).
 pub fn mix_hsla(c1: Hsla, weight1: f32, c2: Hsla) -> Hsla {
     let r1 = c1.to_rgb();
     let r2 = c2.to_rgb();
@@ -126,6 +169,44 @@ pub fn mix_hsla(c1: Hsla, weight1: f32, c2: Hsla) -> Hsla {
         a: r1.a * w1 + r2.a * w2,
     }
     .into()
+}
+
+fn relative_luminance(c: Hsla) -> f32 {
+    let rgb = c.to_rgb();
+    let lin = |ch: f32| {
+        if ch <= 0.03928 {
+            ch / 12.92
+        } else {
+            ((ch + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b)
+}
+
+pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+pub fn ensure_readable_contrast(fg: Hsla, bg: Hsla, min_ratio: f32) -> Hsla {
+    if contrast_ratio(fg, bg) >= min_ratio {
+        return fg;
+    }
+    let bg_lum = relative_luminance(bg);
+    let target = if bg_lum < 0.5 {
+        Rgba { r: 0.96, g: 0.98, b: 0.97, a: 1.0 }.into()
+    } else {
+        Rgba { r: 0.08, g: 0.10, b: 0.09, a: 1.0 }.into()
+    };
+    for step in 1..=10 {
+        let candidate = mix_hsla(target, step as f32 * 0.1, fg);
+        if contrast_ratio(candidate, bg) >= min_ratio {
+            return candidate;
+        }
+    }
+    target
 }
 
 pub fn hex_color(hex: &str) -> Hsla {
@@ -152,13 +233,7 @@ pub fn hex_color(hex: &str) -> Hsla {
             a: parse_byte(6),
         }
         .into(),
-        _ => Rgba {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        }
-        .into(),
+        _ => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }.into(),
     }
 }
 
@@ -172,7 +247,7 @@ pub fn hsla_to_hex(c: Hsla) -> String {
     )
 }
 
-/// Parse CSS color strings (`oklch(...)`, `#hex`, `rgb(...)`) into `Hsla`.
+/// Parse CSS color strings (`#hex`, `oklch(...)`, `rgb(...)`, `rgba(...)`, `hsl(...)`) into `Hsla`.
 pub fn parse_css_color(raw: &str, fallback: Hsla) -> Hsla {
     let s = raw.trim();
     if s.starts_with('#') {
@@ -206,6 +281,49 @@ pub fn parse_css_color(raw: &str, fallback: Hsla) -> Hsla {
             return oklch(nums[0], nums[1], nums[2], alpha);
         }
     }
+    if let Some(inner) = s
+        .strip_prefix("rgba(")
+        .or_else(|| s.strip_prefix("rgb("))
+        .and_then(|v| v.strip_suffix(')'))
+    {
+        let nums: Vec<f32> = inner
+            .replace('/', ",")
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+            .filter_map(|t| t.trim_end_matches('%').parse::<f32>().ok())
+            .collect();
+        if nums.len() >= 3 {
+            let r = (nums[0] / 255.0).clamp(0.0, 1.0);
+            let g = (nums[1] / 255.0).clamp(0.0, 1.0);
+            let b = (nums[2] / 255.0).clamp(0.0, 1.0);
+            let a = nums.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+            return Rgba { r, g, b, a }.into();
+        }
+    }
+    if let Some(inner) = s
+        .strip_prefix("hsla(")
+        .or_else(|| s.strip_prefix("hsl("))
+        .and_then(|v| v.strip_suffix(')'))
+    {
+        let nums: Vec<f32> = inner
+            .replace('/', ",")
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+            .filter_map(|t| {
+                t.trim_end_matches("deg")
+                    .trim_end_matches('%')
+                    .parse::<f32>()
+                    .ok()
+            })
+            .collect();
+        if nums.len() >= 3 {
+            let h = (nums[0] % 360.0) / 360.0;
+            let sat = (nums[1] / 100.0).clamp(0.0, 1.0);
+            let l = (nums[2] / 100.0).clamp(0.0, 1.0);
+            let a = nums.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+            return Hsla { h, s: sat, l, a };
+        }
+    }
     fallback
 }
 
@@ -217,6 +335,11 @@ impl QzyriumPalette {
         let transparent = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into();
         let card = oklch(0.995, 0.001, 160.0, 1.0);
         let border = oklch(0.91, 0.003, 160.0, 1.0);
+        let info = oklch(0.60, 0.18, 250.0, 1.0);
+        let success = oklch(0.58, 0.11, 178.0, 1.0);
+        let warning = oklch(0.68, 0.15, 62.0, 1.0);
+        let destructive = oklch(0.577, 0.215, 27.0, 1.0);
+        let muted_fg = oklch(0.40, 0.005, 160.0, 1.0);
 
         Self {
             id: "light".into(),
@@ -236,13 +359,14 @@ impl QzyriumPalette {
             secondary: oklch(0.95, 0.003, 160.0, 1.0),
             secondary_foreground: oklch(0.22, 0.004, 160.0, 1.0),
             muted: oklch(0.95, 0.003, 160.0, 1.0),
-            muted_foreground: oklch(0.40, 0.005, 160.0, 1.0),
+            muted_foreground: muted_fg,
             accent: oklch(0.95, 0.03, 149.0, 1.0),
             accent_foreground: oklch(0.36, 0.1, 149.0, 1.0),
-            destructive: oklch(0.577, 0.215, 27.0, 1.0),
+            destructive,
             destructive_foreground: oklch(0.99, 0.005, 27.0, 1.0),
-            success: oklch(0.58, 0.11, 178.0, 1.0),
-            warning: oklch(0.68, 0.15, 62.0, 1.0),
+            success,
+            warning,
+            info,
             border,
             input: border,
             ring: primary,
@@ -254,8 +378,18 @@ impl QzyriumPalette {
             sidebar_accent_foreground: foreground,
             sidebar_border: border,
             globe_active: primary,
-            globe_inactive: oklch(0.40, 0.005, 160.0, 1.0),
+            globe_inactive: muted_fg,
             globe_surface: mix_hsla(foreground, 0.08, background),
+            log_debug: muted_fg,
+            log_info: info,
+            log_warning: warning,
+            log_error: destructive,
+            log_arrow: muted_fg,
+            log_destination: oklch(0.45, 0.14, 250.0, 1.0),
+            log_rule: oklch(0.50, 0.16, 300.0, 1.0),
+            log_source: oklch(0.45, 0.02, 160.0, 1.0),
+            log_proxy: primary,
+            log_node: oklch(0.55, 0.14, 55.0, 1.0),
             mascot_fur_top: mix_hsla(primary, 0.07, hex_color("#ffffff")),
             mascot_fur_bottom: mix_hsla(primary, 0.13, hex_color("#d7dfeb")),
             mascot_paws: mix_hsla(primary, 0.09, hex_color("#eef1f8")),
@@ -265,6 +399,7 @@ impl QzyriumPalette {
             mascot_visor: mix_hsla(primary, 0.15, hex_color("#c5cedc")),
             mascot_eye_white: mix_hsla(primary, 0.07, hex_color("#ffffff")),
             mascot_glitch: mix_hsla(primary, 0.45, hex_color("#547bb8")),
+            radius: 10.0,
         }
     }
 
@@ -275,6 +410,10 @@ impl QzyriumPalette {
         let transparent = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into();
         let border = oklch(1.0, 0.0, 0.0, 0.08);
         let muted_fg = oklch(0.7, 0.005, 160.0, 1.0);
+        let info = oklch(0.70, 0.18, 250.0, 1.0);
+        let success = oklch(0.76, 0.11, 178.0, 1.0);
+        let warning = oklch(0.8, 0.15, 75.0, 1.0);
+        let destructive = oklch(0.7, 0.18, 22.0, 1.0);
 
         Self {
             id: "dark".into(),
@@ -297,10 +436,11 @@ impl QzyriumPalette {
             muted_foreground: muted_fg,
             accent: oklch(0.29, 0.06, 149.0, 1.0),
             accent_foreground: oklch(0.88, 0.13, 149.0, 1.0),
-            destructive: oklch(0.7, 0.18, 22.0, 1.0),
+            destructive,
             destructive_foreground: oklch(0.12, 0.02, 22.0, 1.0),
-            success: oklch(0.76, 0.11, 178.0, 1.0),
-            warning: oklch(0.8, 0.15, 75.0, 1.0),
+            success,
+            warning,
+            info,
             border,
             input: oklch(1.0, 0.0, 0.0, 0.12),
             ring: primary,
@@ -314,6 +454,16 @@ impl QzyriumPalette {
             globe_active: primary,
             globe_inactive: muted_fg,
             globe_surface: mix_hsla(foreground, 0.06, background),
+            log_debug: muted_fg,
+            log_info: info,
+            log_warning: warning,
+            log_error: destructive,
+            log_arrow: muted_fg,
+            log_destination: oklch(0.74, 0.14, 240.0, 1.0),
+            log_rule: oklch(0.75, 0.15, 300.0, 1.0),
+            log_source: oklch(0.72, 0.02, 160.0, 1.0),
+            log_proxy: primary,
+            log_node: oklch(0.80, 0.14, 65.0, 1.0),
             mascot_fur_top: mix_hsla(primary, 0.06, hex_color("#16102a")),
             mascot_fur_bottom: hex_color("#08060e"),
             mascot_paws: hex_color("#0e0a18"),
@@ -323,6 +473,7 @@ impl QzyriumPalette {
             mascot_visor: hex_color("#0c0816"),
             mascot_eye_white: mix_hsla(primary, 0.20, hex_color("#f0e6ff")),
             mascot_glitch: mix_hsla(primary, 0.45, hex_color("#8cddf8")),
+            radius: 10.0,
         }
     }
 
@@ -342,49 +493,65 @@ impl QzyriumPalette {
         };
 
         base.background = get("--background", base.background);
-        base.foreground = get("--foreground", base.foreground);
+        base.foreground = ensure_readable_contrast(get("--foreground", base.foreground), base.background, 4.5);
         base.card = get("--card", base.card);
-        base.card_foreground = get("--card-foreground", base.card_foreground);
-        base.popover = get("--popover", base.popover);
-        base.popover_foreground = get("--popover-foreground", base.popover_foreground);
+        base.card_foreground = ensure_readable_contrast(get("--card-foreground", base.foreground), base.card, 4.5);
+        base.popover = get("--popover", base.card);
+        base.popover_foreground = ensure_readable_contrast(get("--popover-foreground", base.foreground), base.popover, 4.5);
         base.primary = get("--primary", base.primary);
-        base.primary_foreground = get("--primary-foreground", base.primary_foreground);
+        base.primary_foreground = ensure_readable_contrast(get("--primary-foreground", base.primary_foreground), base.primary, 4.5);
         base.secondary = get("--secondary", base.secondary);
-        base.secondary_foreground = get("--secondary-foreground", base.secondary_foreground);
+        base.secondary_foreground = ensure_readable_contrast(get("--secondary-foreground", base.secondary_foreground), base.secondary, 4.5);
         base.muted = get("--muted", base.muted);
-        base.muted_foreground = get("--muted-foreground", base.muted_foreground);
+        base.muted_foreground = ensure_readable_contrast(get("--muted-foreground", base.muted_foreground), base.background, 3.5);
         base.accent = get("--accent", base.accent);
         base.accent_foreground = get("--accent-foreground", base.accent_foreground);
         base.destructive = get("--destructive", base.destructive);
         base.destructive_foreground = get("--destructive-foreground", base.destructive_foreground);
         base.success = get("--success", base.success);
         base.warning = get("--warning", base.warning);
+        base.info = get("--info", base.info);
         base.border = get("--border", base.border);
         base.input = get("--input", base.input);
-        base.ring = get("--ring", base.ring);
+        base.ring = get("--ring", base.primary);
         base.sidebar = get("--sidebar", base.sidebar);
-        base.sidebar_foreground = get("--sidebar-foreground", base.sidebar_foreground);
-        base.sidebar_primary = get("--sidebar-primary", base.sidebar_primary);
-        base.sidebar_primary_foreground =
-            get("--sidebar-primary-foreground", base.sidebar_primary_foreground);
+        base.sidebar_foreground = ensure_readable_contrast(get("--sidebar-foreground", base.foreground), base.sidebar, 4.5);
+        base.sidebar_primary = get("--sidebar-primary", base.primary);
+        base.sidebar_primary_foreground = get("--sidebar-primary-foreground", base.primary_foreground);
         base.sidebar_accent = get("--sidebar-accent", base.sidebar_accent);
-        base.sidebar_accent_foreground =
-            get("--sidebar-accent-foreground", base.sidebar_accent_foreground);
-        base.sidebar_border = get("--sidebar-border", base.sidebar_border);
+        base.sidebar_accent_foreground = get("--sidebar-accent-foreground", base.sidebar_accent_foreground);
+        base.sidebar_border = get("--sidebar-border", base.border);
+        base.log_proxy = base.primary;
+
+        if let Some(r_str) = pack.colors.get("--radius") {
+            if let Ok(r) = r_str.trim_end_matches("px").trim().parse::<f32>() {
+                base.radius = r.clamp(0.0, 20.0);
+            }
+        }
 
         let transparent = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into();
         let is_dark = base.mode == ThemeModeKind::Dark;
         base.glow = mix_hsla(base.primary, if is_dark { 0.45 } else { 0.35 }, transparent);
         base.glow_bg = mix_hsla(base.primary, if is_dark { 0.12 } else { 0.07 }, transparent);
-        base.glow_secondary =
-            mix_hsla(base.primary, if is_dark { 0.14 } else { 0.07 }, transparent);
+        base.glow_secondary = mix_hsla(base.primary, if is_dark { 0.14 } else { 0.07 }, transparent);
         base.globe_active = base.primary;
         base.globe_inactive = base.muted_foreground;
-        base.globe_surface = mix_hsla(
-            base.foreground,
-            if is_dark { 0.06 } else { 0.08 },
-            base.background,
-        );
+        base.globe_surface = mix_hsla(base.foreground, if is_dark { 0.06 } else { 0.08 }, base.background);
+
+        // Recompute mascot colors from custom primary
+        if is_dark {
+            base.mascot_fur_top = mix_hsla(base.primary, 0.06, hex_color("#16102a"));
+            base.mascot_edge = mix_hsla(base.primary, 0.65, hex_color("#d3d9f2"));
+            base.mascot_eye_white = mix_hsla(base.primary, 0.20, hex_color("#f0e6ff"));
+            base.mascot_glitch = mix_hsla(base.primary, 0.45, hex_color("#8cddf8"));
+        } else {
+            base.mascot_fur_top = mix_hsla(base.primary, 0.07, hex_color("#ffffff"));
+            base.mascot_fur_bottom = mix_hsla(base.primary, 0.13, hex_color("#d7dfeb"));
+            base.mascot_paws = mix_hsla(base.primary, 0.09, hex_color("#eef1f8"));
+            base.mascot_edge = mix_hsla(base.primary, 0.50, hex_color("#35394a"));
+            base.mascot_visor = mix_hsla(base.primary, 0.15, hex_color("#c5cedc"));
+            base.mascot_glitch = mix_hsla(base.primary, 0.45, hex_color("#547bb8"));
+        }
         base
     }
 
@@ -408,7 +575,6 @@ impl QzyriumPalette {
         }
     }
 
-    /// Synchronize QzyriumPalette into GPUI global state and `gpui_component::Theme`.
     pub fn apply(&self, cx: &mut App) {
         cx.set_global(self.clone());
 
@@ -421,6 +587,7 @@ impl QzyriumPalette {
         let p = self.clone();
         let theme = Theme::global_mut(cx);
         theme.font_family = "Science Gothic".into();
+        theme.mono_font_family = "Consolas".into();
         theme.background = p.background;
         theme.foreground = p.foreground;
         theme.border = p.border;
@@ -444,6 +611,7 @@ impl QzyriumPalette {
         theme.danger_active = p.destructive.opacity(0.8);
         theme.success = p.success;
         theme.warning = p.warning;
+        theme.info = p.info;
         theme.popover = p.popover;
         theme.popover_foreground = p.popover_foreground;
         theme.sidebar = p.sidebar;
@@ -455,8 +623,8 @@ impl QzyriumPalette {
         theme.sidebar_border = p.sidebar_border;
         theme.title_bar = p.sidebar;
         theme.title_bar_border = p.border;
-        theme.radius = gpui::px(10.0);
-        theme.radius_lg = gpui::px(14.0);
+        theme.radius = gpui::px(p.radius);
+        theme.radius_lg = gpui::px(p.radius + 4.0);
     }
 }
 

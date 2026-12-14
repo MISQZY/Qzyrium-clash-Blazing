@@ -1,1161 +1,3475 @@
-//! ProfilesPage, ProfileCard, SubscriptionUsageBar, AddProfileDialog, DeleteProfileDialog, ProfileInfoDialog, and ProfileFileEditorDialog.
+//! ProfilesPage ported 1-to-1 from `QzyriumVPN/src/renderer/src/pages/ProfilesPage.tsx`
+//! including List/Cards views, real Update All, SubscriptionInfo/UsageBar, ProfileInfoDialog (Settings),
+//! AddProfileDialog (Remote + Local YAML + Advanced), ProfileFileEditorDialog (with live diff),
+//! ProfileEditorDialog (Visual 33-type + YAML non-destructive rule overrides), and DeleteProfileDialog.
 
-use crate::components::lucide_icon;
-use crate::format::format_bytes;
+use crate::components::{
+    app_tooltip, lucide_icon, modal_backdrop, render_emoji_text, tour_target_probe,
+};
+use crate::format::{format_bytes_locale, format_unix_date, format_unix_timestamp};
 use crate::i18n::ActiveI18n;
-use crate::state::AppState;
+use crate::state::{AppState, ToastKind};
+use crate::components::{page_heading, page_spacing};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    Animation, AnimationExt,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Window, deferred, div, img, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::StyledExt;
 use gpui_component::input::{Editor, EditorState, Input, InputState};
-use qzyrium_core::AddProfileDto;
+use qzyrium_core::converter::compute_subscription_health;
+use qzyrium_core::rule_editor::{
+    RULE_DEFINITIONS, VisualRuleItem, convert_visual_rule_to_string, parse_yaml_to_visual_rules,
+    serialize_rules_to_yaml, supports_no_resolve, supports_src, validate_rule_payload,
+};
+use qzyrium_core::{AddProfileDto, ProfileItem, QuotaHealth};
+use serde_json::json;
+use similar::{ChangeTag, TextDiff};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+fn diff_fingerprint(a: &str, b: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    a.len().hash(&mut h);
+    b.len().hash(&mut h);
+    a.hash(&mut h);
+    b.hash(&mut h);
+    h.finish()
+}
 
 pub struct ProfilesPageView {
-    pub state: Entity<AppState>,
-    pub url_input: Entity<InputState>,
-    pub name_input: Entity<InputState>,
-    pub meta_name_input: Entity<InputState>,
-    pub meta_url_input: Entity<InputState>,
-    pub meta_interval_input: Entity<InputState>,
-    pub yaml_input: Entity<EditorState>,
-    last_editing_id: Option<String>,
-    last_meta_id: Option<String>,
+    state: Entity<AppState>,
+    open_menu_id: Option<String>,
+    open_announce_id: Option<String>,
+    // Cached diffs (avoid running Myers TextDiff inside render!)
+    file_diff_key: u64,
+    file_diff_lines: Rc<Vec<(ChangeTag, SharedString)>>,
+    config_diff_key: u64,
+    config_diff_lines: Rc<Vec<(ChangeTag, SharedString)>>,
+    // AddProfileDialog state
+    add_mode_local: bool,
+    add_name_input: Entity<InputState>,
+    add_url_input: Entity<InputState>,
+    add_yaml_input: Entity<EditorState>,
+    add_advanced_open: bool,
+    add_send_hwid: bool,
+    add_update_via_proxy: bool,
+    add_prefill_applied: String,
+    // ProfileFileEditorDialog state
+    file_editor_input: Entity<EditorState>,
+    file_editor_loaded_id: Option<String>,
+    // ProfileInfoDialog (Settings) state
+    info_loaded_id: Option<String>,
+    info_name_input: Entity<InputState>,
+    info_url_input: Entity<InputState>,
+    info_interval_input: Entity<InputState>,
+    info_ua_input: Entity<InputState>,
+    info_auto_update: bool,
+    info_send_hwid: bool,
+    info_update_via_proxy: bool,
+    info_protocols_hidden: bool,
+    info_advanced_open: bool,
+    // ProfileEditorDialog (Rules Visual + YAML) state
+    rule_yaml_mode: bool,
+    rule_yaml_input: Entity<EditorState>,
+    rule_type_idx: usize,
+    rule_payload_input: Entity<InputState>,
+    rule_target_idx: usize,
+    rule_no_resolve: bool,
+    rule_src: bool,
+    rule_search_input: Entity<InputState>,
+    rule_type_picker_open: bool,
+    _sub: Subscription,
 }
 
 impl ProfilesPageView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let url_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://example.com/sub.yaml")
-        });
-        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("My Profile"));
-        let meta_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("Profile Name"));
-        let meta_url_input = cx.new(|cx| InputState::new(window, cx).placeholder("Subscription URL"));
-        let meta_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("60 (minutes)"));
-        let yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+        let name_ph = cx.t("profiles", "egFastProxyEU");
+        let url_ph = cx.t("profiles", "importUrlPlaceholder");
+        let payload_ph = cx.t("profiles", "payloadPlaceholder");
+        let search_ph = cx.t("profiles", "searchRulesPlaceholder");
+        let add_name_input = cx.new(|cx| InputState::new(window, cx).placeholder(name_ph));
+        let add_url_input = cx.new(|cx| InputState::new(window, cx).placeholder(url_ph));
+        let add_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+        let file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+        let info_name_input = cx.new(|cx| InputState::new(window, cx));
+        let info_url_input = cx.new(|cx| InputState::new(window, cx));
+        let info_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("1440"));
+        let info_ua_input = cx.new(|cx| InputState::new(window, cx).placeholder("clash.meta/qzyrium"));
+        let rule_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+        let rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph));
+        let rule_search_input = cx.new(|cx| InputState::new(window, cx).placeholder(search_ph));
+        let sub = cx.observe(&state, |_, _, cx| cx.notify());
+
         Self {
             state,
-            url_input,
-            name_input,
-            meta_name_input,
-            meta_url_input,
-            meta_interval_input,
-            yaml_input,
-            last_editing_id: None,
-            last_meta_id: None,
+            open_menu_id: None,
+            open_announce_id: None,
+            file_diff_key: 0,
+            file_diff_lines: Rc::new(Vec::new()),
+            config_diff_key: 0,
+            config_diff_lines: Rc::new(Vec::new()),
+            add_mode_local: false,
+            add_name_input,
+            add_url_input,
+            add_yaml_input,
+            add_advanced_open: false,
+            add_send_hwid: false,
+            add_update_via_proxy: false,
+            add_prefill_applied: String::new(),
+            file_editor_input,
+            file_editor_loaded_id: None,
+            info_loaded_id: None,
+            info_name_input,
+            info_url_input,
+            info_interval_input,
+            info_ua_input,
+            info_auto_update: true,
+            info_send_hwid: false,
+            info_update_via_proxy: false,
+            info_protocols_hidden: false,
+            info_advanced_open: false,
+            rule_yaml_mode: false,
+            rule_yaml_input,
+            rule_type_idx: 1, // DOMAIN-SUFFIX
+            rule_payload_input,
+            rule_target_idx: 0,
+            rule_no_resolve: false,
+            rule_src: false,
+            rule_search_input,
+            rule_type_picker_open: false,
+            _sub: sub,
         }
     }
+}
 
-    pub fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Render for ProfilesPageView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = window.viewport_size().width < px(640.0);
+        let animate = window.is_window_active() && !crate::components::reduced_motion();
+        let (padding, gap) = page_spacing(window);
         let p = cx.palette().clone();
         let s = self.state.read(cx);
-        let profiles = s.profiles.clone();
-        let active_id = s.active_profile_id.clone();
-        let ui = s.profiles_ui.clone();
+        let items = s.profiles_ui.items.clone();
+        let active_id = s.profiles_ui.active_id.clone();
+        let activating_id = s.profiles_ui.activating_id.clone();
+        let view_mode = s.profiles_ui.view_mode.clone();
+        let is_cards = view_mode == "cards";
+        let updating_ids = s.profiles_ui.updating_ids.clone();
+        let runtime_delta = s.traffic_accounting.runtime_vpn_delta();
 
-        // Sync YAML editor content when opening a profile file
-        if ui.editing_profile_id != self.last_editing_id {
-            self.last_editing_id = ui.editing_profile_id.clone();
-            if ui.editing_profile_id.is_some() {
-                let content = ui.editing_content.clone();
-                self.yaml_input.update(cx, |inp, cx| {
-                    inp.set_value(content, window, cx);
-                });
-            }
-        }
+        let add_open = s.profiles_ui.add_dialog_open;
+        let prefill_url = s.profiles_ui.add_prefill_url.clone();
+        let prefill_name = s.profiles_ui.add_prefill_name.clone();
+        let delete_id = s.profiles_ui.delete_confirm_id.clone();
+        let editor_id = s.profiles_ui.editor_dialog_id.clone();
+        let editor_content = s.profiles_ui.editor_content.clone();
+        let info_id = s.profiles_ui.info_dialog_id.clone();
+        let rule_editor_id = s.profiles_ui.rule_editor_profile_id.clone();
+        let diff_id = s.profiles_ui.diff_dialog_id.clone();
+        let tour_open = s.tour_open;
 
-        if ui.edit_meta_target_id != self.last_meta_id {
-            self.last_meta_id = ui.edit_meta_target_id.clone();
-            if let Some(ref tid) = ui.edit_meta_target_id {
-                if let Some(prof) = profiles.iter().find(|p| &p.id == tid) {
-                    let pname = prof.name.clone();
-                    let purl = prof.url.clone().unwrap_or_default();
-                    let pint = prof
-                        .update_interval
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
-                    self.meta_name_input
-                        .update(cx, |i, cx| i.set_value(pname, window, cx));
-                    self.meta_url_input
-                        .update(cx, |i, cx| i.set_value(purl, window, cx));
-                    self.meta_interval_input
-                        .update(cx, |i, cx| i.set_value(pint, window, cx));
+        // Apply SmartClipboard prefill into AddProfileDialog
+        if add_open {
+            if let Some(ref u) = prefill_url {
+                if self.add_prefill_applied != *u {
+                    self.add_prefill_applied = u.clone();
+                    self.add_mode_local = false;
+                    self.add_url_input.update(cx, |inp, cx| inp.set_value(u.clone(), window, cx));
+                    if let Some(ref n) = prefill_name {
+                        self.add_name_input.update(cx, |inp, cx| inp.set_value(n.clone(), window, cx));
+                    }
                 }
             }
         }
 
-        let add_open_ent = self.state.clone();
-        let refresh_all_ent = self.state.clone();
+        // Sync file editor input once per opened profile
+        if editor_id != self.file_editor_loaded_id {
+            self.file_editor_loaded_id = editor_id.clone();
+            if editor_id.is_some() {
+                self.file_editor_input
+                    .update(cx, |inp, cx| inp.set_value(editor_content.clone(), window, cx));
+            }
+        }
+
+        // Sync Profile Settings modal fields once per opened profile
+        if info_id != self.info_loaded_id {
+            self.info_loaded_id = info_id.clone();
+            if let Some(ref pid) = info_id {
+                if let Some(prof) = items.iter().find(|x| x.id == *pid) {
+                    self.info_name_input.update(cx, |inp, cx| inp.set_value(prof.name.clone(), window, cx));
+                    self.info_url_input.update(cx, |inp, cx| {
+                        inp.set_value(prof.url.clone().unwrap_or_default(), window, cx)
+                    });
+                    self.info_interval_input.update(cx, |inp, cx| {
+                        inp.set_value(
+                            prof.update_interval.unwrap_or(1440).to_string(),
+                            window,
+                            cx,
+                        )
+                    });
+                    self.info_ua_input.update(cx, |inp, cx| {
+                        inp.set_value(prof.custom_ua.clone().unwrap_or_default(), window, cx)
+                    });
+                    self.info_auto_update = prof.auto_update.unwrap_or(true);
+                    self.info_send_hwid = prof.send_hwid.unwrap_or(false);
+                    self.info_update_via_proxy = prof.update_via_proxy.unwrap_or(false);
+                    self.info_protocols_hidden = prof.protocols_hidden.unwrap_or(false);
+                    self.info_advanced_open = false;
+                }
+            }
+        }
+
+        let title = cx.t("profiles", "profiles");
+        let add_lbl = cx.t("profiles", "addSubscription");
+
+        let st_view_toggle = self.state.clone();
+        let st_add_open = self.state.clone();
 
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(16.0))
-            .px(px(24.0))
-            .py(px(16.0))
-            // Header
+            .p(padding)
+            .gap(gap)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.open_menu_id.is_some() {
+                        this.open_menu_id = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            // Header: clean 20px h1 + single 32x32 view toggle + primary Add Subscription (exact Electron ProfilesPage.tsx)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_semibold()
-                            .text_color(p.foreground)
-                            .child(cx.t("common", "profiles")),
-                    )
+                    .child(page_heading(title, &p))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.0))
+                            // Single 32x32 view-mode toggle button (matching Electron)
                             .child(
                                 div()
-                                    .id("profiles-refresh-btn")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .px(px(12.0))
-                                    .py(px(6.0))
+                                    .id("profiles-view-toggle")
+                                    .size(px(32.0))
                                     .rounded(px(8.0))
+                                    .bg(p.card.opacity(0.6))
                                     .border_1()
                                     .border_color(p.border)
-                                    .bg(p.card)
-                                    .text_xs()
-                                    .text_color(p.foreground)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
                                     .cursor_pointer()
+                                    .tooltip(app_tooltip(if is_cards {
+                                        cx.t("profiles", "viewModeListTooltip")
+                                    } else {
+                                        cx.t("profiles", "viewModeCardsTooltip")
+                                    }))
                                     .hover(move |st| st.bg(p.muted))
                                     .on_click(move |_, _, cx| {
-                                        refresh_all_ent.update(cx, |s, cx| s.refresh_profiles(cx));
+                                        let next = if is_cards { "list" } else { "cards" };
+                                        st_view_toggle.update(cx, |s, cx| {
+                                            s.profiles_ui.view_mode = next.into();
+                                            s.save_settings_patch(
+                                                json!({ "general": { "profilesViewMode": next } }),
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        });
                                     })
-                                    .child(lucide_icon("refresh-cw", px(14.0), p.muted_foreground))
-                                    .child(cx.t("profiles", "updateAll")),
+                                    .child(lucide_icon(
+                                        if is_cards { "layout-list" } else { "layout-grid" },
+                                        px(15.0),
+                                        p.muted_foreground,
+                                    )),
                             )
+                            // Primary Add Subscription CTA button
                             .child(
                                 div()
                                     .id("profiles-add-btn")
+                                    .relative()
+                                    .h(px(32.0))
+                                    .px(px(13.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.primary)
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .px(px(12.0))
-                                    .py(px(6.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.primary)
                                     .text_xs()
                                     .font_medium()
                                     .text_color(p.primary_foreground)
                                     .cursor_pointer()
-                                    .hover(move |st| st.bg(p.primary.opacity(0.9)))
                                     .on_click(move |_, _, cx| {
-                                        add_open_ent.update(cx, |s, cx| {
+                                        st_add_open.update(cx, |s, cx| {
+                                            s.profiles_ui.add_error = None;
                                             s.profiles_ui.add_dialog_open = true;
                                             cx.notify();
                                         });
                                     })
+                                    .child(tour_target_probe("add-profile", tour_open))
                                     .child(lucide_icon("plus", px(14.0), p.primary_foreground))
-                                    .child(cx.t("profiles", "addProfile")),
+                                    .child(add_lbl),
                             ),
                     ),
             )
-            // Profiles Grid
-            .child(if profiles.is_empty() {
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.0))
-                    .text_sm()
-                    .text_color(p.muted_foreground)
-                    .child(lucide_icon("file-text", px(32.0), p.muted_foreground.opacity(0.5)))
-                    .child(cx.t("profiles", "noProfiles"))
-                    .into_any_element()
-            } else {
+            // Profiles List (vertical scroll) or Cards (horizontal scroll carousel matching Electron)
+            .child(
                 div()
                     .id("profiles-scroll")
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_wrap()
-                    .content_start()
-                    .gap(px(12.0))
-                    .pb(px(16.0))
-                    .children(profiles.iter().enumerate().map(|(idx, prof)| {
-                        let is_active = active_id.as_deref() == Some(prof.id.as_str());
-                        let is_remote = prof.profile_type == "remote";
-                        let is_updating = ui.updating_ids.contains(&prof.id);
-                        let pid_act = prof.id.clone();
-                        let pid_upd = prof.id.clone();
-                        let pid_edit = prof.id.clone();
-                        let pid_meta = prof.id.clone();
-                        let pid_diff = prof.id.clone();
-                        let pid_info = prof.id.clone();
-                        let pid_del = prof.id.clone();
-
-                        let act_ent = self.state.clone();
-                        let upd_ent = self.state.clone();
-                        let edit_ent = self.state.clone();
-                        let meta_ent = self.state.clone();
-                        let diff_ent = self.state.clone();
-                        let info_ent = self.state.clone();
-                        let del_ent = self.state.clone();
-
-                        let quota = prof.extra.as_ref().and_then(|e| {
-                            let total = e.total?;
-                            if total == 0 {
-                                return None;
-                            }
-                            let used = e.upload.unwrap_or(0) + e.download.unwrap_or(0);
-                            let pct = ((used as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
-                            Some((used, total, pct))
-                        });
-
-                        div()
-                            .id(("profile-card", idx))
-                            .w(px(320.0))
-                            .p(px(16.0))
-                            .rounded(px(14.0))
-                            .border_1()
-                            .border_color(if is_active { p.primary } else { p.border })
-                            .bg(if is_active {
-                                p.primary.opacity(0.08)
-                            } else {
-                                p.card
-                            })
-                            .cursor_pointer()
-                            .hover(move |st| st.border_color(p.primary.opacity(0.6)))
-                            .on_click(move |_, _, cx| {
-                                act_ent.update(cx, |s, cx| s.activate_profile(pid_act.clone(), cx));
-                            })
+                    .when(is_cards, |el| el.overflow_x_scroll())
+                    .when(!is_cards, |el| el.overflow_y_scroll())
+                    .when(items.is_empty(), |col| {
+                        col.when(is_cards, |c| c.h_full())
                             .flex()
                             .flex_col()
-                            .gap(px(10.0))
-                            // Top row: Name + Type badge
+                            .items_center()
+                            .justify_center()
+                            .p(px(48.0))
+                            .rounded(px(14.0))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.card.opacity(0.5))
+                            .child(lucide_icon("globe", px(36.0), p.muted_foreground))
                             .child(
                                 div()
+                                    .mt(px(12.0))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("profiles", "noSubscriptionsLoaded")),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(4.0))
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(cx.t("profiles", "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML")),
+                            )
+                    })
+                    .when(!items.is_empty(), |container| {
+                        container
+                            .flex()
+                            .when(is_cards, |c| {
+                                c.flex_row().items_stretch().gap(px(16.0)).pb(px(10.0))
+                            })
+                            .when(!is_cards, |c| c.flex_col().gap(px(12.0)))
+                            .children(items.iter().map(|prof| {
+                                self.render_profile_card(
+                                    prof,
+                                    active_id.as_deref() == Some(prof.id.as_str()),
+                                    activating_id.as_deref() == Some(prof.id.as_str()),
+                                    updating_ids.contains(&prof.id),
+                                    is_cards, compact, animate,
+                                    if active_id.as_deref() == Some(prof.id.as_str()) {
+                                        runtime_delta
+                                    } else {
+                                        0
+                                    },
+                                    cx,
+                                )
+                            }))
+                    }),
+            )
+            // Modals
+            .when(add_open, |el| el.child(self.render_add_profile_dialog(cx)))
+            .when_some(delete_id, |el, id| {
+                let target_name = items
+                    .iter()
+                    .find(|x| x.id == id)
+                    .map(|x| x.name.clone())
+                    .unwrap_or_default();
+                el.child(render_delete_dialog(self.state.clone(), id, target_name, cx))
+            })
+            .when_some(editor_id, |el, id| {
+                el.child(self.render_file_editor_dialog(id, window, cx))
+            })
+            .when_some(info_id, |el, id| {
+                if let Some(prof) = items.iter().find(|x| x.id == id).cloned() {
+                    el.child(self.render_profile_settings_dialog(prof, cx))
+                } else {
+                    el
+                }
+            })
+            .when_some(rule_editor_id, |el, id| {
+                let pname = items
+                    .iter()
+                    .find(|x| x.id == id)
+                    .map(|x| x.name.clone())
+                    .unwrap_or_default();
+                el.child(self.render_profile_rule_editor_dialog(pname, window, cx))
+            })
+            .when_some(diff_id, |el, _id| {
+                el.child(self.render_config_diff_dialog(window, cx))
+            })
+    }
+}
+
+impl ProfilesPageView {
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_profile_card(
+        &self,
+        prof: &ProfileItem,
+        is_active: bool,
+        is_activating: bool,
+        is_updating: bool,
+        is_cards: bool,
+        compact: bool,
+        animate: bool,
+        runtime_delta: u64,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = cx.palette().clone();
+        let pid = prof.id.clone();
+        let is_remote = prof.profile_type == "remote";
+        let logo_path = prof
+            .logo
+            .as_deref()
+            .and_then(|u| self.state.read(cx).profiles_ui.logo_paths.get(u).cloned());
+        let emoji_paths = self.state.read(cx).emoji_paths.clone();
+        let health = prof
+            .extra
+            .as_ref()
+            .map(|e| compute_subscription_health(e, runtime_delta));
+        let subtitle_label = if is_remote {
+            cx.t("profiles", "remoteSubscription")
+        } else {
+            cx.t("profiles", "localYAML")
+        };
+
+        let st_sel = self.state.clone();
+        let st_upd = self.state.clone();
+        let st_rules = self.state.clone();
+        let st_file = self.state.clone();
+        let st_info = self.state.clone();
+        let st_diff = self.state.clone();
+        let st_mode = self.state.clone();
+        let st_del = self.state.clone();
+        let st_sup = self.state.clone();
+
+        let id_sel = pid.clone();
+        let id_upd = pid.clone();
+        let id_rules = pid.clone();
+        let id_file = pid.clone();
+        let id_info = pid.clone();
+        let id_diff = pid.clone();
+        let id_del = pid.clone();
+        let prof_for_mode = prof.clone();
+
+        let select_lbl = if is_activating {
+            cx.t("profiles", "activating")
+        } else if is_active {
+            cx.t("profiles", "active")
+        } else {
+            cx.t("profiles", "select")
+        };
+        let disp_mode = prof
+            .display_mode
+            .clone()
+            .unwrap_or_else(|| "full".to_string());
+
+        let menu_open = self.open_menu_id.as_deref() == Some(pid.as_str());
+        let announce_open = self.open_announce_id.as_deref() == Some(pid.as_str());
+        let pid_menu = pid.clone();
+        let pid_ann = pid.clone();
+
+        div()
+            .id(SharedString::from(format!("profile-card-{}", pid.clone())))
+            .relative()
+            .when(is_cards, |c| {
+                c.w(px(if compact { 320.0 } else { 352.0 })).h_full().flex_shrink_0().justify_between()
+            })
+            .when(!is_cards, |c| c.w_full())
+            .p(px(if compact { 16.0 } else { 20.0 }))
+            .rounded(px(12.0))
+            .bg(p.card)
+            .border_1()
+            .border_color(if is_activating { p.primary.opacity(0.5) } else if is_active { p.primary } else { p.border })
+            .when(!is_active && !is_activating, |card| {
+                card.hover(move |st| st.border_color(p.border.opacity(0.8)))
+            })
+            .when(is_activating && animate, |card| {
+                let primary = p.primary;
+                card.child(
+                    div().absolute().inset_0().rounded(px(12.0)).border_1()
+                        .border_color(primary.opacity(0.65))
+                        .with_animation(
+                            "profile-switching",
+                            Animation::new(std::time::Duration::from_millis(1600)).repeat(),
+                            |el, t| {
+                                let phase = 1.0 - (2.0 * t - 1.0).abs();
+                                el.opacity(0.25 + 0.70 * crate::components::cubic_bezier(phase, 0.42, 0.0, 0.58, 1.0))
+                            },
+                        ),
+                )
+            })
+            .flex()
+            .flex_col()
+            .gap(px(if is_cards { 14.0 } else { 16.0 }))
+            // Top Row: Icon + Name + Host + Clean Refresh & `...` Overflow Menu
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .min_w(px(0.0))
+                            .flex_1()
+                            .child(
+                                div()
+                                    .size(px(40.0))
+                                    .rounded(px(10.0))
+                                    .overflow_hidden()
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
+                                    .justify_center()
+                                    .child(if let Some(lp) = logo_path {
+                                        img(lp)
+                                            .size(px(40.0))
+                                            .rounded(px(10.0))
+                                            .object_fit(ObjectFit::Contain)
+                                            .into_any_element()
+                                    } else {
+                                        lucide_icon(
+                                            if is_remote { "globe" } else { "file-code" },
+                                            px(26.0),
+                                            if is_remote { p.primary } else { p.warning },
+                                        )
+                                        .into_any_element()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
                                             .text_sm()
                                             .font_semibold()
-                                            .text_color(if is_active {
-                                                p.primary
-                                            } else {
-                                                p.foreground
-                                            })
-                                            .child(prof.name.clone()),
+                                            .text_color(p.foreground)
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(render_emoji_text(&prof.name, &emoji_paths, 14.0)),
                                     )
                                     .child(
                                         div()
-                                            .px(px(8.0))
-                                            .py(px(2.0))
-                                            .rounded(px(6.0))
-                                            .bg(p.muted)
-                                            .text_size(px(10.0))
+                                            .text_size(px(11.0))
                                             .text_color(p.muted_foreground)
-                                            .child(if is_remote { "Remote" } else { "Local" }),
+                                            .child(subtitle_label),
                                     ),
+                            ),
+                    )
+                    // Top-right 28x28 outline utility buttons: Announce + Refresh + Vertical Overflow Menu (exact Electron)
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .when(prof.announce.is_some(), |bar| {
+                                let ann_tip = prof.announce.clone().unwrap_or_default();
+                                bar.child(
+                                    div()
+                                        .id(SharedString::from(format!("prof-ann-{}", pid_ann.clone())))
+                                        .size(px(28.0))
+                                        .rounded(px(7.0))
+                                        .bg(p.primary.opacity(0.10))
+                                        .border_1()
+                                        .border_color(p.primary.opacity(0.32))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .tooltip(app_tooltip(ann_tip))
+                                        .hover(move |st| st.bg(p.primary.opacity(0.18)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if this.open_announce_id.as_deref() == Some(pid_ann.as_str()) {
+                                                this.open_announce_id = None;
+                                            } else {
+                                                this.open_announce_id = Some(pid_ann.clone());
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(lucide_icon("megaphone", px(13.0), p.primary)),
+                                )
+                            })
+                            .when(is_remote, |bar| {
+                                bar.child(
+                                    div()
+                                        .id(SharedString::from(format!("prof-refresh-{}", id_upd.clone())))
+                                        .size(px(28.0))
+                                        .rounded(px(7.0))
+                                        .bg(p.card.opacity(0.6))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .tooltip(app_tooltip(cx.t("profiles", "updateSubscription")))
+                                        .hover(move |st| st.bg(p.muted))
+                                        .when(!is_updating, |button| button.on_click(move |_, _, cx| {
+                                            st_upd.update(cx, |s, cx| s.update_profile(id_upd.clone(), cx));
+                                        }))
+                                        .child(if is_updating && animate {
+                                            crate::components::rotating_icon("refresh-spin", "refresh-cw", px(14.0), p.muted_foreground).into_any_element()
+                                        } else {
+                                            lucide_icon("refresh-cw", px(14.0), p.muted_foreground).into_any_element()
+                                        }),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("prof-more-{}", pid_menu.clone())))
+                                    .size(px(28.0))
+                                    .rounded(px(7.0))
+                                    .bg(p.card.opacity(0.6))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .tooltip(app_tooltip(cx.t("profiles", "moreActions")))
+                                    .hover(move |st| st.bg(p.muted))
+                                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.open_menu_id.as_deref() == Some(pid_menu.as_str()) {
+                                            this.open_menu_id = None;
+                                        } else {
+                                            this.open_menu_id = Some(pid_menu.clone());
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(lucide_icon("ellipsis-vertical", px(14.0), p.muted_foreground)),
                             )
-                            // Quota bar
-                            .when_some(quota, |el, (used, total, pct)| {
-                                el.child(
+                            // Overflow Menu Popover (deferred so it always paints above sibling cards & never clips)
+                            .when(menu_open, |bar| {
+                                let dm = disp_mode.clone();
+                                bar.child(
+                                    deferred(
+                                        div()
+                                            .id(SharedString::from(format!("prof-menu-{}", pid.clone())))
+                                            .absolute()
+                                            .top(px(34.0))
+                                            .right_0()
+                                            .min_w(px(236.0))
+                                            .p(px(5.0))
+                                            .rounded(px(9.0))
+                                            .bg(p.popover)
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .shadow_lg()
+                                            .occlude()
+                                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("prof-settings-{}", id_info.clone())))
+                                                    .px(px(10.0))
+                                                    .py(px(7.0))
+                                                    .rounded(px(6.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .text_xs()
+                                                    .whitespace_nowrap()
+                                                    .text_color(p.popover_foreground)
+                                                    .cursor_pointer()
+                                                    .hover(move |st| st.bg(p.muted))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_menu_id = None;
+                                                        st_info.update(cx, |s, cx| {
+                                                            s.profiles_ui.info_dialog_id = Some(id_info.clone());
+                                                            cx.notify();
+                                                        });
+                                                    }))
+                                                    .child(lucide_icon("sliders-horizontal", px(13.0), p.muted_foreground))
+                                                    .child(cx.t("profiles", "profileSettings")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("prof-file-{}", id_file.clone())))
+                                                    .px(px(10.0))
+                                                    .py(px(7.0))
+                                                    .rounded(px(6.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .text_xs()
+                                                    .whitespace_nowrap()
+                                                    .text_color(p.popover_foreground)
+                                                    .cursor_pointer()
+                                                    .hover(move |st| st.bg(p.muted))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_menu_id = None;
+                                                        st_file.update(cx, |s, cx| s.open_profile_editor(id_file.clone(), cx));
+                                                    }))
+                                                    .child(lucide_icon("file-code", px(13.0), p.muted_foreground))
+                                                    .child(cx.t("profiles", "editProfileFile")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("prof-diff-{}", id_diff.clone())))
+                                                    .px(px(10.0))
+                                                    .py(px(7.0))
+                                                    .rounded(px(6.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .text_xs()
+                                                    .whitespace_nowrap()
+                                                    .text_color(p.popover_foreground)
+                                                    .cursor_pointer()
+                                                    .hover(move |st| st.bg(p.muted))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_menu_id = None;
+                                                        st_diff.update(cx, |s, cx| s.open_profile_diff(id_diff.clone(), cx));
+                                                    }))
+                                                    .child(lucide_icon("git-compare", px(13.0), p.muted_foreground))
+                                                    .child(cx.t("networksettings", "configPreviewDiff")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("prof-toggle-mode-{}", pid.clone())))
+                                                    .px(px(10.0))
+                                                    .py(px(7.0))
+                                                    .rounded(px(6.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .text_xs()
+                                                    .whitespace_nowrap()
+                                                    .text_color(p.popover_foreground)
+                                                    .cursor_pointer()
+                                                    .hover(move |st| st.bg(p.muted))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_menu_id = None;
+                                                        let mut next = prof_for_mode.clone();
+                                                        next.display_mode = Some(if dm == "single" {
+                                                            "full".into()
+                                                        } else {
+                                                            "single".into()
+                                                        });
+                                                        st_mode.update(cx, |s, cx| s.save_profile_item(next, cx));
+                                                    }))
+                                                    .child(lucide_icon("layout-grid", px(13.0), p.muted_foreground))
+                                                    .child(if disp_mode == "single" {
+                                                        cx.t("profiles", "switchToFullMode")
+                                                    } else {
+                                                        cx.t("profiles", "switchToSingleMode")
+                                                    }),
+                                            )
+                                            .child(div().h(px(1.0)).my(px(2.0)).bg(p.border))
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!("prof-del-{}", id_del.clone())))
+                                                    .px(px(10.0))
+                                                    .py(px(7.0))
+                                                    .rounded(px(6.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .text_xs()
+                                                    .whitespace_nowrap()
+                                                    .text_color(p.destructive)
+                                                    .cursor_pointer()
+                                                    .hover(move |st| st.bg(p.destructive.opacity(0.14)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_menu_id = None;
+                                                        st_del.update(cx, |s, cx| {
+                                                            s.profiles_ui.delete_confirm_id = Some(id_del.clone());
+                                                            cx.notify();
+                                                        });
+                                                    }))
+                                                    .child(lucide_icon("trash", px(13.0), p.destructive))
+                                                    .child(cx.t("profiles", "delete")),
+                                            ),
+                                    )
+                                    .with_priority(20),
+                                )
+                            }),
+                    ),
+            )
+            // Middle Body: Scrollable stacked compact SubscriptionInfo + 2x2 metadata in Cards mode, or 3-col SubscriptionInfo in List mode
+            .child({
+                let info = prof.extra.as_ref();
+                let total_opt = info.and_then(|e| e.total);
+                let expire_opt = info.and_then(|e| e.expire);
+                let dl_opt = info.and_then(|e| e.download);
+                let ul_opt = info.and_then(|e| e.upload);
+                let no_expiration = expire_opt == Some(0);
+
+                let locale = cx.locale().to_string();
+                let rem_str = match (total_opt, &health) {
+                    (Some(0), _) => cx.t("profiles", "unlimitedTraffic"),
+                    (Some(_), Some(h)) if h.total > 0 => format_bytes_locale(h.remaining, &locale),
+                    _ => cx.t("profiles", "notProvided"),
+                };
+                let is_quota_zero = health
+                    .as_ref()
+                    .map(|h| h.total > 0 && h.remaining == 0)
+                    .unwrap_or(false);
+                let days_str = if no_expiration {
+                    cx.t("profiles", "noExpiration")
+                } else if let Some(h) = &health {
+                    if h.is_expired {
+                        cx.t("profiles", "expired")
+                    } else if let Some(days) = h.days_remaining {
+                        cx.t_args("profiles", "daysValue", &[("count", &days.to_string())])
+                    } else {
+                        cx.t("profiles", "notProvided")
+                    }
+                } else {
+                    cx.t("profiles", "notProvided")
+                };
+                let exp_date = if no_expiration {
+                    cx.t("profiles", "noExpiration")
+                } else if let Some(exp) = expire_opt.filter(|&v| v > 0) {
+                    format_unix_date(exp)
+                } else {
+                    cx.t("profiles", "notProvided")
+                };
+
+                let is_expired = health.as_ref().map(|h| h.is_expired).unwrap_or(false);
+                let is_expiring_soon = health.as_ref().map(|h| h.is_expiring_soon).unwrap_or(false);
+                let bar_data = health.as_ref().filter(|h| h.total > 0).map(|h| {
+                    let bar_color = match h.quota_state {
+                        Some(QuotaHealth::Exhausted) => p.destructive,
+                        Some(QuotaHealth::Near) => p.warning,
+                        _ => p.primary,
+                    };
+                    (h.percent, bar_color)
+                });
+
+                let device_banner = prof.device_status.clone().map(|ds| {
+                    let msg = if ds == "limit" {
+                        cx.t("profiles", "deviceLimitNotice")
+                    } else {
+                        cx.t("profiles", "hwidRequiredNotice")
+                    };
+                    let sup_url = prof.support_url.clone().filter(|url| url.starts_with("https://"));
+                    let pid_sup = pid.clone();
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex_shrink_0()
+                        .p(px(if is_cards { 10.0 } else { 12.0 }))
+                        .rounded(px(8.0))
+                        .bg(p.warning.opacity(0.05))
+                        .border_1()
+                        .border_color(p.warning.opacity(0.25))
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(4.0))
+                        .text_size(px(if is_cards { 11.0 } else { 12.0 }))
+                        .line_height(px(17.0))
+                        .text_color(p.warning)
+                        .child(div().w_full().whitespace_normal().child(msg))
+                        .when_some(sup_url, |r, url| {
+                            r.child(
+                                div()
+                                    .id(SharedString::from(format!("prof-sup-link-{}", pid_sup)))
+                                    .max_w_full()
+                                    .whitespace_normal()
+                                    .underline()
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        let _ = st_sup
+                                            .read(cx)
+                                            .services
+                                            .hooks
+                                            .open_external_url(url.clone());
+                                    })
+                                    .child(cx.t("profiles", "providerSupport")),
+                            )
+                        })
+                });
+
+                let announce_banner = if announce_open {
+                    prof.announce.clone().map(|ann| {
+                        div()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(p.primary.opacity(0.08))
+                            .border_1()
+                            .border_color(p.primary.opacity(0.28))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(11.0))
+                            .text_color(p.foreground)
+                            .child(lucide_icon("megaphone", px(12.0), p.primary))
+                            .child(ann)
+                    })
+                } else {
+                    None
+                };
+
+                if is_cards {
+                    let interval_val = prof
+                        .update_interval
+                        .or(prof.server_interval)
+                        .unwrap_or(1440);
+                    let auto_upd_val = if is_remote {
+                        if prof.auto_update.unwrap_or(true) {
+                            cx.t_args("profiles", "minutesShort", &[("count", &interval_val.to_string())])
+                        } else {
+                            cx.t("profiles", "autoUpdateDisabled")
+                        }
+                    } else {
+                        cx.t("profiles", "localYAML")
+                    };
+                    let custom_rules_val = if !prof.custom_rules.is_empty() {
+                        prof.custom_rules.len().to_string()
+                    } else {
+                        cx.t("profiles", "noCustomRules")
+                    };
+
+                    div()
+                        .id(SharedString::from(format!("prof-card-body-{}", pid.clone())))
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .child(if is_remote {
+                            // Exact Electron compact SubscriptionInfo
+                            div()
+                                .p(px(14.0))
+                                .rounded(px(12.0))
+                                .bg(p.background.opacity(0.28))
+                                .border_1()
+                                .border_color(p.border.opacity(0.6))
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(
                                     div()
                                         .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
                                         .child(
                                             div()
                                                 .flex()
-                                                .justify_between()
+                                                .items_center()
+                                                .gap(px(6.0))
                                                 .text_size(px(11.0))
                                                 .text_color(p.muted_foreground)
-                                                .child(format!(
-                                                    "{} / {}",
-                                                    format_bytes(used),
-                                                    format_bytes(total)
-                                                ))
-                                                .child(format!("{:.0}%", pct)),
+                                                .child(lucide_icon("gauge", px(14.0), p.primary))
+                                                .child(cx.t("profiles", "trafficRemaining")),
                                         )
                                         .child(
                                             div()
-                                                .h(px(5.0))
+                                                .text_sm()
+                                                .font_bold()
+                                                .whitespace_nowrap()
+                                                .text_color(if is_quota_zero {
+                                                    p.warning
+                                                } else {
+                                                    p.foreground
+                                                })
+                                                .child(rem_str),
+                                        ),
+                                )
+                                .when_some(bar_data, |c, (pct, bar_color)| {
+                                    c.child(
+                                        div()
+                                            .w_full()
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(p.muted)
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .h_full()
+                                                    .w(gpui::relative(
+                                                        (pct as f32 / 100.0).clamp(0.0, 1.0),
+                                                    ))
+                                                    .rounded_full()
+                                                    .bg(bar_color),
+                                            ),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .pt(px(10.0))
+                                        .border_t_1()
+                                        .border_color(p.border.opacity(0.45))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap(px(10.0))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(3.0))
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(4.0))
+                                                                .text_size(px(10.0))
+                                                                .text_color(p.muted_foreground)
+                                                                .child(lucide_icon(
+                                                                    "clock-3",
+                                                                    px(11.0),
+                                                                    p.muted_foreground,
+                                                                ))
+                                                                .child(cx.t("profiles", "daysRemaining")),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_medium()
+                                                                .text_color(
+                                                                    if is_expired || is_expiring_soon {
+                                                                        p.warning
+                                                                    } else {
+                                                                        p.foreground
+                                                                    },
+                                                                )
+                                                                .child(days_str),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(3.0))
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(4.0))
+                                                                .text_size(px(10.0))
+                                                                .text_color(p.muted_foreground)
+                                                                .child(lucide_icon(
+                                                                    "calendar-days",
+                                                                    px(11.0),
+                                                                    p.muted_foreground,
+                                                                ))
+                                                                .child(cx.t("profiles", "expiresOn")),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_medium()
+                                                                .text_color(if is_expired {
+                                                                    p.warning
+                                                                } else {
+                                                                    p.foreground
+                                                                })
+                                                                .child(exp_date),
+                                                        ),
+                                                ),
+                                        )
+                                        .when(dl_opt.is_some() || ul_opt.is_some(), |grid| {
+                                            grid.child(
+                                                div()
+                                                    .flex()
+                                                    .gap(px(10.0))
+                                                    .when_some(dl_opt, |row, dl| {
+                                                        row.child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w(px(0.0))
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(px(3.0))
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap(px(4.0))
+                                                                        .text_size(px(10.0))
+                                                                        .text_color(p.muted_foreground)
+                                                                        .child(lucide_icon(
+                                                                            "arrow-down",
+                                                                            px(11.0),
+                                                                            p.muted_foreground,
+                                                                        ))
+                                                                        .child(cx.t("profiles", "trafficDownload")),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_medium()
+                                                                        .text_color(p.foreground)
+                                                                        .child(format_bytes_locale(dl, &locale)),
+                                                                ),
+                                                        )
+                                                    })
+                                                    .when_some(ul_opt, |row, ul| {
+                                                        row.child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w(px(0.0))
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(px(3.0))
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap(px(4.0))
+                                                                        .text_size(px(10.0))
+                                                                        .text_color(p.muted_foreground)
+                                                                        .child(lucide_icon(
+                                                                            "arrow-up",
+                                                                            px(11.0),
+                                                                            p.muted_foreground,
+                                                                        ))
+                                                                        .child(cx.t("profiles", "trafficUpload")),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .font_medium()
+                                                                        .text_color(p.foreground)
+                                                                        .child(format_bytes_locale(ul, &locale)),
+                                                                ),
+                                                        )
+                                                    }),
+                                            )
+                                        }),
+                                )
+                                .into_any_element()
+                        } else {
+                            // Local YAML card block (exact Electron ProfileCard.tsx)
+                            div()
+                                .p(px(14.0))
+                                .rounded(px(12.0))
+                                .bg(p.background.opacity(0.28))
+                                .border_1()
+                                .border_color(p.border.opacity(0.6))
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .size(px(32.0))
+                                                .rounded(px(8.0))
+                                                .bg(p.warning.opacity(0.15))
+                                                .border_1()
+                                                .border_color(p.warning.opacity(0.3))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(lucide_icon("file-code", px(15.0), p.warning)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .flex()
+                                                .flex_col()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .text_color(p.foreground)
+                                                        .child(cx.t("profiles", "localYAML")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .text_color(p.muted_foreground)
+                                                        .child(cx.t("profiles", "localYAMLConfigDesc")),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .pt(px(6.0))
+                                        .border_t_1()
+                                        .border_color(p.border.opacity(0.45))
+                                        .text_size(px(11.0))
+                                        .text_color(p.muted_foreground)
+                                        .child(cx.t("profiles", "yamlProfileHint")),
+                                )
+                                .into_any_element()
+                        })
+                        .when_some(device_banner, |body, el| body.child(el))
+                        .when_some(announce_banner, |body, el| body.child(el))
+                        // Exact Electron 2x2 metadata card
+                        .child(
+                            div()
+                                .p(px(12.0))
+                                .rounded(px(12.0))
+                                .bg(p.background.opacity(0.28))
+                                .border_1()
+                                .border_color(p.border.opacity(0.6))
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .text_color(p.muted_foreground)
+                                                        .child(cx.t("profiles", "autoUpdate")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_medium()
+                                                        .text_color(p.foreground)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .child(auto_upd_val),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .text_color(p.muted_foreground)
+                                                        .child(cx.t("profiles", "displayMode")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_medium()
+                                                        .text_color(p.foreground)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .child(if disp_mode == "single" {
+                                                            cx.t("profiles", "displayModeSingle")
+                                                        } else {
+                                                            cx.t("profiles", "displayModeFull")
+                                                        }),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .text_color(p.muted_foreground)
+                                                        .child(cx.t("profiles", "customRulesTab")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_medium()
+                                                        .text_color(p.foreground)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .child(custom_rules_val),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(10.0))
+                                                        .text_color(p.muted_foreground)
+                                                        .child(cx.t("profiles", "updateViaProxy")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_medium()
+                                                        .text_color(p.foreground)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .child(if prof.update_via_proxy.unwrap_or(false) {
+                                                            cx.t("profiles", "enabledShort")
+                                                        } else {
+                                                            cx.t("profiles", "disabledShort")
+                                                        }),
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    // List mode: 3-column SubscriptionInfo + device/announce banners
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .when_some(device_banner, |col, el| col.child(el))
+                        .when_some(announce_banner, |col, el| col.child(el))
+                        .when(is_remote, |col| {
+                            col.child(
+                                div()
+                                    .p(px(12.0))
+                                    .rounded(px(10.0))
+                                    .bg(p.muted.opacity(0.30))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_start()
+                                            .gap(px(12.0))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .flex()
+                                                    .items_start()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div().mt(px(2.0)).child(lucide_icon(
+                                                            "gauge",
+                                                            px(13.0),
+                                                            p.muted_foreground,
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap(px(3.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(10.0))
+                                                                    .text_color(p.muted_foreground)
+                                                                    .child(cx.t("profiles", "trafficRemaining")),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .font_medium()
+                                                                    .text_color(if is_quota_zero {
+                                                                        p.warning
+                                                                    } else {
+                                                                        p.foreground
+                                                                    })
+                                                                    .child(rem_str),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .flex()
+                                                    .items_start()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div().mt(px(2.0)).child(lucide_icon(
+                                                            "clock-3",
+                                                            px(13.0),
+                                                            p.muted_foreground,
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap(px(3.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(10.0))
+                                                                    .text_color(p.muted_foreground)
+                                                                    .child(cx.t("profiles", "daysRemaining")),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .font_medium()
+                                                                    .text_color(
+                                                                        if is_expired || is_expiring_soon {
+                                                                            p.warning
+                                                                        } else {
+                                                                            p.foreground
+                                                                        },
+                                                                    )
+                                                                    .child(days_str),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w(px(0.0))
+                                                    .flex()
+                                                    .items_start()
+                                                    .justify_end()
+                                                    .gap(px(8.0))
+                                                    .child(
+                                                        div().mt(px(2.0)).child(lucide_icon(
+                                                            "calendar-days",
+                                                            px(13.0),
+                                                            p.muted_foreground,
+                                                        )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .items_end()
+                                                            .gap(px(3.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_size(px(10.0))
+                                                                    .text_color(p.muted_foreground)
+                                                                    .child(cx.t("profiles", "expiresOn")),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .font_medium()
+                                                                    .text_color(if is_expired {
+                                                                        p.warning
+                                                                    } else {
+                                                                        p.foreground
+                                                                    })
+                                                                    .child(exp_date),
+                                                            ),
+                                                    ),
+                                            ),
+                                    )
+                                    .when_some(bar_data, |c, (pct, bar_color)| {
+                                        c.child(
+                                            div()
                                                 .w_full()
+                                                .h(px(6.0))
                                                 .rounded_full()
                                                 .bg(p.muted)
                                                 .overflow_hidden()
                                                 .child(
                                                     div()
                                                         .h_full()
-                                                        .w(gpui::relative((pct as f32) / 100.0))
+                                                        .w(gpui::relative(
+                                                            (pct as f32 / 100.0).clamp(0.0, 1.0),
+                                                        ))
                                                         .rounded_full()
-                                                        .bg(p.primary),
+                                                        .bg(bar_color),
                                                 ),
-                                        ),
-                                )
+                                        )
+                                    }),
+                            )
+                        })
+                        .into_any_element()
+                }
+            })
+            // Bottom Action Bar: Updated timestamp + Select/Active + icon-only Edit Rules (pinned to bottom in Cards mode)
+            .child({
+                let upd_secs = if prof.updated_at > 10_000_000_000 {
+                    prof.updated_at / 1000
+                } else {
+                    prof.updated_at
+                };
+                let upd_date = format_unix_timestamp(upd_secs);
+                let upd_lbl = cx.t_args("profiles", "updated", &[("date", &upd_date)]);
+
+                let action_buttons = div()
+                    .flex()
+                    .items_center()
+                    .when(is_cards, |row| row.w_full())
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("prof-select-{}", id_sel.clone())))
+                            .when(is_cards, |b| b.flex_1().h(px(36.0)))
+                            .when(!is_cards, |b| b.h(px(28.0)).px(px(12.0)))
+                            .rounded(px(7.0))
+                            .bg(if is_active {
+                                p.primary.opacity(0.15)
+                            } else {
+                                p.card.opacity(0.6)
                             })
-                            // Action buttons row
+                            .border_1()
+                            .border_color(if is_active {
+                                p.primary.opacity(0.35)
+                            } else {
+                                p.border
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(6.0))
+                            .text_xs()
+                            .font_medium()
+                            .text_color(if is_active { p.primary } else { p.foreground })
+                            .cursor_pointer()
+                            .when(!is_active, |b| {
+                                b.hover(move |st| {
+                                    st.border_color(p.primary.opacity(0.6))
+                                        .bg(p.primary.opacity(0.06))
+                                        .text_color(p.primary)
+                                })
+                            })
+                            .on_click(move |_, _, cx| {
+                                if !is_active {
+                                    st_sel.update(cx, |s, cx| s.activate_profile(id_sel.clone(), cx));
+                                }
+                            })
+                            .when(is_active && !is_activating, |b| {
+                                b.child(lucide_icon("check", px(14.0), p.primary))
+                            })
+                            .child(select_lbl),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("prof-edit-rules-{}", id_rules.clone())))
+                            .size(if is_cards { px(36.0) } else { px(28.0) })
+                            .flex_shrink_0()
+                            .rounded(px(7.0))
+                            .bg(p.card.opacity(0.6))
+                            .border_1()
+                            .border_color(p.border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .tooltip(app_tooltip(cx.t("profiles", "editRules")))
+                            .hover(move |st| st.bg(p.muted))
+                            .on_click(move |_, _, cx| {
+                                st_rules.update(cx, |s, cx| {
+                                    s.open_profile_rule_editor(id_rules.clone(), cx);
+                                });
+                            })
+                            .child(lucide_icon("route", px(14.0), p.muted_foreground)),
+                    );
+
+                if is_cards {
+                    div()
+                        .mt_auto()
+                        .pt(px(12.0))
+                        .border_t_1()
+                        .border_color(p.border.opacity(0.6))
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(p.muted_foreground)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(upd_lbl),
+                        )
+                        .child(action_buttons)
+                        .into_any_element()
+                } else {
+                    div()
+                        .pt(px(10.0))
+                        .border_t_1()
+                        .border_color(p.border.opacity(0.6))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(p.muted_foreground)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(upd_lbl),
+                        )
+                        .child(action_buttons)
+                        .into_any_element()
+                }
+            })
+    }
+
+    fn render_add_profile_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette().clone();
+        let s = self.state.read(cx);
+        let submitting = s.profiles_ui.add_submitting;
+        let err = s.profiles_ui.add_error.clone();
+        let local = self.add_mode_local;
+        let adv = self.add_advanced_open;
+        let hwid = self.add_send_hwid;
+        let via_proxy = self.add_update_via_proxy;
+
+        let st_close = self.state.clone();
+        let st_cancel = self.state.clone();
+
+        modal_backdrop("add-prof-backdrop", self.state.read(cx).closing_dialog,
+                div()
+                    .w(px(448.0))
+                    .max_w_full()
+                    .max_h_full()
+                    .id("add-profile-scroll").overflow_y_scroll()
+                    .p(px(24.0))
+                    .rounded(px(12.0))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap(px(6.0))
-                                    .pt(px(4.0))
-                                    .border_t_1()
-                                    .border_color(p.border)
-                                    .when(is_remote, |row| {
-                                        row.child(
-                                            div()
-                                                .id(("prof-upd", idx))
-                                                .p(px(6.0))
-                                                .rounded(px(6.0))
-                                                .hover(move |st| st.bg(p.muted))
-                                                .on_click(move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    upd_ent.update(cx, |s, cx| {
-                                                        s.update_profile_by_id(pid_upd.clone(), cx)
-                                                    });
-                                                })
-                                                .child(lucide_icon(
-                                                    if is_updating {
-                                                        "loader-circle"
-                                                    } else {
-                                                        "refresh-cw"
-                                                    },
-                                                    px(14.0),
-                                                    p.muted_foreground,
-                                                )),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .id(("prof-info", idx))
-                                            .p(px(6.0))
-                                            .rounded(px(6.0))
-                                            .hover(move |st| st.bg(p.muted))
-                                            .on_click(move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                info_ent.update(cx, |s, cx| {
-                                                    s.profiles_ui.info_target_id =
-                                                        Some(pid_info.clone());
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(lucide_icon("info", px(14.0), p.muted_foreground)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("prof-meta", idx))
-                                            .p(px(6.0))
-                                            .rounded(px(6.0))
-                                            .hover(move |st| st.bg(p.muted))
-                                            .on_click(move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                meta_ent.update(cx, |s, cx| {
-                                                    s.profiles_ui.edit_meta_target_id =
-                                                        Some(pid_meta.clone());
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(lucide_icon(
-                                                "pencil",
-                                                px(14.0),
-                                                p.muted_foreground,
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("prof-diff", idx))
-                                            .p(px(6.0))
-                                            .rounded(px(6.0))
-                                            .hover(move |st| st.bg(p.muted))
-                                            .on_click(move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                diff_ent.update(cx, |s, cx| {
-                                                    s.open_profile_diff(pid_diff.clone(), cx);
-                                                });
-                                            })
-                                            .child(lucide_icon(
-                                                "git-compare",
-                                                px(14.0),
-                                                p.muted_foreground,
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("prof-edit", idx))
-                                            .p(px(6.0))
-                                            .rounded(px(6.0))
-                                            .hover(move |st| st.bg(p.muted))
-                                            .on_click(move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                edit_ent.update(cx, |s, cx| {
-                                                    s.open_profile_editor(pid_edit.clone(), cx);
-                                                });
-                                            })
-                                            .child(lucide_icon(
-                                                "file-code",
-                                                px(14.0),
-                                                p.muted_foreground,
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("prof-del", idx))
-                                            .p(px(6.0))
-                                            .rounded(px(6.0))
-                                            .hover(move |st| st.bg(p.destructive.opacity(0.15)))
-                                            .on_click(move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                del_ent.update(cx, |s, cx| {
-                                                    s.profiles_ui.delete_target_id =
-                                                        Some(pid_del.clone());
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(lucide_icon(
-                                                "trash-2",
-                                                px(14.0),
-                                                p.destructive,
-                                            )),
-                                    ),
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("profiles", "addSubscription")),
                             )
-                    }))
-                    .into_any_element()
-            })
-            // AddProfileDialog
-            .when(ui.add_dialog_open, |el| {
-                let close_ent = self.state.clone();
-                let type_rem_ent = self.state.clone();
-                let type_loc_ent = self.state.clone();
-                let submit_ent = self.state.clone();
-                let url_input = self.url_input.clone();
-                let name_input = self.name_input.clone();
-                let is_remote = ui.add_is_remote;
-
-                el.child(
-                    div()
-                        .id("add-profile-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(gpui::black().opacity(0.55))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(move |_, _, cx| {
-                            close_ent.update(cx, |s, cx| {
-                                s.profiles_ui.add_dialog_open = false;
-                                cx.notify();
-                            });
-                        })
-                        .child(
+                            .child(
+                                div()
+                                    .id("add-prof-x")
+                                    .flex_shrink_0()
+                                    .p(px(6.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.muted))
+                                    .on_click(move |_, _, cx| {
+                                        st_close.update(cx, |s, cx| {
+                                            s.close_active_modal(cx);
+                                        });
+                                    })
+                                    .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                            ),
+                    )
+                    // Remote vs Local tabs
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.0))
+                            .p(px(3.0))
+                            .rounded(px(8.0))
+                            .bg(p.background)
+                            .border_1()
+                            .border_color(p.border)
+                            .child(
+                                div()
+                                    .id("add-tab-remote")
+                                    .flex_1()
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .text_center()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .when(!local, |b| b.bg(p.card).font_medium().text_color(p.primary))
+                                    .when(local, |b| b.text_color(p.muted_foreground))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.add_mode_local = false;
+                                        cx.notify();
+                                    }))
+                                    .child(cx.t("profiles", "remoteURL")),
+                            )
+                            .child(
+                                div()
+                                    .id("add-tab-local")
+                                    .flex_1()
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .text_center()
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .when(local, |b| b.bg(p.card).font_medium().text_color(p.primary))
+                                    .when(!local, |b| b.text_color(p.muted_foreground))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.add_mode_local = true;
+                                        cx.notify();
+                                    }))
+                                    .child(cx.t("profiles", "localYAML")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(cx.t("profiles", "profileName")),
+                            )
+                            .child(Input::new(&self.add_name_input)),
+                    )
+                    .when(!local, |col| {
+                        col.child(
                             div()
-                                .id("add-profile-card")
-                                .w(px(440.0))
-                                .p(px(20.0))
-                                .rounded(px(16.0))
-                                .bg(p.popover)
-                                .border_1()
-                                .border_color(p.border)
-                                .shadow_lg()
                                 .flex()
                                 .flex_col()
-                                .gap(px(14.0))
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(p.foreground)
-                                        .child(cx.t("profiles", "addProfile")),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .id("add-type-remote")
-                                                .flex_1()
-                                                .py(px(6.0))
-                                                .rounded(px(8.0))
-                                                .border_1()
-                                                .border_color(if is_remote {
-                                                    p.primary
-                                                } else {
-                                                    p.border
-                                                })
-                                                .bg(if is_remote {
-                                                    p.primary.opacity(0.12)
-                                                } else {
-                                                    p.card
-                                                })
-                                                .text_xs()
-                                                .text_center()
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    type_rem_ent.update(cx, |s, cx| {
-                                                        s.profiles_ui.add_is_remote = true;
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .child("Remote URL"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("add-type-local")
-                                                .flex_1()
-                                                .py(px(6.0))
-                                                .rounded(px(8.0))
-                                                .border_1()
-                                                .border_color(if !is_remote {
-                                                    p.primary
-                                                } else {
-                                                    p.border
-                                                })
-                                                .bg(if !is_remote {
-                                                    p.primary.opacity(0.12)
-                                                } else {
-                                                    p.card
-                                                })
-                                                .text_xs()
-                                                .text_center()
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    type_loc_ent.update(cx, |s, cx| {
-                                                        s.profiles_ui.add_is_remote = false;
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .child("Local"),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.muted_foreground)
-                                                .child("Name"),
-                                        )
-                                        .child(Input::new(&self.name_input)),
-                                )
-                                .when(is_remote, |col| {
-                                    col.child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(p.muted_foreground)
-                                                    .child("Subscription URL"),
-                                            )
-                                            .child(Input::new(&self.url_input)),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex()
-                                        .justify_end()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .id("add-prof-cancel")
-                                                .px(px(14.0))
-                                                .py(px(7.0))
-                                                .rounded(px(8.0))
-                                                .border_1()
-                                                .border_color(p.border)
-                                                .text_xs()
-                                                .cursor_pointer()
-                                                .on_click({
-                                                    let c = self.state.clone();
-                                                    move |_, _, cx| {
-                                                        c.update(cx, |s, cx| {
-                                                            s.profiles_ui.add_dialog_open = false;
-                                                            cx.notify();
-                                                        });
-                                                    }
-                                                })
-                                                .child(cx.t("app", "cancel")),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("add-prof-submit")
-                                                .px(px(14.0))
-                                                .py(px(7.0))
-                                                .rounded(px(8.0))
-                                                .bg(p.primary)
-                                                .text_xs()
-                                                .font_medium()
-                                                .text_color(p.primary_foreground)
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    let url_val =
-                                                        url_input.read(cx).value().to_string();
-                                                    let name_val =
-                                                        name_input.read(cx).value().to_string();
-                                                    let dto = AddProfileDto {
-                                                        name: if name_val.trim().is_empty() {
-                                                            None
-                                                        } else {
-                                                            Some(name_val)
-                                                        },
-                                                        url: if is_remote {
-                                                            Some(url_val)
-                                                        } else {
-                                                            None
-                                                        },
-                                                        profile_type: if is_remote {
-                                                            "remote".into()
-                                                        } else {
-                                                            "local".into()
-                                                        },
-                                                        content: if is_remote {
-                                                            None
-                                                        } else {
-                                                            Some("proxies: []\nrules:\n  - MATCH,DIRECT\n".into())
-                                                        },
-                                                    };
-                                                    submit_ent.update(cx, |s, cx| {
-                                                        s.profiles_ui.add_dialog_open = false;
-                                                        s.add_profile(dto, cx);
-                                                    });
-                                                })
-                                                .child(cx.t("profiles", "addProfile")),
-                                        ),
-                                ),
-                        ),
-                )
-            })
-            // DeleteProfileDialog
-            .when_some(ui.delete_target_id.clone(), |el, del_id| {
-                let close_ent = self.state.clone();
-                let confirm_ent = self.state.clone();
-                el.child(
-                    div()
-                        .id("del-prof-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(gpui::black().opacity(0.55))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(move |_, _, cx| {
-                            close_ent.update(cx, |s, cx| {
-                                s.profiles_ui.delete_target_id = None;
-                                cx.notify();
-                            });
-                        })
-                        .child(
-                            div()
-                                .id("del-prof-card")
-                                .w(px(380.0))
-                                .p(px(20.0))
-                                .rounded(px(16.0))
-                                .bg(p.popover)
-                                .border_1()
-                                .border_color(p.border)
-                                .shadow_lg()
-                                .flex()
-                                .flex_col()
-                                .gap(px(14.0))
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(p.foreground)
-                                        .child(cx.t("profiles", "deleteProfile")),
-                                )
+                                .gap(px(4.0))
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(p.muted_foreground)
-                                        .child(cx.t("profiles", "deleteConfirm")),
+                                        .child(cx.t("profiles", "subscriptionURL")),
                                 )
+                                .child(Input::new(&self.add_url_input))
                                 .child(
                                     div()
-                                        .flex()
-                                        .justify_end()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .id("del-prof-cancel")
-                                                .px(px(14.0))
-                                                .py(px(7.0))
-                                                .rounded(px(8.0))
-                                                .border_1()
-                                                .border_color(p.border)
-                                                .text_xs()
-                                                .cursor_pointer()
-                                                .on_click({
-                                                    let c = self.state.clone();
-                                                    move |_, _, cx| {
-                                                        c.update(cx, |s, cx| {
-                                                            s.profiles_ui.delete_target_id = None;
-                                                            cx.notify();
-                                                        });
-                                                    }
-                                                })
-                                                .child(cx.t("app", "cancel")),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("del-prof-confirm")
-                                                .px(px(14.0))
-                                                .py(px(7.0))
-                                                .rounded(px(8.0))
-                                                .bg(p.destructive)
-                                                .text_xs()
-                                                .font_medium()
-                                                .text_color(p.destructive_foreground)
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    confirm_ent.update(cx, |s, cx| {
-                                                        s.delete_profile_by_id(del_id.clone(), cx);
-                                                    });
-                                                })
-                                                .child(cx.t("profiles", "delete")),
-                                        ),
+                                        .text_size(px(10.5))
+                                        .text_color(p.muted_foreground)
+                                        .child(cx.t("profiles", "clashUrlSupportHint")),
                                 ),
-                        ),
-                )
-            })
-            // ProfileFileEditorDialog (YAML)
-            .when_some(ui.editing_profile_id.clone(), |el, edit_id| {
-                let close_ent = self.state.clone();
-                let save_ent = self.state.clone();
-                let yaml_inp = self.yaml_input.clone();
-                el.child(
-                    div()
-                        .id("edit-prof-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(gpui::black().opacity(0.6))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(move |_, _, cx| {
-                            close_ent.update(cx, |s, cx| {
-                                s.profiles_ui.editing_profile_id = None;
-                                cx.notify();
-                            });
-                        })
+                        )
+                        // Collapsible Advanced
                         .child(
                             div()
-                                .id("edit-prof-card")
-                                .w(px(720.0))
-                                .h(px(540.0))
-                                .p(px(20.0))
-                                .rounded(px(16.0))
-                                .bg(p.popover)
-                                .border_1()
-                                .border_color(p.border)
-                                .shadow_lg()
                                 .flex()
                                 .flex_col()
-                                .gap(px(12.0))
-                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .gap(px(8.0))
                                 .child(
                                     div()
+                                        .id("add-adv-toggle")
                                         .flex()
                                         .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_semibold()
-                                                .text_color(p.foreground)
-                                                .child("Edit Profile YAML"),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    div()
-                                                        .id("edit-prof-save")
-                                                        .px(px(14.0))
-                                                        .py(px(6.0))
-                                                        .rounded(px(8.0))
-                                                        .bg(p.primary)
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .text_color(p.primary_foreground)
-                                                        .cursor_pointer()
-                                                        .on_click(move |_, _, cx| {
-                                                            let text = yaml_inp
-                                                                .read(cx)
-                                                                .value()
-                                                                .to_string();
-                                                            save_ent.update(cx, |s, cx| {
-                                                                s.save_profile_editor(
-                                                                    edit_id.clone(),
-                                                                    text,
-                                                                    cx,
-                                                                );
-                                                            });
-                                                        })
-                                                        .child(cx.t("common", "save")),
-                                                ),
-                                        ),
+                                        .gap(px(5.0))
+                                        .text_xs()
+                                        .text_color(p.muted_foreground)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.add_advanced_open = !this.add_advanced_open;
+                                            cx.notify();
+                                        }))
+                                        .child(lucide_icon(
+                                            if adv { "chevron-down" } else { "chevron-right" },
+                                            px(13.0),
+                                            p.muted_foreground,
+                                        ))
+                                        .child(cx.t("profiles", "advanced")),
                                 )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_h(px(0.0))
-                                        .child(Editor::new(&self.yaml_input).h_full()),
-                                ),
-                        ),
-                )
-            })
-            // ProfileInfoDialog
-            .when_some(
-                ui.info_target_id
-                    .as_deref()
-                    .and_then(|id| profiles.iter().find(|pr| pr.id == id).cloned()),
-                |el, prof| {
-                    let close_ent = self.state.clone();
-                    let extra = prof.extra.unwrap_or_default();
-                    let up = format_bytes(extra.upload.unwrap_or(0));
-                    let down = format_bytes(extra.download.unwrap_or(0));
-                    let total = extra
-                        .total
-                        .map(format_bytes)
-                        .unwrap_or_else(|| "Unlimited".into());
-                    let kv = |k: &str, v: String| {
-                        div()
-                            .flex()
-                            .justify_between()
-                            .py(px(6.0))
-                            .border_b_1()
-                            .border_color(p.border)
-                            .child(div().text_xs().text_color(p.muted_foreground).child(k.to_string()))
-                            .child(div().text_xs().font_medium().text_color(p.foreground).child(v))
-                    };
-                    el.child(
-                        div()
-                            .id("prof-info-backdrop")
-                            .absolute()
-                            .inset_0()
-                            .bg(gpui::black().opacity(0.55))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(move |_, _, cx| {
-                                close_ent.update(cx, |s, cx| {
-                                    s.profiles_ui.info_target_id = None;
-                                    cx.notify();
-                                });
-                            })
-                            .child(
-                                div()
-                                    .id("prof-info-card")
-                                    .w(px(460.0))
-                                    .p(px(20.0))
-                                    .rounded(px(16.0))
-                                    .bg(p.popover)
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .shadow_lg()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.0))
-                                    .on_click(|_, _, cx| cx.stop_propagation())
-                                    .child(
+                                .when(adv, |a| {
+                                    a.child(
                                         div()
                                             .flex()
+                                            .flex_wrap()
                                             .items_center()
-                                            .justify_between()
-                                            .pb(px(4.0))
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_semibold()
-                                                    .text_color(p.foreground)
-                                                    .child(prof.name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("prof-info-close")
-                                                    .p(px(4.0))
-                                                    .cursor_pointer()
-                                                    .on_click({
-                                                        let c = self.state.clone();
-                                                        move |_, _, cx| {
-                                                            c.update(cx, |s, cx| {
-                                                                s.profiles_ui.info_target_id = None;
-                                                                cx.notify();
-                                                            });
-                                                        }
-                                                    })
-                                                    .child(lucide_icon(
-                                                        "x",
-                                                        px(16.0),
-                                                        p.muted_foreground,
-                                                    )),
-                                            ),
-                                    )
-                                    .child(kv("ID", prof.id))
-                                    .child(kv("Type", prof.profile_type))
-                                    .child(kv("URL", prof.url.unwrap_or_else(|| "—".into())))
-                                    .child(kv("Upload", up))
-                                    .child(kv("Download", down))
-                                    .child(kv("Total Quota", total)),
-                            ),
-                    )
-                },
-            )
-            // ProfileEditorDialog (Metadata)
-            .when_some(
-                ui.edit_meta_target_id
-                    .as_deref()
-                    .and_then(|id| profiles.iter().find(|pr| pr.id == id).cloned()),
-                |el, prof| {
-                    let close_ent = self.state.clone();
-                    let save_ent = self.state.clone();
-                    let m_name = self.meta_name_input.clone();
-                    let m_url = self.meta_url_input.clone();
-                    let m_int = self.meta_interval_input.clone();
-                    el.child(
-                        div()
-                            .id("prof-meta-backdrop")
-                            .absolute()
-                            .inset_0()
-                            .bg(gpui::black().opacity(0.55))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_click(move |_, _, cx| {
-                                close_ent.update(cx, |s, cx| {
-                                    s.profiles_ui.edit_meta_target_id = None;
-                                    cx.notify();
-                                });
-                            })
-                            .child(
-                                div()
-                                    .id("prof-meta-card")
-                                    .w(px(460.0))
-                                    .p(px(20.0))
-                                    .rounded(px(16.0))
-                                    .bg(p.popover)
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .shadow_lg()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(12.0))
-                                    .on_click(|_, _, cx| cx.stop_propagation())
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(p.foreground)
-                                            .child("Edit Profile Settings"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
-                                            .child(div().text_xs().text_color(p.muted_foreground).child("Name"))
-                                            .child(Input::new(&self.meta_name_input)),
-                                    )
-                                    .when(prof.profile_type == "remote", |col| {
-                                        col.child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(4.0))
-                                                .child(div().text_xs().text_color(p.muted_foreground).child("URL"))
-                                                .child(Input::new(&self.meta_url_input)),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(4.0))
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(p.muted_foreground)
-                                                        .child("Update Interval (minutes)"),
-                                                )
-                                                .child(Input::new(&self.meta_interval_input)),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .justify_end()
                                             .gap(px(8.0))
                                             .child(
                                                 div()
-                                                    .id("prof-meta-save")
-                                                    .px(px(14.0))
-                                                    .py(px(7.0))
-                                                    .rounded(px(8.0))
-                                                    .bg(p.primary)
+                                                    .id("add-hwid-toggle")
+                                                    .px(px(10.0))
+                                                    .py(px(6.0))
+                                                    .rounded(px(7.0))
+                                                    .bg(if hwid { p.primary.opacity(0.15) } else { p.background })
+                                                    .border_1()
+                                                    .border_color(if hwid { p.primary } else { p.border })
                                                     .text_xs()
-                                                    .font_medium()
-                                                    .text_color(p.primary_foreground)
+                                                    .text_color(if hwid { p.primary } else { p.foreground })
                                                     .cursor_pointer()
-                                                    .on_click(move |_, _, cx| {
-                                                        let mut updated = prof.clone();
-                                                        let n = m_name.read(cx).value().trim().to_string();
-                                                        if !n.is_empty() {
-                                                            updated.name = n;
-                                                        }
-                                                        let u = m_url.read(cx).value().trim().to_string();
-                                                        if !u.is_empty() {
-                                                            updated.url = Some(u);
-                                                        }
-                                                        if let Ok(mins) = m_int.read(cx).value().trim().parse::<u32>() {
-                                                            updated.update_interval = Some(mins);
-                                                        }
-                                                        save_ent.update(cx, |s, cx| {
-                                                            s.save_profile_metadata(updated, cx);
-                                                        });
-                                                    })
-                                                    .child(cx.t("common", "save")),
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.add_send_hwid = !this.add_send_hwid;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(cx.t("profiles", "sendHwid")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("add-proxy-toggle")
+                                                    .px(px(10.0))
+                                                    .py(px(6.0))
+                                                    .rounded(px(7.0))
+                                                    .bg(if via_proxy { p.primary.opacity(0.15) } else { p.background })
+                                                    .border_1()
+                                                    .border_color(if via_proxy { p.primary } else { p.border })
+                                                    .text_xs()
+                                                    .text_color(if via_proxy { p.primary } else { p.foreground })
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.add_update_via_proxy = !this.add_update_via_proxy;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(cx.t("profiles", "updateViaProxy")),
                                             ),
-                                    ),
-                            ),
-                    )
-                },
-            )
-            // ProfileConfigDiffDialog (Profile YAML vs Rendered Active Config)
-            .when_some(ui.diff_profile_id.clone(), |el, _| {
-                let close_ent = self.state.clone();
-                let diff = similar::TextDiff::from_lines(&ui.diff_original, &ui.diff_rendered);
-                let lines: Vec<_> = diff
-                    .iter_all_changes()
-                    .take(250)
-                    .map(|c| {
-                        let tag = match c.tag() {
-                            similar::ChangeTag::Delete => '-',
-                            similar::ChangeTag::Insert => '+',
-                            similar::ChangeTag::Equal => ' ',
-                        };
-                        (tag, c.to_string_lossy().trim_end_matches('\n').to_string())
+                                    )
+                                }),
+                        )
                     })
-                    .collect();
-
-                el.child(
-                    div()
-                        .id("prof-diff-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(gpui::black().opacity(0.6))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(move |_, _, cx| {
-                            close_ent.update(cx, |s, cx| {
-                                s.profiles_ui.diff_profile_id = None;
-                                cx.notify();
-                            });
-                        })
-                        .child(
+                    .when(local, |col| {
+                        col.child(
                             div()
-                                .id("prof-diff-card")
-                                .w(px(760.0))
-                                .h(px(560.0))
-                                .p(px(20.0))
-                                .rounded(px(16.0))
-                                .bg(p.popover)
-                                .border_1()
-                                .border_color(p.border)
-                                .shadow_lg()
                                 .flex()
                                 .flex_col()
-                                .gap(px(12.0))
-                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.muted_foreground)
+                                        .child(cx.t("profiles", "yAMLContent")),
+                                )
+                                .child(div().h(px(220.0)).child(Editor::new(&self.add_yaml_input).h_full())),
+                        )
+                    })
+                    .when_some(err, |col, msg| {
+                        col.child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(7.0))
+                                .rounded(px(7.0))
+                                .bg(p.destructive.opacity(0.12))
+                                .text_xs()
+                                .text_color(p.destructive)
+                                .child(msg),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("add-prof-cancel")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.muted)
+                                    .text_xs()
+                                    .text_color(p.foreground)
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        st_cancel.update(cx, |s, cx| {
+                                            s.close_active_modal(cx);
+                                        });
+                                    })
+                                    .child(cx.t("profiles", "cancel")),
+                            )
+                            .child(
+                                div()
+                                    .id("add-prof-submit")
+                                    .px(px(16.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.primary)
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(p.primary_foreground)
+                                    .cursor_pointer()
+                                    .when(submitting, |b| b.opacity(0.6))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let name = this.add_name_input.read(cx).value().trim().to_string();
+                                        let dto = if this.add_mode_local {
+                                            let yaml = this.add_yaml_input.read(cx).value().to_string();
+                                            AddProfileDto {
+                                                name: if name.is_empty() { None } else { Some(name) },
+                                                url: None,
+                                                profile_type: "local".into(),
+                                                content: Some(yaml),
+                                                ..Default::default()
+                                            }
+                                        } else {
+                                            let url = this.add_url_input.read(cx).value().trim().to_string();
+                                            if url.is_empty() {
+                                                let err_msg = cx.t("profiles", "subscriptionUrlRequired");
+                                                this.state.update(cx, |s, cx| {
+                                                    s.profiles_ui.add_error = Some(err_msg);
+                                                    cx.notify();
+                                                });
+                                                return;
+                                            }
+                                            AddProfileDto {
+                                                name: if name.is_empty() { None } else { Some(name) },
+                                                url: Some(url),
+                                                profile_type: "remote".into(),
+                                                content: None,
+                                                send_hwid: Some(this.add_send_hwid),
+                                                update_via_proxy: Some(this.add_update_via_proxy),
+                                                custom_ua: None,
+                                            }
+                                        };
+                                        this.state.update(cx, |s, cx| s.add_profile(dto, cx));
+                                    }))
+                                    .child(if submitting {
+                                        cx.t("profiles", "downloading")
+                                    } else {
+                                        cx.t("profiles", "saveSubscription")
+                                    }),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_profile_settings_dialog(
+        &mut self,
+        prof: ProfileItem,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = cx.palette().clone();
+        let is_remote = prof.profile_type == "remote";
+        let auto_upd = self.info_auto_update;
+        let send_hwid = self.info_send_hwid;
+        let via_proxy = self.info_update_via_proxy;
+        let hide_proto = self.info_protocols_hidden;
+        let adv = self.info_advanced_open;
+        let st_close = self.state.clone();
+        let st_cancel = self.state.clone();
+
+        let presets: &[(&str, u32)] = &[
+            ("1h", 60),
+            ("6h", 360),
+            ("12h", 720),
+            ("24h", 1440),
+        ];
+
+        modal_backdrop("prof-settings-backdrop", self.state.read(cx).closing_dialog,
+                div()
+                    .w(px(576.0))
+                    .max_w_full()
+                    .max_h(px(620.0))
+                    .overflow_hidden()
+                    .p(px(22.0))
+                    .rounded(px(12.0))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("profiles", "profileSettings")),
+                            )
+                            .child(
+                                div()
+                                    .id("prof-set-x")
+                                    .flex_shrink_0()
+                                    .p(px(6.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.muted))
+                                    .on_click(move |_, _, cx| {
+                                        st_close.update(cx, |s, cx| {
+                                            s.close_active_modal(cx);
+                                        });
+                                    })
+                                    .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("prof-settings-scroll")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.muted_foreground)
+                                            .child(cx.t("profiles", "displayName")),
+                                    )
+                                    .child(Input::new(&self.info_name_input)),
+                            )
+                            .when(is_remote, |col| {
+                                col.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.muted_foreground)
+                                                .child(cx.t("profiles", "subscriptionURL")),
+                                        )
+                                        .child(Input::new(&self.info_url_input)),
+                                )
                                 .child(
                                     div()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
                                         .justify_between()
+                                        .gap(px(8.0))
                                         .child(
                                             div()
-                                                .text_base()
-                                                .font_semibold()
-                                                .text_color(p.foreground)
-                                                .child("Config Diff (Raw Profile → Active Mihomo Config)"),
+                                                .id("info-auto-upd")
+                                                .px(px(10.0))
+                                                .py(px(6.0))
+                                                .rounded(px(7.0))
+                                                .bg(if auto_upd { p.primary.opacity(0.15) } else { p.background })
+                                                .border_1()
+                                                .border_color(if auto_upd { p.primary } else { p.border })
+                                                .text_xs()
+                                                .whitespace_nowrap()
+                                                .text_color(if auto_upd { p.primary } else { p.foreground })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.info_auto_update = !this.info_auto_update;
+                                                    cx.notify();
+                                                }))
+                                                .child(cx.t("profiles", "autoUpdate")),
                                         )
                                         .child(
                                             div()
-                                                .id("prof-diff-close")
-                                                .p(px(4.0))
-                                                .cursor_pointer()
-                                                .on_click({
-                                                    let c = self.state.clone();
-                                                    move |_, _, cx| {
-                                                        c.update(cx, |s, cx| {
-                                                            s.profiles_ui.diff_profile_id = None;
-                                                            cx.notify();
-                                                        });
-                                                    }
-                                                })
-                                                .child(lucide_icon(
-                                                    "x",
-                                                    px(16.0),
-                                                    p.muted_foreground,
-                                                )),
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .children(presets.iter().map(|(lbl, mins)| {
+                                                    let m = *mins;
+                                                    div()
+                                                        .id(SharedString::from(format!("info-preset-{}", *lbl)))
+                                                        .px(px(8.0))
+                                                        .py(px(4.0))
+                                                        .rounded(px(5.0))
+                                                        .bg(p.muted)
+                                                        .text_size(px(11.0))
+                                                        .text_color(p.foreground)
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                                            this.info_interval_input.update(cx, |inp, cx| {
+                                                                inp.set_value(m.to_string(), window, cx);
+                                                            });
+                                                        }))
+                                                        .child(*lbl)
+                                                })),
                                         ),
                                 )
                                 .child(
                                     div()
-                                        .id("prof-diff-scroll")
-                                        .flex_1()
-                                        .min_h(px(0.0))
-                                        .overflow_y_scroll()
-                                        .rounded(px(10.0))
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .bg(p.background)
-                                        .p(px(10.0))
                                         .flex()
                                         .flex_col()
-                                        .children(lines.into_iter().map(|(tag, text)| {
-                                            let (bg, fg) = match tag {
-                                                '+' => (p.success.opacity(0.14), p.success),
-                                                '-' => (p.destructive.opacity(0.14), p.destructive),
-                                                _ => (gpui::transparent_black(), p.muted_foreground),
-                                            };
+                                        .gap(px(4.0))
+                                        .child(
                                             div()
+                                                .text_xs()
+                                                .text_color(p.muted_foreground)
+                                                .child(cx.t("profiles", "updateIntervalMinutes")),
+                                        )
+                                        .child(Input::new(&self.info_interval_input)),
+                                )
+                            })
+                            // Advanced toggle
+                            .child(
+                                div()
+                                    .id("info-adv-toggle")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.info_advanced_open = !this.info_advanced_open;
+                                        cx.notify();
+                                    }))
+                                    .child(lucide_icon(
+                                        if adv { "chevron-down" } else { "chevron-right" },
+                                        px(13.0),
+                                        p.muted_foreground,
+                                    ))
+                                    .child(cx.t("profiles", "advanced")),
+                            )
+                            .when(adv, |col| {
+                                col.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .id("info-hwid")
+                                                .px(px(10.0))
+                                                .py(px(5.0))
+                                                .rounded(px(6.0))
+                                                .bg(if send_hwid { p.primary.opacity(0.15) } else { p.background })
+                                                .border_1()
+                                                .border_color(if send_hwid { p.primary } else { p.border })
+                                                .text_xs()
+                                                .text_color(if send_hwid { p.primary } else { p.foreground })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.info_send_hwid = !this.info_send_hwid;
+                                                    cx.notify();
+                                                }))
+                                                .child(cx.t("profiles", "sendHwid")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("info-via-proxy")
+                                                .px(px(10.0))
+                                                .py(px(5.0))
+                                                .rounded(px(6.0))
+                                                .bg(if via_proxy { p.primary.opacity(0.15) } else { p.background })
+                                                .border_1()
+                                                .border_color(if via_proxy { p.primary } else { p.border })
+                                                .text_xs()
+                                                .text_color(if via_proxy { p.primary } else { p.foreground })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.info_update_via_proxy = !this.info_update_via_proxy;
+                                                    cx.notify();
+                                                }))
+                                                .child(cx.t("profiles", "updateViaProxy")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("info-hide-proto")
+                                                .px(px(10.0))
+                                                .py(px(5.0))
+                                                .rounded(px(6.0))
+                                                .bg(if hide_proto { p.primary.opacity(0.15) } else { p.background })
+                                                .border_1()
+                                                .border_color(if hide_proto { p.primary } else { p.border })
+                                                .text_xs()
+                                                .text_color(if hide_proto { p.primary } else { p.foreground })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.info_protocols_hidden = !this.info_protocols_hidden;
+                                                    cx.notify();
+                                                }))
+                                                .child(cx.t("profiles", "protocolsHidden")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.muted_foreground)
+                                                .child(cx.t("profiles", "customUA")),
+                                        )
+                                        .child(Input::new(&self.info_ua_input)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .pt(px(8.0))
+                            .child(
+                                div()
+                                    .id("prof-set-cancel")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.muted)
+                                    .text_xs()
+                                    .text_color(p.foreground)
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        st_cancel.update(cx, |s, cx| {
+                                            s.close_active_modal(cx);
+                                        });
+                                    })
+                                    .child(cx.t("profiles", "cancel")),
+                            )
+                            .child(
+                                div()
+                                    .id("prof-set-save")
+                                    .px(px(16.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.primary)
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(p.primary_foreground)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let mut updated = prof.clone();
+                                        let n = this.info_name_input.read(cx).value().trim().to_string();
+                                        if !n.is_empty() {
+                                            updated.name = n;
+                                        }
+                                        if is_remote {
+                                            let u = this.info_url_input.read(cx).value().trim().to_string();
+                                            if !u.is_empty() {
+                                                updated.url = Some(u);
+                                            }
+                                            if let Ok(iv) = this.info_interval_input.read(cx).value().trim().parse::<u32>() {
+                                                updated.update_interval = Some(iv.clamp(15, 43200));
+                                            }
+                                        }
+                                        let ua = this.info_ua_input.read(cx).value().trim().to_string();
+                                        updated.custom_ua = if ua.is_empty() { None } else { Some(ua) };
+                                        updated.auto_update = Some(this.info_auto_update);
+                                        updated.send_hwid = Some(this.info_send_hwid);
+                                        updated.update_via_proxy = Some(this.info_update_via_proxy);
+                                        updated.protocols_hidden = Some(this.info_protocols_hidden);
+                                        this.state.update(cx, |s, cx| s.save_profile_item(updated, cx));
+                                    }))
+                                    .child(cx.t("profiles", "saveChanges")),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_file_editor_dialog(&mut self, id: String, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette().clone();
+        let s = self.state.read(cx);
+        let show_diff = s.profiles_ui.editor_show_diff;
+        let orig = s.profiles_ui.editor_original.clone();
+        let current = self.file_editor_input.read(cx).value().to_string();
+        let st_close = self.state.clone();
+        let st_cancel = self.state.clone();
+        let st_diff_toggle = self.state.clone();
+
+        modal_backdrop("file-editor-backdrop", self.state.read(cx).closing_dialog,
+                div()
+                    .w((window.viewport_size().width * 0.96).min(px(1152.0)))
+                    .max_w_full()
+                    .h(window.viewport_size().height * 0.92)
+                    .max_h_full()
+                    .overflow_hidden()
+                    .p(px(if window.viewport_size().width < px(640.) { 16. } else { 20. }))
+                    .rounded(px(12.0))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("profiles", "editProfileFile")),
+                            )
+                            .child(
+                                div()
+                                    .id("file-ed-x")
+                                    .flex_shrink_0()
+                                    .p(px(6.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.muted))
+                                    .on_click(move |_, _, cx| {
+                                        st_close.update(cx, |s, cx| {
+                                            s.close_active_modal(cx);
+                                        });
+                                    })
+                                    .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .when(!show_diff, |c| {
+                                c.child(Editor::new(&self.file_editor_input).h_full())
+                            })
+                            .when(show_diff, |c| {
+                                let fp = diff_fingerprint(&orig, &current);
+                                if self.file_diff_key != fp {
+                                    let diff = TextDiff::from_lines(&orig, &current);
+                                    let lines: Vec<(ChangeTag, SharedString)> = diff
+                                        .iter_all_changes()
+                                        .map(|ch| {
+                                            (
+                                                ch.tag(),
+                                                SharedString::from(
+                                                    ch.to_string_lossy().trim_end().to_string(),
+                                                ),
+                                            )
+                                        })
+                                        .collect();
+                                    self.file_diff_key = fp;
+                                    self.file_diff_lines = Rc::new(lines);
+                                }
+                                let cached = self.file_diff_lines.clone();
+                                let count = cached.len();
+                                let p_d = p.clone();
+                                c.child(
+                                    div()
+                                        .size_full()
+                                        .p(px(8.0))
+                                        .rounded(px(8.0))
+                                        .bg(p.background)
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .child(
+                                            uniform_list("file-ed-diff-list", count, move |range, _, _| {
+                                                range
+                                                    .filter_map(|i| cached.get(i))
+                                                    .map(|(tag, txt)| {
+                                                        let (bg, fg, prefix) = match tag {
+                                                            ChangeTag::Insert => (p_d.success.opacity(0.14), p_d.success, "+ "),
+                                                            ChangeTag::Delete => (p_d.destructive.opacity(0.14), p_d.destructive, "- "),
+                                                            ChangeTag::Equal => (gpui::transparent_black(), p_d.muted_foreground, "  "),
+                                                        };
+                                                        div()
+                                                            .h(px(20.0))
+                                                            .px(px(6.0))
+                                                            .bg(bg)
+                                                            .font_family("Consolas")
+                                                            .text_size(px(11.5))
+                                                            .text_color(fg)
+                                                            .overflow_hidden()
+                                                            .whitespace_nowrap()
+                                                            .child(format!("{}{}", prefix, txt))
+                                                    })
+                                                    .collect()
+                                            })
+                                            .size_full(),
+                                        ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .id("file-ed-show-diff")
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(if show_diff { p.primary.opacity(0.15) } else { p.muted })
+                                    .text_xs()
+                                    .text_color(if show_diff { p.primary } else { p.foreground })
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        st_diff_toggle.update(cx, |s, cx| {
+                                            s.profiles_ui.editor_show_diff = !s.profiles_ui.editor_show_diff;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(cx.t("profiles", "showChanges")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("file-ed-cancel")
+                                            .px(px(14.0))
+                                            .py(px(7.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.muted)
+                                            .text_xs()
+                                            .text_color(p.foreground)
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, cx| {
+                                                st_cancel.update(cx, |s, cx| {
+                                                    s.close_active_modal(cx);
+                                                });
+                                            })
+                                            .child(cx.t("profiles", "cancel")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("file-ed-save")
+                                            .px(px(16.0))
+                                            .py(px(7.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.primary)
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(p.primary_foreground)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let yaml = this.file_editor_input.read(cx).value().to_string();
+                                                this.state.update(cx, |s, cx| {
+                                                    s.save_profile_editor(id.clone(), yaml, cx);
+                                                });
+                                            }))
+                                            .child(cx.t("profiles", "saveAndApply")),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+
+    /// Two-pane Visual (all 33 Mihomo rule types) + YAML per-profile non-destructive Rule Editor Dialog.
+    fn render_profile_rule_editor_dialog(
+        &mut self,
+        profile_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = cx.palette().clone();
+        let s = self.state.read(cx);
+        let rules = s.visual_rules.clone();
+        let targets = s.rule_editor_targets.clone();
+        let yaml_mode = self.rule_yaml_mode;
+        let def = RULE_DEFINITIONS[self.rule_type_idx % RULE_DEFINITIONS.len()];
+        let selected_target = targets
+            .get(self.rule_target_idx % targets.len().max(1))
+            .cloned()
+            .unwrap_or_else(|| "DIRECT".to_string());
+        let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
+        let custom_count = rules.iter().filter(|r| r.is_custom && !r.is_deleted).count();
+        let deleted_count = rules.iter().filter(|r| r.is_deleted).count();
+
+        let st_close = self.state.clone();
+        let st_cancel = self.state.clone();
+        let st_save = self.state.clone();
+        let picker_open = self.rule_type_picker_open;
+
+        modal_backdrop("prof-rule-ed-backdrop", self.state.read(cx).closing_dialog,
+                div()
+                    .w((window.viewport_size().width * 0.96).min(px(1152.0)))
+                    .max_w_full()
+                    .h(window.viewport_size().height * 0.92)
+                    .max_h_full()
+                    .overflow_hidden()
+                    .p(px(if window.viewport_size().width < px(640.) { 16. } else { 20. }))
+                    .rounded(px(12.0))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    // Header + Visual / YAML mode switcher
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(p.foreground)
+                                            .child(crate::components::flag_text(&format!("{} — {}", cx.t("profiles", "editRules"), profile_name))),
+                                    )
+                                    .when(custom_count > 0, |r| {
+                                        r.child(
+                                            div()
+                                                .flex_shrink_0()
                                                 .px(px(6.0))
                                                 .py(px(1.0))
-                                                .bg(bg)
-                                                .text_size(px(11.0))
-                                                .text_color(fg)
-                                                .whitespace_nowrap()
-                                                .child(format!("{} {}", tag, text))
-                                        })),
-                                ),
-                        ),
-                )
-            })
+                                                .rounded(px(5.0))
+                                                .bg(p.success.opacity(0.15))
+                                                .text_size(px(10.5))
+                                                .font_family("Consolas")
+                                                .text_color(p.success)
+                                                .child(format!("+{}", custom_count)),
+                                        )
+                                    })
+                                    .when(deleted_count > 0, |r| {
+                                        r.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(5.0))
+                                                .bg(p.destructive.opacity(0.15))
+                                                .text_size(px(10.5))
+                                                .font_family("Consolas")
+                                                .text_color(p.destructive)
+                                                .child(format!("-{}", deleted_count)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .p(px(2.0))
+                                            .rounded(px(7.0))
+                                            .bg(p.background)
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .child(
+                                                div()
+                                                    .id("re-mode-visual")
+                                                    .px(px(10.0))
+                                                    .py(px(4.0))
+                                                    .rounded(px(5.0))
+                                                    .text_xs()
+                                                    .whitespace_nowrap()
+                                                    .cursor_pointer()
+                                                    .when(!yaml_mode, |b| b.bg(p.card).font_medium().text_color(p.primary))
+                                                    .when(yaml_mode, |b| b.text_color(p.muted_foreground))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if this.rule_yaml_mode {
+                                                            let yaml = this.rule_yaml_input.read(cx).value().to_string();
+                                                            let base = this.state.read(cx).visual_base_rules.clone();
+                                                            match parse_yaml_to_visual_rules(&yaml, &base) {
+                                                                Ok(parsed) => {
+                                                                    this.state.update(cx, |s, cx| {
+                                                                        s.visual_rules = parsed;
+                                                                        s.rule_editor_dirty = true;
+                                                                        cx.notify();
+                                                                    });
+                                                                    this.rule_yaml_mode = false;
+                                                                }
+                                                                Err(e) => {
+                                                                    this.state.update(cx, |s, cx| {
+                                                                        s.push_toast(e, ToastKind::Error, cx);
+                                                                    });
+                                                                }
+                                                            }
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(cx.t("profiles", "visualMode")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("re-mode-yaml")
+                                                    .px(px(10.0))
+                                                    .py(px(4.0))
+                                                    .rounded(px(5.0))
+                                                    .text_xs()
+                                                    .cursor_pointer()
+                                                    .when(yaml_mode, |b| b.bg(p.card).font_medium().text_color(p.primary))
+                                                    .when(!yaml_mode, |b| b.text_color(p.muted_foreground))
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        if !this.rule_yaml_mode {
+                                                            let yaml = serialize_rules_to_yaml(&this.state.read(cx).visual_rules);
+                                                            this.rule_yaml_input.update(cx, |inp, cx| {
+                                                                inp.set_value(yaml, window, cx);
+                                                            });
+                                                            this.rule_yaml_mode = true;
+                                                            cx.notify();
+                                                        }
+                                                    }))
+                                                    .child(cx.t("profiles", "yamlMode")),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("re-close-x")
+                                            .p(px(6.0))
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, cx| {
+                                                st_close.update(cx, |s, cx| {
+                                                    s.close_active_modal(cx);
+                                                });
+                                            })
+                                            .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                                    ),
+                            ),
+                    )
+                    // Main body: Visual Two-Pane OR YAML Editor
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex()
+                            .gap(px(14.0))
+                            .when(yaml_mode, |body| {
+                                body.child(div().flex_1().h_full().child(Editor::new(&self.rule_yaml_input).h_full()))
+                            })
+                            .when(!yaml_mode, |body| {
+                                body
+                                    // Left Create Panel (330px)
+                                    .child(
+                                        div()
+                                            .id("re-left-create-scroll")
+                                            .w(px(330.0))
+                                            .flex_shrink_0()
+                                            .overflow_y_scroll()
+                                            .p(px(14.0))
+                                            .rounded(px(10.0))
+                                            .bg(p.background)
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(10.0))
+                                            // Rule Type selector (all 33 types)
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(p.muted_foreground)
+                                                            .child(cx.t("profiles", "ruleType")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("re-type-btn")
+                                                            .px(px(10.0))
+                                                            .py(px(7.0))
+                                                            .rounded(px(7.0))
+                                                            .bg(p.card)
+                                                            .border_1()
+                                                            .border_color(p.border)
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .text_xs()
+                                                            .font_family("Consolas")
+                                                            .text_color(p.foreground)
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.rule_type_picker_open = !this.rule_type_picker_open;
+                                                                cx.notify();
+                                                            }))
+                                                            .child(def.name)
+                                                            .child(lucide_icon("chevron-down", px(13.0), p.muted_foreground)),
+                                                    )
+                                                    .when(picker_open, |col| {
+                                                        col.child(
+                                                            deferred(
+                                                                div()
+                                                                    .id("re-type-picker-scroll")
+                                                                    .absolute()
+                                                                    .top(px(58.0))
+                                                                    .left_0()
+                                                                    .right_0()
+                                                                    .max_h(px(200.0))
+                                                                    .overflow_y_scroll()
+                                                                    .p(px(4.0))
+                                                                    .rounded(px(7.0))
+                                                                    .bg(p.popover)
+                                                                    .border_1()
+                                                                    .border_color(p.border)
+                                                                    .shadow_lg()
+                                                                    .occlude()
+                                                                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                                                                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap(px(2.0))
+                                                                    .children(RULE_DEFINITIONS.iter().enumerate().map(|(i, d)| {
+                                                                        div()
+                                                                            .id(("re-t-opt", i))
+                                                                            .px(px(8.0))
+                                                                            .py(px(4.0))
+                                                                            .rounded(px(5.0))
+                                                                            .text_size(px(11.0))
+                                                                            .font_family("Consolas")
+                                                                            .text_color(p.foreground)
+                                                                            .cursor_pointer()
+                                                                            .hover(move |st| st.bg(p.muted))
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                this.rule_type_idx = i;
+                                                                                this.rule_type_picker_open = false;
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child(d.name)
+                                                                    })),
+                                                            )
+                                                            .with_priority(25),
+                                                        )
+                                                    }),
+                                            )
+                                            // Payload input
+                                            .when(def.name != "MATCH", |col| {
+                                                col.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(4.0))
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(p.muted_foreground)
+                                                                .child(format!("{} ({})", cx.t("profiles", "payload"), def.example)),
+                                                        )
+                                                        .child(Input::new(&self.rule_payload_input)),
+                                                )
+                                            })
+                                            // Target selector (real proxy groups + builtins)
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(p.muted_foreground)
+                                                            .child(cx.t("profiles", "proxyTarget")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_wrap()
+                                                            .gap(px(5.0))
+                                                            .children(targets.iter().take(12).enumerate().map(|(i, t)| {
+                                                                let active = t == &selected_target;
+                                                                div()
+                                                                    .id(("re-target", i))
+                                                                    .px(px(8.0))
+                                                                    .py(px(4.0))
+                                                                    .rounded(px(6.0))
+                                                                    .bg(if active { p.primary.opacity(0.16) } else { p.card })
+                                                                    .border_1()
+                                                                    .border_color(if active { p.primary } else { p.border })
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(if active { p.primary } else { p.foreground })
+                                                                    .cursor_pointer()
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.rule_target_idx = i;
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(crate::components::flag_text(t))
+                                                            })),
+                                                    ),
+                                            )
+                                            // no-resolve / src switches
+                                            .when(supports_no_resolve(def.name) || supports_src(def.name), |col| {
+                                                let nr = self.rule_no_resolve;
+                                                let sr = self.rule_src;
+                                                col.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_wrap()
+                                                        .gap(px(6.0))
+                                                        .when(supports_no_resolve(def.name), |r| {
+                                                            r.child(
+                                                                div()
+                                                                    .id("re-no-resolve")
+                                                                    .px(px(8.0))
+                                                                    .py(px(4.0))
+                                                                    .rounded(px(6.0))
+                                                                    .bg(if nr { p.primary.opacity(0.15) } else { p.card })
+                                                                    .border_1()
+                                                                    .border_color(if nr { p.primary } else { p.border })
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(if nr { p.primary } else { p.muted_foreground })
+                                                                    .cursor_pointer()
+                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                        this.rule_no_resolve = !this.rule_no_resolve;
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(cx.t("profiles", "noResolve")),
+                                                            )
+                                                        })
+                                                        .when(supports_src(def.name), |r| {
+                                                            r.child(
+                                                                div()
+                                                                    .id("re-src")
+                                                                    .px(px(8.0))
+                                                                    .py(px(4.0))
+                                                                    .rounded(px(6.0))
+                                                                    .bg(if sr { p.primary.opacity(0.15) } else { p.card })
+                                                                    .border_1()
+                                                                    .border_color(if sr { p.primary } else { p.border })
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(if sr { p.primary } else { p.muted_foreground })
+                                                                    .cursor_pointer()
+                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                        this.rule_src = !this.rule_src;
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(cx.t("profiles", "src")),
+                                                            )
+                                                        }),
+                                                )
+                                            })
+                                            // Prepend & Append buttons
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .gap(px(8.0))
+                                                    .pt(px(6.0))
+                                                    .child(
+                                                        div()
+                                                            .id("re-add-prepend")
+                                                            .flex_1()
+                                                            .py(px(7.0))
+                                                            .rounded(px(7.0))
+                                                            .bg(p.primary)
+                                                            .text_center()
+                                                            .text_xs()
+                                                            .font_medium()
+                                                            .text_color(p.primary_foreground)
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                this.insert_new_visual_rule("top", window, cx);
+                                                            }))
+                                                            .child(cx.t("profiles", "addRulePrepend")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("re-add-append")
+                                                            .flex_1()
+                                                            .py(px(7.0))
+                                                            .rounded(px(7.0))
+                                                            .bg(p.muted)
+                                                            .text_center()
+                                                            .text_xs()
+                                                            .font_medium()
+                                                            .text_color(p.foreground)
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                                this.insert_new_visual_rule("bottom", window, cx);
+                                                            }))
+                                                            .child(cx.t("profiles", "addRuleAppend")),
+                                                    ),
+                                            ),
+                                    )
+                                    // Right Rule List Panel
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(8.0))
+                                            .child(Input::new(&self.rule_search_input))
+                                            .child({
+                                                let filtered_indices: Vec<usize> = rules
+                                                    .iter()
+                                                    .enumerate()
+                                                    .filter_map(|(orig_idx, r)| {
+                                                        if search_q.is_empty()
+                                                            || convert_visual_rule_to_string(r)
+                                                                .to_ascii_lowercase()
+                                                                .contains(&search_q)
+                                                        {
+                                                            Some(orig_idx)
+                                                        } else {
+                                                            None
+                                                        }
+                                                    })
+                                                    .collect();
+                                                let total_rules = rules.len();
+                                                let rules_rc = Rc::new(rules.clone());
+                                                let idx_rc = Rc::new(filtered_indices);
+                                                let list_len = idx_rc.len();
+                                                let st_list = self.state.clone();
+                                                let p_r = p.clone();
+
+                                                div().flex_1().min_h(px(0.0)).child(
+                                                    uniform_list("re-rules-list", list_len, move |range, _, _| {
+                                                        let mut items_out = Vec::with_capacity(range.len());
+                                                        for pos in range {
+                                                            let Some(&orig_idx) = idx_rc.get(pos) else {
+                                                                continue;
+                                                            };
+                                                            let Some(r) = rules_rc.get(orig_idx) else {
+                                                                continue;
+                                                            };
+                                                            let st_up = st_list.clone();
+                                                            let st_dn = st_list.clone();
+                                                            let st_del = st_list.clone();
+                                                            let is_del = r.is_deleted;
+                                                            let is_cust = r.is_custom;
+                                                            let p_c = p_r.clone();
+
+                                                            items_out.push(
+                                                                div()
+                                                                    .id(("re-row", orig_idx))
+                                                                    .w_full()
+                                                                    .h(px(40.0))
+                                                                    .pb(px(5.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .w_full()
+                                                                            .h_full()
+                                                                            .px(px(10.0))
+                                                                            .rounded(px(8.0))
+                                                                            .bg(if is_del {
+                                                                                p_c.destructive.opacity(0.06)
+                                                                            } else if is_cust {
+                                                                                p_c.primary.opacity(0.07)
+                                                                            } else {
+                                                                                p_c.background
+                                                                            })
+                                                                            .border_1()
+                                                                            .border_color(if is_del {
+                                                                                p_c.destructive.opacity(0.3)
+                                                                            } else if is_cust {
+                                                                                p_c.primary.opacity(0.3)
+                                                                            } else {
+                                                                                p_c.border
+                                                                            })
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap(px(8.0))
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w(px(0.0))
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap(px(6.0))
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .px(px(6.0))
+                                                                                            .py(px(1.0))
+                                                                                            .rounded(px(4.0))
+                                                                                            .bg(p_c.muted)
+                                                                                            .text_size(px(10.0))
+                                                                                            .font_family("Consolas")
+                                                                                            .text_color(p_c.foreground)
+                                                                                            .child(r.rule_type.clone()),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .flex_1()
+                                                                                            .min_w(px(0.0))
+                                                                                            .text_xs()
+                                                                                            .font_family("Consolas")
+                                                                                            .text_color(if is_del {
+                                                                                                p_c.muted_foreground.opacity(0.5)
+                                                                                            } else {
+                                                                                                p_c.foreground
+                                                                                            })
+                                                                                            .overflow_hidden()
+                                                                                            .whitespace_nowrap()
+                                                                                            .child(if r.payload.is_empty() {
+                                                                                                "—".to_string()
+                                                                                            } else {
+                                                                                                r.payload.clone()
+                                                                                            }),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .px(px(6.0))
+                                                                                            .py(px(1.0))
+                                                                                            .rounded(px(4.0))
+                                                                                            .bg(p_c.primary.opacity(0.14))
+                                                                                            .text_size(px(10.5))
+                                                                                            .text_color(p_c.primary)
+                                                                                            .child(crate::components::flag_text(&r.proxy)),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap(px(3.0))
+                                                                                    .when(orig_idx > 0, |row| {
+                                                                                        let p_h = p_c.clone();
+                                                                                        row.child(
+                                                                                            div()
+                                                                                                .id(("re-up", orig_idx))
+                                                                                                .p(px(4.0))
+                                                                                                .rounded(px(4.0))
+                                                                                                .cursor_pointer()
+                                                                                                .hover(move |st| st.bg(p_h.muted))
+                                                                                                .on_click(move |_, _, cx| {
+                                                                                                    st_up.update(cx, |s, cx| {
+                                                                                                        if orig_idx > 0 && orig_idx < s.visual_rules.len() {
+                                                                                                            s.visual_rules.swap(orig_idx, orig_idx - 1);
+                                                                                                            s.visual_rules[orig_idx - 1].is_moved = true;
+                                                                                                            s.rule_editor_dirty = true;
+                                                                                                            cx.notify();
+                                                                                                        }
+                                                                                                    });
+                                                                                                })
+                                                                                                .child(lucide_icon("arrow-up", px(12.0), p_c.muted_foreground)),
+                                                                                        )
+                                                                                    })
+                                                                                    .when(orig_idx + 1 < total_rules, |row| {
+                                                                                        let p_h = p_c.clone();
+                                                                                        row.child(
+                                                                                            div()
+                                                                                                .id(("re-dn", orig_idx))
+                                                                                                .p(px(4.0))
+                                                                                                .rounded(px(4.0))
+                                                                                                .cursor_pointer()
+                                                                                                .hover(move |st| st.bg(p_h.muted))
+                                                                                                .on_click(move |_, _, cx| {
+                                                                                                    st_dn.update(cx, |s, cx| {
+                                                                                                        if orig_idx + 1 < s.visual_rules.len() {
+                                                                                                            s.visual_rules.swap(orig_idx, orig_idx + 1);
+                                                                                                            s.visual_rules[orig_idx + 1].is_moved = true;
+                                                                                                            s.rule_editor_dirty = true;
+                                                                                                            cx.notify();
+                                                                                                        }
+                                                                                                    });
+                                                                                                })
+                                                                                                .child(lucide_icon("arrow-down", px(12.0), p_c.muted_foreground)),
+                                                                                        )
+                                                                                    })
+                                                                                    .child({
+                                                                                        let p_h = p_c.clone();
+                                                                                        div()
+                                                                                            .id(("re-del", orig_idx))
+                                                                                            .p(px(4.0))
+                                                                                            .rounded(px(4.0))
+                                                                                            .cursor_pointer()
+                                                                                            .hover(move |st| st.bg(p_h.muted))
+                                                                                            .on_click(move |_, _, cx| {
+                                                                                                st_del.update(cx, |s, cx| {
+                                                                                                    if let Some(item) = s.visual_rules.get_mut(orig_idx) {
+                                                                                                        if item.is_custom && item.source_rule.is_none() {
+                                                                                                            s.visual_rules.remove(orig_idx);
+                                                                                                        } else {
+                                                                                                            item.is_deleted = !item.is_deleted;
+                                                                                                        }
+                                                                                                        s.rule_editor_dirty = true;
+                                                                                                        cx.notify();
+                                                                                                    }
+                                                                                                });
+                                                                                            })
+                                                                                            .child(lucide_icon(
+                                                                                                if is_del { "undo-2" } else { "trash" },
+                                                                                                px(12.0),
+                                                                                                if is_del { p_c.primary } else { p_c.destructive },
+                                                                                            ))
+                                                                                    }),
+                                                                            ),
+                                                                    ),
+                                                            );
+                                                        }
+                                                        items_out
+                                                    })
+                                                    .size_full(),
+                                                )
+                                            }),
+                                    )
+                            }),
+                    )
+                    // Footer
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(8.0))
+                            .border_t_1()
+                            .border_color(p.border)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(format!("{} rules", rules.iter().filter(|r| !r.is_deleted).count())),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("re-cancel")
+                                            .px(px(14.0))
+                                            .py(px(7.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.muted)
+                                            .text_xs()
+                                            .text_color(p.foreground)
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, cx| {
+                                                st_cancel.update(cx, |s, cx| {
+                                                    s.close_active_modal(cx);
+                                                });
+                                            })
+                                            .child(cx.t("profiles", "cancel")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("re-save")
+                                            .px(px(16.0))
+                                            .py(px(7.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.primary)
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(p.primary_foreground)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if this.rule_yaml_mode {
+                                                    let yaml = this.rule_yaml_input.read(cx).value().to_string();
+                                                    let base = this.state.read(cx).visual_base_rules.clone();
+                                                    match parse_yaml_to_visual_rules(&yaml, &base) {
+                                                        Ok(parsed) => {
+                                                            st_save.update(cx, |s, cx| {
+                                                                s.visual_rules = parsed;
+                                                                s.save_profile_visual_rules(cx);
+                                                            });
+                                                        }
+                                                        Err(e) => {
+                                                            st_save.update(cx, |s, cx| {
+                                                                s.push_toast(e, ToastKind::Error, cx);
+                                                            });
+                                                        }
+                                                    }
+                                                } else {
+                                                    st_save.update(cx, |s, cx| s.save_profile_visual_rules(cx));
+                                                }
+                                            }))
+                                            .child(cx.t("profiles", "saveAndApply")),
+                                    ),
+                            ),
+                    ),
+            )
     }
+
+    fn insert_new_visual_rule(&mut self, position: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let def = RULE_DEFINITIONS[self.rule_type_idx % RULE_DEFINITIONS.len()];
+        let payload = if def.name == "MATCH" {
+            String::new()
+        } else {
+            self.rule_payload_input.read(cx).value().trim().to_string()
+        };
+        if let Err(err) = validate_rule_payload(def.name, &payload) {
+            self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+            return;
+        }
+        let targets = self.state.read(cx).rule_editor_targets.clone();
+        let proxy = targets
+            .get(self.rule_target_idx % targets.len().max(1))
+            .cloned()
+            .unwrap_or_else(|| "DIRECT".to_string());
+        let mut additional_params = Vec::new();
+        if self.rule_no_resolve && supports_no_resolve(def.name) {
+            additional_params.push("no-resolve".to_string());
+        }
+        if self.rule_src && supports_src(def.name) {
+            additional_params.push("src".to_string());
+        }
+        let item = VisualRuleItem {
+            id: uuid::Uuid::new_v4().to_string(),
+            rule_type: def.name.to_string(),
+            payload,
+            proxy,
+            additional_params,
+            position: Some(position.to_string()),
+            is_custom: true,
+            is_deleted: false,
+            offset: Some(0),
+            source_rule: None,
+            source_occurrence: None,
+            is_moved: false,
+            enabled: true,
+            validation_error: None,
+        };
+        self.state.update(cx, |s, cx| {
+            if position == "top" {
+                s.visual_rules.insert(0, item);
+            } else {
+                let match_idx = s
+                    .visual_rules
+                    .iter()
+                    .rposition(|r| r.rule_type.eq_ignore_ascii_case("MATCH"))
+                    .unwrap_or(s.visual_rules.len());
+                s.visual_rules.insert(match_idx, item);
+            }
+            s.rule_editor_dirty = true;
+            cx.notify();
+        });
+        self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+    }
+
+    fn render_config_diff_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette().clone();
+        let (raw, rendered) = {
+            let s = self.state.read(cx);
+            (
+                s.profiles_ui.diff_raw.clone(),
+                s.profiles_ui.diff_rendered.clone(),
+            )
+        };
+        let fp = diff_fingerprint(&raw, &rendered);
+        if self.config_diff_key != fp {
+            let diff = TextDiff::from_lines(&raw, &rendered);
+            let lines: Vec<(ChangeTag, SharedString)> = diff
+                .iter_all_changes()
+                .map(|ch| {
+                    (
+                        ch.tag(),
+                        SharedString::from(ch.to_string_lossy().trim_end().to_string()),
+                    )
+                })
+                .collect();
+            self.config_diff_key = fp;
+            self.config_diff_lines = Rc::new(lines);
+        }
+        let cached = self.config_diff_lines.clone();
+        let count = cached.len();
+        let p_d = p.clone();
+        let st_close = self.state.clone();
+
+        modal_backdrop("diff-backdrop", self.state.read(cx).closing_dialog,
+                div()
+                    .w((window.viewport_size().width * 0.96).min(px(1152.0)))
+                    .max_w_full()
+                    .h(window.viewport_size().height * 0.92)
+                    .max_h_full()
+                    .overflow_hidden()
+                    .p(px(if window.viewport_size().width < px(640.) { 16. } else { 20. }))
+                    .rounded(px(12.0))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("networksettings", "configPreviewDiff")),
+                            )
+                            .child(
+                                div()
+                                    .id("diff-close-x")
+                                    .flex_shrink_0()
+                                    .p(px(6.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.muted))
+                                    .on_click(move |_, _, cx| {
+                                        st_close.update(cx, |s, cx| {
+                                            s.close_active_modal(cx);
+                                        });
+                                    })
+                                    .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .p(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(p.background)
+                            .border_1()
+                            .border_color(p.border)
+                            .child(
+                                uniform_list("prof-config-diff-list", count, move |range, _, _| {
+                                    range
+                                        .filter_map(|i| cached.get(i))
+                                        .map(|(tag, txt)| {
+                                            let (bg, fg, prefix) = match tag {
+                                                ChangeTag::Insert => {
+                                                    (p_d.success.opacity(0.14), p_d.success, "+ ")
+                                                }
+                                                ChangeTag::Delete => (
+                                                    p_d.destructive.opacity(0.14),
+                                                    p_d.destructive,
+                                                    "- ",
+                                                ),
+                                                ChangeTag::Equal => (
+                                                    gpui::transparent_black(),
+                                                    p_d.muted_foreground,
+                                                    "  ",
+                                                ),
+                                            };
+                                            div()
+                                                .h(px(20.0))
+                                                .px(px(6.0))
+                                                .bg(bg)
+                                                .font_family("Consolas")
+                                                .text_size(px(11.5))
+                                                .text_color(fg)
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .child(format!("{}{}", prefix, txt))
+                                        })
+                                        .collect()
+                                })
+                                .size_full(),
+                            ),
+                    ),
+            )
+    }
+}
+
+fn render_delete_dialog(
+    state_entity: Entity<AppState>,
+    id: String,
+    name: String,
+    cx: &mut App,
+) -> impl IntoElement {
+    let p = cx.palette().clone();
+    let st_cancel = state_entity.clone();
+    let st_confirm = state_entity.clone();
+
+    modal_backdrop("del-prof-backdrop", state_entity.read(cx).closing_dialog,
+            div()
+                .w(px(448.0))
+                .max_w_full()
+                .overflow_hidden()
+                .p(px(24.0))
+                .rounded(px(12.0))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(p.foreground)
+                        .child(cx.t("profiles", "deleteProfile")),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted_foreground)
+                        .child(crate::components::flag_text(&format!(
+                            "{} ({})",
+                            cx.t("profiles", "areYouSureYouWantToDeleteThisProfile"),
+                            name
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("del-cancel")
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .bg(p.muted)
+                                .text_xs()
+                                .text_color(p.foreground)
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    st_cancel.update(cx, |s, cx| {
+                                        s.close_active_modal(cx);
+                                    });
+                                })
+                                .child(cx.t("profiles", "cancel")),
+                        )
+                        .child(
+                            div()
+                                .id("del-confirm")
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .bg(p.destructive)
+                                .text_xs()
+                                .font_medium()
+                                .text_color(p.destructive_foreground)
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    st_confirm.update(cx, |s, cx| s.delete_profile(id.clone(), cx));
+                                })
+                                .child(cx.t("profiles", "delete")),
+                        ),
+                ),
+        )
 }

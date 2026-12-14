@@ -1,6 +1,6 @@
 //! Native GPUI user interface for Qzyrium VPN.
 //!
-//! Ported 1-to-1 from the QzyriumVPN React/Tailwind/Radix design system.
+//! Full visual and functional port of Qzyrium-clash v0.6.3 onto GPUI + Rust.
 
 pub mod assets;
 pub mod components;
@@ -10,9 +10,11 @@ pub mod pages;
 pub mod state;
 pub mod theme;
 
+use components::sidebar::tab_icon_name;
+use components::{lucide_icon, render_ambient_glows};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, Render, Window, actions,
-    div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, ObjectFit, Render,
+    Window, actions, div, img, prelude::*, px,
 };
 use gpui_component::StyledExt;
 use std::sync::Arc;
@@ -25,17 +27,22 @@ pub use state::{
 };
 pub use theme::{ActiveQzyriumPalette, CustomThemePack, QzyriumPalette, ThemeModeKind};
 
-actions!(qzyrium, [ToggleSidebar]);
+actions!(qzyrium, [ToggleSidebar, CloseModal]);
+
+enum ActivePage {
+    Dashboard(Entity<components::globe::GlobeView>),
+    Proxies(Entity<pages::proxies::ProxiesPageView>),
+    Profiles(Entity<pages::profiles::ProfilesPageView>),
+    Connections(Entity<pages::connections::ConnectionsPageView>),
+    Logs(Entity<pages::logs::LogsPageView>),
+    Rules(Entity<pages::rules::RulesPageView>),
+    ProfileConfig(Entity<pages::profile_config::ProfileConfigPageView>),
+    Settings(Entity<pages::settings::SettingsPageView>),
+}
 
 pub struct QzyriumRootView {
     pub state: Entity<AppState>,
-    pub globe: Entity<components::globe::GlobeView>,
-    pub proxies_view: Entity<pages::proxies::ProxiesPageView>,
-    pub profiles_view: Entity<pages::profiles::ProfilesPageView>,
-    pub connections_view: Entity<pages::connections::ConnectionsPageView>,
-    pub logs_view: Entity<pages::logs::LogsPageView>,
-    pub rules_view: Entity<pages::rules::RulesPageView>,
-    pub settings_view: Entity<pages::settings::SettingsPageView>,
+    active_page: ActivePage,
     focus_handle: FocusHandle,
 }
 
@@ -48,47 +55,86 @@ impl Focusable for QzyriumRootView {
 impl QzyriumRootView {
     pub fn new(services: Arc<CoreServices>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| AppState::new(services, cx));
+
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.state.update(cx, |s, cx| s.check_clipboard(cx));
+            }
+        })
+        .detach();
         state.update(cx, |s, cx| {
             s.load_initial(window, cx);
             s.check_clipboard(cx);
         });
-        let globe = cx.new(components::globe::GlobeView::new);
-        let proxies_view = {
-            let st = state.clone();
-            cx.new(|cx| pages::proxies::ProxiesPageView::new(st, window, cx))
-        };
-        let profiles_view = {
-            let st = state.clone();
-            cx.new(|cx| pages::profiles::ProfilesPageView::new(st, window, cx))
-        };
-        let connections_view = {
-            let st = state.clone();
-            cx.new(|cx| pages::connections::ConnectionsPageView::new(st, window, cx))
-        };
-        let logs_view = {
-            let st = state.clone();
-            cx.new(|cx| pages::logs::LogsPageView::new(st, window, cx))
-        };
-        let rules_view = {
-            let st = state.clone();
-            cx.new(|cx| pages::rules::RulesPageView::new(st, window, cx))
-        };
-        let settings_view = {
-            let st = state.clone();
-            cx.new(|cx| pages::settings::SettingsPageView::new(st, window, cx))
-        };
+        Self::from_state(state, window, cx)
+    }
+
+    /// Build the page tree with a preloaded state; only the active tab is kept in memory.
+    pub fn from_state(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        let initial_tab = state.read(cx).active_tab;
+        let active_page = Self::build_page(initial_tab, &state, window, cx);
         let focus_handle = cx.focus_handle();
         Self {
             state,
-            globe,
-            proxies_view,
-            profiles_view,
-            connections_view,
-            logs_view,
-            rules_view,
-            settings_view,
+            active_page,
             focus_handle,
         }
+    }
+
+    fn build_page(
+        tab: NavTab,
+        state: &Entity<AppState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ActivePage {
+        let st = state.clone();
+        match tab {
+            NavTab::Dashboard => {
+                ActivePage::Dashboard(cx.new(|cx| components::globe::GlobeView::new(st, cx)))
+            }
+            NavTab::Proxies => {
+                ActivePage::Proxies(cx.new(|cx| pages::proxies::ProxiesPageView::new(st, window, cx)))
+            }
+            NavTab::Profiles => {
+                ActivePage::Profiles(cx.new(|cx| pages::profiles::ProfilesPageView::new(st, window, cx)))
+            }
+            NavTab::Connections => ActivePage::Connections(
+                cx.new(|cx| pages::connections::ConnectionsPageView::new(st, window, cx)),
+            ),
+            NavTab::Logs => {
+                ActivePage::Logs(cx.new(|cx| pages::logs::LogsPageView::new(st, window, cx)))
+            }
+            NavTab::Rules => {
+                ActivePage::Rules(cx.new(|cx| pages::rules::RulesPageView::new(st, window, cx)))
+            }
+            NavTab::Dns | NavTab::Sniffer | NavTab::Resources => ActivePage::ProfileConfig(
+                cx.new(|cx| pages::profile_config::ProfileConfigPageView::new(st, window, cx)),
+            ),
+            NavTab::Settings | NavTab::SysProxy | NavTab::Tun | NavTab::Mihomo => {
+                ActivePage::Settings(cx.new(|cx| pages::settings::SettingsPageView::new(st, window, cx)))
+            }
+        }
+    }
+
+    fn matches_tab(page: &ActivePage, tab: NavTab) -> bool {
+        matches!(
+            (page, tab),
+            (ActivePage::Dashboard(_), NavTab::Dashboard)
+                | (ActivePage::Proxies(_), NavTab::Proxies)
+                | (ActivePage::Profiles(_), NavTab::Profiles)
+                | (ActivePage::Connections(_), NavTab::Connections)
+                | (ActivePage::Logs(_), NavTab::Logs)
+                | (ActivePage::Rules(_), NavTab::Rules)
+                | (
+                    ActivePage::ProfileConfig(_),
+                    NavTab::Dns | NavTab::Sniffer | NavTab::Resources
+                )
+                | (
+                    ActivePage::Settings(_),
+                    NavTab::Settings | NavTab::SysProxy | NavTab::Tun | NavTab::Mihomo
+                )
+        )
     }
 }
 
@@ -98,150 +144,235 @@ impl Render for QzyriumRootView {
         let s = self.state.read(cx);
         let position = s.sidebar_position;
         let active_tab = s.active_tab;
-        let error = s.error.clone();
-        let warning = s.warning.clone();
-
-        let running = s.core_status == CoreState::Running;
-        let globe_routes: Vec<components::globe::GlobeRoute> = if running {
-            let mut seen = std::collections::HashSet::new();
-            s.connections_ui
-                .items
-                .iter()
-                .filter_map(|conn| {
-                    let chain = conn.chains.first()?;
-                    let (lon, lat, code) = components::globe::GlobeView::infer_coords(chain)?;
-                    if !seen.insert(code) {
-                        return None;
-                    }
-                    Some(components::globe::GlobeRoute {
-                        id: conn.id.clone(),
-                        from: (37.62, 55.75),
-                        to: (lon, lat),
-                        color: p.primary,
-                        country: Some(code.to_string()),
-                        connecting: false,
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        self.globe.update(cx, |g, cx| {
-            g.set_state(running, globe_routes, cx);
-        });
+        if !Self::matches_tab(&self.active_page, active_tab) {
+            self.active_page = Self::build_page(active_tab, &self.state, window, cx);
+        }
+        let s = self.state.read(cx);
+        let page_modal_open = s.has_page_modal_open();
+        let closing = s.closing_dialog.is_some() && !s.whats_new_open;
+        let active_profile = s.active_profile().cloned();
+        let active_logo_path = active_profile
+            .as_ref()
+            .and_then(|pr| pr.logo.as_deref())
+            .and_then(|u| s.profiles_ui.logo_paths.get(u).cloned());
+        let is_updating_active = active_profile
+            .as_ref()
+            .map(|pr| s.profiles_ui.updating_ids.contains(&pr.id))
+            .unwrap_or(false);
 
         let sidebar_el = components::sidebar::render_sidebar(self.state.clone(), window, cx);
         let titlebar_el = components::titlebar::render_titlebar(window, cx);
         let toasts_el = components::toast::render_toasts(self.state.clone(), window, cx);
         let tour_el = components::tour::render_tour_overlay(self.state.clone(), window, cx);
-        let whats_new_el = components::tour::render_whats_new_dialog(self.state.clone(), window, cx);
-        let clipboard_el = components::tour::render_smart_clipboard_banner(self.state.clone(), window, cx);
+        let whats_new_el =
+            components::tour::render_whats_new_dialog(self.state.clone(), window, cx);
+        let clipboard_el =
+            components::tour::render_smart_clipboard_banner(self.state.clone(), window, cx);
 
+        let group_label = if active_tab.is_network_subtab() && active_tab != NavTab::Mihomo {
+            cx.t("common", "network")
+        } else if matches!(active_tab, NavTab::Settings | NavTab::Mihomo) {
+            cx.t("common", "application")
+        } else {
+            cx.t("common", "workspace")
+        };
         let page_title = cx.t("common", active_tab.id());
+        let profile_label = if is_updating_active {
+            cx.t("app", "applyingChanges")
+        } else {
+            active_profile
+                .as_ref()
+                .map(|pr| pr.name.clone())
+                .unwrap_or_else(|| cx.t("app", "noActiveProfile"))
+        };
+        let refresh_id = active_profile
+            .as_ref()
+            .filter(|pr| {
+                pr.url.as_deref().is_some_and(|url| !url.is_empty())
+                    && !is_updating_active
+                    && !self.state.read(cx).busy
+            })
+            .map(|pr| pr.id.clone());
+        let st_header_refresh = self.state.clone();
+
+        // 44px Workspace Header Bar matching Electron `.workspace-header` 1-to-1
+        let workspace_header = div()
+            .relative()
+            .h(px(44.0))
+            .flex_shrink_0()
+            .px(components::page_spacing(window).0)
+            .gap(px(12.))
+            .bg(p.background)
+            .border_b_1()
+            .border_color(p.border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .child(
+                        div()
+                            .text_color(p.muted_foreground)
+                            .truncate()
+                            .child(group_label),
+                    )
+                    .child(lucide_icon(
+                        "chevron-right",
+                        px(12.0),
+                        p.muted_foreground.opacity(0.6),
+                    ))
+                    .child(lucide_icon(
+                        tab_icon_name(active_tab),
+                        px(14.0),
+                        p.foreground,
+                    ))
+                    .child(
+                        div()
+                            .font_medium()
+                            .text_color(p.foreground)
+                            .truncate()
+                            .child(page_title),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_w(px(0.))
+                    .max_w(gpui::relative(0.45))
+                    .text_size(px(11.))
+                    .text_color(p.muted_foreground)
+                    .child(if is_updating_active {
+                        components::rotating_icon(
+                            "ws-loader",
+                            "loader-circle",
+                            px(14.),
+                            p.muted_foreground,
+                        )
+                        .into_any_element()
+                    } else if let Some(lp) = active_logo_path {
+                        img(lp)
+                            .size(px(14.))
+                            .flex_shrink_0()
+                            .rounded(px(2.))
+                            .object_fit(ObjectFit::Contain)
+                            .into_any_element()
+                    } else {
+                        lucide_icon("tabler/files", px(14.), p.muted_foreground).into_any_element()
+                    })
+                    .child(components::render_emoji_text(
+                        &profile_label,
+                        &self.state.read(cx).emoji_paths,
+                        13.,
+                    ))
+                    .child(
+                        div()
+                            .id("ws-header-refresh-sub")
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(components::app_tooltip(
+                                cx.t("profiles", "updateSubscription"),
+                            ))
+                            .when(refresh_id.is_none(), |el| el.opacity(0.5))
+                            .when_some(refresh_id, |el, id| {
+                                el.cursor_pointer()
+                                    .hover(move |st| st.bg(p.accent))
+                                    .on_click(move |_, _, cx| {
+                                        st_header_refresh
+                                            .update(cx, |s, cx| s.update_profile(id.clone(), cx))
+                                    })
+                            })
+                            .child(if is_updating_active {
+                                components::rotating_icon(
+                                    "ws-refresh",
+                                    "refresh-cw",
+                                    px(14.),
+                                    p.muted_foreground,
+                                )
+                                .into_any_element()
+                            } else {
+                                lucide_icon("refresh-cw", px(14.), p.muted_foreground)
+                                    .into_any_element()
+                            }),
+                    ),
+            )
+            .when(page_modal_open, |hdr| {
+                hdr.child(
+                    div()
+                        .id("header-modal-guard")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(components::modal_dim(closing)),
+                )
+            });
+
+        let sidebar_wrapped =
+            div()
+                .relative()
+                .flex_shrink_0()
+                .child(sidebar_el)
+                .when(page_modal_open, |sb| {
+                    sb.child(
+                        div()
+                            .id("sidebar-modal-guard")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                            .child(components::modal_dim(closing)),
+                    )
+                });
+
         let main_content = div()
+            .relative()
             .flex_1()
             .min_w(px(0.0))
             .min_h(px(0.0))
             .flex()
             .flex_col()
             .bg(p.background)
-            .child(clipboard_el)
-            .when_some(error, |el, err| {
-                let st = self.state.clone();
-                el.child(
-                    div()
-                        .mx(px(16.0))
-                        .mt(px(12.0))
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(p.destructive.opacity(0.12))
-                        .border_1()
-                        .border_color(p.destructive.opacity(0.35))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_xs()
-                        .text_color(p.destructive)
-                        .child(err)
-                        .child(
-                            div()
-                                .id("dismiss-error")
-                                .cursor_pointer()
-                                .px(px(6.0))
-                                .on_click(move |_, _, cx| {
-                                    st.update(cx, |s, cx| {
-                                        s.error = None;
-                                        cx.notify();
-                                    });
-                                })
-                                .child("×"),
-                        ),
-                )
-            })
-            .when_some(warning, |el, warn_msg| {
-                el.child(
-                    div()
-                        .mx(px(16.0))
-                        .mt(px(12.0))
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(p.warning.opacity(0.12))
-                        .border_1()
-                        .border_color(p.warning.opacity(0.35))
-                        .text_xs()
-                        .text_color(p.warning)
-                        .child(warn_msg),
-                )
-            })
-            .child(div().flex_1().min_h(px(0.0)).min_w(px(0.0)).child(
-                match active_tab {
-                    NavTab::Dashboard => pages::dashboard::render_dashboard(
-                        self.state.clone(),
-                        self.globe.clone(),
-                        window,
-                        cx,
-                    )
-                    .into_any_element(),
-                    NavTab::Proxies => self
-                        .proxies_view
-                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
-                    NavTab::Profiles => self
-                        .profiles_view
-                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
-                    NavTab::Connections => self
-                        .connections_view
-                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
-                    NavTab::Logs => self
-                        .logs_view
-                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
-                    NavTab::Rules => self
-                        .rules_view
-                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
-                    NavTab::Settings
-                    | NavTab::SysProxy
-                    | NavTab::Tun
-                    | NavTab::Dns
-                    | NavTab::Sniffer
-                    | NavTab::Resources
-                    | NavTab::Mihomo => self
-                        .settings_view
-                        .update(cx, |v, cx| v.render_page(window, cx).into_any_element()),
-                    #[allow(unreachable_patterns)]
-                    _ => div()
-                        .flex_1()
-                        .p(px(24.0))
-                        .child(
-                            div()
-                                .text_xl()
-                                .font_semibold()
-                                .text_color(p.foreground)
-                                .child(page_title),
+            .overflow_hidden()
+            .child(render_ambient_glows(p.glow_secondary))
+            .child(workspace_header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .min_w(px(0.0))
+                    .child(match &self.active_page {
+                        ActivePage::Dashboard(globe) => pages::dashboard::render_dashboard(
+                            self.state.clone(),
+                            globe.clone(),
+                            window,
+                            cx,
                         )
                         .into_any_element(),
-                },
-            ));
+                        ActivePage::Proxies(view) => view.clone().into_any_element(),
+                        ActivePage::Profiles(view) => view.clone().into_any_element(),
+                        ActivePage::Connections(view) => view.clone().into_any_element(),
+                        ActivePage::Logs(view) => view.clone().into_any_element(),
+                        ActivePage::Rules(view) => view.clone().into_any_element(),
+                        ActivePage::ProfileConfig(view) => view.clone().into_any_element(),
+                        ActivePage::Settings(view) => view.clone().into_any_element(),
+                    }),
+            )
+            .child(clipboard_el);
 
         let workspace = match position {
             SidebarPosition::Left => div()
@@ -249,7 +380,7 @@ impl Render for QzyriumRootView {
                 .min_h(px(0.0))
                 .flex()
                 .flex_row()
-                .child(sidebar_el)
+                .child(sidebar_wrapped)
                 .child(main_content),
             SidebarPosition::Right => div()
                 .flex_1()
@@ -257,13 +388,13 @@ impl Render for QzyriumRootView {
                 .flex()
                 .flex_row()
                 .child(main_content)
-                .child(sidebar_el),
+                .child(sidebar_wrapped),
             SidebarPosition::Top => div()
                 .flex_1()
                 .min_h(px(0.0))
                 .flex()
                 .flex_col()
-                .child(sidebar_el)
+                .child(sidebar_wrapped)
                 .child(main_content),
             SidebarPosition::Bottom => div()
                 .flex_1()
@@ -271,7 +402,7 @@ impl Render for QzyriumRootView {
                 .flex()
                 .flex_col()
                 .child(main_content)
-                .child(sidebar_el),
+                .child(sidebar_wrapped),
         };
 
         div()
@@ -280,13 +411,15 @@ impl Render for QzyriumRootView {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
             }))
+            .on_action(cx.listener(|this, _: &CloseModal, _, cx| {
+                this.state.update(cx, |s, cx| s.close_active_modal(cx));
+            }))
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.background)
             .text_color(p.foreground)
-            .font_family("Science Gothic")
             .child(titlebar_el)
             .child(workspace)
             .child(toasts_el)
@@ -304,5 +437,6 @@ pub fn init_gpui(cx: &mut App, locale: &str, theme_pref: &str, custom_themes: &[
     cx.bind_keys([
         KeyBinding::new("ctrl-b", ToggleSidebar, None),
         KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("escape", CloseModal, None),
     ]);
 }

@@ -59,6 +59,7 @@
   "silent": "Без записей",
   "warn": "Предупреждение",
   "close": "Закрыть",
+  "clear": "Очистить",
   "minimize": "Свернуть",
   "maximize": "Развернуть",
   "saveError": "Не удалось сохранить настройки. Подробности в сообщении выше.",
@@ -83,5 +84,9 @@
   "search": "Поиск",
   "attention": "Внимание",
   "details": "Подробнее",
-  "hideDetails": "Скрыть"
+  "hideDetails": "Скрыть",
+  "trayRoutingOff": "Выкл",
+  "trayRoutingType": "Тип маршрутизации",
+  "trayRoutingProxy": "Прокси",
+  "trayOpenApp": "Открыть приложение"
 }

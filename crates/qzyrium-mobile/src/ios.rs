@@ -2,6 +2,8 @@ use qzyrium_core::{convert_subscription, ActiveConfigBuilder};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
+/// # Safety
+/// The input must be null or point to a readable NUL-terminated string for this call.
 #[no_mangle]
 pub unsafe extern "C" fn qzyrium_convert_subscription(raw: *const c_char) -> *mut c_char {
     if raw.is_null() {
@@ -21,13 +23,15 @@ pub unsafe extern "C" fn qzyrium_convert_subscription(raw: *const c_char) -> *mu
     }
 }
 
+/// # Safety
+/// The input must be null or point to a readable NUL-terminated string for this call.
 #[no_mangle]
 pub unsafe extern "C" fn qzyrium_build_config(
     profile_yaml: *const c_char,
     mixed_port: u16,
     controller_port: u16,
 ) -> *mut c_char {
-    if profile_yaml.is_null() {
+    if profile_yaml.is_null() || mixed_port == 0 || controller_port == 0 {
         return std::ptr::null_mut();
     }
     let c_str = CStr::from_ptr(profile_yaml);
@@ -45,6 +49,8 @@ pub unsafe extern "C" fn qzyrium_build_config(
     }
 }
 
+/// # Safety
+/// Pass null or an unchanged pointer returned by this library exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn qzyrium_free_string(s: *mut c_char) {
     if !s.is_null() {

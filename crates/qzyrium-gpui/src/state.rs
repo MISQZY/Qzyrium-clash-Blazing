@@ -1,16 +1,39 @@
 //! Central application state and Tokio-to-GPUI async bridge.
 
-use crate::i18n::I18n;
+use crate::i18n::{ActiveI18n, I18n};
 use crate::theme::{CustomThemePack, QzyriumPalette};
 use anyhow::Result;
 use gpui::{BorrowAppContext, Context, EventEmitter, Window};
+use qzyrium_core::backup::{export_backup_json, export_diagnostics_zip, import_backup_json};
+use qzyrium_core::converter::{
+    download_emoji_svg, download_profile_logo, emoji_cache_path, is_probable_subscription_url,
+    logo_cache_path, parse_clash_deep_link, parse_offline_proxies, split_emoji_segments,
+};
+use qzyrium_core::geo::{
+    CachedProfileHeader, LocalGeoIp, fetch_direct_origin, parse_profile_header_fast,
+    resolve_globe_locations_for_mode,
+};
+use qzyrium_core::rule_editor::{
+    collect_proxy_groups_from_yaml, merge_rule_overrides, parse_base_rules_from_yaml,
+    to_custom_rules, VisualRuleItem,
+};
+use qzyrium_core::service_check::{
+    default_service_check_targets, remnawave_geocheck_targets, run_service_checks_for_node,
+};
+use qzyrium_core::updater::{
+    check_app_update, check_core_release, download_geo_file, fetch_whats_new_releases,
+};
 use qzyrium_core::{
-    AddProfileDto, ConnectionItem, LogMessage, MihomoApiClient, ProfileItem, ProfileManager,
-    ProxyGroup, ProxyNode, RuleItem, SettingService, TrafficSample,
+    ActiveConfigBuilder, AddProfileDto, ConnectionItem, CoreVersionInfo, CustomLocalizationPack,
+    CustomLocalizationStore, EffectiveCoreSummary, GlobeLocations, GlobePoint, LogMessage,
+    LogSource, MihomoApiClient, ProfileFetchOptions, ProfileItem, ProfileManager, ProxyGroup,
+    ProxyIpInfo, ProxyNode, RuleItem, ServiceCheckResult, ServiceCheckTarget, SettingService,
+    ThemeStore, TrafficAccounting, TrafficSample, VpnStatusKind, WhatsNewRelease,
+    resolve_vpn_status,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -63,6 +86,10 @@ impl NavTab {
         )
     }
 
+    pub fn is_profile_config_tab(self) -> bool {
+        matches!(self, Self::Dns | Self::Sniffer | Self::Resources)
+    }
+
     pub fn sidebar_workspace_tabs() -> &'static [NavTab] {
         &[
             NavTab::Dashboard,
@@ -92,7 +119,7 @@ pub enum SidebarPosition {
 }
 
 impl SidebarPosition {
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_setting(s: &str) -> Self {
         match s {
             "right" => Self::Right,
             "top" => Self::Top,
@@ -110,14 +137,15 @@ impl SidebarPosition {
 pub enum TunnelMode {
     Rule,
     Global,
+    Direct,
 }
 
 impl TunnelMode {
-    pub fn from_str(s: &str) -> Self {
-        if s.eq_ignore_ascii_case("global") {
-            Self::Global
-        } else {
-            Self::Rule
+    pub fn from_setting(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "global" => Self::Global,
+            "direct" => Self::Direct,
+            _ => Self::Rule,
         }
     }
 
@@ -125,6 +153,15 @@ impl TunnelMode {
         match self {
             Self::Rule => "rule",
             Self::Global => "global",
+            Self::Direct => "direct",
+        }
+    }
+
+    pub fn to_vpn_mode(self) -> qzyrium_core::VpnMode {
+        match self {
+            Self::Rule => qzyrium_core::VpnMode::Rule,
+            Self::Global => qzyrium_core::VpnMode::Global,
+            Self::Direct => qzyrium_core::VpnMode::Direct,
         }
     }
 }
@@ -140,17 +177,50 @@ pub enum ToastKind {
 #[derive(Debug, Clone)]
 pub struct ToastMessage {
     pub id: u64,
+    pub title: Option<String>,
     pub message: String,
+    pub details: Option<String>,
+    pub details_expanded: bool,
+    pub show_admin_restart: bool,
     pub kind: ToastKind,
 }
 
-/// Platform hooks implemented by `qzyrium-desktop` (process supervisor, system proxy).
+/// Platform hooks implemented by `qzyrium-desktop`.
 pub trait DesktopHooks: Send + Sync {
     fn start_core(&self) -> BoxFuture<Result<()>>;
     fn stop_core(&self) -> BoxFuture<Result<()>>;
     fn restart_core(&self) -> BoxFuture<Result<()>>;
+    fn reload_core(&self) -> BoxFuture<Result<()>> {
+        self.restart_core()
+    }
     fn set_sys_proxy(&self, enabled: bool) -> BoxFuture<Result<()>>;
     fn is_core_running(&self) -> BoxFuture<bool>;
+    fn is_elevated(&self) -> bool {
+        false
+    }
+    fn restart_as_admin(&self) -> Result<()> {
+        Ok(())
+    }
+    fn set_auto_start(&self, _enabled: bool, _as_admin: bool, _silent: bool) -> Result<()> {
+        Ok(())
+    }
+    fn get_core_binary_version(&self) -> BoxFuture<String> {
+        Box::pin(async { "unknown".to_string() })
+    }
+    fn get_core_binary_path(&self) -> PathBuf {
+        PathBuf::new()
+    }
+    fn install_core_binary(&self, _download_url: String) -> BoxFuture<Result<String>> {
+        Box::pin(async { Err(anyhow::anyhow!("Core installation unavailable")) })
+    }
+    fn open_path(&self, path: PathBuf) -> Result<()> {
+        open::that(path)?;
+        Ok(())
+    }
+    fn open_external_url(&self, url: String) -> Result<()> {
+        open::that(url)?;
+        Ok(())
+    }
 }
 
 pub struct NoopDesktopHooks;
@@ -201,6 +271,12 @@ impl ProxySortMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceCheckTab {
+    GeoCheck,
+    Custom,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProviderItem {
     pub name: String,
@@ -218,15 +294,19 @@ pub struct ProxiesUiState {
     pub expanded_groups: HashSet<String>,
     pub testing_groups: HashSet<String>,
     pub testing_nodes: HashSet<String>,
+    pub testing_all: bool,
     pub search_query: String,
     pub sort_mode: ProxySortMode,
     pub only_available: bool,
     pub providers_open: bool,
+    pub providers_is_proxy: bool,
     pub providers_list: Vec<ProviderItem>,
     pub updating_providers: HashSet<String>,
     pub service_check_node: Option<String>,
+    pub service_check_tab: ServiceCheckTab,
     pub service_check_running: bool,
-    pub service_check_results: HashMap<String, Result<u64, String>>,
+    pub service_check_ip_info: Option<ProxyIpInfo>,
+    pub service_check_results: Vec<ServiceCheckResult>,
 }
 
 impl Default for ProxiesUiState {
@@ -238,203 +318,894 @@ impl Default for ProxiesUiState {
             expanded_groups: HashSet::new(),
             testing_groups: HashSet::new(),
             testing_nodes: HashSet::new(),
+            testing_all: false,
             search_query: String::new(),
             sort_mode: ProxySortMode::Default,
             only_available: false,
             providers_open: false,
+            providers_is_proxy: true,
             providers_list: Vec::new(),
             updating_providers: HashSet::new(),
             service_check_node: None,
+            service_check_tab: ServiceCheckTab::GeoCheck,
             service_check_running: false,
-            service_check_results: HashMap::new(),
+            service_check_ip_info: None,
+            service_check_results: Vec::new(),
         }
     }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ProfilesUiState {
-    pub add_dialog_open: bool,
-    pub add_is_remote: bool,
-    pub delete_target_id: Option<String>,
-    pub info_target_id: Option<String>,
-    pub edit_meta_target_id: Option<String>,
-    pub editing_profile_id: Option<String>,
-    pub editing_content: String,
-    pub diff_profile_id: Option<String>,
-    pub diff_original: String,
-    pub diff_rendered: String,
+    pub items: Vec<ProfileItem>,
+    pub active_id: Option<String>,
+    pub activating_id: Option<String>,
+    pub view_mode: String, // "list" | "cards"
     pub updating_ids: HashSet<String>,
+    pub updating_all: bool,
+    pub add_dialog_open: bool,
+    pub add_submitting: bool,
+    pub add_error: Option<String>,
+    pub add_prefill_url: Option<String>,
+    pub add_prefill_name: Option<String>,
+    pub delete_confirm_id: Option<String>,
+    pub editor_dialog_id: Option<String>,
+    pub editor_content: String,
+    pub editor_original: String,
+    pub editor_show_diff: bool,
+    pub editor_side_by_side: bool,
+    pub info_dialog_id: Option<String>,
+    pub rule_editor_profile_id: Option<String>,
+    pub diff_dialog_id: Option<String>,
+    pub diff_raw: String,
+    pub diff_rendered: String,
+    pub logo_paths: HashMap<String, PathBuf>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ConnectionsUiState {
-    pub items: Vec<ConnectionItem>,
-    pub search_query: String,
-    pub paused: bool,
-    pub group_by_process: bool,
-    pub selected_id: Option<String>,
-    pub quick_rule_host: Option<String>,
-    pub quick_rule_type: String,
-    pub quick_rule_target: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionSortMode {
+    Traffic,
+    Time,
+    Process,
 }
 
-#[derive(Debug, Clone)]
-pub struct LogsUiState {
-    pub level_filter: String,
-    pub search_query: String,
-    pub paused: bool,
-}
-
-impl Default for LogsUiState {
-    fn default() -> Self {
-        Self {
-            level_filter: "all".into(),
-            search_query: String::new(),
-            paused: false,
+impl ConnectionSortMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Traffic => Self::Time,
+            Self::Time => Self::Process,
+            Self::Process => Self::Traffic,
         }
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct RulesUiState {
-    pub yaml_mode: bool,
-    pub split_tunneling_open: bool,
-    pub new_rule_type: String,
-    pub new_rule_target: String,
-    pub editing_rule_idx: Option<usize>,
-    pub editing_rule_target: String,
+#[derive(Debug, Clone)]
+pub struct QuickRuleTarget {
+    pub host: String,
+    pub process: String,
+    pub process_path: String,
+    pub dest_ip: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConnectionsUiState {
+    pub items: Arc<Vec<ConnectionItem>>,
+    pub download_total: u64,
+    pub upload_total: u64,
+    pub paused: bool,
+    pub search_query: String,
+    pub protocol_filter: String, // "all" | "tcp" | "udp"
+    pub sort_mode: ConnectionSortMode,
+    pub selected_id: Option<String>,
+    pub group_by_process: bool,
+    pub selected_process: Option<String>,
+    pub quick_rule_target: Option<QuickRuleTarget>,
+}
+
+impl Default for ConnectionsUiState {
+    fn default() -> Self {
+        Self {
+            items: Arc::default(),
+            download_total: 0,
+            upload_total: 0,
+            paused: false,
+            search_query: String::new(),
+            protocol_filter: "all".to_string(),
+            sort_mode: ConnectionSortMode::Traffic,
+            selected_id: None,
+            group_by_process: true,
+            selected_process: None,
+            quick_rule_target: None,
+        }
+    }
 }
 
 pub struct AppState {
     pub services: Arc<CoreServices>,
+
+    // Navigation & shell
     pub active_tab: NavTab,
     pub sidebar_open: bool,
     pub sidebar_position: SidebarPosition,
+    pub lite_dashboard: bool,
+    pub only_vpn_traffic: bool,
+
+    // Core / network / mode state
     pub core_status: CoreState,
     pub busy: bool,
-    pub session_started_at: Option<u64>,
-    pub error: Option<String>,
-    pub warning: Option<String>,
     pub mode: TunnelMode,
     pub tun_enabled: bool,
     pub sys_proxy_enabled: bool,
-    pub lite_dashboard: bool,
-    pub settings: Value,
-    pub profiles: Vec<ProfileItem>,
-    pub active_profile_id: Option<String>,
-    pub profiles_ui: ProfilesUiState,
+    pub is_elevated: bool,
+    pub core_version: String,
+    pub core_update_info: Option<CoreVersionInfo>,
+    pub core_checking: bool,
+    pub core_installing: bool,
+    pub core_restart_attempts: u32,
+    pub app_update_version: Option<String>,
+    pub app_update_url: Option<String>,
+    pub app_checking_update: bool,
+    pub error: Option<String>,
+    pub warning: Option<String>,
+
+    // Live metrics
     pub traffic: TrafficSample,
+    pub traffic_accounting: TrafficAccounting,
     pub session_upload: u64,
     pub session_download: u64,
+    pub session_started_at: Option<std::time::Instant>,
     pub memory_inuse: u64,
-    pub proxies_raw: Value,
+
+    // Globe
+    pub globe_origin: Option<GlobePoint>,
+    pub globe_locations: Arc<GlobeLocations>,
+    pub globe_version: u64,
+    pub globe_hovered_route: Option<String>,
+    pub globe_pinned_route: Option<String>,
+    pub active_profile_yaml_cache: String,
+    pub cached_profile_header: CachedProfileHeader,
+    pub cached_service_check_targets: Vec<ServiceCheckTarget>,
+
+    // Domain states
+    pub settings: Value,
+    pub effective_core: EffectiveCoreSummary,
     pub proxies_ui: ProxiesUiState,
-    pub proxy_providers: Value,
-    pub rule_providers: Value,
-    pub connections_raw: Value,
+    pub proxies_version: u64,
+    pub profiles_ui: ProfilesUiState,
     pub connections_ui: ConnectionsUiState,
-    pub logs: Vec<LogMessage>,
-    pub logs_ui: LogsUiState,
-    pub rules: Vec<RuleItem>,
-    pub rules_ui: RulesUiState,
+    pub connections_version: u64,
+    pub rules: Arc<Vec<RuleItem>>,
+    rules_request: u64,
+    pub rules_version: u64,
+    pub rule_search: String,
+    pub log_search: String,
+    pub rule_type_filter: String,
+    pub visual_rules: Vec<VisualRuleItem>,
+    pub visual_base_rules: Vec<VisualRuleItem>,
+    pub rule_editor_targets: Vec<String>,
+    pub rule_editor_dirty: bool,
+    pub rule_editor_error: Option<String>,
+
+    // Logs (dual source, O(1) ring buffer)
+    pub logs: VecDeque<LogMessage>,
+    pub app_logs: VecDeque<LogMessage>,
+    pub logs_version: u64,
+    pub log_source: LogSource,
+    pub log_level_filter: String,
+    pub log_auto_scroll: bool,
+    pub logs_paused: bool,
+
+    // Config preview & split tunneling modal state
+    pub config_preview_open: bool,
+    pub config_preview_yaml: String,
+    pub config_preview_raw: String,
+    pub config_preview_diff: bool,
+    pub split_tunnel_open: bool,
+
+    // Overlays, themes & localizations
     pub toasts: Vec<ToastMessage>,
     next_toast_id: u64,
-    pub custom_themes: Vec<CustomThemePack>,
     pub tour_open: bool,
     pub tour_step: usize,
     pub whats_new_open: bool,
-    pub clipboard_import_url: Option<String>,
-    pub last_clipboard_seen: Option<String>,
-    pub updating_profile: bool,
+    pub(crate) closing_dialog: Option<&'static str>,
+    pub whats_new_loading: bool,
+    pub whats_new_releases: Vec<WhatsNewRelease>,
+    pub clipboard_url: Option<String>,
+    pub clipboard_name: Option<String>,
+    pub clipboard_dismissed: HashSet<String>,
+    pub custom_themes: Vec<CustomThemePack>,
+    pub custom_localizations: Vec<CustomLocalizationPack>,
+    pub emoji_paths: HashMap<String, PathBuf>,
 }
 
 impl EventEmitter<StateChanged> for AppState {}
 
 impl AppState {
     pub fn new(services: Arc<CoreServices>, _cx: &mut Context<Self>) -> Self {
+        let is_elevated = services.hooks.is_elevated();
+        let custom_themes: Vec<CustomThemePack> = ThemeStore::new(&services.data_dir)
+            .load_all()
+            .into_iter()
+            .map(CustomThemePack::from)
+            .collect();
+        let custom_localizations = CustomLocalizationStore::new(&services.data_dir).load_all();
+
         Self {
             services,
             active_tab: NavTab::Dashboard,
             sidebar_open: true,
             sidebar_position: SidebarPosition::Left,
+            lite_dashboard: false,
+            only_vpn_traffic: true,
             core_status: CoreState::Stopped,
             busy: false,
-            session_started_at: None,
-            error: None,
-            warning: None,
             mode: TunnelMode::Rule,
             tun_enabled: false,
             sys_proxy_enabled: false,
-            lite_dashboard: false,
-            settings: json!({}),
-            profiles: Vec::new(),
-            active_profile_id: None,
-            profiles_ui: ProfilesUiState {
-                add_is_remote: true,
-                ..Default::default()
-            },
+            is_elevated,
+            core_version: String::new(),
+            core_update_info: None,
+            core_checking: false,
+            core_installing: false,
+            core_restart_attempts: 0,
+            app_update_version: None,
+            app_update_url: None,
+            app_checking_update: false,
+            error: None,
+            warning: None,
             traffic: TrafficSample::default(),
+            traffic_accounting: TrafficAccounting::default(),
             session_upload: 0,
             session_download: 0,
+            session_started_at: None,
             memory_inuse: 0,
-            proxies_raw: json!({ "proxies": {} }),
+            globe_origin: None,
+            globe_locations: Arc::new(GlobeLocations::default()),
+            globe_version: 0,
+            globe_hovered_route: None,
+            globe_pinned_route: None,
+            active_profile_yaml_cache: String::new(),
+            cached_profile_header: CachedProfileHeader::default(),
+            cached_service_check_targets: default_service_check_targets(),
+            settings: Value::Object(Default::default()),
+            effective_core: EffectiveCoreSummary::default(),
             proxies_ui: ProxiesUiState::default(),
-            proxy_providers: json!({ "providers": {} }),
-            rule_providers: json!({ "providers": {} }),
-            connections_raw: json!({ "connections": [], "uploadTotal": 0, "downloadTotal": 0 }),
-            connections_ui: ConnectionsUiState {
-                quick_rule_type: "DOMAIN-SUFFIX".into(),
-                quick_rule_target: "DIRECT".into(),
+            proxies_version: 0,
+            profiles_ui: ProfilesUiState {
+                view_mode: "list".to_string(),
                 ..Default::default()
             },
-            logs: Vec::with_capacity(1024),
-            logs_ui: LogsUiState::default(),
-            rules: Vec::new(),
-            rules_ui: RulesUiState {
-                new_rule_type: "DOMAIN-SUFFIX".into(),
-                new_rule_target: "DIRECT".into(),
-                ..Default::default()
-            },
+            connections_ui: ConnectionsUiState::default(),
+            connections_version: 0,
+            rules: Arc::default(),
+            rules_request: 0,
+            rules_version: 0,
+            rule_search: String::new(),
+            log_search: String::new(),
+            rule_type_filter: "all".to_string(),
+            visual_rules: Vec::new(),
+            visual_base_rules: Vec::new(),
+            rule_editor_targets: vec![
+                "DIRECT".into(),
+                "REJECT".into(),
+                "PROXY".into(),
+            ],
+            rule_editor_dirty: false,
+            rule_editor_error: None,
+            logs: VecDeque::with_capacity(512),
+            app_logs: VecDeque::with_capacity(256),
+            logs_version: 0,
+            log_source: LogSource::Mihomo,
+            log_level_filter: "all".to_string(),
+            log_auto_scroll: true,
+            logs_paused: false,
+            config_preview_open: false,
+            config_preview_yaml: String::new(),
+            config_preview_raw: String::new(),
+            config_preview_diff: false,
+            split_tunnel_open: false,
             toasts: Vec::new(),
             next_toast_id: 1,
-            custom_themes: Vec::new(),
             tour_open: false,
             tour_step: 0,
             whats_new_open: false,
-            clipboard_import_url: None,
-            last_clipboard_seen: None,
-            updating_profile: false,
+            closing_dialog: None,
+            whats_new_loading: false,
+            whats_new_releases: Vec::new(),
+            clipboard_url: None,
+            clipboard_name: None,
+            clipboard_dismissed: HashSet::new(),
+            custom_themes,
+            custom_localizations,
+            emoji_paths: HashMap::new(),
         }
+    }
+
+    pub fn vpn_status_kind(&self) -> VpnStatusKind {
+        resolve_vpn_status(
+            self.core_status == CoreState::Running,
+            self.busy || self.core_status == CoreState::Starting,
+            self.core_status == CoreState::Error || self.error.is_some(),
+            self.tun_enabled,
+            self.sys_proxy_enabled,
+        )
     }
 
     pub fn active_profile(&self) -> Option<&ProfileItem> {
-        let id = self.active_profile_id.as_deref()?;
-        self.profiles.iter().find(|p| p.id == id)
+        if let Some(ref id) = self.profiles_ui.active_id {
+            self.profiles_ui.items.iter().find(|p| p.id == *id)
+        } else {
+            self.profiles_ui.items.first()
+        }
     }
 
-    pub fn push_toast(&mut self, message: impl Into<String>, kind: ToastKind, cx: &mut Context<Self>) {
-        let id = self.next_toast_id;
-        self.next_toast_id += 1;
-        self.toasts.push(ToastMessage {
-            id,
-            message: message.into(),
-            kind,
-        });
-        if self.toasts.len() > 5 {
-            self.toasts.remove(0);
-        }
-        cx.notify();
+    pub fn reload_custom_themes(&mut self) {
+        self.custom_themes = ThemeStore::new(&self.services.data_dir)
+            .load_all()
+            .into_iter()
+            .map(CustomThemePack::from)
+            .collect();
+    }
 
-        let weak = cx.entity().downgrade();
-        let timer = cx.background_executor().timer(std::time::Duration::from_secs(4));
-        cx.spawn(async move |_, cx| {
-            timer.await;
-            let _ = weak.update(cx, |state, cx| {
-                state.toasts.retain(|t| t.id != id);
+    pub fn reload_custom_localizations(&mut self) {
+        self.custom_localizations = CustomLocalizationStore::new(&self.services.data_dir).load_all();
+    }
+
+    pub fn load_initial(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let appearance = window.appearance();
+        cx.spawn(async move |this, cx| {
+            let (settings, profiles, running, bin_ver, active_yaml) = services.tokio.clone().spawn(async move {
+                    let s = services.settings.get_value().await;
+                    // Sync activeProfileId from persisted settings into ProfileManager
+                    if let Some(aid) = s["activeProfileId"].as_str() {
+                        if !aid.is_empty() {
+                            services
+                                .profiles
+                                .set_active_profile_id(Some(aid.to_string()))
+                                .await;
+                        }
+                    }
+                    let profs = services.profiles.get_profiles().await;
+                    let mut active = services.profiles.get_active_profile_id().await;
+                    if active.is_none() {
+                        if let Some(first) = profs.first() {
+                            active = Some(first.id.clone());
+                            services.profiles.set_active_profile_id(active.clone()).await;
+                        }
+                    }
+                    let yaml = services
+                        .profiles
+                        .get_active_profile_content()
+                        .await
+                        .unwrap_or_default();
+                    let run = services.hooks.is_core_running().await;
+                    let ver = services.hooks.get_core_binary_version().await;
+                    (s, (profs, active), run, ver, yaml)
+                })
+                .await
+                .unwrap_or_else(|_| (Value::Null, (vec![], None), false, String::new(), String::new()));
+
+            let _ = this.update(cx, |state, cx| {
+                state.reload_custom_themes();
+                state.reload_custom_localizations();
+                state.apply_settings_snapshot(&settings, appearance, cx);
+                state.profiles_ui.items = profiles.0;
+                state.profiles_ui.active_id = profiles.1;
+                state.set_active_profile_yaml(active_yaml);
+                state.core_version = bin_ver;
+                state.core_status = if running {
+                    CoreState::Running
+                } else {
+                    CoreState::Stopped
+                };
+                if running {
+                    state.session_started_at = Some(std::time::Instant::now());
+                    state.fetch_proxies(cx);
+                    state.fetch_rules(cx);
+                    state.fetch_connections(cx);
+                } else {
+                    state.load_offline_proxies_from_active_yaml();
+                }
+                state.ensure_profile_logos_cached(cx);
+                state.ensure_proxy_icons_and_emojis_cached(cx);
+
+                // Auto-start interactive tour on very first launch
+                let tour_done = settings["general"]["tourCompleted"].as_bool().unwrap_or(false);
+                if !tour_done && state.profiles_ui.items.is_empty() {
+                    state.tour_open = true;
+                    state.tour_step = 0;
+                } else {
+                    let last_seen = settings["general"]["lastWhatsNewVersion"]
+                        .as_str()
+                        .unwrap_or("");
+                    let current = env!("CARGO_PKG_VERSION");
+                    if last_seen != current {
+                        state.save_settings_patch(
+                            json!({ "general": { "lastWhatsNewVersion": current } }),
+                            cx,
+                        );
+                    }
+                }
+
+                // Auto-connect if configured
+                if !running && settings["general"]["autoConnect"].as_bool().unwrap_or(false) {
+                    state.toggle_kernel(cx);
+                }
+
+                // Auto-check updates if configured
+                if settings["general"]["autoCheckUpdates"].as_bool().unwrap_or(true) {
+                    state.check_for_app_updates(false, cx);
+                }
+
+                // Fetch direct origin for 3D Globe
+                state.refresh_globe_origin(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub fn refresh_globe_origin(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let origin = services.tokio.clone().spawn(async move { fetch_direct_origin().await })
+                .await
+                .ok()
+                .flatten();
+            let _ = this.update(cx, |s, cx| {
+                s.globe_origin = origin;
+                s.recompute_globe_locations();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_offline_proxies_from_active_yaml(&mut self) {
+        let selected: HashMap<String, String> = self.settings["selectedGroupProxies"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let run_dir = self.services.data_dir.join("run");
+        let (groups, nodes) =
+            parse_offline_proxies(&self.active_profile_yaml_cache, &run_dir, &selected);
+        if self.proxies_ui.expanded_groups.is_empty() {
+            if let Some(first) = groups
+                .iter()
+                .find(|g| !g.hidden && !g.name.eq_ignore_ascii_case("GLOBAL"))
+            {
+                self.proxies_ui.expanded_groups.insert(first.name.clone());
+            }
+        }
+        self.proxies_ui.nodes = nodes.into_iter().map(|n| (n.name.clone(), n)).collect();
+        self.proxies_ui.groups = groups;
+        self.proxies_version = self.proxies_version.wrapping_add(1);
+    }
+
+    pub fn ensure_profile_logos_cached(&mut self, cx: &mut Context<Self>) {
+        let logos_dir = self.services.data_dir.join("logos");
+        let mut to_download: Vec<String> = Vec::new();
+        for prof in &self.profiles_ui.items {
+            let Some(url) = prof.logo.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
+                continue;
+            };
+            if self.profiles_ui.logo_paths.contains_key(url) {
+                continue;
+            }
+            let cached = logo_cache_path(url, &logos_dir);
+            if cached.exists()
+                && std::fs::metadata(&cached)
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false)
+            {
+                self.profiles_ui.logo_paths.insert(url.to_string(), cached);
+            } else if !to_download.iter().any(|x| x == url) {
+                to_download.push(url.to_string());
+            }
+        }
+        if to_download.is_empty() {
+            return;
+        }
+        let tokio = self.services.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let downloaded: Vec<(String, PathBuf)> = tokio
+                .spawn(async move {
+                    let mut out = Vec::new();
+                    for url in to_download {
+                        if let Ok(path) = download_profile_logo(&url, &logos_dir).await {
+                            out.push((url, path));
+                        }
+                    }
+                    out
+                })
+                .await
+                .unwrap_or_default();
+            if downloaded.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |s, cx| {
+                for (url, path) in downloaded {
+                    s.profiles_ui.logo_paths.insert(url, path);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn ensure_proxy_icons_and_emojis_cached(&mut self, cx: &mut Context<Self>) {
+        let logos_dir = self.services.data_dir.join("logos");
+        let emoji_dir = self.services.data_dir.join("emoji");
+        let mut icons_to_dl: Vec<String> = Vec::new();
+        let mut emojis_to_dl: Vec<String> = Vec::new();
+
+        let mut collect_icon = |url_opt: Option<&str>| {
+            let Some(url) = url_opt.map(str::trim).filter(|u| !u.is_empty()) else {
+                return;
+            };
+            if self.profiles_ui.logo_paths.contains_key(url) {
+                return;
+            }
+            let cached = logo_cache_path(url, &logos_dir);
+            if cached.exists()
+                && std::fs::metadata(&cached)
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false)
+            {
+                self.profiles_ui.logo_paths.insert(url.to_string(), cached);
+            } else if !icons_to_dl.iter().any(|x| x == url) {
+                icons_to_dl.push(url.to_string());
+            }
+        };
+
+        let mut collect_emojis = |text: &str| {
+            for (is_emoji, seg) in split_emoji_segments(text) {
+                if !is_emoji || crate::assets::bundled_flag(&seg).is_some() || self.emoji_paths.contains_key(&seg) {
+                    continue;
+                }
+                let cached = emoji_cache_path(&seg, &emoji_dir);
+                if cached.exists()
+                    && std::fs::metadata(&cached)
+                        .map(|m| m.len() > 0)
+                        .unwrap_or(false)
+                {
+                    self.emoji_paths.insert(seg, cached);
+                } else if !emojis_to_dl.iter().any(|x| x == &seg) {
+                    emojis_to_dl.push(seg);
+                }
+            }
+        };
+
+        for g in &self.proxies_ui.groups {
+            collect_icon(g.icon.as_deref());
+            collect_emojis(&g.name);
+            collect_emojis(&g.now);
+            for m in &g.all {
+                collect_emojis(m);
+            }
+        }
+        for n in self.proxies_ui.nodes.values() {
+            collect_icon(n.icon.as_deref());
+            collect_emojis(&n.name);
+        }
+        for prof in &self.profiles_ui.items {
+            collect_emojis(&prof.name);
+        }
+        for r in self.rules.iter() {
+            collect_emojis(&r.proxy);
+        }
+        for c in self.connections_ui.items.iter() {
+            for ch in &c.chains {
+                collect_emojis(ch);
+            }
+        }
+
+        if icons_to_dl.is_empty() && emojis_to_dl.is_empty() {
+            return;
+        }
+        let tokio = self.services.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let (dl_icons, dl_emojis) = tokio
+                .spawn(async move {
+                    let mut out_i = Vec::new();
+                    for url in icons_to_dl {
+                        if let Ok(path) = download_profile_logo(&url, &logos_dir).await {
+                            out_i.push((url, path));
+                        }
+                    }
+                    let mut out_e = Vec::new();
+                    for em in emojis_to_dl {
+                        if let Ok(path) = download_emoji_svg(&em, &emoji_dir).await {
+                            out_e.push((em, path));
+                        }
+                    }
+                    (out_i, out_e)
+                })
+                .await
+                .unwrap_or_default();
+            if dl_icons.is_empty() && dl_emojis.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |s, cx| {
+                for (url, path) in dl_icons {
+                    s.profiles_ui.logo_paths.insert(url, path);
+                }
+                for (em, path) in dl_emojis {
+                    s.emoji_paths.insert(em, path);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_active_profile_yaml(&mut self, yaml: String) {
+        self.cached_profile_header = parse_profile_header_fast(&yaml);
+        self.active_profile_yaml_cache = yaml;
+        self.effective_core = ActiveConfigBuilder::from_settings(self.settings.clone())
+            .resolve_effective_core_from_header(
+                self.cached_profile_header.mixed_port,
+                self.cached_profile_header.log_level.as_deref(),
+            );
+    }
+
+    fn refresh_service_check_targets(&mut self) {
+        self.cached_service_check_targets =
+            serde_json::from_value(self.settings["general"]["serviceCheckTargets"].clone())
+                .ok()
+                .filter(|v: &Vec<ServiceCheckTarget>| !v.is_empty())
+                .unwrap_or_else(default_service_check_targets);
+    }
+
+    pub fn recompute_globe_locations(&mut self) {
+        if self.active_tab != NavTab::Dashboard || self.lite_dashboard {
+            return;
+        }
+        let mmdb_path = {
+            let p1 = self.services.data_dir.join("run").join("Country.mmdb");
+            let p2 = self.services.data_dir.join("run").join("country.mmdb");
+            if p1.exists() {
+                Some(p1)
+            } else if p2.exists() {
+                Some(p2)
+            } else {
+                None
+            }
+        };
+        let geoip = mmdb_path.as_deref().map(LocalGeoIp::open_cached);
+        let next = resolve_globe_locations_for_mode(
+            self.globe_origin.clone(),
+            geoip.as_deref(),
+            &self.cached_profile_header.server_map,
+            &self.proxies_ui.groups,
+            &self.proxies_ui.nodes,
+            &self.connections_ui.items,
+            (self.core_status == CoreState::Running).then_some(self.mode.to_vpn_mode()),
+        );
+        self.globe_locations = Arc::new(next);
+        self.globe_version = self.globe_version.wrapping_add(1);
+    }
+
+    pub fn check_clipboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(item) = cx.read_from_clipboard() {
+            if let Some(text) = item.text() {
+                let trimmed = text.trim();
+                if !is_probable_subscription_url(trimmed) {
+                    return;
+                }
+                let (url, name) = parse_clash_deep_link(trimmed)
+                    .unwrap_or_else(|| (trimmed.to_string(), None));
+
+                if self.clipboard_dismissed.contains(&url) {
+                    return;
+                }
+                // Skip if already imported in profiles
+                if self
+                    .profiles_ui
+                    .items
+                    .iter()
+                    .any(|p| p.url.as_deref() == Some(url.as_str()))
+                {
+                    return;
+                }
+                if self.clipboard_url.as_deref() != Some(url.as_str()) {
+                    self.clipboard_url = Some(url);
+                    self.clipboard_name = name;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub fn dismiss_clipboard(&mut self, cx: &mut Context<Self>) {
+        if let Some(url) = self.clipboard_url.take() {
+            self.clipboard_dismissed.insert(url);
+        }
+        self.clipboard_name = None;
+        cx.notify();
+    }
+
+    pub fn import_from_clipboard_banner(&mut self, cx: &mut Context<Self>) {
+        let url = self.clipboard_url.take();
+        let name = self.clipboard_name.take();
+        if let Some(u) = url {
+            self.clipboard_dismissed.insert(u.clone());
+            self.profiles_ui.add_prefill_url = Some(u);
+            self.profiles_ui.add_prefill_name = name;
+            self.profiles_ui.add_dialog_open = true;
+            self.set_tab(NavTab::Profiles, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn apply_settings_snapshot(
+        &mut self,
+        settings: &Value,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings = settings.clone();
+        self.mode = TunnelMode::from_setting(settings["kernel"]["mode"].as_str().unwrap_or("rule"));
+        self.tun_enabled = settings["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
+        self.sys_proxy_enabled = settings["sysProxy"]["enable"].as_bool().unwrap_or(false);
+        self.sidebar_position = SidebarPosition::from_setting(
+            settings["general"]["sidebarPosition"]
+                .as_str()
+                .unwrap_or("left"),
+        );
+        self.sidebar_open = !settings["general"]["sidebarCollapsed"]
+            .as_bool()
+            .unwrap_or(false);
+        self.lite_dashboard = settings["general"]["liteDashboard"]
+            .as_bool()
+            .unwrap_or(false);
+        self.only_vpn_traffic = settings["general"]["onlyVpnTraffic"]
+            .as_bool()
+            .unwrap_or(true);
+        self.profiles_ui.view_mode = settings["general"]["profilesViewMode"]
+            .as_str()
+            .unwrap_or("list")
+            .to_string();
+        self.log_source = if settings["general"]["logsSource"].as_str() == Some("app") {
+            LogSource::App
+        } else {
+            LogSource::Mihomo
+        };
+        self.log_level_filter = settings["general"]["logsLevel"]
+            .as_str()
+            .unwrap_or("all")
+            .to_string();
+        self.log_auto_scroll = settings["general"]["logsAutoScroll"]
+            .as_bool()
+            .unwrap_or(true);
+
+        // Update effective core summary & cached service check targets without re-parsing YAML
+        self.effective_core = ActiveConfigBuilder::from_settings(settings.clone())
+            .resolve_effective_core_from_header(
+                self.cached_profile_header.mixed_port,
+                self.cached_profile_header.log_level.as_deref(),
+            );
+        self.refresh_service_check_targets();
+
+        // Apply language + custom localization overrides
+        let lang = settings["general"]["language"].as_str().unwrap_or("ru");
+        let custom_loc_id = settings["general"]["customLocalization"].as_str();
+        let custom_overrides = custom_loc_id
+            .and_then(|id| {
+                self.custom_localizations
+                    .iter()
+                    .find(|pack| pack.id == id)
+                    .map(|pack| pack.overrides.clone())
+            })
+            .unwrap_or_default();
+
+        cx.update_global::<I18n, _>(|i18n, _| {
+            i18n.set_locale(lang);
+            i18n.set_custom_overrides(custom_overrides);
+        });
+
+        let theme_pref = settings["general"]["theme"].as_str().unwrap_or("dark");
+        let palette = QzyriumPalette::resolve(theme_pref, appearance, &self.custom_themes);
+        palette.apply(cx);
+    }
+
+    pub fn set_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        if self.active_tab != tab {
+            if self.active_tab == NavTab::Rules {
+                self.release_rules();
+            }
+            self.active_tab = tab;
+            if !self.needs_connection_rows() && !self.connections_ui.paused {
+                self.connections_ui.items = Arc::default();
+                self.connections_version = self.connections_version.wrapping_add(1);
+            }
+            if tab == NavTab::Dashboard {
+                self.recompute_globe_locations();
+                if self.core_status == CoreState::Running {
+                    self.fetch_connections(cx);
+                }
+            } else if tab == NavTab::Proxies && self.core_status == CoreState::Running {
+                self.fetch_proxies(cx);
+            } else if tab == NavTab::Rules && self.core_status == CoreState::Running {
+                self.fetch_rules(cx);
+            } else if tab == NavTab::Connections && self.core_status == CoreState::Running {
+                self.fetch_connections(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        let collapsed = !self.sidebar_open;
+        self.save_settings_patch(
+            json!({ "general": { "sidebarCollapsed": collapsed } }),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn push_toast(&mut self, message: impl Into<String>, kind: ToastKind, cx: &mut Context<Self>) {
+        self.push_rich_toast(None, message.into(), None, false, kind, cx);
+    }
+
+    pub fn push_rich_toast(
+        &mut self,
+        title: Option<String>,
+        message: String,
+        details: Option<String>,
+        show_admin_restart: bool,
+        kind: ToastKind,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(ToastMessage {
+            id,
+            title,
+            message,
+            details,
+            details_expanded: false,
+            show_admin_restart,
+            kind,
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+        cx.notify();
+
+        let duration_secs = if kind == ToastKind::Error || show_admin_restart {
+            10
+        } else {
+            4
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(duration_secs))
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                // Keep toast alive if user expanded details
+                if s.toasts.iter().any(|t| t.id == id && t.details_expanded) {
+                    return;
+                }
+                s.toasts.retain(|t| t.id != id);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_toast_details(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
+            t.details_expanded = !t.details_expanded;
+            cx.notify();
+        }
     }
 
     pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -442,32 +1213,712 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn set_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
-        self.active_tab = tab;
-        if tab == NavTab::Proxies && self.core_status == CoreState::Running {
-            self.fetch_proxies(cx);
-        } else if tab == NavTab::Connections && self.core_status == CoreState::Running {
-            self.fetch_connections(cx);
-        } else if tab == NavTab::Rules && self.core_status == CoreState::Running {
-            self.fetch_rules(cx);
+    pub fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
+        match self.services.hooks.restart_as_admin() {
+            Ok(()) => {
+                cx.quit();
+            }
+            Err(e) => {
+                self.push_toast(format!("UAC: {}", e), ToastKind::Error, cx);
+            }
+        }
+    }
+
+    fn clear_session(&mut self) {
+        self.release_rules();
+        self.connections_ui.selected_id = None;
+        self.connections_ui.selected_process = None;
+        self.connections_ui.download_total = 0;
+        self.connections_ui.upload_total = 0;
+        self.connections_version = self.connections_version.wrapping_add(1);
+                            self.session_started_at = None;
+                            self.session_upload = 0;
+                            self.session_download = 0;
+                            self.traffic = TrafficSample::default();
+                            self.traffic_accounting.reset();
+                            self.connections_ui.items = Arc::default();
+                            self.load_offline_proxies_from_active_yaml();
+                            self.recompute_globe_locations();
+    }
+
+    pub fn core_exited(&mut self, cx: &mut Context<Self>) {
+        if self.core_status != CoreState::Running { return; }
+        self.core_status = CoreState::Error;
+        self.clear_session();
+        let message = cx.t("app", "coreUnexpectedError");
+        self.error = Some(message.clone());
+        self.push_toast(message, ToastKind::Error, cx);
+        let auto_restart = self.settings["general"]["autoRestartCore"]
+            .as_bool()
+            .unwrap_or(false);
+        let max_attempts = self.settings["general"]["coreRestartMaxAttempts"]
+            .as_u64()
+            .unwrap_or(3)
+            .clamp(1, 10) as u32;
+        if auto_restart && self.core_restart_attempts < max_attempts {
+            self.core_restart_attempts += 1;
+            let delay_secs = self.settings["general"]["coreRestartDelaySeconds"]
+                .as_u64()
+                .unwrap_or(5)
+                .clamp(1, 60);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(delay_secs))
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    if s.core_status == CoreState::Error && !s.busy {
+                        s.restart_kernel(cx);
+                    }
+                });
+            })
+            .detach();
         }
         cx.notify();
     }
 
-    pub fn fetch_rules(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_kernel(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.core_restart_attempts = 0;
+        if self.tun_enabled && !self.is_elevated && self.core_status != CoreState::Running {
+            let title = cx.t("app", "adminPrivilegesRequired");
+            let body = cx.t("app", "tunStartRequiresAdmin");
+            self.push_rich_toast(Some(title), body, None, true, ToastKind::Warning, cx);
+            return;
+        }
+
+        let starting = self.core_status != CoreState::Running;
+        self.busy = true;
+        self.error = None;
+        if starting {
+            self.core_status = CoreState::Starting;
+        }
+        cx.notify();
+
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move { services.api_client.get_rules().await });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(rules)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.rules = rules;
-                    cx.notify();
-                });
-            }
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    if starting {
+                        services.hooks.start_core().await
+                    } else {
+                        services.hooks.stop_core().await
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match res {
+                    Ok(()) => {
+                        if starting {
+                            s.core_status = CoreState::Running;
+                            s.session_started_at = Some(std::time::Instant::now());
+                            s.session_upload = 0;
+                            s.session_download = 0;
+                            s.traffic_accounting.reset();
+                            s.fetch_proxies(cx);
+                            s.fetch_rules(cx);
+                            s.fetch_connections(cx);
+                            s.recompute_globe_locations();
+                        } else {
+                            s.core_status = CoreState::Stopped;
+                            s.clear_session();
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let needs_admin = msg.to_ascii_lowercase().contains("administrator")
+                            || msg.to_ascii_lowercase().contains("elevation")
+                            || msg.to_ascii_lowercase().contains("access is denied");
+                        s.core_status = CoreState::Error;
+                        s.clear_session();
+                        s.error = Some(msg.clone());
+                        let err_title = cx.t("app", "coreErrorTitle");
+                        let fallback_msg = cx.t("app", "coreStartupFailed");
+                        let first_line = msg.lines().next().unwrap_or(&fallback_msg).to_string();
+                        s.push_rich_toast(
+                            Some(err_title),
+                            first_line,
+                            if msg.len() > 80 { Some(msg) } else { None },
+                            needs_admin,
+                            ToastKind::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    pub fn restart_kernel(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.core_status = CoreState::Starting;
+        cx.notify();
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.hooks.restart_core().await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match res {
+                    Ok(()) => {
+                        s.core_status = CoreState::Running;
+                        s.session_started_at = Some(std::time::Instant::now());
+                        s.error = None;
+                        s.fetch_proxies(cx);
+                        s.fetch_rules(cx);
+                        s.fetch_connections(cx);
+                        s.recompute_globe_locations();
+                    }
+                    Err(e) => {
+                        s.core_status = CoreState::Error;
+                        s.clear_session();
+                        s.error = Some(e.to_string());
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn save_and_reload(&mut self, patch: Value, cx: &mut Context<Self>) {
+        self.save_settings_patch_then(patch, cx, |saved, state, cx| {
+            if saved { state.reload_after_save(true, cx); }
+        });
+    }
+
+    pub fn reload_core_if_running(&mut self, cx: &mut Context<Self>) {
+        self.reload_after_save(false, cx);
+    }
+
+    fn reload_after_save(&mut self, confirm: bool, cx: &mut Context<Self>) {
+        if self.core_status != CoreState::Running {
+            if confirm { self.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
+            return;
+        }
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.hooks.reload_core().await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(()) => {
+                        if confirm { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
+                        s.fetch_proxies(cx);
+                        s.fetch_rules(cx);
+                        s.recompute_globe_locations();
+                    }
+                    Err(e) => {
+                        let msg = cx.t_args("app", "reloadFailed", &[("error", &e.to_string())]);
+                        s.push_toast(msg, ToastKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Mutually exclusive 3-way routing mode switcher: "off" | "sysproxy" | "tun".
+    pub fn set_connection_routing(&mut self, routing: &str, cx: &mut Context<Self>) {
+        let (tun, proxy) = match routing {
+            "tun" => {
+                if !self.is_elevated {
+                    let title = cx.t("app", "adminPrivilegesRequired");
+                    let body = cx.t("networksettings", "tunRequiresAdmin");
+                    self.push_rich_toast(Some(title), body, None, true, ToastKind::Warning, cx);
+                    return;
+                }
+                (true, false)
+            }
+            "sysproxy" => (false, true),
+            _ => (false, false),
+        };
+
+        let old = (self.tun_enabled, self.sys_proxy_enabled);
+        if self.busy || old == (tun, proxy) { return; }
+        self.busy = true;
+        cx.notify();
+
+        let services = self.services.clone();
+        let running = self.core_status == CoreState::Running;
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                let patch = |tun: bool, proxy: bool| json!({
+                    "kernel": { "tun": { "enable": tun } }, "sysProxy": { "enable": proxy }
+                });
+                let updated = services.settings.update_value(patch(tun, proxy)).await?;
+                if running {
+                    let apply = |enabled| if old.0 != tun {
+                        services.hooks.reload_core()
+                    } else { services.hooks.set_sys_proxy(enabled) };
+                    if let Err(err) = apply(proxy).await {
+                        services.settings.update_value(patch(old.0, old.1)).await
+                            .map_err(|rollback| anyhow::anyhow!("{err}. Settings rollback: {rollback}"))?;
+                        apply(old.1).await.map_err(|rollback| anyhow::anyhow!("{err}. Routing rollback: {rollback}"))?;
+                        return Err(err);
+                    }
+                }
+                Ok::<Value, anyhow::Error>(updated)
+            }).await.unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match res {
+                    Ok(v) => {
+                        s.settings = v;
+                        s.tun_enabled = tun;
+                        s.sys_proxy_enabled = proxy;
+                    },
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub fn update_mode(&mut self, mode: TunnelMode, cx: &mut Context<Self>) {
+        if self.mode == mode || self.busy {
+            return;
+        }
+        let old = self.mode;
+        self.busy = true;
+        cx.notify();
+
+        let services = self.services.clone();
+        let running = self.core_status == CoreState::Running;
+        let auto_close = self.settings["general"]["autoCloseConnection"]
+            .as_bool()
+            .unwrap_or(false);
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let updated = services
+                        .settings
+                        .update_value(json!({ "kernel": { "mode": mode.as_str() } }))
+                        .await?;
+                    if running {
+                        if let Err(err) = services
+                            .api_client
+                            .patch_configs(json!({ "mode": mode.as_str() }))
+                            .await {
+                            services.settings.update_value(json!({"kernel":{"mode":old.as_str()}})).await?;
+                            return Err(err);
+                        }
+                        if auto_close {
+                            let _ = services.api_client.close_all_connections().await;
+                        }
+                    }
+                    Ok::<Value, anyhow::Error>(updated)
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                match res {
+                    Ok(v) => {
+                        s.settings = v;
+                        s.mode = mode;
+                        s.recompute_globe_locations();
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ─── Proxies ───────────────────────────────────────────────────────────────
+
+    pub fn fetch_proxies(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.api_client.get_proxies().await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                if let Ok((groups, nodes)) = res {
+                    if s.proxies_ui.expanded_groups.is_empty() {
+                        if let Some(first) = groups
+                            .iter()
+                            .find(|g| !g.hidden && !g.name.eq_ignore_ascii_case("GLOBAL"))
+                        {
+                            s.proxies_ui.expanded_groups.insert(first.name.clone());
+                        }
+                    }
+                    for node in &nodes {
+                        if let Some(d) = node.delay {
+                            s.proxies_ui.delays.insert(node.name.clone(), d as i64);
+                        }
+                    }
+                    s.proxies_ui.nodes = nodes.into_iter().map(|n| (n.name.clone(), n)).collect();
+                    s.proxies_ui.groups = groups;
+                    s.proxies_version = s.proxies_version.wrapping_add(1);
+                    s.ensure_proxy_icons_and_emojis_cached(cx);
+                    s.recompute_globe_locations();
+                    cx.notify();
+                } else if s.core_status != CoreState::Running {
+                    s.load_offline_proxies_from_active_yaml();
+                    s.ensure_proxy_icons_and_emojis_cached(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_proxy(&mut self, group: String, proxy: String, cx: &mut Context<Self>) {
+        if let Some(g) = self.proxies_ui.groups.iter_mut().find(|g| g.name == group) {
+            g.now = proxy.clone();
+        }
+        if let Some(map) = self.settings["selectedGroupProxies"].as_object_mut() {
+            map.insert(group.clone(), json!(proxy));
+        } else {
+            self.settings["selectedGroupProxies"] = json!({ group.clone(): proxy });
+        }
+        cx.notify();
+
+        let services = self.services.clone();
+        let auto_close = self.settings["general"]["autoCloseConnection"]
+            .as_bool()
+            .unwrap_or(false);
+        let running = self.core_status == CoreState::Running;
+        let group_c = group.clone();
+        let proxy_c = proxy.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    if running {
+                        services.api_client.select_proxy(&group, &proxy).await?;
+                        if auto_close {
+                            let _ = services.api_client.close_all_connections().await;
+                        }
+                    }
+                    // Persist selection in selectedGroupProxies
+                    let current = services.settings.get_value().await;
+                    let mut map = current["selectedGroupProxies"]
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    map.insert(group_c, json!(proxy_c));
+                    let _ = services
+                        .settings
+                        .update_value(json!({ "selectedGroupProxies": map }))
+                        .await;
+                    Ok::<(), anyhow::Error>(())
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                if let Err(e) = res {
+                    s.push_toast(e.to_string(), ToastKind::Error, cx);
+                }
+                s.recompute_globe_locations();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn test_node_delay(&mut self, node: String, cx: &mut Context<Self>) {
+        self.proxies_ui.testing_nodes.insert(node.clone());
+        cx.notify();
+
+        let services = self.services.clone();
+        let test_url = self.settings["general"]["delayTestUrl"]
+            .as_str()
+            .unwrap_or("https://www.gstatic.com/generate_204")
+            .to_string();
+        let timeout = self.settings["general"]["delayTestTimeout"]
+            .as_u64()
+            .unwrap_or(5000);
+
+        cx.spawn(async move |this, cx| {
+            let n = node.clone();
+            let res = services.tokio.clone().spawn(async move {
+                    services
+                        .api_client
+                        .test_delay(&n, Some(&test_url), Some(timeout))
+                        .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                s.proxies_ui.testing_nodes.remove(&node);
+                let val = match res {
+                    Ok(ms) if ms > 0 => ms as i64,
+                    _ => -1,
+                };
+                s.proxies_ui.delays.insert(node, val);
+                s.recompute_globe_locations();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn test_group_delay(&mut self, group_name: String, cx: &mut Context<Self>) {
+        let Some(group) = self.proxies_ui.groups.iter().find(|g| g.name == group_name) else {
+            return;
+        };
+        let nodes: Vec<String> = group.all.clone();
+        self.proxies_ui.testing_groups.insert(group_name.clone());
+        for n in &nodes {
+            self.proxies_ui.testing_nodes.insert(n.clone());
+        }
+        cx.notify();
+
+        let services = self.services.clone();
+        let test_url = self.settings["general"]["delayTestUrl"]
+            .as_str()
+            .unwrap_or("https://www.gstatic.com/generate_204")
+            .to_string();
+        let timeout = self.settings["general"]["delayTestTimeout"]
+            .as_u64()
+            .unwrap_or(5000);
+        let concurrency = self.settings["general"]["delayTestConcurrency"]
+            .as_u64()
+            .unwrap_or(6) as usize;
+
+        cx.spawn(async move |this, cx| {
+            let results = services.tokio.clone().spawn(async move {
+                    services
+                        .api_client
+                        .test_delays_concurrent(nodes, Some(test_url), Some(timeout), concurrency)
+                        .await
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |s, cx| {
+                s.proxies_ui.testing_groups.remove(&group_name);
+                for (name, delay) in results {
+                    s.proxies_ui.testing_nodes.remove(&name);
+                    s.proxies_ui
+                        .delays
+                        .insert(name, if delay > 0 { delay as i64 } else { -1 });
+                }
+                s.recompute_globe_locations();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn test_all_proxies_delay(&mut self, cx: &mut Context<Self>) {
+        if self.proxies_ui.testing_all || self.core_status != CoreState::Running {
+            return;
+        }
+        let mut unique = HashSet::new();
+        let mut nodes = Vec::new();
+        for g in &self.proxies_ui.groups {
+            if g.hidden || g.name.eq_ignore_ascii_case("GLOBAL") {
+                continue;
+            }
+            for n in &g.all {
+                let up = n.to_ascii_uppercase();
+                if !matches!(up.as_str(), "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE")
+                    && unique.insert(n.clone())
+                {
+                    nodes.push(n.clone());
+                }
+            }
+        }
+        if nodes.is_empty() {
+            return;
+        }
+        self.proxies_ui.testing_all = true;
+        for n in &nodes {
+            self.proxies_ui.testing_nodes.insert(n.clone());
+        }
+        cx.notify();
+
+        let services = self.services.clone();
+        let test_url = self.settings["general"]["delayTestUrl"]
+            .as_str()
+            .unwrap_or("https://www.gstatic.com/generate_204")
+            .to_string();
+        let timeout = self.settings["general"]["delayTestTimeout"]
+            .as_u64()
+            .unwrap_or(5000);
+        let concurrency = self.settings["general"]["delayTestConcurrency"]
+            .as_u64()
+            .unwrap_or(6) as usize;
+
+        cx.spawn(async move |this, cx| {
+            let results = services.tokio.clone().spawn(async move {
+                    services
+                        .api_client
+                        .test_delays_concurrent(nodes, Some(test_url), Some(timeout), concurrency)
+                        .await
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |s, cx| {
+                s.proxies_ui.testing_all = false;
+                for (name, delay) in results {
+                    s.proxies_ui.testing_nodes.remove(&name);
+                    s.proxies_ui
+                        .delays
+                        .insert(name, if delay > 0 { delay as i64 } else { -1 });
+                }
+                s.recompute_globe_locations();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_providers_dialog(&mut self, is_proxy: bool, cx: &mut Context<Self>) {
+        self.proxies_ui.providers_open = true;
+        self.proxies_ui.providers_is_proxy = is_proxy;
+        self.fetch_providers(cx);
+        cx.notify();
+    }
+
+    pub fn fetch_providers(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let want_proxy = self.proxies_ui.providers_is_proxy;
+        cx.spawn(async move |this, cx| {
+            let items = services.tokio.clone().spawn(async move {
+                    let mut list = Vec::new();
+                    if want_proxy {
+                        if let Ok(val) = services.api_client.get_proxy_providers().await {
+                            if let Some(map) = val.get("providers").and_then(|v| v.as_object()) {
+                                for (name, data) in map {
+                                    let vtype = data["vehicleType"].as_str().unwrap_or("Compatible").to_string();
+                                    if vtype.eq_ignore_ascii_case("Compatible") {
+                                        continue;
+                                    }
+                                    let count = data["proxies"].as_array().map(|a| a.len()).unwrap_or(0);
+                                    let updated = data["updatedAt"].as_str().unwrap_or("").to_string();
+                                    list.push(ProviderItem {
+                                        name: name.clone(),
+                                        vehicle_type: vtype,
+                                        count,
+                                        updated_at: updated,
+                                        is_proxy: true,
+                                    });
+                                }
+                            }
+                        }
+                    } else if let Ok(val) = services.api_client.get_rule_providers().await {
+                        if let Some(map) = val.get("providers").and_then(|v| v.as_object()) {
+                            for (name, data) in map {
+                                let vtype = data["vehicleType"].as_str().unwrap_or("File").to_string();
+                                let count = data["ruleCount"].as_u64().unwrap_or(0) as usize;
+                                let updated = data["updatedAt"].as_str().unwrap_or("").to_string();
+                                list.push(ProviderItem {
+                                    name: name.clone(),
+                                    vehicle_type: vtype,
+                                    count,
+                                    updated_at: updated,
+                                    is_proxy: false,
+                                });
+                            }
+                        }
+                    }
+                    list.sort_by(|a, b| a.name.cmp(&b.name));
+                    list
+                })
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |s, cx| {
+                s.proxies_ui.providers_list = items;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn update_provider(&mut self, name: String, is_proxy: bool, cx: &mut Context<Self>) {
+        self.proxies_ui.updating_providers.insert(name.clone());
+        cx.notify();
+        let services = self.services.clone();
+        let n = name.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    if is_proxy {
+                        services.api_client.update_proxy_provider(&n).await
+                    } else {
+                        services.api_client.update_rule_provider(&n).await
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                s.proxies_ui.updating_providers.remove(&name);
+                match res {
+                    Ok(()) => {
+                        let msg = cx.t_args("profiles", "profileUpdated", &[("name", &name)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                        s.fetch_providers(cx);
+                        if is_proxy {
+                            s.fetch_proxies(cx);
+                        } else {
+                            s.fetch_rules(cx);
+                        }
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn run_service_check(&mut self, node: String, tab: ServiceCheckTab, cx: &mut Context<Self>) {
+        self.proxies_ui.service_check_node = Some(node.clone());
+        self.proxies_ui.service_check_tab = tab;
+        self.proxies_ui.service_check_running = true;
+        self.proxies_ui.service_check_results.clear();
+        self.proxies_ui.service_check_ip_info = None;
+        cx.notify();
+
+        let targets: Vec<ServiceCheckTarget> = match tab {
+            ServiceCheckTab::GeoCheck => remnawave_geocheck_targets(),
+            ServiceCheckTab::Custom => self.cached_service_check_targets.clone(),
+        };
+
+        let mixed_port = self.effective_core.mixed_port.max(1);
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let (ip_info, results) = services.tokio.clone().spawn(async move {
+                    run_service_checks_for_node(&services.api_client, mixed_port, &node, &targets)
+                        .await
+                })
+                .await
+                .unwrap_or((None, Vec::new()));
+
+            let _ = this.update(cx, |s, cx| {
+                s.proxies_ui.service_check_running = false;
+                s.proxies_ui.service_check_ip_info = ip_info;
+                s.proxies_ui.service_check_results = results;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ─── Connections ───────────────────────────────────────────────────────────
+
+    fn needs_connection_rows(&self) -> bool {
+        self.active_tab == NavTab::Connections
+            || (self.active_tab == NavTab::Dashboard && !self.lite_dashboard)
     }
 
     pub fn fetch_connections(&mut self, cx: &mut Context<Self>) {
@@ -475,484 +1926,185 @@ impl AppState {
             return;
         }
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move { services.api_client.get_connections().await });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(items)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.connections_ui.items = items;
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.api_client.get_connections_snapshot().await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                if s.core_status != CoreState::Running || s.connections_ui.paused { return; }
+                if let Ok(snap) = res {
+                    s.traffic_accounting.update_from_connections(&snap.connections);
+                    s.connections_ui.download_total = snap.download_total;
+                    s.connections_ui.upload_total = snap.upload_total;
+                    // A late response can still update totals without retaining every row.
+                    if !s.needs_connection_rows() {
+                        if s.active_tab == NavTab::Dashboard {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if s.connections_ui.selected_id.as_ref().is_some_and(|id| !snap.connections.iter().any(|c| &c.id == id)) {
+                        s.connections_ui.selected_id = None;
+                    }
+                    s.connections_ui.items = Arc::new(snap.connections);
+                    s.connections_version = s.connections_version.wrapping_add(1);
+                    s.recompute_globe_locations();
                     cx.notify();
-                });
-            }
+                }
+            });
         })
         .detach();
     }
 
     pub fn close_connection(&mut self, id: String, cx: &mut Context<Self>) {
-        self.connections_ui.items.retain(|c| c.id != id);
-        if self.connections_ui.selected_id.as_deref() == Some(&id) {
-            self.connections_ui.selected_id = None;
-        }
-        cx.notify();
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let _ = tokio.spawn(async move {
-            let _ = services.api_client.close_connection(&id).await;
-        });
+        let id_c = id.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = services.tokio.clone().spawn(async move { services.api_client.close_connection(&id_c).await })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                Arc::make_mut(&mut s.connections_ui.items).retain(|c| c.id != id);
+                if s.connections_ui.selected_id.as_deref() == Some(&id) {
+                    s.connections_ui.selected_id = None;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
+    pub fn close_process_connections(&mut self, process: String, cx: &mut Context<Self>) {
         let ids: Vec<String> = self
             .connections_ui
             .items
             .iter()
+            .filter(|c| c.display_process() == process)
             .map(|c| c.id.clone())
             .collect();
-        self.connections_ui.items.clear();
-        self.connections_ui.selected_id = None;
-        cx.notify();
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let _ = tokio.spawn(async move {
-            for id in ids {
-                let _ = services.api_client.close_connection(&id).await;
-            }
-        });
-    }
-
-    pub fn fetch_proxies(&mut self, cx: &mut Context<Self>) {
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move { services.api_client.get_proxies().await });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok((groups, nodes))) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    if state.proxies_ui.expanded_groups.is_empty() {
-                        if let Some(first) = groups.first() {
-                            state.proxies_ui.expanded_groups.insert(first.name.clone());
-                        }
-                    }
-                    state.proxies_ui.groups = groups;
-                    state.proxies_ui.nodes.clear();
-                    for n in nodes {
-                        if let Some(d) = n.delay {
-                            state.proxies_ui.delays.insert(n.name.clone(), d as i64);
-                        }
-                        state.proxies_ui.nodes.insert(n.name.clone(), n);
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub fn select_proxy_node(&mut self, group: String, node: String, cx: &mut Context<Self>) {
-        if let Some(g) = self.proxies_ui.groups.iter_mut().find(|g| g.name == group) {
-            g.now = node.clone();
+        if ids.is_empty() {
+            return;
         }
-        cx.notify();
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move { services.api_client.select_proxy(&group, &node).await });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Err(e)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
+        cx.spawn(async move |this, cx| {
+            let _ = services.tokio.clone().spawn(async move {
+                    for id in ids {
+                        let _ = services.api_client.close_connection(&id).await;
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                Arc::make_mut(&mut s.connections_ui.items)
+                    .retain(|c| c.display_process() != process);
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    pub fn test_proxy_node(&mut self, node: String, cx: &mut Context<Self>) {
-        self.proxies_ui.testing_nodes.insert(node.clone());
-        cx.notify();
+    pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let node_c = node.clone();
-        let fut = tokio.spawn(async move {
-            services
-                .api_client
-                .test_delay(&node_c, Some("https://www.gstatic.com/generate_204"), Some(5000))
+        cx.spawn(async move |this, cx| {
+            let _ = services.tokio.clone().spawn(async move { services.api_client.close_all_connections().await })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                s.connections_ui.items = Arc::default();
+                s.connections_ui.selected_id = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ─── Rules & Profile Rule Editor ───────────────────────────────────────────
+
+    fn release_rules(&mut self) {
+        // Invalidate pending responses even if the user immediately reopens Rules.
+        self.rules_request = self.rules_request.wrapping_add(1);
+        self.rules = Arc::default();
+        self.rules_version = self.rules_version.wrapping_add(1);
+    }
+
+    pub fn fetch_rules(&mut self, cx: &mut Context<Self>) {
+        if self.active_tab != NavTab::Rules || self.core_status != CoreState::Running {
+            return;
+        }
+        self.rules_request = self.rules_request.wrapping_add(1);
+        let request = self.rules_request;
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.api_client.get_rules().await })
                 .await
-        });
-        cx.spawn(async move |_, cx| {
-            let res = fut.await;
-            let _ = weak.update(cx, |state, cx| {
-                state.proxies_ui.testing_nodes.remove(&node);
-                match res {
-                    Ok(Ok(ms)) => {
-                        state.proxies_ui.delays.insert(node, ms as i64);
-                    }
-                    _ => {
-                        state.proxies_ui.delays.insert(node, -1);
-                    }
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                if request != s.rules_request || s.core_status != CoreState::Running {
+                    return;
                 }
-                cx.notify();
+                if let Ok(rules) = res {
+                    s.rules = Arc::new(rules);
+                    s.rules_version = s.rules_version.wrapping_add(1);
+                    cx.notify();
+                }
             });
         })
         .detach();
     }
 
-    pub fn fetch_providers(&mut self, cx: &mut Context<Self>) {
+    pub fn open_profile_rule_editor(&mut self, profile_id: String, cx: &mut Context<Self>) {
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            let p_res = services.api_client.get_proxy_providers().await.ok();
-            let r_res = services.api_client.get_rule_providers().await.ok();
-            (p_res, r_res)
-        });
-        cx.spawn(async move |_, cx| {
-            if let Ok((p_res, r_res)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    let mut items = Vec::new();
-                    if let Some(obj) = p_res.as_ref().and_then(|v| v["providers"].as_object()) {
-                        for (name, val) in obj {
-                            let vehicle = val["vehicleType"].as_str().unwrap_or("HTTP").to_string();
-                            if vehicle == "Compatible" {
-                                continue;
-                            }
-                            let count = val["proxies"].as_array().map(|a| a.len()).unwrap_or(0);
-                            let updated = val["updatedAt"].as_str().unwrap_or("").to_string();
-                            items.push(ProviderItem {
-                                name: name.clone(),
-                                vehicle_type: vehicle,
-                                count,
-                                updated_at: updated,
-                                is_proxy: true,
-                            });
-                        }
-                    }
-                    if let Some(obj) = r_res.as_ref().and_then(|v| v["providers"].as_object()) {
-                        for (name, val) in obj {
-                            let vehicle = val["vehicleType"].as_str().unwrap_or("HTTP").to_string();
-                            let count = val["ruleCount"].as_u64().unwrap_or(0) as usize;
-                            let updated = val["updatedAt"].as_str().unwrap_or("").to_string();
-                            items.push(ProviderItem {
-                                name: name.clone(),
-                                vehicle_type: vehicle,
-                                count,
-                                updated_at: updated,
-                                is_proxy: false,
-                            });
-                        }
-                    }
-                    state.proxies_ui.providers_list = items;
+        let pid = profile_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let profile = services.profiles.get_profile_by_id(&pid).await;
+                    let yaml = services.profiles.get_profile_content(&pid).await.unwrap_or_default();
+                    (profile, yaml)
+                })
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                if let Ok((Some(profile), yaml)) = res {
+                    let base = parse_base_rules_from_yaml(&yaml);
+                    let merged = merge_rule_overrides(&base, &profile.custom_rules);
+                    let targets = collect_proxy_groups_from_yaml(&yaml);
+                    s.visual_base_rules = base;
+                    s.visual_rules = merged;
+                    s.rule_editor_targets = targets;
+                    s.rule_editor_dirty = false;
+                    s.rule_editor_error = None;
+                    s.profiles_ui.rule_editor_profile_id = Some(profile_id);
                     cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub fn update_provider(&mut self, is_proxy: bool, name: String, cx: &mut Context<Self>) {
-        self.proxies_ui.updating_providers.insert(name.clone());
-        cx.notify();
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let name_c = name.clone();
-        let fut = tokio.spawn(async move {
-            if is_proxy {
-                services.api_client.update_proxy_provider(&name_c).await
-            } else {
-                services.api_client.update_rule_provider(&name_c).await
-            }
-        });
-        cx.spawn(async move |_, cx| {
-            let res = fut.await;
-            let _ = weak.update(cx, |state, cx| {
-                state.proxies_ui.updating_providers.remove(&name);
-                match res {
-                    Ok(Ok(())) => {
-                        state.push_toast(format!("Updated provider: {}", name), ToastKind::Success, cx);
-                        state.fetch_providers(cx);
-                    }
-                    Ok(Err(e)) => state.push_toast(e.to_string(), ToastKind::Error, cx),
-                    Err(e) => state.push_toast(e.to_string(), ToastKind::Error, cx),
                 }
-                cx.notify();
             });
         })
         .detach();
     }
 
-    pub fn run_service_check(&mut self, node: String, cx: &mut Context<Self>) {
-        self.proxies_ui.service_check_node = Some(node);
-        self.proxies_ui.service_check_running = true;
-        self.proxies_ui.service_check_results.clear();
-        cx.notify();
-
-        let mixed_port = self.settings["kernel"]["mixedPort"].as_u64().unwrap_or(7895) as u16;
-        let tokio = self.services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            let targets = [
-                ("YouTube", "https://www.youtube.com/generate_204"),
-                ("ChatGPT", "https://chatgpt.com"),
-                ("Netflix", "https://www.netflix.com"),
-                ("Google", "https://www.google.com/generate_204"),
-                ("GitHub", "https://github.com"),
-            ];
-            let proxy_url = format!("http://127.0.0.1:{}", mixed_port);
-            let client = reqwest::Client::builder()
-                .proxy(reqwest::Proxy::all(&proxy_url).unwrap())
-                .timeout(std::time::Duration::from_secs(6))
-                .build();
-            let mut out = HashMap::new();
-            match client {
-                Ok(c) => {
-                    for (label, url) in targets {
-                        let start = std::time::Instant::now();
-                        match c.get(url).send().await {
-                            Ok(resp) if resp.status().as_u16() < 500 => {
-                                out.insert(label.to_string(), Ok(start.elapsed().as_millis() as u64));
-                            }
-                            Ok(resp) => {
-                                out.insert(label.to_string(), Err(format!("HTTP {}", resp.status())));
-                            }
-                            Err(e) => {
-                                out.insert(label.to_string(), Err(e.to_string()));
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    for (label, _) in targets {
-                        out.insert(label.to_string(), Err(e.to_string()));
-                    }
-                }
-            }
-            out
-        });
-
-        cx.spawn(async move |_, cx| {
-            if let Ok(results) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.proxies_ui.service_check_running = false;
-                    state.proxies_ui.service_check_results = results;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub fn test_proxy_group(&mut self, group: String, cx: &mut Context<Self>) {
-        let members = self
-            .proxies_ui
-            .groups
-            .iter()
-            .find(|g| g.name == group)
-            .map(|g| g.all.clone())
-            .unwrap_or_default();
-        if members.is_empty() {
-            return;
-        }
-        self.proxies_ui.testing_groups.insert(group.clone());
-        for m in &members {
-            self.proxies_ui.testing_nodes.insert(m.clone());
-        }
-        cx.notify();
-
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            let mut results = Vec::with_capacity(members.len());
-            for m in members {
-                let delay = services
-                    .api_client
-                    .test_delay(&m, Some("https://www.gstatic.com/generate_204"), Some(5000))
-                    .await
-                    .map(|d| d as i64)
-                    .unwrap_or(-1);
-                results.push((m, delay));
-            }
-            results
-        });
-        cx.spawn(async move |_, cx| {
-            if let Ok(results) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.proxies_ui.testing_groups.remove(&group);
-                    for (m, d) in results {
-                        state.proxies_ui.testing_nodes.remove(&m);
-                        state.proxies_ui.delays.insert(m, d);
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        if !self.sidebar_position.is_horizontal() {
-            self.sidebar_open = !self.sidebar_open;
-            cx.notify();
-        }
-    }
-
-    pub fn load_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let appearance = window.appearance();
-        let weak = cx.entity().downgrade();
-
-        let fut = tokio.spawn(async move {
-            let settings = services.settings.get_value().await;
-            let profiles = services.profiles.get_profiles().await;
-            let active_id = services.profiles.get_active_profile_id().await;
-            let running = services.hooks.is_core_running().await;
-            let themes_dir = services.data_dir.join("themes");
-            let mut custom_themes = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(&themes_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                        if let Ok(raw) = std::fs::read_to_string(&path) {
-                            if let Ok(pack) = serde_json::from_str::<CustomThemePack>(&raw) {
-                                custom_themes.push(pack);
-                            }
-                        }
-                    }
-                }
-            }
-            (settings, profiles, active_id, running, custom_themes)
-        });
-
-        cx.spawn_in(window, async move |_, cx| {
-            if let Ok((settings, profiles, active_id, running, custom_themes)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.custom_themes = custom_themes;
-                    state.apply_settings_snapshot(settings, appearance, cx);
-                    state.profiles = profiles;
-                    state.active_profile_id = active_id;
-                    state.core_status = if running {
-                        CoreState::Running
-                    } else {
-                        CoreState::Stopped
-                    };
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub fn check_clipboard(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = cx.read_from_clipboard() else {
+    pub fn save_profile_visual_rules(&mut self, cx: &mut Context<Self>) {
+        let Some(profile_id) = self.profiles_ui.rule_editor_profile_id.clone() else {
             return;
         };
-        let Some(text) = item.text() else {
-            return;
-        };
-        let trimmed = text.trim();
-        let is_sub = trimmed.starts_with("https://")
-            || trimmed.starts_with("http://")
-            || trimmed.starts_with("clash://")
-            || trimmed.starts_with("vless://")
-            || trimmed.starts_with("vmess://")
-            || trimmed.starts_with("trojan://")
-            || trimmed.starts_with("ss://");
-        if is_sub && self.last_clipboard_seen.as_deref() != Some(trimmed) {
-            self.last_clipboard_seen = Some(trimmed.to_string());
-            self.clipboard_import_url = Some(trimmed.to_string());
-            cx.notify();
-        }
-    }
-
-    pub fn apply_settings_snapshot(
-        &mut self,
-        settings: Value,
-        appearance: gpui::WindowAppearance,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(pos) = settings["general"]["sidebarPosition"].as_str() {
-            self.sidebar_position = SidebarPosition::from_str(pos);
-        }
-        self.lite_dashboard = settings["general"]["liteDashboard"]
-            .as_bool()
-            .unwrap_or(false);
-        self.tun_enabled = settings["kernel"]["tun"]["enable"]
-            .as_bool()
-            .unwrap_or(false);
-        self.sys_proxy_enabled = settings["sysProxy"]["enable"]
-            .as_bool()
-            .unwrap_or(false);
-        if let Some(m) = settings["kernel"]["mode"].as_str() {
-            self.mode = TunnelMode::from_str(m);
-        }
-
-        if let Some(lang) = settings["general"]["language"].as_str() {
-            cx.update_global::<I18n, _>(|i18n, _| i18n.set_locale(lang));
-        }
-
-        let theme_pref = settings["general"]["theme"].as_str().unwrap_or("dark");
-        let palette = QzyriumPalette::resolve(theme_pref, appearance, &self.custom_themes);
-        palette.apply(cx);
-
-        self.settings = settings;
-    }
-
-    pub fn toggle_kernel(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.core_status == CoreState::Starting {
-            return;
-        }
-        let currently_running = self.core_status == CoreState::Running;
-        self.busy = true;
-        if !currently_running {
-            self.core_status = CoreState::Starting;
-        }
-        self.error = None;
-        cx.notify();
-
+        let overrides = to_custom_rules(&self.visual_rules);
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            if currently_running {
-                services.hooks.stop_core().await
-            } else {
-                services.hooks.start_core().await
-            }
-        });
-
-        cx.spawn(async move |_, cx| {
-            let res = fut.await;
-            let _ = weak.update(cx, |state, cx| {
-                state.busy = false;
+        let is_active = self.profiles_ui.active_id.as_deref() == Some(profile_id.as_str());
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.profiles.save_custom_rules(&profile_id, overrides).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
                 match res {
-                    Ok(Ok(())) => {
-                        if currently_running {
-                            state.core_status = CoreState::Stopped;
-                            state.session_started_at = None;
-                            state.traffic = TrafficSample::default();
-                            state.session_upload = 0;
-                            state.session_download = 0;
-                        } else {
-                            state.core_status = CoreState::Running;
-                            state.session_started_at = Some(
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|d| d.as_millis() as u64)
-                                    .unwrap_or(0),
-                            );
+                    Ok(updated) => {
+                        if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id) {
+                            *p = updated;
                         }
-                    }
-                    Ok(Err(e)) => {
-                        state.core_status = CoreState::Error;
-                        state.error = Some(e.to_string());
+                        s.rule_editor_dirty = false;
+                        s.profiles_ui.rule_editor_profile_id = None;
+                        let msg = cx.t("profiles", "rulesSaved");
+                        s.push_toast(msg, ToastKind::Success, cx);
+                        if is_active {
+                            s.reload_core_if_running(cx);
+                        }
                     }
                     Err(e) => {
-                        state.core_status = CoreState::Error;
-                        state.error = Some(e.to_string());
+                        s.rule_editor_error = Some(e.to_string());
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
                     }
                 }
                 cx.notify();
@@ -961,167 +2113,289 @@ impl AppState {
         .detach();
     }
 
-    pub fn update_mode(&mut self, mode: TunnelMode, cx: &mut Context<Self>) {
-        if self.busy || self.mode == mode {
-            return;
-        }
-        self.mode = mode;
-        cx.notify();
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let mode_str = mode.as_str().to_string();
-        let _ = tokio.spawn(async move {
-            let _ = services
-                .settings
-                .update_value(json!({ "kernel": { "mode": mode_str } }))
-                .await;
-            let _ = services
-                .api_client
-                .patch_configs(json!({ "mode": mode_str }))
-                .await;
-        });
-    }
-
-    pub fn toggle_sys_proxy(&mut self, cx: &mut Context<Self>) {
-        let next = !self.sys_proxy_enabled;
-        self.sys_proxy_enabled = next;
-        cx.notify();
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            let _ = services
-                .settings
-                .update_value(json!({ "sysProxy": { "enable": next } }))
-                .await;
-            services.hooks.set_sys_proxy(next).await
-        });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Err(e)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub fn save_settings_patch(
+    /// Add a quick custom rule to the active profile (non-destructively via `custom_rules`) and reload core!
+    pub fn add_quick_custom_rule(
         &mut self,
-        patch: Value,
-        window: &mut Window,
+        rule_type: String,
+        payload: String,
+        proxy: String,
+        position: String,
         cx: &mut Context<Self>,
     ) {
+        let Some(active_id) = self.profiles_ui.active_id.clone() else {
+            let msg = cx.t("connections", "noActiveProfile");
+            self.push_toast(msg, ToastKind::Warning, cx);
+            return;
+        };
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let appearance = window.appearance();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move { services.settings.update_value(patch).await });
-        cx.spawn_in(window, async move |_, cx| {
-            if let Ok(Ok(updated)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.apply_settings_snapshot(updated, appearance, cx);
-                    cx.notify();
-                });
-            }
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let mut profile = services
+                        .profiles
+                        .get_profile_by_id(&active_id)
+                        .await
+                        .ok_or_else(|| anyhow::anyhow!("Active profile not found"))?;
+                    let item = qzyrium_core::CustomRuleItem {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        rule_type: rule_type.to_ascii_uppercase(),
+                        payload,
+                        proxy,
+                        additional_params: Vec::new(),
+                        position: Some(position),
+                        offset: Some(0),
+                        source_rule: None,
+                        source_occurrence: None,
+                        replacement_rule: None,
+                        is_deleted: false,
+                        enabled: true,
+                        validation_error: None,
+                    };
+                    profile.custom_rules.insert(0, item);
+                    services
+                        .profiles
+                        .save_custom_rules(&active_id, profile.custom_rules)
+                        .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(updated) => {
+                        if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id) {
+                            *p = updated;
+                        }
+                        let msg = cx.t("connections", "ruleCreated");
+                        s.push_toast(msg, ToastKind::Success, cx);
+                        s.reload_core_if_running(cx);
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    /// Save split-tunneling process rules into active profile's `custom_rules` non-destructively!
+    pub fn save_split_tunneling_rules(
+        &mut self,
+        entries: Vec<(String, String, String)>, // (rule_type: PROCESS-NAME|PROCESS-PATH, payload, proxy)
+        cx: &mut Context<Self>,
+    ) {
+        let Some(active_id) = self.profiles_ui.active_id.clone() else {
+            let msg = cx.t("connections", "noActiveProfile");
+            self.push_toast(msg, ToastKind::Warning, cx);
+            return;
+        };
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let mut profile = services
+                        .profiles
+                        .get_profile_by_id(&active_id)
+                        .await
+                        .ok_or_else(|| anyhow::anyhow!("Active profile not found"))?;
+                    // Replace existing custom PROCESS-NAME / PROCESS-PATH top rules
+                    profile.custom_rules.retain(|r| {
+                        !(r.source_rule.is_none()
+                            && matches!(r.rule_type.as_str(), "PROCESS-NAME" | "PROCESS-PATH"))
+                    });
+                    for (idx, (rt, payload, proxy)) in entries.into_iter().enumerate() {
+                        profile.custom_rules.insert(
+                            idx,
+                            qzyrium_core::CustomRuleItem {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                rule_type: rt,
+                                payload,
+                                proxy,
+                                additional_params: Vec::new(),
+                                position: Some("top".into()),
+                                offset: Some(idx),
+                                source_rule: None,
+                                source_occurrence: None,
+                                replacement_rule: None,
+                                is_deleted: false,
+                                enabled: true,
+                                validation_error: None,
+                            },
+                        );
+                    }
+                    services
+                        .profiles
+                        .save_custom_rules(&active_id, profile.custom_rules)
+                        .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(updated) => {
+                        if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id) {
+                            *p = updated;
+                        }
+                        let msg = cx.t("rules", "splitTunnelingSaved");
+                        s.push_toast(msg, ToastKind::Success, cx);
+                        s.reload_core_if_running(cx);
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ─── Profiles ──────────────────────────────────────────────────────────────
+
+    fn build_fetch_options(&self) -> ProfileFetchOptions {
+        ProfileFetchOptions {
+            custom_ua: None,
+            default_ua: self.settings["general"]["userAgent"]
+                .as_str()
+                .map(String::from),
+            send_hwid: false,
+            update_via_proxy: false,
+            proxy_port: if self.core_status == CoreState::Running {
+                Some(self.effective_core.mixed_port)
+            } else {
+                None
+            },
+            timeout_secs: self.settings["kernel"]["subscriptionTimeoutSeconds"].as_u64(),
+        }
     }
 
     pub fn refresh_profiles(&mut self, cx: &mut Context<Self>) {
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            let list = services.profiles.get_profiles().await;
-            let active = services.profiles.get_active_profile_id().await;
-            (list, active)
-        });
-        cx.spawn(async move |_, cx| {
-            if let Ok((list, active)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.profiles = list;
-                    state.active_profile_id = active;
-                    cx.notify();
-                });
-            }
+        cx.spawn(async move |this, cx| {
+            let (profs, active) = services.tokio.clone().spawn(async move {
+                    let p = services.profiles.get_profiles().await;
+                    let a = services.profiles.get_active_profile_id().await;
+                    (p, a)
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |s, cx| {
+                s.profiles_ui.items = profs;
+                s.profiles_ui.active_id = active;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn update_all_profiles(&mut self, cx: &mut Context<Self>) {
+        if self.profiles_ui.updating_all {
+            return;
+        }
+        self.profiles_ui.updating_all = true;
+        let opts = self.build_fetch_options();
+        let services = self.services.clone();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let results = services.tokio.clone().spawn(async move { services.profiles.update_all_remote_profiles(opts).await })
+                .await
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |s, cx| {
+                s.profiles_ui.updating_all = false;
+                let mut ok_count = 0usize;
+                let mut err_count = 0usize;
+                let mut active_updated = false;
+                for (id, res) in results {
+                    match res {
+                        Ok(updated) => {
+                            ok_count += 1;
+                            if s.profiles_ui.active_id.as_deref() == Some(id.as_str()) {
+                                active_updated = true;
+                            }
+                            if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == id) {
+                                *p = updated;
+                            }
+                        }
+                        Err(_) => err_count += 1,
+                    }
+                }
+                if err_count == 0 {
+                    let msg = cx.t_args(
+                        "profiles",
+                        "updatedSubscriptionsCount",
+                        &[("count", &ok_count.to_string())],
+                    );
+                    s.push_toast(msg, ToastKind::Success, cx);
+                } else {
+                    let msg = cx.t_args(
+                        "profiles",
+                        "updatedSubscriptionsPartial",
+                        &[
+                            ("ok", &ok_count.to_string()),
+                            ("failed", &err_count.to_string()),
+                        ],
+                    );
+                    s.push_toast(msg, ToastKind::Warning, cx);
+                }
+                s.ensure_profile_logos_cached(cx);
+                s.ensure_proxy_icons_and_emojis_cached(cx);
+                if active_updated {
+                    s.reload_core_if_running(cx);
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub fn add_profile(&mut self, dto: AddProfileDto, cx: &mut Context<Self>) {
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            let item = services.profiles.add_profile(dto).await?;
-            let list = services.profiles.get_profiles().await;
-            let active = services.profiles.get_active_profile_id().await;
-            Ok::<_, anyhow::Error>((item, list, active))
-        });
-        cx.spawn(async move |_, cx| match fut.await {
-            Ok(Ok((item, list, active))) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.profiles = list;
-                    state.active_profile_id = active;
-                    state.push_toast(
-                        format!("Added profile: {}", item.name),
-                        ToastKind::Success,
-                        cx,
-                    );
-                });
-            }
-            Ok(Err(e)) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
-            Err(e) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub fn activate_profile(&mut self, id: String, cx: &mut Context<Self>) {
-        self.active_profile_id = Some(id.clone());
+        self.profiles_ui.add_submitting = true;
+        self.profiles_ui.add_error = None;
         cx.notify();
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let _ = tokio.spawn(async move {
-            services.profiles.set_active_profile_id(Some(id)).await;
-        });
-    }
 
-    pub fn update_profile_by_id(&mut self, id: String, cx: &mut Context<Self>) {
-        self.profiles_ui.updating_ids.insert(id.clone());
-        cx.notify();
+        let opts = self.build_fetch_options();
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let id_c = id.clone();
-        let fut = tokio.spawn(async move {
-            let updated = services.profiles.update_profile(&id_c).await?;
-            let list = services.profiles.get_profiles().await;
-            Ok::<_, anyhow::Error>((updated, list))
-        });
-        cx.spawn(async move |_, cx| {
-            let res = fut.await;
-            let _ = weak.update(cx, |state, cx| {
-                state.profiles_ui.updating_ids.remove(&id);
-                match res {
-                    Ok(Ok((item, list))) => {
-                        state.profiles = list;
-                        state.push_toast(
-                            format!("Updated: {}", item.name),
-                            ToastKind::Success,
-                            cx,
-                        );
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let item = services.profiles.add_profile_with_options(dto, opts).await?;
+                    let active = services.profiles.get_active_profile_id().await;
+                    if let Some(ref aid) = active {
+                        let _ = services
+                            .settings
+                            .update_value(json!({ "activeProfileId": aid }))
+                            .await;
                     }
-                    Ok(Err(e)) => state.push_toast(e.to_string(), ToastKind::Error, cx),
-                    Err(e) => state.push_toast(e.to_string(), ToastKind::Error, cx),
+                    let active_yaml = services
+                        .profiles
+                        .get_active_profile_content()
+                        .await
+                        .unwrap_or_default();
+                    Ok::<(ProfileItem, Option<String>, String), anyhow::Error>((item, active, active_yaml))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                s.profiles_ui.add_submitting = false;
+                match res {
+                    Ok((item, active, active_yaml)) => {
+                        s.profiles_ui.items.push(item.clone());
+                        s.profiles_ui.active_id = active;
+                        s.profiles_ui.add_dialog_open = false;
+                        s.profiles_ui.add_prefill_url = None;
+                        s.profiles_ui.add_prefill_name = None;
+                        s.set_active_profile_yaml(active_yaml);
+                        if s.core_status != CoreState::Running {
+                            s.load_offline_proxies_from_active_yaml();
+                        }
+                        s.ensure_profile_logos_cached(cx);
+                        s.ensure_proxy_icons_and_emojis_cached(cx);
+                        let msg = cx.t_args("profiles", "profileAdded", &[("name", &item.name)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Err(e) => {
+                        s.profiles_ui.add_error = Some(e.to_string());
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -1129,294 +2403,931 @@ impl AppState {
         .detach();
     }
 
-    pub fn delete_profile_by_id(&mut self, id: String, cx: &mut Context<Self>) {
+    pub fn activate_profile(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.busy || self.profiles_ui.activating_id.is_some() {
+            return;
+        }
+        self.busy = true;
+        self.profiles_ui.activating_id = Some(id.clone());
+        cx.notify();
+
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            services.profiles.delete_profile(&id).await?;
-            let list = services.profiles.get_profiles().await;
-            let active = services.profiles.get_active_profile_id().await;
-            Ok::<_, anyhow::Error>((list, active))
-        });
-        cx.spawn(async move |_, cx| match fut.await {
-            Ok(Ok((list, active))) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.profiles = list;
-                    state.active_profile_id = active;
-                    state.profiles_ui.delete_target_id = None;
-                    cx.notify();
-                });
-            }
-            Ok(Err(e)) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
-            Err(e) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
+        let running = self.core_status == CoreState::Running;
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let yaml = services.profiles.get_profile_content(&id).await?;
+                    let previous = services.profiles.get_active_profile_id().await;
+                    let old_setting = services.settings.get_value().await["activeProfileId"].clone();
+                    services.settings.update_value(json!({ "activeProfileId": id })).await?;
+                    services.profiles.set_active_profile_id(Some(id.clone())).await;
+                    if running {
+                        if let Err(err) = services.hooks.reload_core().await {
+                            services.profiles.set_active_profile_id(previous).await;
+                            services.settings.update_value(json!({ "activeProfileId": old_setting })).await
+                                .map_err(|rollback| anyhow::anyhow!("{err}. Profile rollback: {rollback}"))?;
+                            services.hooks.reload_core().await
+                                .map_err(|rollback| anyhow::anyhow!("{err}. Core rollback: {rollback}"))?;
+                            return Err(err);
+                        }
+                    }
+                    Ok::<(String, String), anyhow::Error>((id, yaml))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                s.profiles_ui.activating_id = None;
+                match res {
+                    Ok((aid, yaml)) => {
+                        s.settings["activeProfileId"] = json!(aid);
+                        s.profiles_ui.active_id = Some(aid);
+                        s.set_active_profile_yaml(yaml);
+                        s.proxies_ui.expanded_groups.clear();
+                        s.load_offline_proxies_from_active_yaml();
+                        s.ensure_proxy_icons_and_emojis_cached(cx);
+                        if running {
+                            s.fetch_proxies(cx);
+                            s.fetch_rules(cx);
+                            s.recompute_globe_locations();
+                        }
+                    }
+                    Err(e) => {
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn update_profile(&mut self, id: String, cx: &mut Context<Self>) {
+        self.profiles_ui.updating_ids.insert(id.clone());
+        cx.notify();
+
+        let opts = self.build_fetch_options();
+        let services = self.services.clone();
+        let id_c = id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let updated = services
+                        .profiles
+                        .update_profile_with_options(&id_c, opts)
+                        .await?;
+                    let yaml = services
+                        .profiles
+                        .get_profile_content(&id_c)
+                        .await
+                        .unwrap_or_default();
+                    Ok::<(ProfileItem, String), anyhow::Error>((updated, yaml))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                s.profiles_ui.updating_ids.remove(&id);
+                match res {
+                    Ok((updated, yaml)) => {
+                        let is_active = s.profiles_ui.active_id.as_deref() == Some(id.as_str());
+                        if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == id) {
+                            *p = updated.clone();
+                        }
+                        s.ensure_profile_logos_cached(cx);
+                        let msg = cx.t_args("profiles", "profileUpdated", &[("name", &updated.name)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                        if is_active {
+                            s.set_active_profile_yaml(yaml);
+                            if s.core_status == CoreState::Running {
+                                s.reload_core_if_running(cx);
+                            } else {
+                                s.load_offline_proxies_from_active_yaml();
+                            }
+                        }
+                        s.ensure_proxy_icons_and_emojis_cached(cx);
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_profile(&mut self, id: String, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        let id_c = id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    services.profiles.delete_profile(&id_c).await?;
+                    let active = services.profiles.get_active_profile_id().await;
+                    let _ = services
+                        .settings
+                        .update_value(json!({ "activeProfileId": active }))
+                        .await;
+                    Ok::<Option<String>, anyhow::Error>(active)
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |s, cx| {
+                s.profiles_ui.delete_confirm_id = None;
+                match res {
+                    Ok(active) => {
+                        s.profiles_ui.items.retain(|p| p.id != id);
+                        s.profiles_ui.active_id = active;
+                        let msg = cx.t("profiles", "profileDeleted");
+                        s.push_toast(msg, ToastKind::Info, cx);
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_profile_item(&mut self, updated: ProfileItem, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.profiles.update_profile_item(updated).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(item) => {
+                        if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == item.id) {
+                            *p = item;
+                        }
+                        s.profiles_ui.info_dialog_id = None;
+                        let msg = cx.t("profiles", "profileSettingsSaved");
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub fn open_profile_editor(&mut self, id: String, cx: &mut Context<Self>) {
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
         let id_c = id.clone();
-        let fut = tokio.spawn(async move { services.profiles.get_profile_content(&id_c).await });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok(content)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.profiles_ui.editing_profile_id = Some(id);
-                    state.profiles_ui.editing_content = content;
-                    cx.notify();
-                });
-            }
+        cx.spawn(async move |this, cx| {
+            let content = services.tokio.clone().spawn(async move {
+                    services
+                        .profiles
+                        .get_profile_content(&id_c)
+                        .await
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |s, cx| {
+                s.profiles_ui.editor_original = content.clone();
+                s.profiles_ui.editor_content = content;
+                s.profiles_ui.editor_show_diff = false;
+                s.profiles_ui.editor_side_by_side = false;
+                s.profiles_ui.editor_dialog_id = Some(id);
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    pub fn save_profile_metadata(&mut self, updated: ProfileItem, cx: &mut Context<Self>) {
+    pub fn save_profile_editor(&mut self, id: String, content: String, cx: &mut Context<Self>) {
+        let is_active = self.profiles_ui.active_id.as_deref() == Some(id.as_str());
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            let item = services.profiles.update_profile_item(updated).await?;
-            let list = services.profiles.get_profiles().await;
-            Ok::<_, anyhow::Error>((item, list))
-        });
-        cx.spawn(async move |_, cx| match fut.await {
-            Ok(Ok((item, list))) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.profiles = list;
-                    state.profiles_ui.edit_meta_target_id = None;
-                    state.push_toast(format!("Saved: {}", item.name), ToastKind::Success, cx);
-                    cx.notify();
-                });
-            }
-            Ok(Err(e)) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
-            Err(e) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
+        let content_c = content.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.profiles.save_profile_content(&id, &content_c).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(()) => {
+                        s.profiles_ui.editor_dialog_id = None;
+                        if is_active {
+                            s.set_active_profile_yaml(content);
+                            s.reload_core_if_running(cx);
+                        }
+                        let msg = cx.t("profiles", "profileYamlSaved");
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub fn open_profile_diff(&mut self, id: String, cx: &mut Context<Self>) {
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
         let id_c = id.clone();
-        let s_val = self.settings.clone();
-        let fut = tokio.spawn(async move {
-            let original = services.profiles.get_profile_content(&id_c).await?;
-            let mixed_port = s_val["kernel"]["mixedPort"].as_u64().unwrap_or(7895) as u16;
-            let controller_port = s_val["kernel"]["controllerPort"].as_u64().unwrap_or(9095) as u16;
-            let secret = s_val["kernel"]["controllerSecret"].as_str().map(String::from);
-            let tun = s_val["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
-            let builder = qzyrium_core::ActiveConfigBuilder::new(
-                mixed_port,
-                controller_port,
-                secret,
-                tun,
-            );
-            let rendered = builder.render(&original).unwrap_or_else(|_| original.clone());
-            Ok::<_, anyhow::Error>((original, rendered))
-        });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Ok((original, rendered))) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.profiles_ui.diff_profile_id = Some(id);
-                    state.profiles_ui.diff_original = original;
-                    state.profiles_ui.diff_rendered = rendered;
-                    cx.notify();
-                });
-            }
+        cx.spawn(async move |this, cx| {
+            let (raw, rendered) = services.tokio.clone().spawn(async move {
+                    let raw = services
+                        .profiles
+                        .get_profile_content(&id_c)
+                        .await
+                        .unwrap_or_default();
+                    let custom_rules = services
+                        .profiles
+                        .get_profile_by_id(&id_c)
+                        .await
+                        .map(|p| p.custom_rules)
+                        .unwrap_or_default();
+                    let settings = services.settings.get_value().await;
+                    let builder = ActiveConfigBuilder::from_settings(settings);
+                    let rendered = builder
+                        .render_with_rules(&raw, &custom_rules)
+                        .unwrap_or_else(|e| format!("# Render error: {}", e));
+                    (raw, rendered)
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |s, cx| {
+                s.profiles_ui.diff_raw = raw;
+                s.profiles_ui.diff_rendered = rendered;
+                s.profiles_ui.diff_dialog_id = Some(id);
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    pub fn save_profile_editor(&mut self, id: String, content: String, cx: &mut Context<Self>) {
+    // ─── Settings, Preview, Backup, Diagnostics, Updates ───────────────────────
+
+    pub fn save_settings_patch(&mut self, patch: Value, cx: &mut Context<Self>) {
+        self.save_settings_patch_then(patch, cx, |_, _, _| {});
+    }
+
+    pub(crate) fn save_settings_patch_then(
+        &mut self,
+        patch: Value,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(bool, &mut Self, &mut Context<Self>) + 'static,
+    ) {
         let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            services.profiles.save_profile_content(&id, &content).await
-        });
-        cx.spawn(async move |_, cx| match fut.await {
-            Ok(Ok(())) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.profiles_ui.editing_profile_id = None;
-                    state.push_toast("Profile saved", ToastKind::Success, cx);
-                    cx.notify();
-                });
-            }
-            Ok(Err(e)) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
-            Err(e) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.settings.update_value(patch).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                let saved = res.is_ok();
+                match res {
+                    Ok(v) => {
+                        s.settings = v.clone();
+                        s.effective_core = ActiveConfigBuilder::from_settings(v)
+                            .resolve_effective_core_from_header(
+                                s.cached_profile_header.mixed_port,
+                                s.cached_profile_header.log_level.as_deref(),
+                            );
+                        s.refresh_service_check_targets();
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                done(saved, s, cx);
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    pub fn push_log(&mut self, msg: LogMessage, cx: &mut Context<Self>) {
-        if self.logs_ui.paused {
+    pub fn open_config_preview(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let (raw, rendered) = services.tokio.clone().spawn(async move {
+                    let s = services.settings.get_value().await;
+                    let profile = services.profiles.get_active_profile().await;
+                    let raw = services
+                        .profiles
+                        .get_active_profile_content()
+                        .await
+                        .unwrap_or_default();
+                    let custom_rules = profile.map(|p| p.custom_rules).unwrap_or_default();
+                    let rendered = ActiveConfigBuilder::from_settings(s)
+                        .render_with_rules(&raw, &custom_rules)
+                        .unwrap_or_else(|e| format!("# Config synthesis error: {}", e));
+                    (raw, rendered)
+                })
+                .await
+                .unwrap_or_default();
+            let _ = this.update(cx, |s, cx| {
+                s.config_preview_raw = raw;
+                s.config_preview_yaml = rendered;
+                s.config_preview_diff = false;
+                s.config_preview_open = true;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn download_geodata(&mut self, kind: &'static str, cx: &mut Context<Self>) {
+        let (url, filename) = match kind {
+            "geoip" => (
+                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
+                "Country.mmdb",
+            ),
+            _ => (
+                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
+                "geosite.dat",
+            ),
+        };
+        let mirror = self.settings["kernel"]["coreDownloadMirror"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let dest = self.services.data_dir.join("run").join(filename);
+        let dl_msg = cx.t_args("networksettings", "geoDownloading", &[("file", filename)]);
+        self.push_toast(dl_msg, ToastKind::Info, cx);
+
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { download_geo_file(url, &mirror, &dest).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(bytes) => {
+                        let msg = cx.t_args(
+                            "networksettings",
+                            "geoUpdatedFile",
+                            &[("file", filename), ("kb", &(bytes / 1024).to_string())],
+                        );
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Err(e) => {
+                        let msg = format!("{} ({})", cx.t("networksettings", "geoUpdateFailed"), e);
+                        s.push_toast(msg, ToastKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_backup(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let json = export_backup_json(
+                        &services.settings,
+                        &services.profiles,
+                        &services.data_dir,
+                    )
+                    .await?;
+                    let chosen = rfd::FileDialog::new()
+                        .set_file_name("qzyrium-backup.json")
+                        .add_filter("Qzyrium Backup", &["json"])
+                        .save_file();
+                    if let Some(path) = chosen {
+                        qzyrium_core::atomic::write_atomic(&path, json.as_bytes(), false)?;
+                        Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(Some(_p)) => {
+                        let msg = cx.t("networksettings", "backupSaved");
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_backup(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let chosen = rfd::FileDialog::new()
+                        .add_filter("Qzyrium Backup", &["json"])
+                        .pick_file();
+                    let Some(path) = chosen else {
+                        return Ok(None);
+                    };
+                    let raw = std::fs::read_to_string(&path)?;
+                    let archive = import_backup_json(
+                        &raw,
+                        &services.settings,
+                        &services.profiles,
+                        &services.data_dir,
+                    )
+                    .await?;
+                    let active = services.profiles.get_active_profile_id().await;
+                    Ok::<Option<(Value, Vec<ProfileItem>, Option<String>)>, anyhow::Error>(Some((
+                        archive.settings,
+                        archive.profiles,
+                        active,
+                    )))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(Some((settings, profs, active))) => {
+                        s.reload_custom_themes();
+                        s.apply_settings_snapshot(&settings, appearance, cx);
+                        s.profiles_ui.items = profs;
+                        s.profiles_ui.active_id = active;
+                        let msg = cx.t("networksettings", "backupRestored");
+                        s.push_toast(msg, ToastKind::Success, cx);
+                        s.reload_core_if_running(cx);
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.clone();
+        let core_ver = self.core_version.clone();
+        let elevated = self.is_elevated;
+        let mihomo_logs: Vec<LogMessage> = self.logs.iter().cloned().collect();
+        let app_logs: Vec<LogMessage> = self.app_logs.iter().cloned().collect();
+        let services = self.services.clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let chosen = rfd::FileDialog::new()
+                        .set_file_name("qzyrium-diagnostics.zip")
+                        .add_filter("ZIP Archive", &["zip"])
+                        .save_file();
+                    let Some(path) = chosen else {
+                        return Ok(None);
+                    };
+                    export_diagnostics_zip(
+                        &path,
+                        &settings,
+                        &core_ver,
+                        elevated,
+                        &mihomo_logs,
+                        &app_logs,
+                    )?;
+                    Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(Some(_p)) => {
+                        let msg = cx.t("networksettings", "diagnosticsSaved");
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_for_core_updates(&mut self, cx: &mut Context<Self>) {
+        if self.core_checking {
             return;
         }
-        self.logs.push(msg);
-        if self.logs.len() > 1000 {
-            let overflow = self.logs.len() - 1000;
-            self.logs.drain(0..overflow);
-        }
+        self.core_checking = true;
         cx.notify();
+
+        let installed = self.core_version.clone();
+        let channel = self.settings["kernel"]["channel"]
+            .as_str()
+            .unwrap_or("stable")
+            .to_string();
+        let mirror = self.settings["kernel"]["coreDownloadMirror"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let services = self.services.clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { check_core_release(&installed, &channel, &mirror).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                s.core_checking = false;
+                match res {
+                    Ok(info) => {
+                        let avail = info.update_available;
+                        let latest = info.latest_version.clone().unwrap_or_default();
+                        s.core_update_info = Some(info);
+                        if avail {
+                            let msg = format!("{}: {}", cx.t("networksettings", "coreUpdateAvailable"), latest);
+                            s.push_toast(msg, ToastKind::Info, cx);
+                        } else {
+                            let msg = cx.t("networksettings", "coreIsUpToDate");
+                            s.push_toast(msg, ToastKind::Success, cx);
+                        }
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn install_core_update(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self
+            .core_update_info
+            .as_ref()
+            .and_then(|i| i.download_url.clone())
+        else {
+            return;
+        };
+        if self.busy || self.core_installing {
+            return;
+        }
+        self.busy = true;
+        self.core_installing = true;
+        cx.notify();
+        let services = self.services.clone();
+
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { services.hooks.install_core_binary(url).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                s.core_installing = false;
+                match res {
+                    Ok(new_ver) => {
+                        s.core_version = new_ver.clone();
+                        s.core_update_info = None;
+                        let msg = cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_for_app_updates(&mut self, notify_up_to_date: bool, cx: &mut Context<Self>) {
+        if self.app_checking_update {
+            return;
+        }
+        self.app_checking_update = true;
+        cx.notify();
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { check_app_update().await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                s.app_checking_update = false;
+                match res {
+                    Ok(status) => {
+                        if status.update_available {
+                            s.app_update_version = Some(status.latest_version.clone());
+                            s.app_update_url = status.release_url;
+                            let msg = cx.t_args(
+                                "networksettings",
+                                "updateAvailable",
+                                &[("version", &status.latest_version)],
+                            );
+                            s.push_toast(msg, ToastKind::Info, cx);
+                        } else if notify_up_to_date {
+                            let msg = cx.t("networksettings", "latestVersionInstalled");
+                            s.push_toast(msg, ToastKind::Success, cx);
+                        }
+                    }
+                    Err(e) => {
+                        if notify_up_to_date {
+                            s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.whats_new_open = true;
+        if !self.whats_new_releases.is_empty() {
+            cx.notify();
+            return;
+        }
+        self.whats_new_loading = true;
+        cx.notify();
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move { fetch_whats_new_releases(5).await })
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            let _ = this.update(cx, |s, cx| {
+                s.whats_new_loading = false;
+                s.whats_new_releases = res;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_custom_theme(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        let data_dir = self.services.data_dir.clone();
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Theme JSON", &["json"])
+                        .pick_file()
+                    else {
+                        return Ok(None);
+                    };
+                    let raw = std::fs::read_to_string(&path)?;
+                    let pack = ThemeStore::new(&data_dir).import_from_json(&raw)?;
+                    Ok::<Option<qzyrium_core::CustomThemePack>, anyhow::Error>(Some(pack))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(Some(pack)) => {
+                        s.reload_custom_themes();
+                        let id = pack.id.clone();
+                        let palette = QzyriumPalette::resolve(&id, appearance, &s.custom_themes);
+                        palette.apply(cx);
+                        s.save_settings_patch(json!({ "general": { "theme": id } }), cx);
+                        let msg = cx.t_args("networksettings", "themeImported", &[("name", &pack.name)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_custom_theme(&mut self, id: String, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        if let Err(e) = ThemeStore::new(&self.services.data_dir).delete(&id) {
+            self.push_toast(e.to_string(), ToastKind::Error, cx);
+            return;
+        }
+        self.reload_custom_themes();
+        if self.settings["general"]["theme"].as_str() == Some(id.as_str()) {
+            let palette = QzyriumPalette::resolve("dark", appearance, &self.custom_themes);
+            palette.apply(cx);
+            self.save_settings_patch(json!({ "general": { "theme": "dark" } }), cx);
+        }
+        let msg = cx.t("networksettings", "themeDeleted");
+        self.push_toast(msg, ToastKind::Info, cx);
+        cx.notify();
+    }
+
+    pub fn download_theme_example(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("qzyrium-theme-example.json")
+                        .add_filter("Theme JSON", &["json"])
+                        .save_file()
+                    else {
+                        return Ok(None);
+                    };
+                    let sample = ThemeStore::sample_template_json();
+                    qzyrium_core::atomic::write_atomic(&path, sample.as_bytes(), false)?;
+                    Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(Some(p)) => {
+                        let path_s = p.display().to_string();
+                        let msg = cx.t_args("networksettings", "exampleSaved", &[("path", &path_s)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_custom_localization(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        let data_dir = self.services.data_dir.clone();
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Localization JSON", &["json"])
+                        .pick_file()
+                    else {
+                        return Ok(None);
+                    };
+                    let raw = std::fs::read_to_string(&path)?;
+                    let pack = CustomLocalizationStore::new(&data_dir).import_from_json(&raw)?;
+                    Ok::<Option<CustomLocalizationPack>, anyhow::Error>(Some(pack))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(Some(pack)) => {
+                        s.reload_custom_localizations();
+                        let id = pack.id.clone();
+                        let mut next = s.settings.clone();
+                        next["general"]["customLocalization"] = json!(id);
+                        s.apply_settings_snapshot(&next, appearance, cx);
+                        s.save_settings_patch(json!({ "general": { "customLocalization": id } }), cx);
+                        let msg = cx.t_args("networksettings", "localizationLoaded", &[("name", &pack.name)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_custom_localization(&mut self, id: String, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        if let Err(e) = CustomLocalizationStore::new(&self.services.data_dir).delete(&id) {
+            self.push_toast(e.to_string(), ToastKind::Error, cx);
+            return;
+        }
+        self.reload_custom_localizations();
+        if self.settings["general"]["customLocalization"].as_str() == Some(id.as_str()) {
+            let mut next = self.settings.clone();
+            next["general"]["customLocalization"] = Value::Null;
+            self.apply_settings_snapshot(&next, appearance, cx);
+            self.save_settings_patch(json!({ "general": { "customLocalization": null } }), cx);
+        }
+        let msg = cx.t("networksettings", "localizationRemoved");
+        self.push_toast(msg, ToastKind::Info, cx);
+        cx.notify();
+    }
+
+    pub fn download_localization_example(&mut self, cx: &mut Context<Self>) {
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services.tokio.clone().spawn(async move {
+                    let Some(path) = rfd::FileDialog::new()
+                        .set_file_name("qzyrium-localization-example.json")
+                        .add_filter("Localization JSON", &["json"])
+                        .save_file()
+                    else {
+                        return Ok(None);
+                    };
+                    let sample = CustomLocalizationStore::sample_template_json();
+                    qzyrium_core::atomic::write_atomic(&path, sample.as_bytes(), false)?;
+                    Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(Some(p)) => {
+                        let path_s = p.display().to_string();
+                        let msg = cx.t_args("networksettings", "exampleSaved", &[("path", &path_s)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ─── Logs ──────────────────────────────────────────────────────────────────
+
+    pub fn push_log(&mut self, msg: LogMessage, cx: &mut Context<Self>) {
+        self.push_log_batch(vec![msg], cx);
+    }
+
+    pub fn push_log_batch(&mut self, batch: Vec<LogMessage>, cx: &mut Context<Self>) {
+        if batch.is_empty() {
+            return;
+        }
+        let max_logs = self.settings["general"]["maxLogs"]
+            .as_u64()
+            .unwrap_or(500)
+            .clamp(100, 5000) as usize;
+        for msg in batch {
+            let target = match msg.source {
+                LogSource::Mihomo => &mut self.logs,
+                LogSource::App => &mut self.app_logs,
+            };
+            target.push_back(msg);
+            while target.len() > max_logs {
+                target.pop_front();
+            }
+        }
+        self.logs_version = self.logs_version.wrapping_add(1);
+        if self.active_tab == NavTab::Logs && !self.logs_paused {
+            cx.notify();
+        }
     }
 
     pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
-        self.logs.clear();
+        match self.log_source {
+            LogSource::Mihomo => self.logs.clear(),
+            LogSource::App => self.app_logs.clear(),
+        }
+        self.logs_version = self.logs_version.wrapping_add(1);
         cx.notify();
     }
 
-    pub fn add_rule_and_persist(
-        &mut self,
-        rule_type: String,
-        payload: String,
-        proxy: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.rules.insert(
-            0,
-            RuleItem {
-                rule_type: rule_type.clone(),
-                payload: payload.clone(),
-                proxy: proxy.clone(),
-            },
-        );
-        self.persist_rules_to_active_profile(cx);
-        self.push_toast(
-            format!("Rule added: {},{},{}", rule_type, payload, proxy),
-            ToastKind::Success,
-            cx,
-        );
+    /// Returns true if any page-level modal is currently open (used to dim & block sidebar/header).
+    pub fn has_page_modal_open(&self) -> bool {
+        self.page_dialog().is_some()
     }
 
-    pub fn delete_rule_and_persist(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx < self.rules.len() {
-            self.rules.remove(idx);
-            self.persist_rules_to_active_profile(cx);
+    fn page_dialog(&self) -> Option<&'static str> {
+        if self.config_preview_open { return Some("cfg-prev-backdrop"); }
+        if self.split_tunnel_open { return Some("split-tunnel-backdrop"); }
+        if self.proxies_ui.providers_open { return Some("providers-dialog-backdrop"); }
+        if self.proxies_ui.service_check_node.is_some() { return Some("service-check-backdrop"); }
+        if self.connections_ui.quick_rule_target.is_some() { return Some("quick-rule-backdrop"); }
+        if self.connections_ui.selected_id.is_some() { return Some("conn-details-backdrop"); }
+        if self.profiles_ui.rule_editor_profile_id.is_some() { return Some("prof-rule-ed-backdrop"); }
+        if self.profiles_ui.editor_dialog_id.is_some() { return Some("file-editor-backdrop"); }
+        if self.profiles_ui.info_dialog_id.is_some() { return Some("prof-settings-backdrop"); }
+        if self.profiles_ui.diff_dialog_id.is_some() { return Some("diff-backdrop"); }
+        if self.profiles_ui.delete_confirm_id.is_some() { return Some("del-prof-backdrop"); }
+        if self.profiles_ui.add_dialog_open { return Some("add-prof-backdrop"); }
+        None
+    }
+
+    fn active_dialog(&self) -> Option<&'static str> {
+        if self.whats_new_open { Some("whats-new-backdrop") } else { self.page_dialog() }
+    }
+
+    pub fn close_active_modal(&mut self, cx: &mut Context<Self>) {
+        if self.tour_open {
+            self.tour_open = false;
+            self.save_settings_patch(json!({ "general": { "tourCompleted": true } }), cx);
             cx.notify();
-        }
-    }
-
-    pub fn update_rule_and_persist(
-        &mut self,
-        idx: usize,
-        rule_type: String,
-        payload: String,
-        proxy: String,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(r) = self.rules.get_mut(idx) {
-            r.rule_type = rule_type;
-            r.payload = payload;
-            r.proxy = proxy;
-            self.rules_ui.editing_rule_idx = None;
-            self.persist_rules_to_active_profile(cx);
-            self.push_toast("Rule updated", ToastKind::Success, cx);
-            cx.notify();
-        }
-    }
-
-    pub fn download_geo_resource(&mut self, filename: &'static str, url: &'static str, cx: &mut Context<Self>) {
-        self.push_toast(format!("Downloading {}...", filename), ToastKind::Info, cx);
-        let dest = self.services.data_dir.join("run").join(filename);
-        let tokio = self.services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            let resp = reqwest::get(url).await?.error_for_status()?;
-            let bytes = resp.bytes().await?;
-            if let Some(parent) = dest.parent() {
-                tokio::fs::create_dir_all(parent).await?;
-            }
-            tokio::fs::write(&dest, &bytes).await?;
-            Ok::<_, anyhow::Error>(bytes.len())
-        });
-        cx.spawn(async move |_, cx| match fut.await {
-            Ok(Ok(sz)) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(
-                        format!("Downloaded {} ({} KB)", filename, sz / 1024),
-                        ToastKind::Success,
-                        cx,
-                    );
-                });
-            }
-            Ok(Err(e)) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
-            Err(e) => {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub fn persist_rules_to_active_profile(&mut self, cx: &mut Context<Self>) {
-        let Some(active_id) = self.active_profile_id.clone() else {
             return;
-        };
-        let rules_snapshot: Vec<String> = self
-            .rules
-            .iter()
-            .map(|r| format!("{},{},{}", r.rule_type, r.payload, r.proxy))
-            .collect();
-        let services = self.services.clone();
-        let tokio = services.tokio.clone();
-        let weak = cx.entity().downgrade();
-        let fut = tokio.spawn(async move {
-            let content = services.profiles.get_profile_content(&active_id).await?;
-            let mut doc: serde_yaml::Value =
-                serde_yaml::from_str(&content).unwrap_or(serde_yaml::Value::Mapping(Default::default()));
-            if let serde_yaml::Value::Mapping(ref mut map) = doc {
-                let seq = rules_snapshot
-                    .into_iter()
-                    .map(serde_yaml::Value::String)
-                    .collect();
-                map.insert(
-                    serde_yaml::Value::String("rules".into()),
-                    serde_yaml::Value::Sequence(seq),
-                );
-            }
-            let updated = serde_yaml::to_string(&doc)?;
-            services.profiles.save_profile_content(&active_id, &updated).await?;
-            Ok::<_, anyhow::Error>(())
-        });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Err(e)) = fut.await {
-                let _ = weak.update(cx, |state, cx| {
-                    state.push_toast(e.to_string(), ToastKind::Error, cx);
+        }
+        let Some(id) = self.active_dialog() else { return };
+        if self.closing_dialog.is_some() { return; }
+        if crate::components::reduced_motion() {
+            self.finish_close(id);
+        } else {
+            self.closing_dialog = Some(id);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(crate::components::DIALOG_DURATION).await;
+                let _ = this.update(cx, |s, cx| {
+                    s.closing_dialog = None;
+                    // A different dialog may have been opened by an asynchronous action.
+                    if s.active_dialog() == Some(id) { s.finish_close(id); }
+                    cx.notify();
                 });
-            }
-        })
-        .detach();
+            }).detach();
+        }
+        cx.notify();
+    }
+
+    fn finish_close(&mut self, id: &str) {
+        match id {
+            "whats-new-backdrop" => self.whats_new_open = false,
+            "cfg-prev-backdrop" => self.config_preview_open = false,
+            "split-tunnel-backdrop" => self.split_tunnel_open = false,
+            "providers-dialog-backdrop" => self.proxies_ui.providers_open = false,
+            "service-check-backdrop" => self.proxies_ui.service_check_node = None,
+            "quick-rule-backdrop" => self.connections_ui.quick_rule_target = None,
+            "conn-details-backdrop" => self.connections_ui.selected_id = None,
+            "prof-rule-ed-backdrop" => self.profiles_ui.rule_editor_profile_id = None,
+            "file-editor-backdrop" => self.profiles_ui.editor_dialog_id = None,
+            "prof-settings-backdrop" => self.profiles_ui.info_dialog_id = None,
+            "diff-backdrop" => self.profiles_ui.diff_dialog_id = None,
+            "del-prof-backdrop" => self.profiles_ui.delete_confirm_id = None,
+            "add-prof-backdrop" => self.profiles_ui.add_dialog_open = false,
+            _ => {}
+        }
     }
 }

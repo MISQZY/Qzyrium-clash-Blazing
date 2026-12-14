@@ -8,6 +8,8 @@
   "destination": "Destination",
   "networkApp": "Network / App",
   "transfer": "Transfer",
+  "download": "Download",
+  "upload": "Upload",
   "route": "Route",
   "actions": "Actions",
   "unknownHost": "Unknown host",
@@ -87,5 +89,6 @@
   "position": "Priority",
   "domainSuffixMatch": "Domain and subdomains",
   "exactDomainMatch": "Exact domain",
-  "processPathMatch": "Application path"
+  "processPathMatch": "Application path",
+  "metadata": "Metadata"
 }

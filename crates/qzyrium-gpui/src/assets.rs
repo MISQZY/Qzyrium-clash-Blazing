@@ -18,6 +18,20 @@ pub fn register_dynamic_asset(path: String, bytes: Vec<u8>) {
 #[folder = "assets"]
 pub struct EmbeddedAssets;
 
+/// Flag glyphs must work on Windows even before a proxy is available.
+pub fn bundled_flag(emoji: &str) -> Option<&'static str> {
+    static FLAGS: std::sync::LazyLock<HashMap<String, String>> = std::sync::LazyLock::new(|| {
+        EmbeddedAssets::iter().filter_map(|path| {
+            let id = path.strip_prefix("flags/")?.strip_suffix(".svg")?.to_owned();
+            Some((id, path.into_owned()))
+        }).collect()
+    });
+    if !matches!(emoji.chars().next(), Some('\u{1f1e6}'..='\u{1f1ff}' | '\u{1f3f3}' | '\u{1f3f4}')) {
+        return None;
+    }
+    FLAGS.get(&qzyrium_core::converter::emoji_hex_id(emoji)).map(String::as_str)
+}
+
 /// Combined asset source serving dynamic SVGs, Qzyrium's embedded assets (fonts, brand SVG, locales),
 /// with fallback to `gpui_kit_assets::AllAssets` for all Lucide icons.
 pub struct QzyriumAssets;
@@ -26,6 +40,14 @@ impl AssetSource for QzyriumAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path.is_empty() {
             return Ok(None);
+        }
+        // GPUI's SvgRenderer probes two Zed-specific bundled font paths on first SVG text render.
+        // We use Windows system fonts + Science Gothic, so return empty bytes to silence unused-font WARNs.
+        if matches!(
+            path,
+            "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" | "fonts/lilex/Lilex-Regular.ttf"
+        ) {
+            return Ok(Some(Cow::Borrowed(&[])));
         }
         if let Some(map) = DYNAMIC_SVGS.get() {
             if let Ok(guard) = map.read() {
@@ -37,7 +59,24 @@ impl AssetSource for QzyriumAssets {
         if let Some(file) = EmbeddedAssets::get(path) {
             return Ok(Some(file.data));
         }
-        if let Ok(Some(data)) = gpui_kit_assets::AllAssets.load(path) {
+        // Compatibility aliases for gpui-component built-in icon names not present in gpui-kit-assets
+        let mapped = match path {
+            "icons/alt/search.svg" => "icons/search.svg",
+            "icons/replacement.svg" => "icons/replace.svg",
+            _ => path,
+        };
+        if let Ok(Some(data)) = gpui_kit_assets::AllAssets.load(mapped) {
+            // base.css sets a 1.5-unit stroke on Lucide icons at a 24-unit viewBox.
+            if mapped.starts_with("icons/") && mapped.ends_with(".svg") {
+                if let Ok(svg) = std::str::from_utf8(&data) {
+                    if svg.contains(r#"stroke-width="2""#) {
+                        return Ok(Some(Cow::Owned(
+                            svg.replacen(r#"stroke-width="2""#, r#"stroke-width="1.5""#, 1)
+                                .into_bytes(),
+                        )));
+                    }
+                }
+            }
             return Ok(Some(data));
         }
         Err(anyhow!("could not find asset at path \"{}\"", path))
@@ -69,4 +108,14 @@ pub fn register_fonts(cx: &mut App) {
             tracing::warn!("Failed to register embedded fonts: {:?}", err);
         }
     }
+}
+
+#[test]
+fn flag_assets_are_available_offline() {
+    for code in ["DE", "NL", "RU", "US", "JP", "EU", "UN"] {
+        let flag = qzyrium_core::converter::country_flag(code).unwrap();
+        let path = bundled_flag(&flag).unwrap();
+        assert!(QzyriumAssets.load(path).unwrap().unwrap().starts_with(b"<svg"));
+    }
+    assert!(bundled_flag("\u{1f1e6}").is_none());
 }

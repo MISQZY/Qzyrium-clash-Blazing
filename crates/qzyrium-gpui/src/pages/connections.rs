@@ -1,413 +1,755 @@
-//! ConnectionsPage with virtualized list, ProcessGroupCard, ConnectionDetailsDialog, and QuickRuleDialog.
+//! ConnectionsPage adapted from `QzyriumVPN/src/renderer/src/pages/ConnectionsPage.tsx`.
+//! Includes default ProcessGroupCard view + Level-2 ProcessGroupHero drilldown, Protocol & Sort filters,
+//! 5-section ConnectionDetailsDialog with copy actions, and editable QuickRuleDialog with real proxy groups.
 
-use crate::components::lucide_icon;
-use crate::format::format_bytes;
+use crate::components::{
+    lucide_icon, modal_backdrop, render_emoji_text, render_switch_visual, tour_target_probe,
+};
+use crate::format::{format_bytes_locale, format_elapsed_since_rfc3339_locale};
+use crate::components::{page_heading, page_spacing};
 use crate::i18n::ActiveI18n;
-use crate::state::{AppState, CoreState};
+use crate::state::{AppState, ConnectionSortMode, QuickRuleTarget, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    Animation, AnimationExt as _, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::StyledExt;
+use gpui_component::button::Button;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::input::{Input, InputState};
+use qzyrium_core::ConnectionItem;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 pub struct ConnectionsPageView {
-    pub state: Entity<AppState>,
-    pub search_input: Entity<InputState>,
+    state: Entity<AppState>,
+    search_input: Entity<InputState>,
+    quick_payload_input: Entity<InputState>,
+    quick_rule_type: String,
+    quick_rule_target_proxy: String,
+    quick_rule_position: String,
+    quick_rule_last_seed: String,
+    _subs: Vec<Subscription>,
 }
 
 impl ConnectionsPageView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search host / IP / rule..."));
+        let placeholder = cx.t("connections", "searchHostProcessOrRoutingRule");
+        let query = state.read(cx).connections_ui.search_query.clone();
+        let (search_input, sub1) = super::search_field(
+            &state, placeholder, &query, |s, q| s.connections_ui.search_query = q, window, cx,
+        );
+        let quick_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder("example.com"));
+        let sub2 = cx.observe(&state, |_, _, cx| cx.notify());
         Self {
             state,
             search_input,
+            quick_payload_input,
+            quick_rule_type: "DOMAIN-SUFFIX".to_string(),
+            quick_rule_target_proxy: "DIRECT".to_string(),
+            quick_rule_position: "top".to_string(),
+            quick_rule_last_seed: String::new(),
+            _subs: vec![sub1, sub2],
         }
     }
+}
 
-    pub fn render_page(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Render for ConnectionsPageView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
-        let query = self.search_input.read(cx).value().to_lowercase();
         let s = self.state.read(cx);
-        let running = s.core_status == CoreState::Running;
         let paused = s.connections_ui.paused;
+        let query = s.connections_ui.search_query.trim().to_ascii_lowercase();
+        let proto = s.connections_ui.protocol_filter.clone();
+        let sort_mode = s.connections_ui.sort_mode;
         let group_by_process = s.connections_ui.group_by_process;
+        let selected_process = s.connections_ui.selected_process.clone();
         let selected_id = s.connections_ui.selected_id.clone();
-        let quick_rule_host = s.connections_ui.quick_rule_host.clone();
-        let quick_rule_type = s.connections_ui.quick_rule_type.clone();
-        let quick_rule_target = s.connections_ui.quick_rule_target.clone();
-
-        let filtered: Vec<_> = s
-            .connections_ui
-            .items
-            .iter()
-            .filter(|c| {
-                if query.is_empty() {
-                    return true;
+        let quick_target = s.connections_ui.quick_rule_target.clone();
+        let tour_open = s.tour_open;
+        let all_items = s.connections_ui.items.clone();
+        let emoji_rc = Rc::new(s.emoji_paths.clone());
+        let available_groups: Vec<String> = {
+            let mut list: Vec<String> = s
+                .proxies_ui
+                .groups
+                .iter()
+                .filter(|g| !g.hidden)
+                .map(|g| g.name.clone())
+                .collect();
+            for b in ["DIRECT", "REJECT", "PROXY"] {
+                if !list.iter().any(|x| x == b) {
+                    list.push(b.to_string());
                 }
-                c.host.to_lowercase().contains(&query)
-                    || c.destination.to_lowercase().contains(&query)
-                    || c.rule.to_lowercase().contains(&query)
-                    || c.chains.iter().any(|ch| ch.to_lowercase().contains(&query))
+            }
+            list
+        };
+
+        // Sync quick rule modal seed when target changes
+        if let Some(ref qt) = quick_target {
+            let seed = format!("{}|{}|{}", qt.host, qt.process, qt.dest_ip);
+            if seed != self.quick_rule_last_seed {
+                self.quick_rule_last_seed = seed;
+                if !qt.host.is_empty() {
+                    self.quick_rule_type = "DOMAIN-SUFFIX".to_string();
+                    let val = extract_domain_suffix(&qt.host);
+                    self.quick_payload_input.update(cx, |inp, cx| inp.set_value(val, window, cx));
+                } else if !qt.process.is_empty() {
+                    self.quick_rule_type = "PROCESS-NAME".to_string();
+                    self.quick_payload_input.update(cx, |inp, cx| inp.set_value(qt.process.clone(), window, cx));
+                } else {
+                    self.quick_rule_type = "IP-CIDR".to_string();
+                    let cidr = if qt.dest_ip.contains(':') {
+                        format!("{}/128", qt.dest_ip)
+                    } else {
+                        format!("{}/32", qt.dest_ip)
+                    };
+                    self.quick_payload_input.update(cx, |inp, cx| inp.set_value(cidr, window, cx));
+                }
+            }
+        }
+
+        // Filter items by query, protocol, and drilldown process
+        let mut filtered: Vec<usize> = (0..all_items.len())
+            .filter(|&idx| {
+                let c = &all_items[idx];
+                if let Some(ref proc_name) = selected_process {
+                    if c.display_process() != proc_name {
+                        return false;
+                    }
+                }
+                if proto != "all" && !c.network.eq_ignore_ascii_case(&proto) {
+                    return false;
+                }
+                if !query.is_empty() {
+                    let hay = format!(
+                        "{} {} {} {} {} {} {}",
+                        c.host,
+                        c.sniff_host,
+                        c.destination,
+                        c.process,
+                        c.process_path,
+                        c.rule,
+                        c.chains.join(" ")
+                    )
+                    .to_ascii_lowercase();
+                    if !hay.contains(&query) {
+                        return false;
+                    }
+                }
+                true
             })
-            .cloned()
             .collect();
 
-        let total_count = filtered.len();
-        let selected_conn = selected_id
-            .as_deref()
-            .and_then(|id| s.connections_ui.items.iter().find(|c| c.id == id))
-            .cloned();
+        match sort_mode {
+            ConnectionSortMode::Traffic => {
+                filtered.sort_by_key(|&i| std::cmp::Reverse(all_items[i].download + all_items[i].upload));
+            }
+            ConnectionSortMode::Time => {
+                filtered.sort_by(|&a, &b| all_items[b].start.cmp(&all_items[a].start));
+            }
+            ConnectionSortMode::Process => {
+                filtered.sort_by_cached_key(|&i| all_items[i].display_process().to_lowercase());
+            }
+        }
 
-        let pause_ent = self.state.clone();
-        let group_ent = self.state.clone();
-        let refresh_ent = self.state.clone();
-        let close_all_ent = self.state.clone();
-        let list_items = filtered.clone();
-        let list_state_ent = self.state.clone();
+        let selected_conn = selected_id
+            .as_ref()
+            .and_then(|id| all_items.iter().find(|c| c.id == *id).cloned());
+
+        let title = cx.t("connections", "connections");
+        let pause_lbl = cx.t("connections", "pause");
+        let close_all_lbl = cx.t("connections", "closeAll");
+        let group_proc_lbl = cx.t("connections", "groupByProcess");
+        let all_conns_lbl = cx.t("connections", "allConnections");
+        let sort_lbl = match sort_mode {
+            ConnectionSortMode::Traffic => cx.t("connections", "sortByTraffic"),
+            ConnectionSortMode::Time => cx.t("connections", "sortByTime"),
+            ConnectionSortMode::Process => cx.t("connections", "sortByProcess"),
+        };
+
+        let st_pause = self.state.clone();
+        let st_close_all = self.state.clone();
+        let st_mode_proc = self.state.clone();
+        let st_mode_all = self.state.clone();
+        let st_proto = self.state.clone();
+        let st_sort = self.state.clone();
+        let st_back = self.state.clone();
+
+        // Build process groups when in top-level grouped mode
+        let mut proc_groups: Vec<(String, String, usize, u64, u64)> = Vec::new();
+        if group_by_process && selected_process.is_none() {
+            let mut map: BTreeMap<String, (String, usize, u64, u64)> = BTreeMap::new();
+            for &i in &filtered {
+                let c = &all_items[i];
+                let pname = c.display_process().to_string();
+                let entry = map
+                    .entry(pname)
+                    .or_insert_with(|| (c.process_path.clone(), 0, 0, 0));
+                if entry.0.is_empty() && !c.process_path.is_empty() {
+                    entry.0 = c.process_path.clone();
+                }
+                entry.1 += 1;
+                entry.2 += c.download;
+                entry.3 += c.upload;
+            }
+            proc_groups = map
+                .into_iter()
+                .map(|(name, (path, cnt, dl, ul))| (name, path, cnt, dl, ul))
+                .collect();
+            proc_groups.sort_by_key(|g| std::cmp::Reverse(g.3 + g.4));
+        }
+
+        let has_connections = !all_items.is_empty();
+        let filtered_count = filtered.len();
+        let proc_count = proc_groups.len();
+        let proc_groups_rc = Rc::new(proc_groups);
+        let filtered_rc = Rc::new(filtered);
+        let st_proc_list = self.state.clone();
+        let st_flat_list = self.state.clone();
+        let p_proc = p.clone();
+        let p_flat = p.clone();
 
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(14.0))
-            .px(px(24.0))
-            .py(px(16.0))
-            // Header
+            .p(page_spacing(window).0)
+            .gap(page_spacing(window).1)
+            // Header: clean 20px h1 (NO subtitle, NO count pill) + Pause Switch + destructive Close All
             .child(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
+                    .flex_wrap()
+                    .gap(px(14.0))
+                    .child(page_heading(title, &p))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .child(cx.t("common", "connections")),
-                            )
-                            .child(
-                                div()
-                                    .px(px(8.0))
-                                    .py(px(2.0))
-                                    .rounded_full()
-                                    .bg(p.muted)
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(format!("{}", total_count)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
+                            .gap(px(12.0))
+                            .when(selected_process.is_some(), |row| {
+                                row.child(
+                                    div()
+                                        .id("conn-back-to-procs")
+                                        .h(px(32.0))
+                                        .px(px(10.0))
+                                        .rounded(px(7.0))
+                                        .border_1().border_color(p.border)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_xs()
+                                        .text_color(p.foreground)
+                                        .cursor_pointer()
+                                        .on_click(move |_, _, cx| {
+                                            st_back.update(cx, |s, cx| {
+                                                s.connections_ui.selected_process = None;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(lucide_icon("arrow-left", px(14.0), p.foreground))
+                                        .child(cx.t("connections", "backToProcesses")),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("conn-pause-btn")
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .rounded(px(8.0))
-                                    .border_1()
-                                    .border_color(if paused { p.warning } else { p.border })
-                                    .bg(if paused {
-                                        p.warning.opacity(0.12)
-                                    } else {
-                                        p.card
-                                    })
-                                    .text_xs()
-                                    .text_color(if paused { p.warning } else { p.foreground })
+                                    .gap(px(8.0))
                                     .cursor_pointer()
                                     .on_click(move |_, _, cx| {
-                                        pause_ent.update(cx, |s, cx| {
+                                        st_pause.update(cx, |s, cx| {
                                             s.connections_ui.paused = !s.connections_ui.paused;
                                             cx.notify();
                                         });
                                     })
-                                    .child(lucide_icon(
-                                        if paused { "play" } else { "pause" },
-                                        px(13.0),
-                                        if paused { p.warning } else { p.muted_foreground },
-                                    ))
-                                    .child(if paused { "Resume" } else { "Pause" }),
+                                    .child(render_switch_visual(paused, &p))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .font_medium()
+                                            .text_color(if paused { p.warning } else { p.foreground })
+                                            .child(pause_lbl),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .id("conn-refresh-btn")
-                                    .p(px(7.0))
+                                    .id("conn-close-all-btn")
+                                    .h(px(32.0))
+                                    .px(px(11.0))
                                     .rounded(px(8.0))
+                                    .bg(p.destructive.opacity(0.14))
                                     .border_1()
-                                    .border_color(p.border)
-                                    .bg(p.card)
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted))
-                                    .on_click(move |_, _, cx| {
-                                        refresh_ent.update(cx, |s, cx| s.fetch_connections(cx));
-                                    })
-                                    .child(lucide_icon("refresh-cw", px(14.0), p.foreground)),
-                            )
-                            .child(
-                                div()
-                                    .id("conn-close-all")
+                                    .border_color(p.destructive.opacity(0.35))
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .rounded(px(8.0))
-                                    .border_1()
-                                    .border_color(p.destructive.opacity(0.35))
-                                    .bg(p.destructive.opacity(0.10))
                                     .text_xs()
+                                    .font_medium()
                                     .text_color(p.destructive)
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, cx| {
-                                        close_all_ent
-                                            .update(cx, |s, cx| s.close_all_connections(cx));
+                                    .when(!has_connections, |b| b.opacity(0.45))
+                                    .when(has_connections, |b| {
+                                        b.cursor_pointer()
+                                            .hover(move |st| st.bg(p.destructive.opacity(0.22)))
+                                            .on_click(move |_, _, cx| {
+                                                st_close_all.update(cx, |s, cx| s.close_all_connections(cx));
+                                            })
                                     })
-                                    .child(lucide_icon("x", px(13.0), p.destructive))
-                                    .child(cx.t("connections", "closeAll")),
+                                    .child(lucide_icon("tabler/plug-connected-x", px(14.0), p.destructive))
+                                    .child(close_all_lbl),
                             ),
                     ),
             )
-            // Search toolbar + Group by host toggle
+            // Row 1: Electron muted segmented switcher (`Group by Process | All Connections`) + subtle count right
+            .child(div().relative().flex().flex_col().gap(px(10.0))
+                .child(tour_target_probe("connections", tour_open))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .p(px(2.0))
+                                .rounded(px(8.0))
+                                .bg(p.muted.opacity(0.4))
+                                .border_1()
+                                .border_color(p.border.opacity(0.8))
+                                .child(
+                                    div()
+                                        .id("conn-view-proc")
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(11.0))
+                                        .font_medium()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .cursor_pointer()
+                                        .text_color(p.muted_foreground)
+                                        .hover(move |style| style.text_color(p.foreground))
+                                        .when(group_by_process && selected_process.is_none(), |b| {
+                                            b.bg(p.background).text_color(p.foreground)
+                                        })
+                                        .child(lucide_icon("layers", px(12.0),
+                                            if group_by_process && selected_process.is_none() { p.foreground } else { p.muted_foreground }))
+                                        .on_click(move |_, _, cx| {
+                                            st_mode_proc.update(cx, |s, cx| {
+                                                s.connections_ui.selected_process = None;
+                                                s.connections_ui.group_by_process = true;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(group_proc_lbl),
+                                )
+                                .child(
+                                    div()
+                                        .id("conn-view-all")
+                                        .px(px(10.0))
+                                        .py(px(4.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(11.0))
+                                        .font_medium()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .cursor_pointer()
+                                        .text_color(p.muted_foreground)
+                                        .hover(move |style| style.text_color(p.foreground))
+                                        .when(!group_by_process, |b| {
+                                            b.bg(p.background).text_color(p.foreground)
+                                        })
+                                        .child(lucide_icon("list-filter", px(12.0),
+                                            if !group_by_process { p.foreground } else { p.muted_foreground }))
+                                        .on_click(move |_, _, cx| {
+                                            st_mode_all.update(cx, |s, cx| {
+                                                s.connections_ui.selected_process = None;
+                                                s.connections_ui.group_by_process = false;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(all_conns_lbl),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .when(paused, |row| {
+                                    row.child(paused_badge(cx.t("connections", "livePaused"), p.warning))
+                                })
+                                .child(if group_by_process && selected_process.is_none() {
+                                    cx.t_plural("connections", "processesCount", proc_count)
+                                } else {
+                                    cx.t_plural("connections", "sessions", filtered_count)
+                                }),
+                        ),
+                )
+                // Row 2: 288px Search left + outline Protocol & Sort right
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(div().w(px(288.0)).min_w(px(120.0)).child(Input::new(&self.search_input)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    Button::new("conn-protocol")
+                                        .min_w(px(90.)).h(px(32.)).text_xs()
+                                        .outline().dropdown_caret(true)
+                                        .label(match proto.as_str() {
+                                            "tcp" => "TCP".to_string(),
+                                            "udp" => "UDP".to_string(),
+                                            _ => cx.t("connections", "all"),
+                                        })
+                                        .dropdown_menu(move |mut menu, _, cx| {
+                                            menu = menu.min_w(px(90.));
+                                            for (value, label) in [("all", cx.t("connections", "all")), ("tcp","TCP".into()), ("udp","UDP".into())] {
+                                                let state = st_proto.clone();
+                                                menu = menu.item(PopupMenuItem::new(label).checked(proto == value)
+                                                    .on_click(move |_, _, cx| state.update(cx, |s, cx| {
+                                                        s.connections_ui.protocol_filter = value.to_owned();
+                                                        cx.notify();
+                                                    })));
+                                            }
+                                            menu
+                                        }),
+                                )
+                                .child(
+                                    Button::new("conn-sort")
+                                        .min_w(px(130.)).h(px(32.)).text_xs()
+                                        .outline().dropdown_caret(true).label(sort_lbl)
+                                        .dropdown_menu(move |mut menu, _, cx| {
+                                            menu = menu.min_w(px(130.));
+                                            for (mode, key) in [(ConnectionSortMode::Traffic, "sortByTraffic"),
+                                                (ConnectionSortMode::Time, "sortByTime"), (ConnectionSortMode::Process, "sortByProcess")] {
+                                                let state = st_sort.clone();
+                                                menu = menu.item(PopupMenuItem::new(cx.t("connections", key)).checked(sort_mode == mode)
+                                                    .on_click(move |_, _, cx| state.update(cx, |s, cx| {
+                                                        s.connections_ui.sort_mode = mode;
+                                                        cx.notify();
+                                                    })));
+                                            }
+                                            menu
+                                        }),
+                                ),
+                        ),
+                )
+            )
+            // Level-2 ProcessGroupHero when drilled down into a process
+            .when_some(selected_process.clone(), |el, proc_name| {
+                let total_dl: u64 = filtered_rc.iter().map(|&i| all_items[i].download).sum();
+                let total_ul: u64 = filtered_rc.iter().map(|&i| all_items[i].upload).sum();
+                let path_str = filtered_rc
+                    .first()
+                    .map(|&i| all_items[i].process_path.clone())
+                    .unwrap_or_default();
+                let st_close_proc = self.state.clone();
+                let st_quick_proc = self.state.clone();
+                let pname_close = proc_name.clone();
+                let pname_qr = proc_name.clone();
+                let ppath_qr = path_str.clone();
+
+                let hero = div()
+                        .p(px(14.0))
+                        .rounded(px(12.0))
+                        .bg(p.card)
+                        .border_1()
+                        .border_color(p.border)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .text_color(p.foreground)
+                                                .child(crate::components::flag_text(&proc_name)),
+                                        )
+                                        .when(!path_str.is_empty(), |col| {
+                                            col.child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_family("Consolas")
+                                                    .text_color(p.muted_foreground)
+                                                    .child(path_str),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family("Consolas")
+                                        .text_color(p.muted_foreground)
+                                        .child(format!(
+                                            "↓ {}  ↑ {}",
+                                            format_bytes_locale(total_dl, cx.locale()),
+                                            format_bytes_locale(total_ul, cx.locale())
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id("hero-proc-rule")
+                                        .px(px(9.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(p.card.opacity(0.6))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .text_xs()
+                                        .text_color(p.foreground)
+                                        .cursor_pointer()
+                                        .hover(move |st| st.bg(p.muted))
+                                        .on_click(move |_, _, cx| {
+                                            st_quick_proc.update(cx, |s, cx| {
+                                                s.connections_ui.quick_rule_target = Some(QuickRuleTarget {
+                                                    host: String::new(),
+                                                    process: pname_qr.clone(),
+                                                    process_path: ppath_qr.clone(),
+                                                    dest_ip: String::new(),
+                                                });
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(cx.t("connections", "createRule")),
+                                )
+                                .child(
+                                    div()
+                                        .id("hero-proc-close")
+                                        .px(px(9.0))
+                                        .py(px(5.0))
+                                        .rounded(px(6.0))
+                                        .bg(p.destructive.opacity(0.14))
+                                        .text_xs()
+                                        .text_color(p.destructive)
+                                        .cursor_pointer()
+                                        .on_click(move |_, _, cx| {
+                                            st_close_proc.update(cx, |s, cx| {
+                                                s.close_process_connections(pname_close.clone(), cx);
+                                                s.connections_ui.selected_process = None;
+                                            });
+                                        })
+                                        .child(cx.t("connections", "closeProcessConnections")),
+                                ),
+                        );
+                if crate::components::reduced_motion() {
+                    el.child(hero)
+                } else {
+                    el.child(hero.with_animation(
+                        "connection-process-enter",
+                        Animation::new(std::time::Duration::from_millis(140))
+                            .with_easing(crate::components::ease_ui),
+                        |card, t| card.opacity(0.45 + 0.55 * t),
+                    ))
+                }
+            })
+            // Virtualized Content List (`uniform_list` for both ProcessGroupCards and Flat ConnectionCards)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(div().w(px(320.0)).child(Input::new(&self.search_input)))
-                    .child(
-                        div()
-                            .id("conn-group-toggle")
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(if group_by_process {
-                                p.primary
-                            } else {
-                                p.border
-                            })
-                            .bg(if group_by_process {
-                                p.primary.opacity(0.12)
-                            } else {
-                                p.card
-                            })
-                            .text_xs()
-                            .text_color(if group_by_process {
-                                p.primary
-                            } else {
-                                p.foreground
-                            })
-                            .cursor_pointer()
-                            .on_click(move |_, _, cx| {
-                                group_ent.update(cx, |s, cx| {
-                                    s.connections_ui.group_by_process =
-                                        !s.connections_ui.group_by_process;
-                                    cx.notify();
-                                });
-                            })
-                            .child(lucide_icon(
-                                "layers",
-                                px(13.0),
-                                if group_by_process {
-                                    p.primary
-                                } else {
-                                    p.muted_foreground
-                                },
-                            ))
-                            .child("Group by Host"),
-                    ),
-            )
-            // Connections List or Grouped View
-            .child(if !running {
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .text_color(p.muted_foreground)
-                    .child(cx.t("common", "providersRequireCore"))
-                    .into_any_element()
-            } else if filtered.is_empty() {
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_sm()
-                    .text_color(p.muted_foreground)
-                    .child(cx.t("connections", "noConnections"))
-                    .into_any_element()
-            } else if group_by_process {
-                let mut groups: BTreeMap<String, (u64, u64, usize)> = BTreeMap::new();
-                for c in &filtered {
-                    let key = if c.host.is_empty() {
-                        c.destination.clone()
-                    } else {
-                        c.host.clone()
-                    };
-                    let entry = groups.entry(key).or_insert((0, 0, 0));
-                    entry.0 += c.upload;
-                    entry.1 += c.download;
-                    entry.2 += 1;
-                }
-                div()
-                    .id("conn-grouped-scroll")
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .children(groups.into_iter().enumerate().map(|(i, (host, (up, down, cnt)))| {
-                        let qr_ent = self.state.clone();
-                        let h_qr = host.clone();
-                        div()
-                            .id(("conn-grp", i))
-                            .px(px(14.0))
-                            .py(px(10.0))
+                    .when(filtered_count == 0, |col| {
+                        col.items_center()
+                            .justify_center()
+                            .min_h(px(160.0))
                             .rounded(px(12.0))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.card)
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                            .p(px(32.0))
+                            .gap(px(12.0))
                             .child(
                                 div()
+                                    .size(px(48.0))
+                                    .rounded_full()
+                                    .bg(p.muted.opacity(0.6))
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_semibold()
-                                            .text_color(p.foreground)
-                                            .child(host),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(1.0))
-                                            .rounded_full()
-                                            .bg(p.muted)
-                                            .text_size(px(10.0))
-                                            .text_color(p.muted_foreground)
-                                            .child(format!("{} conn", cnt)),
-                                    ),
+                                    .justify_center()
+                                    .child(lucide_icon("tabler/plug-connected", px(24.0), p.muted_foreground)),
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(p.muted_foreground)
-                                            .child(format!(
-                                                "↑ {}  ↓ {}",
-                                                format_bytes(up),
-                                                format_bytes(down)
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("grp-qrule", i))
-                                            .px(px(6.0))
-                                            .py(px(2.0))
-                                            .rounded(px(6.0))
-                                            .bg(p.primary.opacity(0.10))
-                                            .text_size(px(10.0))
-                                            .text_color(p.primary)
-                                            .cursor_pointer()
-                                            .on_click(move |_, _, cx| {
-                                                qr_ent.update(cx, |s, cx| {
-                                                    s.connections_ui.quick_rule_host =
-                                                        Some(h_qr.clone());
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child("+ Rule"),
-                                    ),
-                            )
-                    }))
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .child(
-                        uniform_list("connections-list", total_count, move |range, _window, _cx| {
-                            range
-                                .map(|idx| {
-                                    let conn = &list_items[idx];
-                                    let host = if conn.host.is_empty() {
-                                        conn.destination.clone()
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(if query.is_empty() {
+                                        cx.t("connections", "noActiveConnections")
                                     } else {
-                                        conn.host.clone()
-                                    };
-                                    let chain_str = conn.chains.join(" → ");
-                                    let cid_sel = conn.id.clone();
-                                    let cid_cls = conn.id.clone();
-                                    let q_host = host.clone();
-                                    let sel_ent = list_state_ent.clone();
-                                    let cls_ent = list_state_ent.clone();
-                                    let qr_ent = list_state_ent.clone();
+                                        cx.t("connections", "noConnectionsMatchYourSearch")
+                                    }),
+                            )
+                    })
+                    // Level 1: Virtualized Process Group Cards
+                    .when(
+                        filtered_count > 0 && group_by_process && selected_process.is_none(),
+                        |col| {
+                            col.child(
+                                uniform_list("conn-proc-list", proc_count, move |range, _, cx| {
+                                    let mut rows = Vec::with_capacity(range.len());
+                                    for idx in range {
+                                        let Some((proc_name, proc_path, count, dl, ul)) =
+                                            proc_groups_rc.get(idx)
+                                        else {
+                                            continue;
+                                        };
+                                        let st_open = st_proc_list.clone();
+                                        let st_qr = st_proc_list.clone();
+                                        let st_cl = st_proc_list.clone();
+                                        let p_open = proc_name.clone();
+                                        let p_qr = proc_name.clone();
+                                        let pp_qr = proc_path.clone();
+                                        let p_cl = proc_name.clone();
+                                        let p_c = p_proc.clone();
+                                        let p_h = p_proc.clone();
+                                        let p_h2 = p_proc.clone();
+                                        let p_h3 = p_proc.clone();
+                                        let sess_lbl = cx.t_plural("connections", "sessions", *count);
 
-                                    div()
-                                        .id(("conn-row", idx))
-                                        .pb(px(8.0))
-                                        .child(
+                                        rows.push(
                                             div()
-                                                .id(("conn-card", idx))
-                                                .px(px(14.0))
-                                                .py(px(10.0))
-                                                .rounded(px(12.0))
-                                                .border_1()
-                                                .border_color(p.border)
-                                                .bg(p.card)
-                                                .cursor_pointer()
-                                                .hover(move |st| {
-                                                    st.border_color(p.primary.opacity(0.5))
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    sel_ent.update(cx, |s, cx| {
-                                                        s.connections_ui.selected_id =
-                                                            Some(cid_sel.clone());
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(px(12.0))
+                                                .id(("proc-group-wrap", idx))
+                                                .w_full()
+                                                .h(px(68.0))
+                                                .pb(px(8.0))
                                                 .child(
                                                     div()
-                                                        .flex_1()
-                                                        .min_w(px(0.0))
+                                                        .id(SharedString::from(format!(
+                                                            "proc-group-{}",
+                                                            proc_name
+                                                        )))
+                                                        .w_full()
+                                                        .h_full()
+                                                        .px(px(14.0))
+                                                        .rounded(px(11.0))
+                                                        .bg(p_c.card)
+                                                        .border_1()
+                                                        .border_color(p_c.border)
+                                                        .group("connection-card")
                                                         .flex()
-                                                        .flex_col()
-                                                        .gap(px(3.0))
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap(px(12.0))
+                                                        .cursor_pointer()
+                                                        .hover(move |st| {
+                                                            st.border_color(p_h.primary.opacity(0.4))
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            st_open.update(cx, |s, cx| {
+                                                                s.connections_ui.selected_process =
+                                                                    Some(p_open.clone());
+                                                                cx.notify();
+                                                            });
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w(px(0.0))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(12.0))
+                                                                .child(lucide_icon(
+                                                                    "app-window",
+                                                                    px(18.0),
+                                                                    p_c.muted_foreground,
+                                                                ))
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w(px(0.0))
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .gap(px(2.0))
+                                                                        .child(
+                                                                            div()
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .gap(px(8.0))
+                                                                                .child(
+                                                                                    div()
+                                                                                        .text_sm()
+                                                                                        .font_semibold()
+                                                                                        .text_color(
+                                                                                            p_c.foreground,
+                                                                                        )
+                                                                                        .child(
+                                                                                            proc_name.clone(),
+                                                                                        ),
+                                                                                )
+                                                                                .child(
+                                                                                    div()
+                                                                                        .text_size(px(
+                                                                                            11.0,
+                                                                                        ))
+                                                                                        .text_color(
+                                                                                            p_c.muted_foreground,
+                                                                                        )
+                                                                                        .child(sess_lbl),
+                                                                                ),
+                                                                        )
+                                                                        .when(
+                                                                            !proc_path.is_empty(),
+                                                                            |c| {
+                                                                                c.child(
+                                                                                    div()
+                                                                                        .text_size(px(
+                                                                                            10.5,
+                                                                                        ))
+                                                                                        .font_family(
+                                                                                            "Consolas",
+                                                                                        )
+                                                                                        .text_color(
+                                                                                            p_c.muted_foreground,
+                                                                                        )
+                                                                                        .overflow_hidden()
+                                                                                        .whitespace_nowrap()
+                                                                                        .child(
+                                                                                            proc_path.clone(),
+                                                                                        ),
+                                                                                )
+                                                                            },
+                                                                        ),
+                                                                ),
+                                                        )
                                                         .child(
                                                             div()
                                                                 .flex()
@@ -415,370 +757,1072 @@ impl ConnectionsPageView {
                                                                 .gap(px(8.0))
                                                                 .child(
                                                                     div()
-                                                                        .text_xs()
-                                                                        .font_semibold()
-                                                                        .text_color(p.foreground)
-                                                                        .overflow_hidden()
-                                                                        .whitespace_nowrap()
-                                                                        .child(host),
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .items_end()
+                                                                        .text_size(px(11.0))
+                                                                        .font_family("Consolas")
+                                                                        .child(
+                                                                            div()
+                                                                                .text_color(
+                                                                                    p_c.foreground,
+                                                                                )
+                                                                                .child(format!(
+                                                                                    "↓ {}",
+                                                                                    format_bytes_locale(*dl, cx.locale())
+                                                                                )),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .text_color(
+                                                                                    p_c.muted_foreground,
+                                                                                )
+                                                                                .child(format!(
+                                                                                    "↑ {}",
+                                                                                    format_bytes_locale(*ul, cx.locale())
+                                                                                )),
+                                                                        ),
                                                                 )
                                                                 .child(
                                                                     div()
-                                                                        .px(px(6.0))
-                                                                        .py(px(1.0))
-                                                                        .rounded(px(4.0))
-                                                                        .bg(p.muted)
-                                                                        .text_size(px(10.0))
-                                                                        .text_color(
-                                                                            p.muted_foreground,
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "proc-qr-{}",
+                                                                                p_qr
+                                                                            ),
+                                                                        ))
+                                                                        .p(px(5.0))
+                                                                        .rounded(px(6.0))
+                                                                        .invisible()
+                                                                        .group_hover("connection-card", |style| style.visible())
+                                                                        .cursor_pointer()
+                                                                        .hover(move |st| {
+                                                                            st.bg(p_h2.muted)
+                                                                        })
+                                                                        .on_click(move |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            st_qr.update(cx, |s, cx| {
+                                                                                s.connections_ui
+                                                                                    .quick_rule_target =
+                                                                                    Some(QuickRuleTarget {
+                                                                                        host: String::new(),
+                                                                                        process: p_qr.clone(),
+                                                                                        process_path: pp_qr.clone(),
+                                                                                        dest_ip: String::new(),
+                                                                                    });
+                                                                                cx.notify();
+                                                                            });
+                                                                        })
+                                                                        .child(lucide_icon(
+                                                                            "circle-plus",
+                                                                            px(14.0),
+                                                                            p_c.muted_foreground,
+                                                                        )),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "proc-close-{}",
+                                                                                p_cl
+                                                                            ),
+                                                                        ))
+                                                                        .p(px(5.0))
+                                                                        .rounded(px(6.0))
+                                                                        .invisible()
+                                                                        .group_hover("connection-card", |style| style.visible())
+                                                                        .cursor_pointer()
+                                                                        .hover(move |st| {
+                                                                            st.bg(p_h3
+                                                                                .destructive
+                                                                                .opacity(0.15))
+                                                                        })
+                                                                        .on_click(move |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            st_cl.update(cx, |s, cx| {
+                                                                                s.close_process_connections(
+                                                                                    p_cl.clone(),
+                                                                                    cx,
+                                                                                );
+                                                                            });
+                                                                        })
+                                                                        .child(lucide_icon(
+                                                                            "x",
+                                                                            px(14.0),
+                                                                            p_c.muted_foreground,
+                                                                        )),
+                                                                )
+                                                                .child(lucide_icon(
+                                                                    "chevron-right",
+                                                                    px(14.0),
+                                                                    p_c.muted_foreground,
+                                                                )),
+                                                        ),
+                                                ),
+                                        );
+                                    }
+                                    rows
+                                })
+                                .size_full(),
+                            )
+                        },
+                    )
+                    // Flat / Drilldown Virtualized Connection Cards
+                    .when(
+                        filtered_count > 0 && (!group_by_process || selected_process.is_some()),
+                        |col| {
+                            col.child(
+                                uniform_list("conn-flat-list", filtered_count, move |range, _, cx| {
+                                    let emoji_paths = emoji_rc.clone();
+                                    let mut rows = Vec::with_capacity(range.len());
+                                    for idx in range {
+                                        let Some(conn) = filtered_rc.get(idx).map(|&i| &all_items[i]) else {
+                                            continue;
+                                        };
+                                        let p_c = p_flat.clone();
+                                        let p_h = p_flat.clone();
+                                        let p_h2 = p_flat.clone();
+                                        let p_h3 = p_flat.clone();
+                                        let is_udp = conn.network.eq_ignore_ascii_case("udp");
+                                        let net_color = if is_udp { p_c.warning } else { p_c.info };
+                                        let host_disp = if !conn.destination_port.is_empty() {
+                                            format!("{}:{}", conn.display_host(), conn.destination_port)
+                                        } else {
+                                            conn.display_host().to_string()
+                                        };
+                                        let chain_str = conn
+                                            .chains
+                                            .iter()
+                                            .rev()
+                                            .cloned()
+                                            .collect::<Vec<_>>()
+                                            .join(" → ");
+                                        let elapsed = format_elapsed_since_rfc3339_locale(&conn.start, cx.locale());
+
+                                        let cid_det = conn.id.clone();
+                                        let cid_close = conn.id.clone();
+                                        let host_copy = host_disp.clone();
+                                        let qt = QuickRuleTarget {
+                                            host: conn.host.clone(),
+                                            process: conn.process.clone(),
+                                            process_path: conn.process_path.clone(),
+                                            dest_ip: conn.destination_ip.clone(),
+                                        };
+                                        let st_det = st_flat_list.clone();
+                                        let st_copy = st_flat_list.clone();
+                                        let st_qr = st_flat_list.clone();
+                                        let st_close = st_flat_list.clone();
+
+                                        rows.push(
+                                            div()
+                                                .id(("conn-row-wrap", idx))
+                                                .w_full()
+                                                .h(px(64.0))
+                                                .pb(px(6.0))
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "conn-row-{}",
+                                                            conn.id
+                                                        )))
+                                                        .w_full()
+                                                        .h_full()
+                                                        .px(px(14.0))
+                                                        .rounded(px(10.0))
+                                                        .bg(p_c.card)
+                                                        .border_1()
+                                                        .border_color(p_c.border)
+                                                        .group("connection-card")
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap(px(12.0))
+                                                        .cursor_pointer()
+                                                        .hover(move |st| {
+                                                            st.border_color(p_h.primary.opacity(0.4))
+                                                        })
+                                                        .on_click(move |_, _, cx| {
+                                                            st_det.update(cx, |s, cx| {
+                                                                s.connections_ui.selected_id =
+                                                                    Some(cid_det.clone());
+                                                                cx.notify();
+                                                            });
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w(px(0.0))
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(px(3.0))
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap(px(6.0))
+                                                                        .child(
+                                                                            div()
+                                                                                .px(px(5.0))
+                                                                                .py(px(1.0))
+                                                                                .rounded(px(4.0))
+                                                                                .bg(net_color
+                                                                                    .opacity(0.14))
+                                                                                .text_size(px(10.0))
+                                                                                .font_family(
+                                                                                    "Consolas",
+                                                                                )
+                                                                                .font_semibold()
+                                                                                .text_color(
+                                                                                    net_color,
+                                                                                )
+                                                                                .child(
+                                                                                    conn.network
+                                                                                        .to_ascii_uppercase(),
+                                                                                ),
                                                                         )
                                                                         .child(
-                                                                            conn.network
-                                                                                .to_uppercase(),
+                                                                            div()
+                                                                                .id(SharedString::from(
+                                                                                    format!(
+                                                                                        "copy-host-{}",
+                                                                                        conn.id
+                                                                                    ),
+                                                                                ))
+                                                                                .text_xs()
+                                                                                .font_family(
+                                                                                    "Consolas",
+                                                                                )
+                                                                                .font_medium()
+                                                                                .text_color(
+                                                                                    p_c.foreground,
+                                                                                )
+                                                                                .overflow_hidden()
+                                                                                .whitespace_nowrap()
+                                                                                .on_click(
+                                                                                    move |_, _, cx| {
+                                                                                        cx.write_to_clipboard(
+                                                                                            gpui::ClipboardItem::new_string(
+                                                                                                host_copy.clone(),
+                                                                                            ),
+                                                                                        );
+                                                                                        let copied_lbl = cx.t("connections", "copied");
+                                                                                        st_copy.update(
+                                                                                            cx,
+                                                                                            |s, cx| {
+                                                                                                s.push_toast(
+                                                                                                    copied_lbl,
+                                                                                                    ToastKind::Info,
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                    },
+                                                                                )
+                                                                                .child(crate::components::flag_text(&host_disp)),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap(px(6.0))
+                                                                        .text_size(px(11.0))
+                                                                        .text_color(
+                                                                            p_c.muted_foreground,
+                                                                        )
+                                                                        .child(
+                                                                            conn.display_process()
+                                                                                .to_string(),
+                                                                        )
+                                                                        .when(
+                                                                            !conn.rule.is_empty(),
+                                                                            |r| {
+                                                                                r.child(format!(
+                                                                                    "· {}",
+                                                                                    conn.rule
+                                                                                ))
+                                                                            },
+                                                                        )
+                                                                        .when(
+                                                                            !chain_str.is_empty(),
+                                                                            |r| {
+                                                                                r.child(
+                                                                                    div()
+                                                                                        .text_color(
+                                                                                            p_c.primary,
+                                                                                        )
+                                                                                        .child(
+                                                                                            render_emoji_text(
+                                                                                                &chain_str,
+                                                                                                &emoji_paths,
+                                                                                                12.0,
+                                                                                            ),
+                                                                                        ),
+                                                                                )
+                                                                            },
+                                                                        )
+                                                                        .when(
+                                                                            !elapsed.is_empty(),
+                                                                            |r| {
+                                                                                r.child(
+                                                                                    div()
+                                                                                        .font_family(
+                                                                                            "Consolas",
+                                                                                        )
+                                                                                        .child(
+                                                                                            format!(
+                                                                                                "· {}",
+                                                                                                elapsed
+                                                                                            ),
+                                                                                        ),
+                                                                                )
+                                                                            },
                                                                         ),
                                                                 ),
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(11.0))
-                                                                .text_color(p.muted_foreground)
-                                                                .overflow_hidden()
-                                                                .whitespace_nowrap()
-                                                                .child(format!(
-                                                                    "{} • {}",
-                                                                    conn.rule, chain_str
-                                                                )),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(10.0))
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(11.0))
-                                                                .text_color(p.muted_foreground)
-                                                                .child(format!(
-                                                                    "↑ {}  ↓ {}",
-                                                                    format_bytes(conn.upload),
-                                                                    format_bytes(conn.download)
-                                                                )),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id(("conn-qrule", idx))
-                                                                .px(px(6.0))
-                                                                .py(px(2.0))
-                                                                .rounded(px(6.0))
-                                                                .bg(p.primary.opacity(0.10))
-                                                                .text_size(px(10.0))
-                                                                .text_color(p.primary)
-                                                                .hover(move |st| {
-                                                                    st.bg(p.primary.opacity(0.2))
-                                                                })
-                                                                .on_click(move |_, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    qr_ent.update(cx, |s, cx| {
-                                                                        s.connections_ui
-                                                                            .quick_rule_host =
-                                                                            Some(q_host.clone());
-                                                                        cx.notify();
-                                                                    });
-                                                                })
-                                                                .child("+ Rule"),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id(("conn-close", idx))
-                                                                .p(px(5.0))
-                                                                .rounded(px(6.0))
-                                                                .hover(move |st| {
-                                                                    st.bg(p
-                                                                        .destructive
-                                                                        .opacity(0.15))
-                                                                })
-                                                                .on_click(move |_, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    cls_ent.update(cx, |s, cx| {
-                                                                        s.close_connection(
-                                                                            cid_cls.clone(),
-                                                                            cx,
-                                                                        );
-                                                                    });
-                                                                })
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(8.0))
+                                                                .child(
+                                                                    div()
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .items_end()
+                                                                        .text_size(px(11.0))
+                                                                        .font_family("Consolas")
+                                                                        .child(
+                                                                            div()
+                                                                                .text_color(
+                                                                                    p_c.foreground,
+                                                                                )
+                                                                                .child(format!(
+                                                                                    "↓ {}",
+                                                                                    format_bytes_locale(
+                                                                                        conn.download,
+                                                                                        cx.locale()
+                                                                                    )
+                                                                                )),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .text_color(
+                                                                                    p_c.muted_foreground,
+                                                                                )
+                                                                                .child(format!(
+                                                                                    "↑ {}",
+                                                                                    format_bytes_locale(
+                                                                                        conn.upload,
+                                                                                        cx.locale()
+                                                                                    )
+                                                                                )),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "conn-qr-{}",
+                                                                                conn.id
+                                                                            ),
+                                                                        ))
+                                                                        .p(px(5.0))
+                                                                        .rounded(px(5.0))
+                                                                        .invisible()
+                                                                        .group_hover("connection-card", |style| style.visible())
+                                                                        .cursor_pointer()
+                                                                        .hover(move |st| {
+                                                                            st.bg(p_h2.muted)
+                                                                        })
+                                                                        .on_click(move |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            st_qr.update(cx, |s, cx| {
+                                                                                s.connections_ui
+                                                                                    .quick_rule_target =
+                                                                                    Some(qt.clone());
+                                                                                cx.notify();
+                                                                            });
+                                                                        })
+                                                                        .child(lucide_icon(
+                                                                            "circle-plus",
+                                                                            px(14.0),
+                                                                            p_c.muted_foreground,
+                                                                        )),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "conn-close-{}",
+                                                                                cid_close
+                                                                            ),
+                                                                        ))
+                                                                        .p(px(5.0))
+                                                                        .rounded(px(5.0))
+                                                                        .invisible()
+                                                                        .group_hover("connection-card", |style| style.visible())
+                                                                        .cursor_pointer()
+                                                                        .hover(move |st| {
+                                                                            st.bg(p_h3
+                                                                                .destructive
+                                                                                .opacity(0.15))
+                                                                        })
+                                                                        .on_click(move |_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            st_close.update(
+                                                                                cx,
+                                                                                |s, cx| {
+                                                                                    s.close_connection(
+                                                                                        cid_close.clone(),
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        })
+                                                                        .child(lucide_icon(
+                                                                            "x",
+                                                                            px(14.0),
+                                                                            p_c.muted_foreground,
+                                                                        )),
+                                                                )
                                                                 .child(lucide_icon(
-                                                                    "x",
-                                                                    px(13.0),
-                                                                    p.muted_foreground,
+                                                                    "chevron-right",
+                                                                    px(14.0),
+                                                                    p_c.muted_foreground,
                                                                 )),
                                                         ),
                                                 ),
-                                        )
+                                        );
+                                    }
+                                    rows
                                 })
-                                .collect()
-                        })
-                        .size_full(),
-                    )
-                    .into_any_element()
-            })
-            // ConnectionDetailsDialog
+                                .size_full(),
+                            )
+                        },
+                    ),
+            )
+            // 5-Section ConnectionDetailsDialog
             .when_some(selected_conn, |el, conn| {
-                let close_ent = self.state.clone();
-                let kv = |label: &str, val: String| {
+                el.child(render_connection_details_dialog(self.state.clone(), conn, cx))
+            })
+            // QuickRuleDialog with editable payload & real proxy groups
+            .when_some(quick_target, |el, _qt| {
+                el.child(self.render_quick_rule_dialog(available_groups, cx))
+            })
+    }
+}
+
+impl ConnectionsPageView {
+
+    fn render_quick_rule_dialog(
+        &mut self,
+        proxy_targets: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = cx.palette().clone();
+        let types = ["DOMAIN-SUFFIX", "DOMAIN", "PROCESS-NAME", "PROCESS-PATH", "IP-CIDR"];
+        let cur_type = self.quick_rule_type.clone();
+        let cur_proxy = self.quick_rule_target_proxy.clone();
+        let cur_pos = self.quick_rule_position.clone();
+
+        let title = cx.t("connections", "quickRule");
+        let desc = cx.t("connections", "quickRuleDescription");
+        let cancel_lbl = cx.t("profiles", "cancel");
+        let save_lbl = cx.t("connections", "createRule");
+        let pos_top_lbl = cx.t("connections", "positionTop");
+        let pos_bot_lbl = cx.t("connections", "positionBottom");
+
+        let st_cancel = self.state.clone();
+        let st_close = self.state.clone();
+
+        modal_backdrop("quick-rule-backdrop", self.state.read(cx).closing_dialog,
+                div()
+                    .w(px(460.0))
+                    .max_w_full()
+                    .max_h_full()
+                    .overflow_hidden()
+                    .p(px(20.0))
+                    .rounded(px(14.0))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(12.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_semibold()
+                                            .text_color(p.foreground)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.muted_foreground)
+                                            .child(desc),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("qr-x")
+                                    .flex_shrink_0()
+                                    .p(px(6.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.muted))
+                                    .on_click(move |_, _, cx| {
+                                        st_close.update(cx, |s, cx| {
+                                            s.close_active_modal(cx);
+                                        });
+                                    })
+                                    .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                            ),
+                    )
+                    // Rule Type selector pills
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(types.iter().map(|t| {
+                                let active = cur_type == *t;
+                                let t_owned = (*t).to_string();
+                                div()
+                                    .id(SharedString::from(format!("qr-type-{}", *t)))
+                                    .px(px(9.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(if active { p.primary } else { p.muted })
+                                    .text_size(px(11.0))
+                                    .font_medium()
+                                    .text_color(if active {
+                                        p.primary_foreground
+                                    } else {
+                                        p.foreground
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.quick_rule_type = t_owned.clone();
+                                        if let Some(ref qt) = this.state.read(cx).connections_ui.quick_rule_target {
+                                            let next_val = match t_owned.as_str() {
+                                                "DOMAIN-SUFFIX" => extract_domain_suffix(&qt.host),
+                                                "DOMAIN" => qt.host.clone(),
+                                                "PROCESS-NAME" => qt.process.clone(),
+                                                "PROCESS-PATH" => qt.process_path.clone(),
+                                                "IP-CIDR" => {
+                                                    if qt.dest_ip.contains(':') {
+                                                        format!("{}/128", qt.dest_ip)
+                                                    } else if !qt.dest_ip.is_empty() {
+                                                        format!("{}/32", qt.dest_ip)
+                                                    } else {
+                                                        String::new()
+                                                    }
+                                                }
+                                                _ => String::new(),
+                                            };
+                                            if !next_val.is_empty() {
+                                                this.quick_payload_input.update(cx, |inp, cx| {
+                                                    inp.set_value(next_val, window, cx);
+                                                });
+                                            }
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(*t)
+                            })),
+                    )
+                    // Editable Payload input
+                    .child(Input::new(&self.quick_payload_input))
+                    // Real Mihomo Proxy Groups + Builtins selector
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(proxy_targets.into_iter().take(10).map(|target| {
+                                let active = cur_proxy == target;
+                                let t_c = target.clone();
+                                div()
+                                    .id(SharedString::from(format!("qr-proxy-{}", target.clone())))
+                                    .px(px(9.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(if active { p.primary.opacity(0.16) } else { p.background })
+                                    .border_1()
+                                    .border_color(if active { p.primary } else { p.border })
+                                    .text_xs()
+                                    .text_color(if active { p.primary } else { p.foreground })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.quick_rule_target_proxy = t_c.clone();
+                                        cx.notify();
+                                    }))
+                                    .child(crate::components::flag_text(&target))
+                            })),
+                    )
+                    // Position toggle (Top / Bottom)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("qr-pos-top")
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(if cur_pos == "top" { p.primary.opacity(0.15) } else { p.muted })
+                                    .text_xs()
+                                    .text_color(if cur_pos == "top" { p.primary } else { p.muted_foreground })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.quick_rule_position = "top".into();
+                                        cx.notify();
+                                    }))
+                                    .child(pos_top_lbl),
+                            )
+                            .child(
+                                div()
+                                    .id("qr-pos-bottom")
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(if cur_pos == "bottom" { p.primary.opacity(0.15) } else { p.muted })
+                                    .text_xs()
+                                    .text_color(if cur_pos == "bottom" { p.primary } else { p.muted_foreground })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.quick_rule_position = "bottom".into();
+                                        cx.notify();
+                                    }))
+                                    .child(pos_bot_lbl),
+                            ),
+                    )
+                    // Footer buttons
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .pt(px(6.0))
+                            .child(
+                                div()
+                                    .id("qr-cancel")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.muted)
+                                    .text_xs()
+                                    .text_color(p.foreground)
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        st_cancel.update(cx, |s, cx| {
+                                            s.close_active_modal(cx);
+                                        });
+                                    })
+                                    .child(cancel_lbl),
+                            )
+                            .child(
+                                div()
+                                    .id("qr-save")
+                                    .px(px(16.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.primary)
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(p.primary_foreground)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let payload = this.quick_payload_input.read(cx).value().trim().to_string();
+                                        let rt = this.quick_rule_type.clone();
+                                        if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload(&rt, &payload) {
+                                            this.state.update(cx, |s, cx| {
+                                                s.push_toast(err, ToastKind::Error, cx);
+                                            });
+                                            return;
+                                        }
+                                        let proxy = this.quick_rule_target_proxy.clone();
+                                        let pos = this.quick_rule_position.clone();
+                                        this.state.update(cx, |s, cx| {
+                                            s.connections_ui.quick_rule_target = None;
+                                            s.add_quick_custom_rule(rt, payload, proxy, pos, cx);
+                                        });
+                                    }))
+                                    .child(save_lbl),
+                            ),
+                    ),
+            )
+    }
+}
+
+fn render_connection_details_dialog(
+    state_entity: Entity<AppState>,
+    conn: ConnectionItem,
+    cx: &mut App,
+) -> impl IntoElement {
+    let p = cx.palette().clone();
+    let st_close = state_entity.clone();
+    let st_kill = state_entity.clone();
+    let st_qr = state_entity.clone();
+    let cid = conn.id.clone();
+
+    let qt = QuickRuleTarget {
+        host: conn.host.clone(),
+        process: conn.process.clone(),
+        process_path: conn.process_path.clone(),
+        dest_ip: conn.destination_ip.clone(),
+    };
+
+    let render_kv = |label: String, value: String, key_id: String| {
+        let copy_val = value.clone();
+        let st_cp = state_entity.clone();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .py(px(4.0))
+            .border_b_1()
+            .border_color(p.border.opacity(0.4))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .text_color(p.muted_foreground)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("kv-copy-{}", key_id)))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(5.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(11.0))
+                    .font_family("Consolas")
+                    .text_color(p.foreground)
+                    .cursor_pointer()
+                    .hover(move |st| st.text_color(p.primary))
+                    .on_click(move |_, _, cx| {
+                        if !copy_val.is_empty() && copy_val != "-" {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_val.clone()));
+                            let copied_lbl = cx.t("connections", "copied");
+                            st_cp.update(cx, |s, cx| s.push_toast(copied_lbl, ToastKind::Info, cx));
+                        }
+                    })
+                    .child(crate::components::flag_text(if value.is_empty() { "-" } else { &value })),
+            )
+    };
+
+    let render_section = |title: String, rows: Vec<(String, String, String)>| {
+        div()
+            .p(px(12.0))
+            .rounded(px(10.0))
+            .bg(p.background)
+            .border_1()
+            .border_color(p.border)
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(p.primary)
+                    .pb(px(4.0))
+                    .child(title),
+            )
+            .children(rows.into_iter().map(|(l, v, id)| render_kv(l, v, id)))
+    };
+
+    modal_backdrop("conn-details-backdrop", state_entity.read(cx).closing_dialog,
+            div()
+                .w(px(560.0))
+                .max_w_full()
+                .max_h(px(620.0))
+                .overflow_hidden()
+                .p(px(20.0))
+                .rounded(px(14.0))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                // Header
+                .child(
                     div()
                         .flex()
+                        .items_start()
                         .justify_between()
                         .gap(px(12.0))
-                        .py(px(6.0))
-                        .border_b_1()
-                        .border_color(p.border)
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(p.muted_foreground)
-                                .child(label.to_string()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(p.foreground)
-                                .child(val),
-                        )
-                };
-                el.child(
-                    div()
-                        .id("conn-details-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(gpui::black().opacity(0.55))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(move |_, _, cx| {
-                            close_ent.update(cx, |s, cx| {
-                                s.connections_ui.selected_id = None;
-                                cx.notify();
-                            });
-                        })
-                        .child(
-                            div()
-                                .id("conn-details-card")
-                                .w(px(480.0))
-                                .p(px(20.0))
-                                .rounded(px(16.0))
-                                .bg(p.popover)
-                                .border_1()
-                                .border_color(p.border)
-                                .shadow_lg()
+                                .flex_1()
+                                .min_w(px(0.0))
                                 .flex()
                                 .flex_col()
-                                .gap(px(8.0))
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .pb(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_semibold()
-                                                .text_color(p.foreground)
-                                                .child(cx.t("connections", "details")),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("conn-details-close")
-                                                .p(px(4.0))
-                                                .rounded(px(6.0))
-                                                .cursor_pointer()
-                                                .on_click({
-                                                    let c = self.state.clone();
-                                                    move |_, _, cx| {
-                                                        c.update(cx, |s, cx| {
-                                                            s.connections_ui.selected_id = None;
-                                                            cx.notify();
-                                                        });
-                                                    }
-                                                })
-                                                .child(lucide_icon(
-                                                    "x",
-                                                    px(16.0),
-                                                    p.muted_foreground,
-                                                )),
-                                        ),
-                                )
-                                .child(kv("ID", conn.id))
-                                .child(kv("Host", conn.host))
-                                .child(kv("Destination", conn.destination))
-                                .child(kv("Network", conn.network))
-                                .child(kv("Rule", conn.rule))
-                                .child(kv("Chains", conn.chains.join(" → ")))
-                                .child(kv("Upload", format_bytes(conn.upload)))
-                                .child(kv("Download", format_bytes(conn.download))),
-                        ),
-                )
-            })
-            // QuickRuleDialog
-            .when_some(quick_rule_host, |el, host_val| {
-                let close_ent = self.state.clone();
-                let type_ent = self.state.clone();
-                let target_ent = self.state.clone();
-                let submit_ent = self.state.clone();
-                let q_types = ["DOMAIN-SUFFIX", "DOMAIN", "DOMAIN-KEYWORD", "IP-CIDR"];
-                let q_targets = ["DIRECT", "REJECT", "PROXY"];
-
-                el.child(
-                    div()
-                        .id("qrule-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(gpui::black().opacity(0.55))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .on_click(move |_, _, cx| {
-                            close_ent.update(cx, |s, cx| {
-                                s.connections_ui.quick_rule_host = None;
-                                cx.notify();
-                            });
-                        })
-                        .child(
-                            div()
-                                .id("qrule-card")
-                                .w(px(420.0))
-                                .p(px(20.0))
-                                .rounded(px(16.0))
-                                .bg(p.popover)
-                                .border_1()
-                                .border_color(p.border)
-                                .shadow_lg()
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.0))
-                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .gap(px(2.0))
                                 .child(
                                     div()
                                         .text_base()
                                         .font_semibold()
                                         .text_color(p.foreground)
-                                        .child("Quick Rule"),
+                                        .child(cx.t("connections", "connectionDetails")),
                                 )
                                 .child(
                                     div()
-                                        .px(px(10.0))
-                                        .py(px(8.0))
-                                        .rounded(px(8.0))
-                                        .bg(p.muted.opacity(0.5))
                                         .text_xs()
-                                        .text_color(p.foreground)
-                                        .child(host_val.clone()),
+                                        .font_family("Consolas")
+                                        .text_color(p.muted_foreground)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(conn.display_host().to_string()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("conn-det-x")
+                                .flex_shrink_0()
+                                .p(px(6.0))
+                                .rounded(px(6.0))
+                                .cursor_pointer()
+                                .hover(move |st| st.bg(p.muted))
+                                .on_click(move |_, _, cx| {
+                                    st_close.update(cx, |s, cx| {
+                                        s.close_active_modal(cx);
+                                    });
+                                })
+                                .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                        ),
+                )
+                // Download / Upload Summary Cards
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .p(px(10.0))
+                                .rounded(px(9.0))
+                                .bg(p.background)
+                                .border_1()
+                                .border_color(p.border)
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(p.muted_foreground)
+                                        .child(cx.t("connections", "download")),
                                 )
                                 .child(
                                     div()
-                                        .flex()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .id("qrule-type-btn")
-                                                .flex_1()
-                                                .px(px(10.0))
-                                                .py(px(6.0))
-                                                .rounded(px(8.0))
-                                                .border_1()
-                                                .border_color(p.border)
-                                                .text_xs()
-                                                .text_center()
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    type_ent.update(cx, |s, cx| {
-                                                        let idx = q_types
-                                                            .iter()
-                                                            .position(|t| {
-                                                                *t == s.connections_ui.quick_rule_type
-                                                            })
-                                                            .unwrap_or(0);
-                                                        s.connections_ui.quick_rule_type = q_types
-                                                            [(idx + 1) % q_types.len()]
-                                                        .to_string();
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .child(quick_rule_type.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("qrule-target-btn")
-                                                .flex_1()
-                                                .px(px(10.0))
-                                                .py(px(6.0))
-                                                .rounded(px(8.0))
-                                                .border_1()
-                                                .border_color(p.border)
-                                                .text_xs()
-                                                .text_center()
-                                                .text_color(p.primary)
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    target_ent.update(cx, |s, cx| {
-                                                        let idx = q_targets
-                                                            .iter()
-                                                            .position(|t| {
-                                                                *t == s
-                                                                    .connections_ui
-                                                                    .quick_rule_target
-                                                            })
-                                                            .unwrap_or(0);
-                                                        s.connections_ui.quick_rule_target =
-                                                            q_targets[(idx + 1) % q_targets.len()]
-                                                                .to_string();
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .child(quick_rule_target.clone()),
-                                        ),
+                                        .text_sm()
+                                        .font_family("Consolas")
+                                        .font_semibold()
+                                        .text_color(p.primary)
+                                        .child(format_bytes_locale(conn.download, cx.locale())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .p(px(10.0))
+                                .rounded(px(9.0))
+                                .bg(p.background)
+                                .border_1()
+                                .border_color(p.border)
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(p.muted_foreground)
+                                        .child(cx.t("connections", "upload")),
                                 )
                                 .child(
                                     div()
-                                        .flex()
-                                        .justify_end()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .id("qrule-submit")
-                                                .px(px(14.0))
-                                                .py(px(7.0))
-                                                .rounded(px(8.0))
-                                                .bg(p.primary)
-                                                .text_xs()
-                                                .font_medium()
-                                                .text_color(p.primary_foreground)
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    submit_ent.update(cx, |s, cx| {
-                                                        let rt =
-                                                            s.connections_ui.quick_rule_type.clone();
-                                                        let tgt = s
-                                                            .connections_ui
-                                                            .quick_rule_target
-                                                            .clone();
-                                                        s.connections_ui.quick_rule_host = None;
-                                                        s.add_rule_and_persist(
-                                                            rt,
-                                                            host_val.clone(),
-                                                            tgt,
-                                                            cx,
-                                                        );
-                                                    });
-                                                })
-                                                .child("Add & Save"),
-                                        ),
+                                        .text_sm()
+                                        .font_family("Consolas")
+                                        .font_semibold()
+                                        .text_color(p.info)
+                                        .child(format_bytes_locale(conn.upload, cx.locale())),
                                 ),
                         ),
                 )
-            })
+                // 5 Structured Sections
+                .child(
+                    div()
+                        .id("conn-det-scroll")
+                        .flex_1()
+                        .min_h(px(160.0))
+                        .max_h(px(370.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .child(render_section(
+                            cx.t("connections", "destination"),
+                            vec![
+                                (cx.t("connections", "host"), conn.host.clone(), "host".into()),
+                                (cx.t("connections", "sniffHost"), conn.sniff_host.clone(), "sniff".into()),
+                                (cx.t("connections", "destinationIP"), conn.destination_ip.clone(), "dip".into()),
+                                (cx.t("connections", "destinationPort"), conn.destination_port.clone(), "dport".into()),
+                                (cx.t("connections", "remoteDestination"), conn.remote_destination.clone(), "rdest".into()),
+                                ("ASN".into(), conn.destination_ip_asn.clone(), "asn".into()),
+                                ("GeoIP".into(), conn.destination_geoip.join(", "), "geo".into()),
+                            ],
+                        ))
+                        .child(render_section(
+                            cx.t("connections", "source"),
+                            vec![
+                                (cx.t("connections", "sourceIP"), conn.source_ip.clone(), "sip".into()),
+                                (cx.t("connections", "sourcePort"), conn.source_port.clone(), "sport".into()),
+                                (cx.t("connections", "inboundName"), conn.inbound_name.clone(), "iname".into()),
+                                (cx.t("connections", "inboundIP"), conn.inbound_ip.clone(), "iip".into()),
+                                (cx.t("connections", "inboundPort"), conn.inbound_port.clone(), "iport".into()),
+                            ],
+                        ))
+                        .child(render_section(
+                            cx.t("connections", "networkApp"),
+                            vec![
+                                (cx.t("connections", "processName"), conn.process.clone(), "pname".into()),
+                                (cx.t("connections", "processPath"), conn.process_path.clone(), "ppath".into()),
+                            ],
+                        ))
+                        .child(render_section(
+                            cx.t("connections", "route"),
+                            vec![
+                                (cx.t("connections", "rule"), conn.rule.clone(), "rule".into()),
+                                (cx.t("connections", "rulePayload"), conn.rule_payload.clone(), "rpay".into()),
+                                (cx.t("connections", "chains"), conn.chains.join(" <- "), "chains".into()),
+                                (cx.t("connections", "network"), conn.network.clone(), "net".into()),
+                                (cx.t("connections", "type"), conn.conn_type.clone(), "ctype".into()),
+                            ],
+                        ))
+                        .child(render_section(
+                            cx.t("connections", "metadata"),
+                            vec![
+                                (cx.t("connections", "connectionId"), conn.id.clone(), "cid".into()),
+                                (cx.t("connections", "dnsMode"), conn.dns_mode.clone(), "dnsm".into()),
+                                (cx.t("connections", "startTime"), conn.start.clone(), "start".into()),
+                                (cx.t("connections", "duration"), format_elapsed_since_rfc3339_locale(&conn.start, cx.locale()), "dur".into()),
+                            ],
+                        )),
+                )
+                // Footer Actions: Close Connection + Create Rule
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .pt(px(6.0))
+                        .child(
+                            div()
+                                .id("conn-det-close-conn")
+                                .flex_shrink_0()
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .bg(p.destructive.opacity(0.15))
+                                .text_xs()
+                                .font_medium()
+                                .whitespace_nowrap()
+                                .text_color(p.destructive)
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    st_kill.update(cx, |s, cx| s.close_connection(cid.clone(), cx));
+                                })
+                                .child(cx.t("connections", "closeConnection")),
+                        )
+                        .child(
+                            div()
+                                .id("conn-det-create-rule")
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .bg(p.primary)
+                                .text_xs()
+                                .font_medium()
+                                .text_color(p.primary_foreground)
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    st_qr.update(cx, |s, cx| {
+                                        s.connections_ui.selected_id = None;
+                                        s.connections_ui.quick_rule_target = Some(qt.clone());
+                                        cx.notify();
+                                    });
+                                })
+                                .child(cx.t("connections", "createRule")),
+                        ),
+                ),
+        )
+}
+
+fn extract_domain_suffix(host: &str) -> String {
+    let parts: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 2 {
+        format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        host.to_string()
     }
+}
+
+fn paused_badge(label: String, warning: gpui::Hsla) -> impl IntoElement {
+    let dot = div().size(px(6.0)).rounded_full().bg(gpui::rgb(0xf59e0b));
+    let dot = if crate::components::reduced_motion() {
+        dot.into_any_element()
+    } else {
+        dot.with_animation(
+            "connections-paused-pulse",
+            Animation::new(std::time::Duration::from_secs(2)).repeat(),
+            |el, t| {
+                let progress = 1.0 - (2.0 * t - 1.0).abs();
+                el.opacity(1.0 - 0.5 * crate::components::cubic_bezier(progress, 0.4, 0.0, 0.6, 1.0))
+            },
+        ).into_any_element()
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(warning.opacity(0.2))
+        .bg(warning.opacity(0.1))
+        .text_size(px(11.0))
+        .font_medium()
+        .text_color(warning)
+        .child(dot)
+        .child(label)
 }
