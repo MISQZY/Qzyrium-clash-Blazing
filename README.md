@@ -77,6 +77,7 @@ the VPN interface or changing system proxy settings.
 
 Pushes and pull requests run Rust checks and tests, including a real Mihomo lifecycle
 test. Windows also captures the GPUI pages in Russian and English. Formatting differences
-are reported without blocking CI. Only a pushed version tag matching Cargo.toml triggers
-packaging and publication. Both platforms must pass before GitHub Release creation.
-Tags such as `v0.1.0-beta.1` create prereleases. Manual runs only execute checks.
+are reported without blocking CI. Push a version tag matching Cargo.toml to package
+and publish. To retry an existing tag, run CI from main with the `release_tag` input.
+An empty input runs checks only. Both platforms must pass before GitHub Release creation.
+Tags such as `v0.1.0-beta.1` create prereleases.
