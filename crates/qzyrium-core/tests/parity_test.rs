@@ -244,13 +244,14 @@ async fn test_backup_diagnostics_themes_and_localizations() {
             id: "custom-en".into(),
             name: "Custom EN".into(),
             base_language: "en".into(),
+            locale: "en".into(),
             overrides: HashMap::new(),
         })
         .expect("save loc");
     assert_eq!(loc_store.load_all().len(), 1);
 
     // Backup export + import into fresh directory
-    let backup_json = export_backup_json(&settings, &profiles, dir.path())
+    let backup_json = export_backup_json(&settings, &profiles, dir.path(), "0.1.0")
         .await
         .expect("export backup");
 
@@ -275,6 +276,7 @@ async fn test_backup_diagnostics_themes_and_localizations() {
     export_diagnostics_zip(
         &diag_zip,
         &s_val,
+        "0.1.0",
         "v1.19.0",
         false,
         &[LogMessage {
@@ -288,4 +290,184 @@ async fn test_backup_diagnostics_themes_and_localizations() {
     )
     .expect("export diagnostics");
     assert!(diag_zip.exists());
+}
+
+#[tokio::test]
+async fn test_audit_security_and_parity_regressions() {
+    use qzyrium_core::converter::parse_offline_proxies;
+    use qzyrium_core::geo::parse_profile_header_fast;
+    use qzyrium_core::settings::{deep_merge, validate_settings_value};
+    use qzyrium_core::{ConnectionItem, ConnectionsSnapshot, TrafficAccounting};
+
+    // 1. Path traversal in parse_offline_proxies must be blocked
+    let dir = tempdir().unwrap();
+    let run_dir = dir.path().join("run");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let secret_file = dir.path().join("secret.yaml");
+    std::fs::write(
+        &secret_file,
+        "proxies:\n  - { name: LEAKED, type: ss, server: 1.2.3.4, port: 443 }\n",
+    )
+    .unwrap();
+    let malicious_yaml = "proxy-providers:\n  evil:\n    type: file\n    path: ../secret.yaml\nproxy-groups:\n  - name: PROXY\n    type: select\n    use: [evil]\n";
+    let (_, nodes) = parse_offline_proxies(malicious_yaml, &run_dir, &HashMap::new());
+    assert!(
+        !nodes.iter().any(|n| n.name == "LEAKED"),
+        "Path traversal leaked outside run_dir"
+    );
+
+    // 2. Exact offset placement in insert_rule_overrides + filtering invalid rules
+    let base = vec![
+        "DOMAIN,a.com,PROXY".to_string(),
+        "DOMAIN,b.com,PROXY".to_string(),
+        "DOMAIN,c.com,PROXY".to_string(),
+        "MATCH,DIRECT".to_string(),
+    ];
+    let overrides = vec![
+        CustomRuleItem {
+            id: "mid".into(),
+            rule_type: "DOMAIN".into(),
+            payload: "mid.com".into(),
+            proxy: "REJECT".into(),
+            position: Some("top".into()),
+            offset: Some(2),
+            enabled: true,
+            ..Default::default()
+        },
+        CustomRuleItem {
+            id: "bad".into(),
+            rule_type: "IP-CIDR".into(),
+            payload: "invalid".into(),
+            proxy: "REJECT".into(),
+            position: Some("top".into()),
+            offset: Some(0),
+            enabled: true,
+            validation_error: Some("bad cidr".into()),
+            ..Default::default()
+        },
+    ];
+    let eff = resolve_effective_rules(&base, &overrides);
+    assert_eq!(eff.len(), 5);
+    // `bad` at visual offset 0 is quarantined, so `mid` (visual offset 2) sits right between a.com and b.com
+    assert_eq!(eff[1], "DOMAIN,mid.com,REJECT");
+    assert!(!eff.iter().any(|r| r.contains("invalid")));
+    // Without the quarantined rule, offset 2 lands exactly at index 2
+    let eff_clean = resolve_effective_rules(&base, &overrides[..1]);
+    assert_eq!(eff_clean[2], "DOMAIN,mid.com,REJECT");
+
+    // 3. TrafficAccounting: empty chains / DIRECT / core restart reset
+    let mut acc = TrafficAccounting::default();
+    acc.update_from_snapshot(&ConnectionsSnapshot {
+        upload_total: 100,
+        download_total: 200,
+        connections: vec![
+            ConnectionItem {
+                id: "1".into(),
+                upload: 40,
+                download: 100,
+                chains: vec![], // empty chains must NOT count as VPN
+                ..Default::default()
+            },
+            ConnectionItem {
+                id: "2".into(),
+                upload: 60,
+                download: 100,
+                chains: vec!["DE-Node".into(), "PROXY".into()],
+                rule: "MATCH".into(),
+                ..Default::default()
+            },
+        ],
+    });
+    assert_eq!((acc.total_down, acc.vpn_down, acc.vpn_up), (200, 100, 60));
+    // Core restart drops snapshot totals -> accounting resets cleanly
+    acc.update_from_snapshot(&ConnectionsSnapshot {
+        upload_total: 10,
+        download_total: 20,
+        connections: vec![ConnectionItem {
+            id: "3".into(),
+            upload: 10,
+            download: 20,
+            chains: vec!["NL-Node".into()],
+            ..Default::default()
+        }],
+    });
+    assert_eq!((acc.total_down, acc.vpn_down), (20, 20));
+
+    // 4. Settings validation & options wholesale replacement
+    let mut cfg = qzyrium_core::settings::default_app_config_json();
+    cfg["kernel"]["options"] = json!({ "tcp-concurrent": true, "keep-alive-idle": 15 });
+    deep_merge(&mut cfg, &json!({ "kernel": { "options": { "tcp-concurrent": true } } }));
+    assert!(cfg["kernel"]["options"].get("keep-alive-idle").is_none());
+    assert!(validate_settings_value(&json!({ "kernel": { "mixedPort": "bad" } })).is_err());
+    assert!(validate_settings_value(&json!({ "kernel": { "mixedPort": 7895, "controllerPort": 7895 } })).is_err());
+    assert!(validate_settings_value(&json!({ "kernel": { "controllerSecret": "bad\nline" } })).is_err());
+
+    // 5. Geo: proxies: null doesn't wipe mixed-port; common English 2-letter words don't false-match countries
+    let hdr = parse_profile_header_fast("mixed-port: 7891\nlog-level: debug\nproxies: null\n");
+    assert_eq!(hdr.mixed_port, Some(7891));
+    assert_eq!(hdr.log_level.as_deref(), Some("debug"));
+    assert_eq!(guess_country_from_name("Connect To Server In Fast Mode"), None);
+
+    // 6. URI parser parity: Hysteria2 port hopping, VLESS reality missing pbk, clash-meta://
+    let hy2 = parse_proxy_uri("hy2://pw@example.com:20000-30000/?sni=example.com#HyHop").unwrap();
+    assert_eq!(hy2["port"], 20000);
+    assert_eq!(hy2["ports"], "20000-30000");
+    assert!(parse_proxy_uri("vless://11111111-1111-1111-1111-111111111111@example.com:443?security=reality#Bad").is_none());
+    assert!(parse_clash_deep_link("clash-meta://install-config?url=https%3A%2F%2Fexample.com%2Fsub").is_some());
+
+    // 7. Theme CSS injection & case-insensitive reserved ID rejection
+    let mut bad_tokens = HashMap::new();
+    bad_tokens.insert("--primary".into(), "url(https://evil.example/x)".into());
+    assert!(ThemeStore::validate(&CustomThemePack {
+        id: "evil".into(),
+        name: "Evil".into(),
+        base: "dark".into(),
+        tokens: bad_tokens,
+    })
+    .is_err());
+    let mut ok_tokens = HashMap::new();
+    ok_tokens.insert("--primary".into(), "#ffffff".into());
+    assert!(ThemeStore::validate(&CustomThemePack {
+        id: "Dark".into(),
+        name: "Fake Dark".into(),
+        base: "dark".into(),
+        tokens: ok_tokens,
+    })
+    .is_err());
+
+    // 8. Diagnostics PII redaction (IPs, UUIDs, Windows user paths)
+    let redacted = redact_diagnostic_text(
+        "Connected 185.12.34.56 user C:\\Users\\Alice\\app uuid 11111111-2222-3333-4444-555555555555 local 127.0.0.1",
+    );
+    assert!(redacted.contains("[REDACTED_IP]"));
+    assert!(redacted.contains("[USER]"));
+    assert!(redacted.contains("[REDACTED_UUID]"));
+    assert!(redacted.contains("127.0.0.1"));
+    assert!(!redacted.contains("185.12.34.56"));
+    assert!(!redacted.contains("Alice"));
+
+    // 9. Classic Electron backup format import compatibility
+    let classic_backup = json!({
+        "format": "qzyrium-backup",
+        "version": 1,
+        "createdAt": "2026-12-15T00:00:00Z",
+        "settings": { "general": { "language": "en" }, "activeProfileId": "p1" },
+        "profiles": [{
+            "profile": {
+                "id": "p1",
+                "name": "Classic Profile",
+                "type": "local",
+                "updatedAt": 1700000000
+            },
+            "content": "proxies: []\nrules:\n  - MATCH,DIRECT\n"
+        }]
+    })
+    .to_string();
+    let dir_classic = tempdir().unwrap();
+    let s_classic = SettingService::new(dir_classic.path());
+    let p_classic = ProfileManager::new(dir_classic.path());
+    import_backup_json(&classic_backup, &s_classic, &p_classic, dir_classic.path())
+        .await
+        .expect("import classic backup");
+    assert_eq!(p_classic.get_profiles().await.len(), 1);
 }

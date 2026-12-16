@@ -13,24 +13,95 @@ use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
+const MAX_BACKUP_BYTES: usize = 100 * 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupArchive {
     pub format: String, // "qzyrium-backup"
     pub version: u32,   // 1
+    #[serde(alias = "createdAt", default)]
     pub exported_at: String,
+    #[serde(default)]
     pub app_version: String,
     pub settings: Value,
     pub profiles: Vec<ProfileItem>,
+    #[serde(default)]
     pub profile_contents: HashMap<String, String>,
     #[serde(default)]
     pub themes: Vec<CustomThemePack>,
+}
+
+/// Also accepts classic Electron backup format where `profiles` is `[{ profile, content }]`.
+fn parse_backup_archive(raw_json: &str) -> Result<BackupArchive> {
+    if raw_json.len() > MAX_BACKUP_BYTES {
+        bail!("Backup JSON exceeds 100 MiB size limit");
+    }
+    if let Ok(archive) = serde_json::from_str::<BackupArchive>(raw_json) {
+        return Ok(archive);
+    }
+    let val: Value = serde_json::from_str(raw_json).context("Invalid Qzyrium backup JSON")?;
+    let format = val["format"].as_str().unwrap_or("").to_string();
+    let version = val["version"].as_u64().unwrap_or(0) as u32;
+    let exported_at = val["exportedAt"]
+        .as_str()
+        .or_else(|| val["createdAt"].as_str())
+        .unwrap_or("")
+        .to_string();
+    let app_version = val["appVersion"].as_str().unwrap_or("").to_string();
+    let settings = val
+        .get("settings")
+        .cloned()
+        .context("Missing settings in backup")?;
+    let mut profiles = Vec::new();
+    let mut profile_contents = HashMap::new();
+    if let Some(arr) = val.get("profiles").and_then(|v| v.as_array()) {
+        for entry in arr {
+            if let Some(p_val) = entry.get("profile") {
+                let item: ProfileItem =
+                    serde_json::from_value(p_val.clone()).context("Invalid profile entry")?;
+                let content = entry
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .context("Missing profile content in classic backup")?
+                    .to_string();
+                profile_contents.insert(item.id.clone(), content);
+                profiles.push(item);
+            } else {
+                let item: ProfileItem =
+                    serde_json::from_value(entry.clone()).context("Invalid profile entry")?;
+                profiles.push(item);
+            }
+        }
+    }
+    if let Some(map) = val.get("profileContents").and_then(|v| v.as_object()) {
+        for (k, v) in map {
+            if let Some(s) = v.as_str() {
+                profile_contents.insert(k.clone(), s.to_string());
+            }
+        }
+    }
+    let themes: Vec<CustomThemePack> = val
+        .get("themes")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    Ok(BackupArchive {
+        format,
+        version,
+        exported_at,
+        app_version,
+        settings,
+        profiles,
+        profile_contents,
+        themes,
+    })
 }
 
 pub async fn export_backup_json(
     settings_svc: &SettingService,
     profile_mgr: &ProfileManager,
     data_dir: &Path,
+    app_version: &str,
 ) -> Result<String> {
     // Keep this lock order in sync with import to snapshot metadata and files together.
     let settings_guard = settings_svc.cache.lock().await;
@@ -59,7 +130,7 @@ pub async fn export_backup_json(
         format: "qzyrium-backup".to_string(),
         version: 1,
         exported_at: chrono::Utc::now().to_rfc3339(),
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_version: app_version.to_string(),
         settings,
         profiles,
         profile_contents,
@@ -75,8 +146,7 @@ pub async fn import_backup_json(
     profile_mgr: &ProfileManager,
     data_dir: &Path,
 ) -> Result<BackupArchive> {
-    let mut archive: BackupArchive =
-        serde_json::from_str(raw_json).context("Invalid Qzyrium backup JSON")?;
+    let mut archive = parse_backup_archive(raw_json)?;
     if archive.format != "qzyrium-backup" || archive.version != 1 {
         bail!("Unsupported backup format or version");
     }
@@ -111,6 +181,37 @@ pub async fn import_backup_json(
         true,
     )?;
     batch.commit()?;
+
+    // Clean up orphaned profile YAML files and custom themes not present in restored backup
+    let keep_profiles: HashSet<&str> = archive.profiles.iter().map(|p| p.id.as_str()).collect();
+    if let Ok(entries) = std::fs::read_dir(data_dir.join("profiles")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+                let stem = fname
+                    .strip_suffix(".yaml.bak")
+                    .or_else(|| fname.strip_suffix(".yaml"));
+                if let Some(id) = stem {
+                    if !keep_profiles.contains(id) {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(data_dir.join("themes")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if !themes.contains(&stem.to_ascii_lowercase()) {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+
     *settings = normalized.clone();
     *profiles = archive.profiles.clone();
     *active = active_id;
@@ -118,8 +219,28 @@ pub async fn import_backup_json(
     Ok(archive)
 }
 
-/// Redact secrets, tokens, passwords, and subscription URLs before exporting diagnostics.
+/// Redact secrets, tokens, passwords, IPs, UUIDs, user home paths, and subscription URLs
+/// before exporting diagnostics.
 pub fn redact_diagnostic_text(input: &str) -> String {
+    static RE_URL_QUERY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_UUID: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_WIN_USER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_UNIX_USER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_IPV4: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+
+    let re_url_query = RE_URL_QUERY
+        .get_or_init(|| regex::Regex::new(r"https?://[^\s\x22'<>]+\?[^\s\x22'<>]+").unwrap());
+    let re_uuid = RE_UUID.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+            .unwrap()
+    });
+    let re_win_user =
+        RE_WIN_USER.get_or_init(|| regex::Regex::new(r"(?i)([A-Z]:\\Users\\)[^\\/\s]+").unwrap());
+    let re_unix_user =
+        RE_UNIX_USER.get_or_init(|| regex::Regex::new(r"(/(?:home|Users)/)[^/\s]+").unwrap());
+    let re_ipv4 =
+        RE_IPV4.get_or_init(|| regex::Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
+
     let mut out = String::with_capacity(input.len());
     for line in input.lines() {
         let lower = line.to_ascii_lowercase();
@@ -128,10 +249,24 @@ pub fn redact_diagnostic_text(input: &str) -> String {
             || lower.contains("token=")
             || lower.contains("authorization:")
             || lower.contains("x-hwid")
+            || lower.contains("bearer ")
+            || lower.contains("cookie:")
         {
             out.push_str("[REDACTED LINE]\n");
         } else {
-            out.push_str(line);
+            let s = re_url_query.replace_all(line, "[REDACTED_URL]");
+            let s = re_uuid.replace_all(&s, "[REDACTED_UUID]");
+            let s = re_win_user.replace_all(&s, "${1}[USER]");
+            let s = re_unix_user.replace_all(&s, "${1}[USER]");
+            let s = re_ipv4.replace_all(&s, |caps: &regex::Captures| {
+                let ip = &caps[0];
+                if ip == "127.0.0.1" || ip == "0.0.0.0" || ip.starts_with("198.18.") {
+                    ip.to_string()
+                } else {
+                    "[REDACTED_IP]".to_string()
+                }
+            });
+            out.push_str(&s);
             out.push('\n');
         }
     }
@@ -141,6 +276,7 @@ pub fn redact_diagnostic_text(input: &str) -> String {
 pub fn export_diagnostics_zip(
     dest_path: &Path,
     settings: &Value,
+    app_version: &str,
     core_version: &str,
     is_elevated: bool,
     mihomo_logs: &[LogMessage],
@@ -156,7 +292,7 @@ pub fn export_diagnostics_zip(
 
     // 1. system-info.json
     let sys_info = json!({
-        "appVersion": env!("CARGO_PKG_VERSION"),
+        "appVersion": app_version,
         "coreVersion": core_version,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -173,6 +309,30 @@ pub fn export_diagnostics_zip(
         .and_then(|v| v.as_object_mut())
     {
         k.insert("controllerSecret".to_string(), json!("[REDACTED]"));
+        if let Some(opts) = k.get_mut("options").and_then(|v| v.as_object_mut()) {
+            if opts.contains_key("authentication") {
+                opts.insert("authentication".to_string(), json!("[REDACTED]"));
+            }
+        }
+        if let Some(res) = k.get_mut("resources").and_then(|v| v.as_object_mut()) {
+            for key in ["proxy-providers", "rule-providers"] {
+                if res.contains_key(key) {
+                    res.insert(key.to_string(), json!("[REDACTED]"));
+                }
+            }
+        }
+    }
+    if let Some(sp) = redacted_settings
+        .get_mut("sysProxy")
+        .and_then(|v| v.as_object_mut())
+    {
+        if sp
+            .get("pacScript")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            sp.insert("pacScript".to_string(), json!("[REDACTED]"));
+        }
     }
     zip.start_file("settings-redacted.json", options)?;
     zip.write_all(serde_json::to_string_pretty(&redacted_settings)?.as_bytes())?;

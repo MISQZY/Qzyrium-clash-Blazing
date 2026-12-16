@@ -64,6 +64,12 @@ pub fn resolve_vpn_status(
     }
 }
 
+/// Returns true only when VPN traffic is actively routed through proxies
+/// (running with TUN or SysProxy, and not in Direct mode), matching classic Qzyrium-clash.
+pub fn is_vpn_actively_routed(status: VpnStatusKind, mode: VpnMode) -> bool {
+    matches!(status, VpnStatusKind::Tun | VpnStatusKind::SysProxy) && mode != VpnMode::Direct
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrafficSample {
     pub up: u64,
@@ -77,7 +83,15 @@ pub struct TrafficAccounting {
     pub total_down: u64,
     pub vpn_up: u64,
     pub vpn_down: u64,
-    prev_conns: HashMap<String, (u64, u64, bool)>,
+    prev_conns: HashMap<String, (u64, u64)>,
+    last_snap_up: u64,
+    last_snap_down: u64,
+}
+
+fn is_non_vpn_outbound(name: &str) -> bool {
+    ["DIRECT", "REJECT", "REJECT-DROP", "PASS"]
+        .iter()
+        .any(|builtin| name.eq_ignore_ascii_case(builtin))
 }
 
 impl TrafficAccounting {
@@ -86,36 +100,87 @@ impl TrafficAccounting {
         self.total_down = 0;
         self.vpn_up = 0;
         self.vpn_down = 0;
-        self.prev_conns.clear();
+        self.prev_conns = HashMap::new();
+        self.last_snap_up = 0;
+        self.last_snap_down = 0;
     }
 
-    /// Update accounting from a fresh connections snapshot.
-    pub fn update_from_connections(&mut self, conns: &[ConnectionItem]) {
-        let mut active_ids = std::collections::HashSet::with_capacity(conns.len());
-        for c in conns {
-            active_ids.insert(c.id.clone());
-            let is_direct = c
-                .chains
-                .first()
-                .map(|ch| {
-                    let up = ch.to_ascii_uppercase();
-                    up == "DIRECT" || up == "REJECT" || up == "REJECT-DROP" || up == "PASS"
-                })
-                .unwrap_or(false);
-            let is_vpn = !is_direct;
+    pub fn update_from_snapshot(&mut self, snap: &ConnectionsSnapshot) {
+        if snap.upload_total < self.last_snap_up || snap.download_total < self.last_snap_down {
+            self.reset();
+        }
+        self.last_snap_up = snap.upload_total;
+        self.last_snap_down = snap.download_total;
+        self.update_from_connections(&snap.connections);
+        self.vpn_up = self.vpn_up.min(self.total_up);
+        self.vpn_down = self.vpn_down.min(self.total_down);
+    }
 
-            let (prev_up, prev_down, _) = self.prev_conns.get(&c.id).copied().unwrap_or((0, 0, is_vpn));
-            let du = c.upload.saturating_sub(prev_up);
-            let dd = c.download.saturating_sub(prev_down);
+    pub fn update_from_usage_snapshot(&mut self, snap: &UsageSnapshot) {
+        if snap.upload_total < self.last_snap_up || snap.download_total < self.last_snap_down {
+            self.reset();
+        }
+        self.last_snap_up = snap.upload_total;
+        self.last_snap_down = snap.download_total;
+        if let Some(conns) = snap.connections.as_deref() {
+            self.update_from_usage(conns);
+        }
+        self.vpn_up = self.vpn_up.min(self.total_up);
+        self.vpn_down = self.vpn_down.min(self.total_down);
+    }
+
+    pub fn update_from_connections(&mut self, conns: &[ConnectionItem]) {
+        self.update(conns.iter().map(|c| {
+            (
+                c.id.as_str(),
+                c.upload,
+                c.download,
+                c.chains.as_slice(),
+                c.rule.as_str(),
+            )
+        }));
+    }
+
+    pub fn update_from_usage(&mut self, conns: &[ConnectionUsage]) {
+        self.update(conns.iter().map(|c| {
+            (
+                c.id.as_str(),
+                c.upload,
+                c.download,
+                c.chains.as_deref().unwrap_or_default(),
+                c.rule.as_deref().unwrap_or_default(),
+            )
+        }));
+    }
+
+    fn update<'a>(
+        &mut self,
+        rows: impl ExactSizeIterator<Item = (&'a str, u64, u64, &'a [String], &'a str)>,
+    ) {
+        let mut active_ids = std::collections::HashSet::with_capacity(rows.len());
+        for (id, upload, download, chains, rule) in rows {
+            active_ids.insert(id);
+            let is_vpn = !chains.is_empty()
+                && !is_non_vpn_outbound(rule)
+                && !chains.iter().any(|ch| is_non_vpn_outbound(ch));
+            let prev = match self.prev_conns.get_mut(id) {
+                Some(entry) => entry,
+                None => self.prev_conns.entry(id.to_owned()).or_default(),
+            };
+            let du = upload.saturating_sub(prev.0);
+            let dd = download.saturating_sub(prev.1);
+            *prev = (upload, download);
             self.total_up = self.total_up.saturating_add(du);
             self.total_down = self.total_down.saturating_add(dd);
             if is_vpn {
                 self.vpn_up = self.vpn_up.saturating_add(du);
                 self.vpn_down = self.vpn_down.saturating_add(dd);
             }
-            self.prev_conns.insert(c.id.clone(), (c.upload, c.download, is_vpn));
         }
-        self.prev_conns.retain(|id, _| active_ids.contains(id));
+        self.prev_conns.retain(|id, _| active_ids.contains(id.as_str()));
+        if self.prev_conns.capacity() > 4 * active_ids.len().max(256) {
+            self.prev_conns.shrink_to_fit();
+        }
     }
 
     pub fn runtime_vpn_delta(&self) -> u64 {
@@ -243,6 +308,25 @@ impl ConnectionItem {
     }
 }
 
+/// Dashboard polling skips process, endpoint, rule and other detail fields.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UsageSnapshot {
+    pub download_total: u64,
+    pub upload_total: u64,
+    pub connections: Option<Vec<ConnectionUsage>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct ConnectionUsage {
+    pub id: String,
+    pub upload: u64,
+    pub download: u64,
+    pub chains: Option<Vec<String>>,
+    pub rule: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionsSnapshot {
@@ -252,7 +336,9 @@ pub struct ConnectionsSnapshot {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RuleItem {
+    #[serde(alias = "type")]
     pub rule_type: String,
     pub payload: String,
     pub proxy: String,
@@ -441,7 +527,7 @@ pub struct ServiceCheckResult {
     pub ip_info: Option<ProxyIpInfo>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobePoint {
     pub lat: f32,
@@ -451,7 +537,7 @@ pub struct GlobePoint {
     pub city: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobeRoute {
     pub id: String,
@@ -465,7 +551,7 @@ pub struct GlobeRoute {
     pub is_chain_segment: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobeLocations {
     pub origin: Option<GlobePoint>,
@@ -503,10 +589,8 @@ pub struct CoreVersionInfo {
 #[serde(rename_all = "camelCase")]
 pub struct WhatsNewRelease {
     pub version: String,
-    pub title: String,
-    pub date: String,
-    pub body: String,
-    pub url: Option<String>,
+    pub previous_version: Option<String>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -515,7 +599,17 @@ pub struct CustomLocalizationPack {
     pub id: String,
     pub name: String,
     pub base_language: String, // "en" | "ru"
-    pub overrides: HashMap<String, HashMap<String, String>>,
+    #[serde(default)]
+    pub locale: String,
+    #[serde(rename = "messages", alias = "overrides")]
+    pub overrides: HashMap<String, HashMap<String, LocalizationMessage>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LocalizationMessage {
+    Text(String),
+    Plural(HashMap<String, String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

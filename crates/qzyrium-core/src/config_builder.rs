@@ -109,9 +109,18 @@ impl ActiveConfigBuilder {
     pub fn render_with_rules(&self, profile_yaml: &str, custom_rules: &[CustomRuleItem]) -> Result<String> {
         let mut doc = Self::parse_profile(profile_yaml)?;
         let kernel = &self.settings["kernel"];
-        let effective = self.resolve_effective_core(profile_yaml);
+        let profile_mixed = doc
+            .get("mixed-port")
+            .and_then(|v| v.as_u64())
+            .and_then(|p| u16::try_from(p).ok());
+        let profile_log = doc.get("log-level").and_then(|v| v.as_str());
+        let effective = self.resolve_effective_core_from_header(profile_mixed, profile_log);
 
         // Apply extra kernel.options first so explicit managed fields take precedence
+        let options_ipv6 = kernel
+            .get("options")
+            .and_then(|v| v.get("ipv6"))
+            .and_then(|v| v.as_bool());
         if let Some(opts) = kernel.get("options").and_then(|v| v.as_object()) {
             if let Some(doc_map) = doc.as_object_mut() {
                 for (k, v) in opts {
@@ -126,7 +135,16 @@ impl ActiveConfigBuilder {
         let secret = kernel["controllerSecret"].as_str().unwrap_or("");
         let mode = effective.mode.as_str();
         let allow_lan = effective.allow_lan;
-        let ipv6 = kernel["ipv6"].as_bool().unwrap_or(false);
+        let tun = &kernel["tun"];
+        let tun_enable = tun["enable"].as_bool().unwrap_or(false);
+        let tun_ipv6 = tun["ipv6"].as_bool().unwrap_or(false);
+        let ipv6 = if tun_enable && tun_ipv6 {
+            true
+        } else if let Some(opt_v6) = options_ipv6 {
+            opt_v6
+        } else {
+            kernel["ipv6"].as_bool().unwrap_or(false)
+        };
 
         doc["mixed-port"] = json!(effective.mixed_port);
         doc["external-controller"] = json!(format!("127.0.0.1:{}", controller_port));
@@ -138,6 +156,16 @@ impl ActiveConfigBuilder {
 
         if doc.get("find-process-mode").is_none() {
             doc["find-process-mode"] = json!("strict");
+        }
+        if doc.get("geodata-loader").is_none() {
+            doc["geodata-loader"] = json!("memconservative");
+        }
+        if self.settings["general"]["lowMemoryMode"]
+            .as_bool()
+            .unwrap_or(false)
+            && doc.get("geodata-mode").is_none()
+        {
+            doc["geodata-mode"] = json!(false);
         }
 
         // Apply custom rules non-destructively
@@ -155,25 +183,6 @@ impl ActiveConfigBuilder {
             doc["rules"] = json!(merged);
         }
 
-        // Mirror rule-providers GitHub URLs if enabled
-        let mirror = kernel["coreDownloadMirror"].as_str().unwrap_or("").trim();
-        let mirror_rule_providers = kernel["mirrorRuleProviders"].as_bool().unwrap_or(false);
-        if mirror_rule_providers && !mirror.is_empty() {
-            let mirror_prefix = format!("{}/", mirror.trim_end_matches('/'));
-            if let Some(providers) = doc.get_mut("rule-providers").and_then(|v| v.as_object_mut()) {
-                for (_name, provider) in providers.iter_mut() {
-                    if let Some(url) = provider.get("url").and_then(|u| u.as_str()) {
-                        if (url.starts_with("https://raw.githubusercontent.com/")
-                            || url.starts_with("https://github.com/"))
-                            && !url.starts_with(&mirror_prefix)
-                        {
-                            provider["url"] = json!(format!("{}{}", mirror_prefix, url));
-                        }
-                    }
-                }
-            }
-        }
-
         // Apply Resources section override if present
         if let Some(res_obj) = kernel.get("resources").and_then(|v| v.as_object()) {
             if let Some(doc_map) = doc.as_object_mut() {
@@ -185,24 +194,81 @@ impl ActiveConfigBuilder {
             }
         }
 
-        // Apply Sniffer section override if present
-        if let Some(sniffer_obj) = kernel.get("sniffer").and_then(|v| v.as_object()) {
-            doc["sniffer"] = Json::Object(sniffer_obj.clone());
+        // Mirror rule-providers, proxy-providers, and geox-url GitHub URLs if enabled
+        let mirror_rule_providers = kernel["mirrorRuleProviders"].as_bool().unwrap_or(false);
+        if mirror_rule_providers {
+            let raw_mirror = kernel["coreDownloadMirror"].as_str().unwrap_or("").trim();
+            let mirror = if raw_mirror.is_empty() {
+                "https://ghfast.top"
+            } else {
+                raw_mirror
+            };
+            let mirror_prefix = format!("{}/", mirror.trim_end_matches('/'));
+            for section in ["rule-providers", "proxy-providers"] {
+                if let Some(providers) = doc.get_mut(section).and_then(|v| v.as_object_mut()) {
+                    for (_name, provider) in providers.iter_mut() {
+                        if let Some(url) = provider.get("url").and_then(|u| u.as_str()) {
+                            if (url.starts_with("https://raw.githubusercontent.com/")
+                                || url.starts_with("https://github.com/"))
+                                && !url.starts_with(&mirror_prefix)
+                            {
+                                provider["url"] = json!(format!("{}{}", mirror_prefix, url));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(geox) = doc.get_mut("geox-url").and_then(|v| v.as_object_mut()) {
+                for (_key, val) in geox.iter_mut() {
+                    if let Some(url) = val.as_str() {
+                        if (url.starts_with("https://raw.githubusercontent.com/")
+                            || url.starts_with("https://github.com/"))
+                            && !url.starts_with(&mirror_prefix)
+                        {
+                            *val = json!(format!("{}{}", mirror_prefix, url));
+                        }
+                    }
+                }
+            }
         }
 
-        // Apply DNS section override if present
+        // Apply Sniffer section override if present (merging over profile's sniffer block)
+        if let Some(sniffer_obj) = kernel.get("sniffer").and_then(|v| v.as_object()) {
+            let mut merged = doc
+                .get("sniffer")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            for (k, v) in sniffer_obj {
+                if !v.is_null() {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+            doc["sniffer"] = Json::Object(merged);
+        }
+
+        // Apply DNS section override if present (merging over profile's dns block)
         let has_dns_override = kernel.get("dns").and_then(|v| v.as_object()).is_some();
         if let Some(dns_obj) = kernel.get("dns").and_then(|v| v.as_object()) {
-            let mut normalized = dns_obj.clone();
-            if let Some(em) = normalized.remove("enhancedMode") {
-                normalized.entry("enhanced-mode".to_string()).or_insert(em);
+            let mut merged = doc
+                .get("dns")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
+            for (k, v) in dns_obj {
+                if !v.is_null() {
+                    let target_key = if k == "enhancedMode" {
+                        "enhanced-mode".to_string()
+                    } else {
+                        k.clone()
+                    };
+                    merged.insert(target_key, v.clone());
+                }
             }
-            doc["dns"] = Json::Object(normalized);
+            doc["dns"] = Json::Object(merged);
         }
 
         // Apply TUN configuration
-        let tun = &kernel["tun"];
-        let tun_enable = tun["enable"].as_bool().unwrap_or(false);
         if tun_enable {
             let mut dns_hijack: Vec<String> = tun
                 .get("dnsHijack")
@@ -214,11 +280,17 @@ impl ActiveConfigBuilder {
                 })
                 .filter(|v: &Vec<String>| !v.is_empty())
                 .unwrap_or_else(|| vec!["any:53".to_string(), "tcp://any:53".to_string()]);
-            if !dns_hijack.iter().any(|s| s == "tcp://any:53") {
+            if dns_hijack.iter().any(|s| s == "any:53")
+                && !dns_hijack.iter().any(|s| s == "tcp://any:53")
+            {
                 dns_hijack.push("tcp://any:53".to_string());
             }
 
-            let mut tun_map = serde_json::Map::new();
+            let mut tun_map = doc
+                .get("tun")
+                .and_then(|v| v.as_object())
+                .cloned()
+                .unwrap_or_default();
             // Merge advanced tun.options first
             if let Some(opts) = tun.get("options").and_then(|v| v.as_object()) {
                 for (k, v) in opts {
@@ -243,33 +315,73 @@ impl ActiveConfigBuilder {
             tun_map
                 .entry("auto-detect-interface".to_string())
                 .or_insert_with(|| json!(true));
+            #[cfg(target_os = "linux")]
+            tun_map
+                .entry("device".to_string())
+                .or_insert_with(|| json!("Qzyrium"));
             tun_map.insert("dns-hijack".to_string(), json!(dns_hijack));
             if let Some(mtu) = tun.get("mtu").and_then(|v| v.as_u64()) {
                 if mtu >= 1280 {
                     tun_map.insert("mtu".to_string(), json!(mtu));
                 }
             }
-            if let Some(tun_ipv6) = tun.get("ipv6").and_then(|v| v.as_bool()) {
-                if !tun_ipv6 {
-                    tun_map.insert("inet6-address".to_string(), json!([]));
-                }
+            if !tun_ipv6 {
+                tun_map.insert("inet6-address".to_string(), json!([]));
             }
             doc["tun"] = Json::Object(tun_map);
 
-            // Ensure DNS is enabled for TUN if neither override nor profile enables it
-            let profile_dns_enabled = doc
-                .get("dns")
-                .and_then(|d| d.get("enable"))
-                .and_then(|e| e.as_bool())
-                .unwrap_or(false);
-            if !has_dns_override && !profile_dns_enabled {
-                doc["dns"] = json!({
-                    "enable": true,
-                    "enhanced-mode": "fake-ip",
-                    "fake-ip-range": "198.18.0.1/16",
-                    "default-nameserver": ["1.1.1.1", "8.8.8.8"],
-                    "nameserver": ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"]
-                });
+            // Ensure DNS is properly configured for TUN (fake-ip + essential filters + bootstrap NS)
+            if !has_dns_override {
+                let mut dns_map = doc
+                    .get("dns")
+                    .and_then(|d| d.as_object())
+                    .cloned()
+                    .unwrap_or_default();
+                dns_map.insert("enable".to_string(), json!(true));
+                dns_map.insert("enhanced-mode".to_string(), json!("fake-ip"));
+                dns_map
+                    .entry("fake-ip-range".to_string())
+                    .or_insert_with(|| json!("198.18.0.1/16"));
+                dns_map
+                    .entry("fake-ip-range6".to_string())
+                    .or_insert_with(|| json!("fc00::/18"));
+                dns_map
+                    .entry("default-nameserver".to_string())
+                    .or_insert_with(|| json!(["1.1.1.1", "8.8.8.8"]));
+                dns_map
+                    .entry("nameserver".to_string())
+                    .or_insert_with(|| {
+                        json!([
+                            "https://cloudflare-dns.com/dns-query",
+                            "https://dns.google/dns-query"
+                        ])
+                    });
+                dns_map
+                    .entry("proxy-server-nameserver".to_string())
+                    .or_insert_with(|| json!(["1.1.1.1", "8.8.8.8"]));
+                let essential_filters = [
+                    "*.lan",
+                    "*.local",
+                    "localhost.ptlogin2.qq.com",
+                    "dns.msftncsi.com",
+                    "*.msftconnecttest.com",
+                    "*.msftncsi.com",
+                    "time.*.com",
+                    "ntp.*.com",
+                    "+.stun.*.*",
+                    "+.stun.*.*.*",
+                ];
+                let filter_arr = dns_map
+                    .entry("fake-ip-filter".to_string())
+                    .or_insert_with(|| json!([]));
+                if let Some(arr) = filter_arr.as_array_mut() {
+                    for pat in essential_filters {
+                        if !arr.iter().any(|x| x.as_str() == Some(pat)) {
+                            arr.push(json!(pat));
+                        }
+                    }
+                }
+                doc["dns"] = Json::Object(dns_map);
             }
 
             // Resilient DNS fallback injection
@@ -286,23 +398,13 @@ impl ActiveConfigBuilder {
                     .filter(|v: &Vec<String>| !v.is_empty())
                     .unwrap_or_else(|| vec!["77.88.8.8".to_string()]);
                 if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
-                    let ns = dns_map
-                        .entry("nameserver".to_string())
-                        .or_insert_with(|| json!([]));
-                    if let Some(arr) = ns.as_array_mut() {
-                        for fb in &fallbacks {
-                            if !arr.iter().any(|x| x.as_str() == Some(fb.as_str())) {
-                                arr.push(json!(fb));
-                            }
-                        }
-                    }
-                    let def_ns = dns_map
-                        .entry("default-nameserver".to_string())
-                        .or_insert_with(|| json!([]));
-                    if let Some(arr) = def_ns.as_array_mut() {
-                        for fb in &fallbacks {
-                            if !arr.iter().any(|x| x.as_str() == Some(fb.as_str())) {
-                                arr.push(json!(fb));
+                    for key in ["nameserver", "default-nameserver", "proxy-server-nameserver"] {
+                        let ns = dns_map.entry(key.to_string()).or_insert_with(|| json!([]));
+                        if let Some(arr) = ns.as_array_mut() {
+                            for fb in &fallbacks {
+                                if !arr.iter().any(|x| x.as_str() == Some(fb.as_str())) {
+                                    arr.push(json!(fb));
+                                }
                             }
                         }
                     }
@@ -315,6 +417,7 @@ impl ActiveConfigBuilder {
                     "enable": true,
                     "parse-pure-ip": true,
                     "override-destination": true,
+                    "skip-domain": ["Mijia Cloud", "dlg.io.mi.com", "+.apple.com"],
                     "sniff": {
                         "HTTP": { "ports": [80, "8080-8880"], "override-destination": true },
                         "TLS": { "ports": [443, 8443] },
@@ -322,6 +425,8 @@ impl ActiveConfigBuilder {
                     }
                 });
             }
+        } else if let Some(tun_map) = doc.get_mut("tun").and_then(|v| v.as_object_mut()) {
+            tun_map.insert("enable".to_string(), json!(false));
         } else {
             doc["tun"] = json!({ "enable": false });
         }

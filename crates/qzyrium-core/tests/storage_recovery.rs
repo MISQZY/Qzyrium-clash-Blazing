@@ -90,7 +90,7 @@ async fn broken_active_profile_never_falls_back_to_direct() {
     );
     fs::remove_file(profiles.profile_yaml_path(&id)).unwrap();
     assert!(profiles.get_active_profile_content().await.is_err());
-    assert!(export_backup_json(&settings, &profiles, dir.path())
+    assert!(export_backup_json(&settings, &profiles, dir.path(), "0.1.0")
         .await
         .is_err());
     fs::write(profiles.profile_yaml_path(&id), "  ").unwrap();
@@ -112,7 +112,7 @@ async fn restore_validates_before_replacing_and_resets_stale_active_id() {
     let settings = SettingService::new(dir.path());
     let id = add_local(&profiles).await;
     let old = settings.get_value().await;
-    let json = export_backup_json(&settings, &profiles, dir.path())
+    let json = export_backup_json(&settings, &profiles, dir.path(), "0.1.0")
         .await
         .unwrap();
     let mut archive: Value = serde_json::from_str(&json).unwrap();

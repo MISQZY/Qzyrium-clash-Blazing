@@ -1,6 +1,6 @@
 use crate::api_client::MihomoApiClient;
 use crate::models::{ProxyIpInfo, ServiceCheckResult, ServiceCheckTarget};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use reqwest::{Client, Proxy, Url};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -185,6 +185,24 @@ pub fn matches_service_http_status(expected: &str, status: u16) -> bool {
     })
 }
 
+fn is_valid_expected_status(expected: &str) -> bool {
+    let trimmed = expected.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed.split(['/', ',']).all(|part| {
+        let p = part.trim();
+        if let Some((a, b)) = p.split_once('-') {
+            match (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
+                (Ok(lo), Ok(hi)) => (100..=599).contains(&lo) && (100..=599).contains(&hi) && lo <= hi,
+                _ => false,
+            }
+        } else {
+            p.parse::<u16>().is_ok_and(|c| (100..=599).contains(&c))
+        }
+    })
+}
+
 pub fn validate_service_check_targets(targets: &[ServiceCheckTarget]) -> Result<()> {
     if targets.len() > MAX_SERVICE_CHECK_TARGETS {
         bail!("Too many service check targets (max {})", MAX_SERVICE_CHECK_TARGETS);
@@ -202,15 +220,28 @@ pub fn validate_service_check_targets(targets: &[ServiceCheckTarget]) -> Result<
         if t.name.trim().is_empty() || t.name.len() > 80 {
             bail!("Service name must contain 1-80 characters");
         }
+        if t.url.len() > 2048 {
+            bail!("Service URL is too long (max 2048 chars): {}", t.name);
+        }
         let parsed = Url::parse(&t.url)?;
-        if parsed.scheme() != "https" || parsed.host_str().is_none() || !parsed.username().is_empty() {
-            bail!("Service URL must use HTTPS without credentials: {}", t.url);
+        if parsed.scheme() != "https"
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.fragment().is_some()
+        {
+            bail!("Service URL must use HTTPS without credentials or fragments: {}", t.url);
         }
         if !urls.insert(parsed.as_str().to_string()) {
             bail!("Duplicate service URL: {}", t.url);
         }
-        if t.expected.trim().is_empty() {
-            bail!("Expected HTTP status code is required for {}", t.name);
+        if let Some(ref kind) = t.kind {
+            if !matches!(kind.as_str(), "http" | "regional" | "content") {
+                bail!("Invalid service check kind '{}' for {}", kind, t.name);
+            }
+        }
+        if !is_valid_expected_status(&t.expected) {
+            bail!("Invalid expected HTTP status code '{}' for {}", t.expected, t.name);
         }
     }
     Ok(())
@@ -221,6 +252,46 @@ pub async fn fetch_proxy_ip_info(client: &Client) -> Option<ProxyIpInfo> {
     let resp = client.get("https://ipwho.is/").send().await.ok()?;
     let val: Value = resp.json().await.ok()?;
     let ip = val["ip"].as_str()?.to_string();
+    let org_lower = val["connection"]["org"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let isp_lower = val["connection"]["isp"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let combined = format!("{} {}", org_lower, isp_lower);
+    let ip_type = if [
+        "amazon",
+        "aws",
+        "google cloud",
+        "microsoft",
+        "azure",
+        "digitalocean",
+        "hetzner",
+        "ovh",
+        "vultr",
+        "linode",
+        "akamai",
+        "cloudflare",
+        "oracle",
+        "choopa",
+        "m247",
+        "datacamp",
+        "hosting",
+        "server",
+        "cloud",
+        "vps",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+    {
+        Some("datacenter".to_string())
+    } else if !combined.trim().is_empty() {
+        Some("residential".to_string())
+    } else {
+        None
+    };
     Some(ProxyIpInfo {
         ip,
         country: val["country"].as_str().map(String::from),
@@ -232,18 +303,104 @@ pub async fn fetch_proxy_ip_info(client: &Client) -> Option<ProxyIpInfo> {
             .map(|a| format!("AS{}", a)),
         isp: val["connection"]["isp"].as_str().map(String::from),
         org: val["connection"]["org"].as_str().map(String::from),
-        ip_type: None,
+        ip_type,
     })
 }
 
-/// Run service checks targeting a SPECIFIC Mihomo node by temporarily switching GLOBAL/selector routing
-/// (and restoring the previous selection & mode immediately after), or falling back to Mihomo's per-node delay API.
+struct RoutingRestoreGuard {
+    api: MihomoApiClient,
+    prev_global_now: Option<String>,
+    prev_mode: Option<String>,
+    active: bool,
+}
+
+impl RoutingRestoreGuard {
+    async fn restore_now(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        if let Some(ref prev_now) = self.prev_global_now {
+            if !prev_now.is_empty() {
+                let _ = self.api.select_proxy("GLOBAL", prev_now).await;
+            }
+        }
+        if let Some(ref pm) = self.prev_mode {
+            if pm != "global" {
+                let _ = self
+                    .api
+                    .patch_configs(serde_json::json!({ "mode": pm }))
+                    .await;
+            }
+        }
+    }
+}
+
+impl Drop for RoutingRestoreGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let api = self.api.clone();
+        let prev_now = self.prev_global_now.take();
+        let prev_mode = self.prev_mode.take();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Some(now) = prev_now {
+                    if !now.is_empty() {
+                        let _ = api.select_proxy("GLOBAL", &now).await;
+                    }
+                }
+                if let Some(pm) = prev_mode {
+                    if pm != "global" {
+                        let _ = api.patch_configs(serde_json::json!({ "mode": pm })).await;
+                    }
+                }
+            });
+        }
+    }
+}
+
+const MAX_CHECK_BODY_BYTES: usize = 512 * 1024;
+const CHECK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// Run service checks targeting a SPECIFIC Mihomo node.
+/// Serialized via mutex and protected by a cancel-safe RAII guard so concurrent checks
+/// or dropped futures never leave GLOBAL/mode stuck.
 pub async fn run_service_checks_for_node(
     api: &MihomoApiClient,
     mixed_port: u16,
     node_name: &str,
     targets: &[ServiceCheckTarget],
 ) -> (Option<ProxyIpInfo>, Vec<ServiceCheckResult>) {
+    static CHECK_SERIALIZER: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+    let _serial = CHECK_SERIALIZER
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await;
+
+    let proxy_url = format!("http://127.0.0.1:{}", mixed_port);
+    let Ok(proxy) = Proxy::all(&proxy_url) else {
+        return (None, unreachable_results(targets, "Invalid local proxy URL"));
+    };
+    let Ok(client) = Client::builder()
+        .proxy(proxy.clone())
+        .timeout(Duration::from_secs(8))
+        .user_agent(CHECK_USER_AGENT)
+        .build()
+    else {
+        return (None, unreachable_results(targets, "Failed to initialize proxied HTTP client"));
+    };
+    let no_redirect_client = Client::builder()
+        .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .user_agent(CHECK_USER_AGENT)
+        .build()
+        .unwrap_or_else(|_| client.clone());
+
     // Capture current mode & GLOBAL selection so we can route strictly through `node_name` and restore cleanly
     let prev_configs = api.get_configs().await.ok();
     let prev_mode = prev_configs
@@ -273,26 +430,31 @@ pub async fn run_service_checks_for_node(
         false
     };
 
-    let proxy_url = format!("http://127.0.0.1:{}", mixed_port);
-    let client = Client::builder()
-        .proxy(Proxy::all(&proxy_url).unwrap_or_else(|_| Proxy::http(&proxy_url).unwrap()))
-        .timeout(Duration::from_secs(8))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .build()
-        .unwrap_or_default();
+    let mut restore_guard = RoutingRestoreGuard {
+        api: api.clone(),
+        prev_global_now,
+        prev_mode,
+        active: switched_global,
+    };
 
     let ip_info = fetch_proxy_ip_info(&client).await;
-    let region_hint = ip_info
-        .as_ref()
-        .and_then(|i| i.country_code.clone());
+    let region_hint = ip_info.as_ref().and_then(|i| i.country_code.clone());
 
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
     let mut handles = Vec::with_capacity(targets.len());
     for target in targets {
-        let cli = client.clone();
+        let cli = if target.kind.as_deref().unwrap_or("http") == "http" {
+            no_redirect_client.clone()
+        } else {
+            client.clone()
+        };
+        let follow_cli = client.clone();
         let t = target.clone();
         let reg = region_hint.clone();
+        let permit_sem = sem.clone();
         handles.push(tokio::spawn(async move {
-            check_single_target(&cli, &t, reg).await
+            let _permit = permit_sem.acquire().await;
+            check_single_target(&cli, &follow_cli, &t, reg).await
         }));
     }
 
@@ -303,25 +465,212 @@ pub async fn run_service_checks_for_node(
         }
     }
 
-    // Always restore previous GLOBAL selection & mode
-    if switched_global {
-        if let Some(prev_now) = prev_global_now {
-            if !prev_now.is_empty() {
-                let _ = api.select_proxy("GLOBAL", &prev_now).await;
-            }
+    restore_guard.restore_now().await;
+    (ip_info, results)
+}
+
+/// Spawn an ephemeral, isolated Mihomo instance bound ONLY to an unused loopback port
+/// pointing directly at `node_name` (`tun.enable=false`, `rules: ["MATCH,REJECT"]`),
+/// matching original Qzyrium-clash `ServiceCheckProxy.ts`.
+/// Never mutates the live core's `GLOBAL` selection or routing mode!
+pub async fn run_service_checks_isolated(
+    mihomo_binary: &std::path::Path,
+    run_dir: &std::path::Path,
+    profile_yaml: &str,
+    node_name: &str,
+    targets: &[ServiceCheckTarget],
+) -> Result<(Option<ProxyIpInfo>, Vec<ServiceCheckResult>)> {
+    if !mihomo_binary.exists() {
+        bail!("Mihomo binary not found for isolated service check");
+    }
+    let mut doc: Value = serde_yaml::from_str(profile_yaml)
+        .context("Invalid active profile YAML for isolated service check")?;
+    let Some(map) = doc.as_object_mut() else {
+        bail!("Profile YAML must be a mapping");
+    };
+
+    // Reserve an unused ephemeral loopback port
+    let free_port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .context("Failed to bind ephemeral port for service check")?;
+        listener.local_addr()?.port()
+    };
+
+    // Strip all live ports, controllers, and TUN from the isolated instance
+    for key in [
+        "port",
+        "socks-port",
+        "redir-port",
+        "tproxy-port",
+        "mixed-port",
+        "external-controller",
+        "external-controller-tls",
+        "external-controller-unix",
+        "external-controller-pipe",
+        "external-ui",
+        "tun",
+        "listeners",
+    ] {
+        map.remove(key);
+    }
+    map.insert("mode".to_string(), serde_json::json!("rule"));
+    map.insert("log-level".to_string(), serde_json::json!("silent"));
+    map.insert("allow-lan".to_string(), serde_json::json!(false));
+    map.insert("tun".to_string(), serde_json::json!({ "enable": false }));
+    map.insert("rules".to_string(), serde_json::json!(["MATCH,REJECT"]));
+    map.insert(
+        "listeners".to_string(),
+        serde_json::json!([{
+            "name": "qzyrium-service-check",
+            "type": "http",
+            "port": free_port,
+            "listen": "127.0.0.1",
+            "proxy": node_name
+        }]),
+    );
+
+    let isolated_yaml = serde_yaml::to_string(&doc)?;
+    let _ = std::fs::create_dir_all(run_dir);
+    let mut tmp = tempfile::Builder::new()
+        .prefix("svc-check-")
+        .suffix(".yaml")
+        .tempfile_in(run_dir)
+        .context("Failed to create temp config for isolated service check")?;
+    std::io::Write::write_all(&mut tmp, isolated_yaml.as_bytes())?;
+
+    let mut cmd = tokio::process::Command::new(mihomo_binary);
+    cmd.kill_on_drop(true)
+        .arg("-d")
+        .arg(run_dir)
+        .arg("-f")
+        .arg(tmp.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .context("Failed to spawn isolated Mihomo for service check")?;
+
+    // Wait up to 4s for the isolated HTTP listener to start accepting connections
+    let addr = format!("127.0.0.1:{}", free_port);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        if child.try_wait()?.is_some() {
+            bail!("Isolated Mihomo exited before listening");
         }
-        if let Some(pm) = prev_mode {
-            if pm != "global" {
-                let _ = api.patch_configs(serde_json::json!({ "mode": pm })).await;
-            }
+        if tokio::net::TcpStream::connect(&addr).await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    if !ready {
+        let _ = child.kill().await;
+        bail!("Timed out waiting for isolated service-check proxy listener");
+    }
+
+    let proxy_url = format!("http://127.0.0.1:{}", free_port);
+    let proxy = Proxy::all(&proxy_url).context("Invalid isolated proxy URL")?;
+    let client = Client::builder()
+        .proxy(proxy.clone())
+        .timeout(Duration::from_secs(8))
+        .user_agent(CHECK_USER_AGENT)
+        .build()
+        .context("Failed to create isolated check HTTP client")?;
+    let no_redirect_client = Client::builder()
+        .proxy(proxy)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .user_agent(CHECK_USER_AGENT)
+        .build()
+        .unwrap_or_else(|_| client.clone());
+
+    let ip_info = fetch_proxy_ip_info(&client).await;
+    let region_hint = ip_info.as_ref().and_then(|i| i.country_code.clone());
+
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let mut handles = Vec::with_capacity(targets.len());
+    for target in targets {
+        let cli = if target.kind.as_deref().unwrap_or("http") == "http" {
+            no_redirect_client.clone()
+        } else {
+            client.clone()
+        };
+        let follow_cli = client.clone();
+        let t = target.clone();
+        let reg = region_hint.clone();
+        let permit_sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = permit_sem.acquire().await;
+            check_single_target(&cli, &follow_cli, &t, reg).await
+        }));
+    }
+
+    let mut results = Vec::with_capacity(targets.len());
+    for h in handles {
+        if let Ok(r) = h.await {
+            results.push(r);
         }
     }
 
-    (ip_info, results)
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    drop(tmp);
+    Ok((ip_info, results))
+}
+
+fn unreachable_results(targets: &[ServiceCheckTarget], reason: &str) -> Vec<ServiceCheckResult> {
+    targets
+        .iter()
+        .map(|t| ServiceCheckResult {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            status: "unreachable".into(),
+            delay: None,
+            region: None,
+            http_status: None,
+            details: Some(reason.to_string()),
+            ip_info: None,
+        })
+        .collect()
+}
+
+async fn read_body_capped(mut resp: reqwest::Response) -> String {
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let take = (MAX_CHECK_BODY_BYTES.saturating_sub(buf.len())).min(chunk.len());
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() >= MAX_CHECK_BODY_BYTES {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn is_challenge_body(body_lower: &str) -> bool {
+    [
+        "captcha",
+        "cf-challenge",
+        "cf-chl-",
+        "challenge-platform",
+        "verify you are human",
+        "just a moment",
+        "g-recaptcha",
+        "unusual traffic",
+    ]
+    .iter()
+    .any(|kw| body_lower.contains(kw))
 }
 
 async fn check_single_target(
     client: &Client,
+    follow_client: &Client,
     target: &ServiceCheckTarget,
     region_hint: Option<String>,
 ) -> ServiceCheckResult {
@@ -344,7 +693,8 @@ async fn check_single_target(
 
     let delay = start.elapsed().as_millis() as u32;
     let code = resp.status().as_u16();
-    let body = resp.text().await.unwrap_or_default();
+    let final_url = resp.url().as_str().to_string();
+    let body = read_body_capped(resp).await;
     let body_lower = body.to_ascii_lowercase();
 
     let kind = target.kind.as_deref().unwrap_or("http");
@@ -357,18 +707,32 @@ async fn check_single_target(
                 } else {
                     body.clone()
                 };
-                if let Some(ref blocked) = matcher.blocked {
-                    if !blocked.is_empty() && hay.contains(blocked) {
+                let hay_lower = hay.to_ascii_lowercase();
+                let avail_lower = matcher.available.to_ascii_lowercase();
+                let is_json = matcher.source == "json";
+                let matches_val = |needle: &str| {
+                    if is_json {
+                        hay_lower == needle
+                    } else {
+                        hay_lower.contains(needle)
+                    }
+                };
+                if !matches_service_http_status(&target.expected, code) {
+                    if code == 403 || code == 451 {
                         ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
-                    } else if hay.contains(&matcher.available) {
-                        ("available".into(), Some(format!("HTTP {}", code)), region_hint)
                     } else {
                         ("rejected".into(), Some(format!("HTTP {}", code)), region_hint)
                     }
-                } else if hay.contains(&matcher.available) {
+                } else if matcher
+                    .blocked
+                    .as_deref()
+                    .is_some_and(|b| !b.is_empty() && matches_val(&b.to_ascii_lowercase()))
+                {
+                    ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
+                } else if matches_val(&avail_lower) {
                     ("available".into(), Some(format!("HTTP {}", code)), region_hint)
                 } else {
-                    ("rejected".into(), Some(format!("HTTP {}", code)), region_hint)
+                    ("unknown".into(), Some(format!("HTTP {}", code)), region_hint)
                 }
             } else if matches_service_http_status(&target.expected, code) {
                 ("available".into(), Some(format!("HTTP {}", code)), region_hint)
@@ -376,16 +740,39 @@ async fn check_single_target(
                 ("rejected".into(), Some(format!("HTTP {}", code)), region_hint)
             }
         }
-        "regional" => classify_regional_response(
-            target.preset.as_deref().unwrap_or(&target.id),
-            code,
-            &body_lower,
-            &target.expected,
-            region_hint,
-        ),
+        "regional" => {
+            let preset = target.preset.as_deref().unwrap_or(&target.id);
+            if preset == "netflix" && code == 404 {
+                // Probe Netflix Originals title 80197526 to distinguish Originals-only vs Blocked
+                match follow_client
+                    .get("https://www.netflix.com/title/80197526")
+                    .send()
+                    .await
+                {
+                    Ok(orig_resp) if orig_resp.status().as_u16() == 200 => (
+                        "restricted".into(),
+                        Some("Originals only".into()),
+                        region_hint,
+                    ),
+                    _ => ("blocked".into(), Some("HTTP 404".into()), region_hint),
+                }
+            } else {
+                classify_regional_response(
+                    preset,
+                    code,
+                    &body,
+                    &body_lower,
+                    &final_url,
+                    &target.expected,
+                    region_hint,
+                )
+            }
+        }
         _ => {
             if matches_service_http_status(&target.expected, code) {
                 ("available".into(), Some(format!("HTTP {}", code)), region_hint)
+            } else if code == 429 || is_challenge_body(&body_lower) {
+                ("challenged".into(), Some("CAPTCHA".into()), region_hint)
             } else if code == 403 || code == 451 {
                 ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
             } else {
@@ -409,16 +796,18 @@ async fn check_single_target(
 fn classify_regional_response(
     preset: &str,
     code: u16,
+    body: &str,
     body_lower: &str,
+    final_url: &str,
     expected: &str,
     region_hint: Option<String>,
 ) -> (String, Option<String>, Option<String>) {
-    if code == 429 || body_lower.contains("captcha") || body_lower.contains("cf-challenge") {
+    if code == 429 || is_challenge_body(body_lower) {
         return ("challenged".into(), Some("CAPTCHA".into()), region_hint);
     }
     match preset {
         "netflix" => {
-            if code == 200 {
+            if code == 200 && body_lower.contains("netflix") {
                 ("available".into(), Some("Full".into()), region_hint)
             } else if code == 404 {
                 ("restricted".into(), Some("Originals only".into()), region_hint)
@@ -427,17 +816,76 @@ fn classify_regional_response(
             }
         }
         "youtube-premium" => {
-            if code == 200 && !body_lower.contains("not available in your country") {
-                ("available".into(), Some("Full".into()), region_hint)
+            let detected_region = body
+                .split("\"countryCode\":\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .filter(|c| c.len() == 2 && c.chars().all(|ch| ch.is_ascii_alphabetic()))
+                .map(|c| c.to_ascii_uppercase())
+                .or(region_hint);
+            if code == 200
+                && !body_lower.contains("not available in your country")
+                && (body_lower.contains("ad-free") || body_lower.contains("youtube premium"))
+            {
+                ("available".into(), Some("Full".into()), detected_region)
             } else {
-                ("blocked".into(), Some("Not available".into()), region_hint)
+                ("blocked".into(), Some("Not available".into()), detected_region)
             }
         }
         "chatgpt" => {
-            if code == 200 && !body_lower.contains("unsupported_country") {
-                ("available".into(), Some("Clean".into()), region_hint)
+            if code == 200 {
+                if let Ok(json) = serde_json::from_str::<Value>(body) {
+                    if json["cookie_consent_required"].is_boolean() {
+                        return ("available".into(), Some("Clean".into()), region_hint);
+                    }
+                }
+                if !body_lower.contains("unsupported_country") && !body_lower.contains("access denied") {
+                    ("available".into(), Some("Clean".into()), region_hint)
+                } else {
+                    ("blocked".into(), Some("Unsupported country".into()), region_hint)
+                }
             } else {
                 ("blocked".into(), Some(format!("HTTP {}", code)), region_hint)
+            }
+        }
+        "gemini" | "notebooklm" => {
+            if code == 403
+                || code == 451
+                || body_lower.contains("isn't supported in your country")
+                || body_lower.contains("not available in your country")
+                || final_url.contains("unsupported")
+            {
+                ("blocked".into(), Some("Unsupported region".into()), region_hint)
+            } else if matches_service_http_status(expected, code) {
+                ("available".into(), Some("Clean".into()), region_hint)
+            } else {
+                ("rejected".into(), Some(format!("HTTP {}", code)), region_hint)
+            }
+        }
+        "claude" => {
+            if code == 403
+                || code == 451
+                || body_lower.contains("app unavailable")
+                || body_lower.contains("not available in your region")
+            {
+                ("blocked".into(), Some("Unsupported region".into()), region_hint)
+            } else if matches_service_http_status(expected, code) {
+                ("available".into(), Some("Clean".into()), region_hint)
+            } else {
+                ("rejected".into(), Some(format!("HTTP {}", code)), region_hint)
+            }
+        }
+        "disney" | "tiktok" => {
+            if code == 403
+                || code == 451
+                || body_lower.contains("not available in your region")
+                || body_lower.contains("unavailable in your country")
+            {
+                ("blocked".into(), Some("Geo-blocked".into()), region_hint)
+            } else if matches_service_http_status(expected, code) {
+                ("available".into(), Some("Full".into()), region_hint)
+            } else {
+                ("rejected".into(), Some(format!("HTTP {}", code)), region_hint)
             }
         }
         "google-search" => {

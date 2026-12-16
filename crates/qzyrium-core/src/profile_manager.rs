@@ -34,7 +34,7 @@ pub struct ProfileManager {
     profiles_file: PathBuf,
     pub(crate) profiles: Arc<Mutex<Vec<ProfileItem>>>,
     pub(crate) active_id: Arc<Mutex<Option<String>>>,
-    updating_ids: Arc<Mutex<HashSet<String>>>,
+    updating_ids: Arc<std::sync::Mutex<HashSet<String>>>,
     machine_salt: String,
 }
 
@@ -49,19 +49,14 @@ impl ProfileManager {
         })
         .unwrap_or_default();
 
-        let machine_salt = format!(
-            "qzyrium-hwid-{}",
-            std::env::var("COMPUTERNAME")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .unwrap_or_else(|_| "desktop".to_string())
-        );
+        let machine_salt = load_or_create_device_seed(data_dir);
 
         Self {
             data_dir: data_dir.to_path_buf(),
             profiles_file,
             profiles: Arc::new(Mutex::new(initial_profiles)),
             active_id: Arc::new(Mutex::new(None)),
-            updating_ids: Arc::new(Mutex::new(HashSet::new())),
+            updating_ids: Arc::new(std::sync::Mutex::new(HashSet::new())),
             machine_salt,
         }
     }
@@ -268,9 +263,12 @@ impl ProfileManager {
     ) -> Result<ProfileItem> {
         ensure_safe_identifier(id)?;
 
-        // Per-profile in-flight deduplication
+        // Per-profile in-flight deduplication (std::sync::Mutex so Drop guard never fails)
         {
-            let mut inflight = self.updating_ids.lock().await;
+            let mut inflight = self
+                .updating_ids
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if !inflight.insert(id.to_string()) {
                 bail!("Profile {} is already updating", id);
             }
@@ -278,15 +276,12 @@ impl ProfileManager {
         let guard_ids = self.updating_ids.clone();
         let guard_id = id.to_string();
         let _cleanup = scopeguard(move || {
-            let ids = guard_ids.clone();
-            let id_owned = guard_id.clone();
-            if let Ok(mut g) = ids.try_lock() {
-                g.remove(&id_owned);
-            };
+            let mut g = guard_ids.lock().unwrap_or_else(|e| e.into_inner());
+            g.remove(&guard_id);
         });
 
         // Snapshot metadata BEFORE releasing the lock for network I/O!
-        let url = {
+        let (url, orig_send_hwid, orig_update_via_proxy, orig_custom_ua) = {
             let lock = self.profiles.lock().await;
             let profile = lock
                 .iter()
@@ -304,7 +299,12 @@ impl ProfileManager {
             if opts.custom_ua.is_none() {
                 opts.custom_ua = profile.custom_ua.clone();
             }
-            profile.url.clone().context("Profile URL is missing")?
+            (
+                profile.url.clone().context("Profile URL is missing")?,
+                profile.send_hwid,
+                profile.update_via_proxy,
+                profile.custom_ua.clone(),
+            )
         };
 
         // Perform network I/O without holding `self.profiles` lock!
@@ -317,25 +317,22 @@ impl ProfileManager {
             .iter_mut()
             .find(|p| p.id == id)
             .context("Profile was deleted during update")?;
-        if profile.url.as_deref() != Some(url.as_str()) || profile.profile_type != "remote" {
+        if profile.url.as_deref() != Some(url.as_str())
+            || profile.profile_type != "remote"
+            || profile.send_hwid != orig_send_hwid
+            || profile.update_via_proxy != orig_update_via_proxy
+            || profile.custom_ua != orig_custom_ua
+        {
             bail!("Subscription changed during update");
         }
         profile.updated_at = now;
         if meta.user_info.is_some() {
             profile.extra = meta.user_info;
         }
-        if meta.server_interval.is_some() {
-            profile.server_interval = meta.server_interval;
-        }
-        if meta.profile_logo.is_some() {
-            profile.logo = meta.profile_logo;
-        }
-        if meta.announce.is_some() {
-            profile.announce = meta.announce;
-        }
-        if meta.support_url.is_some() {
-            profile.support_url = meta.support_url;
-        }
+        profile.server_interval = meta.server_interval;
+        profile.logo = meta.profile_logo;
+        profile.announce = meta.announce;
+        profile.support_url = meta.support_url;
         if meta.display_mode.is_some() && profile.display_mode.is_none() {
             profile.display_mode = meta.display_mode;
         }
@@ -348,9 +345,6 @@ impl ProfileManager {
         self.save_profile_pair(&next, id, &content)?;
         *lock = next;
         drop(lock);
-
-        // Explicitly remove from inflight set before returning
-        self.updating_ids.lock().await.remove(id);
 
         info!("Profile updated successfully: {}", updated_item.name);
         Ok(updated_item)
@@ -479,8 +473,8 @@ impl ProfileManager {
         url_str: &str,
         opts: &ProfileFetchOptions,
     ) -> Result<(String, SubscriptionMetadata)> {
-        let parsed = Url::parse(url_str).context("Invalid subscription URL")?;
-        validate_subscription_url(&parsed)?;
+        let initial_url = Url::parse(url_str).context("Invalid subscription URL")?;
+        validate_subscription_url(&initial_url)?;
 
         let timeout = Duration::from_secs(
             opts.timeout_secs
@@ -488,14 +482,16 @@ impl ProfileManager {
                 .clamp(5, 300),
         );
 
-        let mut builder = Client::builder().timeout(timeout);
+        let mut builder = Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none());
         if opts.update_via_proxy {
-            if let Some(port) = opts.proxy_port {
-                let proxy_url = format!("http://127.0.0.1:{}", port);
-                if let Ok(proxy) = Proxy::all(&proxy_url) {
-                    builder = builder.proxy(proxy);
-                }
-            }
+            let Some(port) = opts.proxy_port else {
+                bail!("Proxy update requested but local proxy port is unavailable");
+            };
+            let proxy_url = format!("http://127.0.0.1:{}", port);
+            let proxy = Proxy::all(&proxy_url).context("Invalid local proxy URL")?;
+            builder = builder.proxy(proxy);
         } else {
             builder = builder.no_proxy();
         }
@@ -508,49 +504,98 @@ impl ProfileManager {
                 .or(opts.default_ua.as_deref()),
         );
 
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            USER_AGENT,
-            HeaderValue::from_str(&ua)
-                .unwrap_or_else(|_| HeaderValue::from_static("clash.meta/qzyrium")),
+        let device_os = match std::env::consts::OS {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            "linux" => "Linux",
+            "android" => "Android",
+            "ios" => "iOS",
+            other => other,
+        };
+
+        let mut current_url = initial_url.clone();
+        let mut resp = None;
+        info!(
+            "Fetching remote subscription: {}",
+            sanitize_url_for_log(&current_url)
         );
-        if opts.send_hwid {
-            let hwid = compute_hwid_header(url_str, &self.machine_salt);
-            if let Ok(v) = HeaderValue::from_str(&hwid) {
-                headers.insert("x-hwid", v);
+
+        for hop in 0..=8 {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                USER_AGENT,
+                HeaderValue::from_str(&ua)
+                    .unwrap_or_else(|_| HeaderValue::from_static("clash.meta/qzyrium")),
+            );
+            // Send HWID headers only to the original origin (never leak across cross-origin redirects)
+            if opts.send_hwid && current_url.origin() == initial_url.origin() {
+                let hwid = compute_hwid_header(url_str, &self.machine_salt);
+                if let Ok(v) = HeaderValue::from_str(&hwid) {
+                    headers.insert("x-hwid", v);
+                }
+                headers.insert("x-device-os", HeaderValue::from_static(device_os));
             }
-            headers.insert(
-                "x-device-os",
-                HeaderValue::from_static(std::env::consts::OS),
-            );
-            headers.insert("x-ver-os", HeaderValue::from_static(std::env::consts::ARCH));
-            headers.insert(
-                "x-device-model",
-                HeaderValue::from_static("Qzyrium-clash Desktop"),
-            );
+
+            let response = client.get(current_url.clone()).headers(headers).send().await?;
+            if response.status().is_redirection() {
+                if hop == 8 {
+                    bail!("Too many redirects while fetching subscription");
+                }
+                let Some(loc) = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                else {
+                    resp = Some(response);
+                    break;
+                };
+                let next_url = current_url
+                    .join(loc)
+                    .context("Invalid redirect URL in subscription response")?;
+                if initial_url.scheme() == "https" && next_url.scheme() == "http" {
+                    bail!("Refused insecure HTTPS to HTTP redirect");
+                }
+                validate_subscription_url(&next_url)?;
+                current_url = next_url;
+                continue;
+            }
+            resp = Some(response);
+            break;
         }
 
-        info!("Fetching remote subscription: {}", url_str);
-        let resp = client
-            .get(parsed.clone())
-            .headers(headers)
-            .send()
-            .await?
-            .error_for_status()?;
-
-        // Block HTTPS -> HTTP downgrade redirect
-        if parsed.scheme() == "https" && resp.url().scheme() == "http" {
-            bail!("Refused insecure HTTPS to HTTP redirect");
-        }
-
+        let mut resp = resp.context("Missing HTTP response")?;
         let resp_headers = resp.headers().clone();
         let metadata = parse_metadata(&resp_headers);
-        let bytes = resp.bytes().await?;
-        if bytes.len() > MAX_SUBSCRIPTION_BYTES {
-            bail!("Subscription response exceeds 15 MiB limit");
+
+        if let Err(status_err) = resp.error_for_status_ref() {
+            if let Some(ref dev_status) = metadata.device_status {
+                bail!(
+                    "Subscription rejected (device status: {}): {}",
+                    dev_status,
+                    status_err
+                );
+            }
+            return Err(status_err.into());
         }
-        let raw_text =
-            String::from_utf8(bytes.to_vec()).context("Subscription body is not valid UTF-8")?;
+
+        // Stream response with strict 15 MiB ceiling before buffering
+        if let Some(cl) = resp.content_length() {
+            if cl as usize > MAX_SUBSCRIPTION_BYTES {
+                bail!("Subscription response exceeds 15 MiB limit");
+            }
+        }
+        let mut buf = Vec::with_capacity(
+            resp.content_length()
+                .map(|n| (n as usize).min(MAX_SUBSCRIPTION_BYTES))
+                .unwrap_or(64 * 1024),
+        );
+        while let Some(chunk) = resp.chunk().await? {
+            if buf.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
+                bail!("Subscription response exceeds 15 MiB limit");
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        let raw_text = String::from_utf8(buf).context("Subscription body is not valid UTF-8")?;
 
         let converted = convert_subscription(&raw_text)
             .with_context(|| "Failed to parse and convert subscription content")?;
@@ -565,6 +610,45 @@ impl ProfileManager {
     }
 }
 
+fn sanitize_url_for_log(url: &Url) -> String {
+    match (url.host_str(), url.port()) {
+        (Some(host), Some(port)) => format!("{}://{}:{}/***", url.scheme(), host, port),
+        (Some(host), None) => format!("{}://{}/***", url.scheme(), host),
+        _ => format!("{}://***", url.scheme()),
+    }
+}
+
+fn load_or_create_device_seed(data_dir: &Path) -> String {
+    let seed_path = data_dir.join("subscription-device-id");
+    if let Ok(existing) = fs::read_to_string(&seed_path) {
+        let trimmed = existing.trim();
+        if trimmed.len() >= 16 {
+            return trimmed.to_string();
+        }
+    }
+    let generated = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let _ = write_atomic(&seed_path, generated.as_bytes(), false);
+    generated
+}
+
+fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local() || v4.is_unspecified(),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return mapped.is_loopback() || mapped.is_link_local() || mapped.is_unspecified();
+            }
+            let seg0 = v6.segments()[0];
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback() || v6.is_unspecified() || is_link_local
+        }
+    }
+}
+
 fn validate_subscription_url(url: &Url) -> Result<()> {
     if !matches!(url.scheme(), "http" | "https") {
         bail!("Subscription URL must use http or https");
@@ -573,18 +657,12 @@ fn validate_subscription_url(url: &Url) -> Result<()> {
         bail!("Subscription URL is missing hostname");
     };
     let h = host.to_ascii_lowercase();
-    if h == "localhost" || h.ends_with(".localhost") {
+    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") {
         bail!("Localhost subscription URLs are blocked");
     }
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        let is_private = match ip {
-            IpAddr::V4(v4) => {
-                v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
-            }
-            IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
-        };
-        if is_private {
-            bail!("Private/loopback IP subscription URLs are blocked");
+        if is_blocked_ip(ip) {
+            bail!("Loopback/link-local IP subscription URLs are blocked");
         }
     }
     Ok(())

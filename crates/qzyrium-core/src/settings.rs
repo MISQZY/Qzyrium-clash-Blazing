@@ -22,6 +22,8 @@ pub fn default_app_config_json() -> Value {
             "coreRestartMaxAttempts": 3,
             "minimizeToTray": true,
             "closeAction": "tray",
+            "autoReleaseWindow": true,
+            "autoReleaseWindowMinutes": 5,
             "trayHoverMode": "window",
             "theme": "dark",
             "sidebarPosition": "left",
@@ -139,6 +141,7 @@ const REPLACE_WHOLE_KEYS: &[&str] = &[
     "dns",
     "sniffer",
     "resources",
+    "options",
     "serviceCheckTargets",
     "shortcuts",
     "selectedGroupProxies",
@@ -163,6 +166,37 @@ pub fn deep_merge(target: &mut Value, patch: &Value) {
     }
 }
 
+fn require_u64_range(obj: &Value, key: &str, min: u64, max: u64, unit: &str) -> Result<Option<u64>> {
+    let Some(val) = obj.get(key) else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(n) = val.as_u64() else {
+        bail!("{key} must be an integer between {min} and {max}{unit}");
+    };
+    if !(min..=max).contains(&n) {
+        bail!("{key} must be between {min} and {max}{unit}");
+    }
+    Ok(Some(n))
+}
+
+fn require_enum(obj: &Value, key: &str, allowed: &[&str]) -> Result<()> {
+    if let Some(val) = obj.get(key) {
+        if val.is_null() {
+            return Ok(());
+        }
+        let Some(s) = val.as_str() else {
+            bail!("{key} must be a string");
+        };
+        if !allowed.iter().any(|a| a.eq_ignore_ascii_case(s)) {
+            bail!("{key} must be one of: {}", allowed.join(", "));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_settings_value(val: &Value) -> Result<()> {
     if !val.is_object() {
         bail!("Settings must be an object");
@@ -173,34 +207,96 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
         }
     }
     if let Some(kernel) = val.get("kernel") {
-        if let Some(port) = kernel.get("mixedPort").and_then(|v| v.as_u64()) {
-            if !(1..=65535).contains(&port) {
-                bail!("mixedPort must be between 1 and 65535");
+        let mixed_port = require_u64_range(kernel, "mixedPort", 1, 65535, "")?;
+        let controller_port = require_u64_range(kernel, "controllerPort", 1, 65535, "")?;
+        let inherit_mixed = kernel
+            .get("inheritMixedPort")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !inherit_mixed {
+            if let (Some(mp), Some(cp)) = (mixed_port, controller_port) {
+                if mp == cp {
+                    bail!("mixedPort and controllerPort cannot be the same ({mp})");
+                }
             }
         }
-        if let Some(port) = kernel.get("controllerPort").and_then(|v| v.as_u64()) {
-            if !(1..=65535).contains(&port) {
-                bail!("controllerPort must be between 1 and 65535");
+        require_u64_range(kernel, "subscriptionTimeoutSeconds", 5, 300, " s")?;
+        require_enum(kernel, "channel", &["stable", "alpha"])?;
+        require_enum(kernel, "mode", &["rule", "global", "direct"])?;
+        require_enum(
+            kernel,
+            "logLevel",
+            &["silent", "error", "warning", "info", "debug"],
+        )?;
+        if let Some(secret_val) = kernel.get("controllerSecret") {
+            let Some(secret) = secret_val.as_str() else {
+                bail!("controllerSecret must be a string");
+            };
+            if secret.trim().is_empty() || secret.len() > 256 {
+                bail!("controllerSecret must be between 1 and 256 characters");
+            }
+            if secret.contains('\r') || secret.contains('\n') || secret.contains('\0') {
+                bail!("controllerSecret contains invalid control characters");
             }
         }
-        if let Some(timeout) = kernel
-            .get("subscriptionTimeoutSeconds")
-            .and_then(|v| v.as_u64())
-        {
-            if !(5..=300).contains(&timeout) {
-                bail!("subscriptionTimeoutSeconds must be between 5 and 300");
+        if let Some(mirror_val) = kernel.get("coreDownloadMirror") {
+            if let Some(mirror) = mirror_val.as_str() {
+                let m = mirror.trim();
+                if !m.is_empty() && !m.starts_with("http://") && !m.starts_with("https://") {
+                    bail!("coreDownloadMirror must start with http:// or https://");
+                }
+            } else if !mirror_val.is_null() {
+                bail!("coreDownloadMirror must be a string");
             }
+        }
+        if let Some(tun) = kernel.get("tun") {
+            if !tun.is_object() {
+                bail!("kernel.tun must be an object");
+            }
+            require_enum(tun, "stack", &["gvisor", "system", "mixed"])?;
+            require_u64_range(tun, "mtu", 576, 65535, "")?;
         }
     }
     if let Some(general) = val.get("general") {
-        if let Some(timeout) = general.get("delayTestTimeout").and_then(|v| v.as_u64()) {
-            if !(500..=30000).contains(&timeout) {
-                bail!("delayTestTimeout must be between 500 and 30000 ms");
+        require_u64_range(general, "delayTestTimeout", 100, 60000, " ms")?;
+        require_u64_range(general, "delayTestConcurrency", 1, 32, "")?;
+        require_u64_range(general, "connectionInterval", 250, 60000, " ms")?;
+        require_u64_range(general, "maxLogs", 50, 50000, "")?;
+        if let Some(url_val) = general.get("delayTestUrl") {
+            if let Some(u) = url_val.as_str() {
+                let trimmed = u.trim();
+                if !trimmed.is_empty()
+                    && !trimmed.starts_with("http://")
+                    && !trimmed.starts_with("https://")
+                {
+                    bail!("delayTestUrl must start with http:// or https://");
+                }
+            } else if !url_val.is_null() {
+                bail!("delayTestUrl must be a string");
             }
         }
-        if let Some(c) = general.get("delayTestConcurrency").and_then(|v| v.as_u64()) {
-            if !(1..=32).contains(&c) {
-                bail!("delayTestConcurrency must be between 1 and 32");
+    }
+    if let Some(sys_proxy) = val.get("sysProxy") {
+        require_enum(sys_proxy, "mode", &["manual", "pac"])?;
+        if let Some(host_val) = sys_proxy.get("host") {
+            let Some(host) = host_val.as_str() else {
+                bail!("sysProxy.host must be a string");
+            };
+            let trimmed = host.trim();
+            if trimmed.is_empty()
+                || !trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+            {
+                bail!("sysProxy.host contains invalid characters");
+            }
+        }
+        if let Some(bypass_val) = sys_proxy.get("bypass") {
+            let Some(arr) = bypass_val.as_array() else {
+                bail!("sysProxy.bypass must be an array");
+            };
+            if !arr.iter().all(|item| item.is_string()) {
+                bail!("sysProxy.bypass entries must be strings");
             }
         }
     }
@@ -213,15 +309,53 @@ pub fn subscription_user_agent(value: Option<&str>) -> String {
         return DEFAULT_SUBSCRIPTION_USER_AGENT.to_string();
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower == "clash.meta"
-        || lower == "qzyrium"
-        || lower == "qzyriumvpn"
-        || lower == "qzyrium-clash"
-        || lower == "clash.meta/qzyrium"
-    {
+    if matches!(
+        lower.as_str(),
+        "clash.meta"
+            | "qzyrium"
+            | "qzyriumvpn"
+            | "qzyrium-clash"
+            | "clash.meta/qzyrium"
+            | "clash.meta/qzyriumvpn"
+            | "clash.meta/qzyrium-clash"
+    ) {
         return DEFAULT_SUBSCRIPTION_USER_AGENT.to_string();
     }
     trimmed.to_string()
+}
+
+fn sync_general_invariants(val: &mut Value, patch: Option<&Value>) {
+    let Some(gen) = val.get_mut("general").and_then(|v| v.as_object_mut()) else {
+        return;
+    };
+    if let Some(ua) = gen.get("userAgent").and_then(|v| v.as_str()) {
+        let normalized = subscription_user_agent(Some(ua));
+        gen.insert("userAgent".to_string(), Value::String(normalized));
+    }
+    let patch_gen = patch
+        .and_then(|p| p.get("general"))
+        .and_then(|g| g.as_object());
+    let patched_close = patch_gen.is_some_and(|g| g.contains_key("closeAction"));
+    let patched_minimize = patch_gen.is_some_and(|g| g.contains_key("minimizeToTray"));
+    if patched_minimize && !patched_close {
+        let min_tray = gen
+            .get("minimizeToTray")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        gen.insert(
+            "closeAction".to_string(),
+            Value::String(if min_tray { "tray" } else { "quit" }.to_string()),
+        );
+    } else if patched_close || patch.is_none() {
+        let close_action = gen
+            .get("closeAction")
+            .and_then(|v| v.as_str())
+            .unwrap_or("tray");
+        gen.insert(
+            "minimizeToTray".to_string(),
+            Value::Bool(close_action != "quit"),
+        );
+    }
 }
 
 pub struct SettingService {
@@ -263,17 +397,23 @@ impl SettingService {
         let mut lock = self.cache.lock().await;
         let mut candidate = lock.clone();
         deep_merge(&mut candidate, &patch);
+        sync_general_invariants(&mut candidate, Some(&patch));
         validate_settings_value(&candidate)?;
         let serialized = serde_json::to_string_pretty(&candidate)?;
-        write_atomic(&self.config_path, serialized.as_bytes(), true)
+        let path = self.config_path.clone();
+        tokio::task::spawn_blocking(move || write_atomic(&path, serialized.as_bytes(), true))
+            .await
+            .context("Settings save task panicked")?
             .with_context(|| format!("Failed to save config to {:?}", self.config_path))?;
-        *lock = candidate.clone();
-        Ok(candidate)
+        let out = candidate.clone();
+        *lock = candidate;
+        Ok(out)
     }
 
     pub(crate) fn normalize(full: &Value) -> Result<Value> {
         let mut base = default_app_config_json();
         deep_merge(&mut base, full);
+        sync_general_invariants(&mut base, None);
         validate_settings_value(&base)?;
         Ok(base)
     }
@@ -282,9 +422,13 @@ impl SettingService {
         let base = Self::normalize(&full)?;
         let mut lock = self.cache.lock().await;
         let serialized = serde_json::to_string_pretty(&base)?;
-        write_atomic(&self.config_path, serialized.as_bytes(), true)
+        let path = self.config_path.clone();
+        tokio::task::spawn_blocking(move || write_atomic(&path, serialized.as_bytes(), true))
+            .await
+            .context("Settings replace task panicked")?
             .with_context(|| format!("Failed to replace config at {:?}", self.config_path))?;
-        *lock = base.clone();
-        Ok(base)
+        let out = base.clone();
+        *lock = base;
+        Ok(out)
     }
 }

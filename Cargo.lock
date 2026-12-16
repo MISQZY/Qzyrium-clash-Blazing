@@ -2550,7 +2550,6 @@ dependencies = [
  "smol",
  "tracing",
  "tree-sitter",
- "tree-sitter-diff",
  "tree-sitter-json",
  "tree-sitter-yaml",
  "unicode-segmentation",
@@ -4267,6 +4266,7 @@ dependencies = [
  "ipnetwork",
  "log",
  "memchr",
+ "memmap2",
  "serde",
 ]
 
@@ -5835,6 +5835,7 @@ dependencies = [
  "tracing",
  "uuid",
  "windows 0.58.0",
+ "winreg 0.52.0",
 ]
 
 [[package]]
@@ -7777,16 +7778,6 @@ dependencies = [
  "regex-syntax",
  "serde_json",
  "streaming-iterator",
- "tree-sitter-language",
-]
-
-[[package]]
-name = "tree-sitter-diff"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfe1e5ca280a65dfe5ba4205c1bcc84edf486464fed315db53dee6da9a335889"
-dependencies = [
- "cc",
  "tree-sitter-language",
 ]
 

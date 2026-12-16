@@ -1,6 +1,6 @@
 use crate::atomic::write_atomic;
 use crate::models::{ProxyGroup, ProxyNode, QuotaHealth, SubscriptionHealth, SubscriptionUserinfo};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose, Engine};
 use hmac::{Hmac, Mac};
 use regex::RegexBuilder;
@@ -107,6 +107,13 @@ fn transport(node: &mut Value, network: &str, path: &str, host: &str, service: &
                 node["ws-opts"]["headers"] = json!({"Host": host});
             }
         }
+        "xhttp" | "splithttp" => {
+            node["network"] = json!("xhttp");
+            node["xhttp-opts"] = json!({"path": if path.is_empty() { "/" } else { path }});
+            if !host.is_empty() {
+                node["xhttp-opts"]["host"] = json!(host);
+            }
+        }
         _ => {}
     }
 }
@@ -164,6 +171,23 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             if !list.is_empty() {
                 node["alpn"] = json!(list);
             }
+        } else if let Some(arr) = source["alpn"].as_array() {
+            let list: Vec<&str> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !list.is_empty() {
+                node["alpn"] = json!(list);
+            }
+        }
+        if source["verify_cert"] == false
+            || source["allowInsecure"] == true
+            || source["allowInsecure"] == "1"
+            || source["allowInsecure"] == 1
+            || source["skip-cert-verify"] == true
+        {
+            node["skip-cert-verify"] = json!(true);
         }
         let network = source["net"].as_str().unwrap_or("tcp").to_ascii_lowercase();
         let path = source["path"].as_str().unwrap_or("/");
@@ -192,7 +216,7 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
         let protocol = fields[2];
         let cipher = fields[3];
         let obfs = fields[4];
-        let password = decode_base64(fields[5])?;
+        let password = decode_base64(fields[5]).unwrap_or_else(|| fields[5].to_string());
         let mut params = HashMap::new();
         for pair in query_part.split('&') {
             if let Some((k, v)) = pair.split_once('=') {
@@ -214,12 +238,14 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             "protocol": protocol,
             "udp": true
         });
-        if let Some(op) = params.get("obfsparam").and_then(|v| decode_base64(v)) {
+        if let Some(op_raw) = params.get("obfsparam") {
+            let op = decode_base64(op_raw).unwrap_or_else(|| (*op_raw).to_string());
             if !op.is_empty() {
                 node["obfs-param"] = json!(op);
             }
         }
-        if let Some(pp) = params.get("protoparam").and_then(|v| decode_base64(v)) {
+        if let Some(pp_raw) = params.get("protoparam") {
+            let pp = decode_base64(pp_raw).unwrap_or_else(|| (*pp_raw).to_string());
             if !pp.is_empty() {
                 node["protocol-param"] = json!(pp);
             }
@@ -245,11 +271,13 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             decoded_creds = decode_base64(credentials)?;
             &decoded_creds
         };
-        let (cipher, password) = credentials.split_once(':')?;
+        let (cipher_raw, password_raw) = credentials.split_once(':')?;
+        let cipher = decode_url(cipher_raw);
+        let password = decode_url(password_raw);
         if cipher.is_empty() || password.is_empty() {
             return None;
         }
-        let endpoint = endpoint.trim_end_matches('/');
+        let endpoint = endpoint.split(['?', '#']).next().unwrap_or(endpoint).trim_end_matches('/');
         let (server, port_str) = endpoint.rsplit_once(':')?;
         let port = port_str.parse::<u16>().ok()?;
         if port == 0 {
@@ -282,6 +310,10 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
                             node["plugin"] = json!(pname);
                             let mut opts = serde_json::Map::new();
                             for kv in parts {
+                                let kv = kv.trim();
+                                if kv.is_empty() {
+                                    continue;
+                                }
                                 if let Some((pk, pv)) = kv.split_once('=') {
                                     let mapped_k = match pk {
                                         "obfs" => "mode",
@@ -289,7 +321,12 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
                                         other => other,
                                     };
                                     opts.insert(mapped_k.to_string(), json!(pv));
+                                } else {
+                                    opts.insert(kv.to_string(), json!(true));
                                 }
+                            }
+                            if pname == "v2ray-plugin" && !opts.contains_key("mode") {
+                                opts.insert("mode".to_string(), json!("websocket"));
                             }
                             if !opts.is_empty() {
                                 node["plugin-opts"] = Value::Object(opts);
@@ -302,13 +339,59 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
         return Some(node);
     }
 
-    let url = Url::parse(raw).ok()?;
+    // Handle Hysteria2 port-hopping syntax (e.g. hy2://pw@host:20000-30000/?...) before Url::parse
+    let mut hy2_hopping_ports: Option<String> = None;
+    let normalized_raw: std::borrow::Cow<'_, str> = if matches!(scheme.as_str(), "hysteria2" | "hy2") {
+        if let Some(at_pos) = body.find('@') {
+            let after_at = &body[at_pos + 1..];
+            let host_port_end = after_at.find(['/', '?', '#']).unwrap_or(after_at.len());
+            let host_port = &after_at[..host_port_end];
+            let colon_pos = if host_port.starts_with('[') {
+                host_port.find("]:").map(|i| i + 1)
+            } else {
+                host_port.rfind(':')
+            };
+            if let Some(cpos) = colon_pos {
+                let port_spec = &host_port[cpos + 1..];
+                if port_spec.contains('-') || port_spec.contains(',') {
+                    if let Some(first_port) = port_spec
+                        .split([',', '-'])
+                        .next()
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .filter(|&p| p > 0)
+                    {
+                        hy2_hopping_ports = Some(port_spec.to_string());
+                        let mut rebuilt = String::with_capacity(raw.len());
+                        rebuilt.push_str(&scheme);
+                        rebuilt.push_str("://");
+                        rebuilt.push_str(&body[..at_pos + 1]);
+                        rebuilt.push_str(&host_port[..cpos + 1]);
+                        rebuilt.push_str(&first_port.to_string());
+                        rebuilt.push_str(&after_at[host_port_end..]);
+                        std::borrow::Cow::Owned(rebuilt)
+                    } else {
+                        std::borrow::Cow::Borrowed(raw)
+                    }
+                } else {
+                    std::borrow::Cow::Borrowed(raw)
+                }
+            } else {
+                std::borrow::Cow::Borrowed(raw)
+            }
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        }
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+
+    let url = Url::parse(&normalized_raw).ok()?;
     let server = url.host_str()?.trim_matches(['[', ']']);
     let default_port = match scheme.as_str() {
         "trojan" | "hysteria2" | "hy2" | "hysteria" | "tuic" | "https" | "vless" => 443,
         "wireguard" | "wg" => 51820,
         "http" => 80,
-        "socks" | "socks5" => 1080,
+        "socks" | "socks5" | "socks5h" => 1080,
         _ => 0,
     };
     let port = url.port().unwrap_or(default_port);
@@ -325,7 +408,7 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
     let name = decode_url(url.fragment().unwrap_or(""));
     let kind = match scheme.as_str() {
         "hy2" => "hysteria2",
-        "socks" => "socks5",
+        "socks" | "socks5h" => "socks5",
         "https" => "http",
         "wg" => "wireguard",
         _ => &scheme,
@@ -348,8 +431,13 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             if !p("flow").is_empty() {
                 node["flow"] = json!(p("flow"));
             }
-            if !p("packetEncoding").is_empty() {
-                node["packet-encoding"] = json!(p("packetEncoding"));
+            let pkt_enc = if !p("packetEncoding").is_empty() {
+                p("packetEncoding")
+            } else {
+                p("packet-encoding")
+            };
+            if !pkt_enc.is_empty() {
+                node["packet-encoding"] = json!(pkt_enc);
             }
             let network = p("type").to_ascii_lowercase();
             transport(&mut node, &network, p("path"), p("host"), p("serviceName"));
@@ -376,6 +464,9 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             }
             if !p("udp_relay_mode").is_empty() {
                 node["udp-relay-mode"] = json!(p("udp_relay_mode"));
+            }
+            if p("disable_sni") == "1" || p("disable_sni") == "true" || p("disable-sni") == "true" {
+                node["disable-sni"] = json!(true);
             }
             if !p("alpn").is_empty() {
                 let list: Vec<&str> = p("alpn").split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
@@ -417,6 +508,8 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             }
             if !p("mport").is_empty() {
                 node["ports"] = json!(p("mport"));
+            } else if let Some(ports) = hy2_hopping_ports {
+                node["ports"] = json!(ports);
             }
             if !p("up").is_empty() {
                 node["up"] = json!(p("up"));
@@ -435,18 +528,25 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             }
         }
         "hysteria" => {
-            if !p("auth").is_empty() {
-                node["auth-str"] = json!(p("auth"));
+            let auth = if !p("auth").is_empty() {
+                p("auth").to_string()
+            } else {
+                user.clone()
+            };
+            if !auth.is_empty() {
+                node["auth-str"] = json!(auth);
             }
             if !p("upmbps").is_empty() {
                 node["up"] = json!(format!("{} Mbps", p("upmbps")));
+            } else if !p("up").is_empty() {
+                node["up"] = json!(p("up"));
             }
             if !p("downmbps").is_empty() {
                 node["down"] = json!(format!("{} Mbps", p("downmbps")));
+            } else if !p("down").is_empty() {
+                node["down"] = json!(p("down"));
             }
-            if !p("protocol").is_empty() {
-                node["protocol"] = json!(p("protocol"));
-            }
+            node["protocol"] = json!(if p("protocol").is_empty() { "udp" } else { p("protocol") });
             if !p("obfsParam").is_empty() {
                 node["obfs"] = json!(p("obfsParam"));
             }
@@ -458,21 +558,42 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             }
         }
         "wireguard" => {
-            if !user.is_empty() {
-                node["private-key"] = json!(user);
+            let pubkey = if !p("publickey").is_empty() {
+                p("publickey")
+            } else if !p("public-key").is_empty() {
+                p("public-key")
+            } else {
+                p("pk")
+            };
+            let addr_param = if !p("address").is_empty() {
+                p("address")
+            } else {
+                p("ip")
+            };
+            if user.is_empty() || pubkey.is_empty() || addr_param.is_empty() {
+                return None;
             }
-            if !p("publickey").is_empty() {
-                node["public-key"] = json!(p("publickey"));
-            }
-            if !p("address").is_empty() {
-                for addr in p("address").split(',') {
-                    let a = addr.trim().split('/').next().unwrap_or("");
-                    if a.contains(':') {
-                        node["ipv6"] = json!(a);
-                    } else if !a.is_empty() {
-                        node["ip"] = json!(a);
-                    }
+            node["private-key"] = json!(user);
+            node["public-key"] = json!(pubkey);
+            for addr in addr_param.split(',') {
+                let a = addr.trim().split('/').next().unwrap_or("");
+                if a.contains(':') {
+                    node["ipv6"] = json!(a);
+                } else if !a.is_empty() {
+                    node["ip"] = json!(a);
                 }
+            }
+            let psk = if !p("pre-shared-key").is_empty() {
+                p("pre-shared-key")
+            } else if !p("presharedkey").is_empty() {
+                p("presharedkey")
+            } else if !p("preshared-key").is_empty() {
+                p("preshared-key")
+            } else {
+                p("psk")
+            };
+            if !psk.is_empty() {
+                node["pre-shared-key"] = json!(psk);
             }
             if !p("mtu").is_empty() {
                 if let Ok(mtu) = p("mtu").parse::<u16>() {
@@ -480,20 +601,34 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
                 }
             }
             if !p("reserved").is_empty() {
-                let res: Vec<u8> = p("reserved").split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                let cleaned = p("reserved").trim().trim_matches(['[', ']']);
+                let res: Vec<u8> = cleaned
+                    .split(',')
+                    .filter_map(|x| x.trim().parse().ok())
+                    .collect();
                 if !res.is_empty() {
                     node["reserved"] = json!(res);
                 }
             }
         }
         "snell" => {
-            if !user.is_empty() {
-                node["psk"] = json!(user);
+            let psk = if !user.is_empty() {
+                user.as_str()
+            } else {
+                p("psk")
+            };
+            if psk.is_empty() {
+                return None;
             }
-            if !p("version").is_empty() {
-                if let Ok(v) = p("version").parse::<u8>() {
-                    node["version"] = json!(v);
+            node["psk"] = json!(psk);
+            let ver = p("version").parse::<u8>().unwrap_or(1);
+            node["version"] = json!(ver);
+            if !p("obfs").is_empty() {
+                let mut obfs = json!({ "mode": p("obfs") });
+                if !p("obfs-host").is_empty() {
+                    obfs["host"] = json!(p("obfs-host"));
                 }
+                node["obfs-opts"] = obfs;
             }
         }
         "socks5" | "http" => {
@@ -510,26 +645,41 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
         _ => {}
     }
 
-    let sni = if !p("sni").is_empty() {
-        p("sni")
-    } else if kind == "vless" {
-        p("host")
-    } else {
-        p("peer")
-    };
-    if !sni.is_empty() {
-        node[if kind == "vless" { "servername" } else { "sni" }] = json!(sni);
+    let supports_tls_fields = !matches!(kind, "wireguard" | "snell")
+        && !(matches!(kind, "socks5" | "http") && scheme != "https");
+    if supports_tls_fields {
+        let sni = if !p("sni").is_empty() {
+            p("sni")
+        } else if kind == "vless" {
+            p("host")
+        } else {
+            p("peer")
+        };
+        if !sni.is_empty() {
+            node[if kind == "vless" { "servername" } else { "sni" }] = json!(sni);
+        }
+        if matches!(p("insecure"), "1" | "true")
+            || matches!(p("allowInsecure"), "1" | "true")
+            || matches!(p("allow_insecure"), "1" | "true")
+            || matches!(p("skip-cert-verify"), "1" | "true")
+        {
+            node["skip-cert-verify"] = json!(true);
+        }
     }
-    if p("insecure") == "1" || p("allowInsecure") == "1" || p("skip-cert-verify") == "true" {
-        node["skip-cert-verify"] = json!(true);
-    }
-    if kind == "vless" && ["tls", "reality"].contains(&p("security")) {
-        node["tls"] = json!(true);
-        if p("security") == "reality" && !p("pbk").is_empty() {
+    if kind == "vless" {
+        let sec = p("security").to_ascii_lowercase();
+        let tls_param = p("tls").to_ascii_lowercase();
+        if sec == "reality" {
+            if p("pbk").is_empty() {
+                return None;
+            }
+            node["tls"] = json!(true);
             node["reality-opts"] = json!({"public-key": p("pbk")});
             if !p("sid").is_empty() {
                 node["reality-opts"]["short-id"] = json!(p("sid"));
             }
+        } else if sec == "tls" || matches!(tls_param.as_str(), "1" | "true" | "tls") {
+            node["tls"] = json!(true);
         }
     }
     Some(node)
@@ -539,9 +689,15 @@ fn is_clash_yaml(content: &str) -> bool {
     let Ok(Value::Object(parsed)) = serde_yaml::from_str::<Value>(content) else {
         return false;
     };
-    ["proxies", "proxy-providers", "proxy-groups", "rules"]
-        .iter()
-        .any(|key| parsed.contains_key(*key))
+    [
+        "proxies",
+        "proxy-providers",
+        "proxy-groups",
+        "rule-providers",
+        "rules",
+    ]
+    .iter()
+    .any(|key| parsed.contains_key(*key))
 }
 
 pub fn convert_subscription(content: &str) -> Result<String> {
@@ -560,7 +716,14 @@ pub fn convert_subscription(content: &str) -> Result<String> {
         bail!("No supported proxy URIs or Clash configuration found");
     }
 
-    let mut names: Vec<Value> = Vec::new();
+    let mut names: Vec<Value> = Vec::with_capacity(nodes.len());
+    let mut reserved: HashSet<String> = BUILTIN_PROXY_NAMES
+        .iter()
+        .map(|s| s.to_ascii_uppercase())
+        .collect();
+    for node in &nodes {
+        reserved.insert(string(node, "name").trim().to_ascii_uppercase());
+    }
     let mut seen: HashSet<String> = BUILTIN_PROXY_NAMES
         .iter()
         .map(|s| s.to_ascii_uppercase())
@@ -568,10 +731,18 @@ pub fn convert_subscription(content: &str) -> Result<String> {
     for node in &mut nodes {
         let base_name = string(node, "name").trim().to_string();
         let mut name = base_name.clone();
-        let mut suffix = 1;
-        while !seen.insert(name.to_ascii_uppercase()) {
-            suffix += 1;
-            name = format!("{} ({})", base_name, suffix);
+        if !seen.insert(name.to_ascii_uppercase()) {
+            let mut suffix = 2usize;
+            loop {
+                let candidate = format!("{} ({})", base_name, suffix);
+                let upper = candidate.to_ascii_uppercase();
+                if !reserved.contains(&upper) && seen.insert(upper.clone()) {
+                    reserved.insert(upper);
+                    name = candidate;
+                    break;
+                }
+                suffix += 1;
+            }
         }
         node["name"] = json!(name);
         names.push(json!(name));
@@ -696,7 +867,7 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
 
     let server_interval = header_str(headers, &["profile-update-interval"])
         .and_then(|s| s.parse::<u32>().ok())
-        .map(|hours| hours.saturating_mul(60)); // Mihomo/Clash header is in hours -> minutes
+        .map(|hours| hours.clamp(1, 720).saturating_mul(60)); // Mihomo/Clash header is in hours -> minutes
 
     let profile_logo = header_str(headers, &["profile-logo", "x-profile-logo"])
         .filter(|u| u.starts_with("https://") || u.starts_with("http://") || u.starts_with("data:image/"));
@@ -708,17 +879,25 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
     let support_url = header_str(headers, &["support-url", "profile-web-page-url"])
         .filter(|u| u.starts_with("https://") || u.starts_with("http://") || u.starts_with("tg://"));
 
-    let display_mode = header_str(headers, &["display-mode", "x-display-mode"]).and_then(|m| {
-        match m.to_ascii_lowercase().as_str() {
-            "single" => Some("single".to_string()),
-            "full" => Some("full".to_string()),
-            _ => None,
-        }
+    let display_mode = header_str(
+        headers,
+        &["display-mode", "x-display-mode", "profile-display-mode"],
+    )
+    .and_then(|m| match m.to_ascii_lowercase().as_str() {
+        "single" | "simple" => Some("single".to_string()),
+        "full" => Some("full".to_string()),
+        _ => None,
     });
 
-    let protocols_hidden = header_str(headers, &["protocols-hidden", "x-protocols-hidden"]).map(|v| {
-        matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")
-    });
+    let protocols_hidden = header_str(
+        headers,
+        &[
+            "protocols-hidden",
+            "x-protocols-hidden",
+            "profile-protocols-hidden",
+        ],
+    )
+    .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
     let device_status = if header_str(headers, &["x-hwid-max-devices-reached"])
         .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
@@ -768,11 +947,14 @@ pub fn extract_yaml_comment_title(content: &str) -> Option<String> {
     None
 }
 
-/// Parse `clash://install-config?url=...&name=...`, `mihomo://...`, `qzyrium://...` deep links.
+/// Parse `clash://install-config?url=...&name=...`, `clash-meta://...`, `clashmeta://...`,
+/// `mihomo://...`, `qzyrium://...` deep links.
 pub fn parse_clash_deep_link(raw: &str) -> Option<(String, Option<String>)> {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
     if !(lower.starts_with("clash://")
+        || lower.starts_with("clash-meta://")
+        || lower.starts_with("clashmeta://")
         || lower.starts_with("mihomo://")
         || lower.starts_with("qzyrium://"))
     {
@@ -861,7 +1043,10 @@ pub fn is_probable_subscription_url(raw: &str) -> bool {
 /// Compute deterministic per-origin HMAC-SHA256 hardware device ID header (`x-hwid`).
 pub fn compute_hwid_header(url_str: &str, machine_salt: &str) -> String {
     let origin = Url::parse(url_str)
-        .map(|u| format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")))
+        .map(|u| match u.port() {
+            Some(port) => format!("{}://{}:{}", u.scheme(), u.host_str().unwrap_or(""), port),
+            None => format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")),
+        })
         .unwrap_or_else(|_| url_str.to_string());
     let mut mac = HmacSha256::new_from_slice(machine_salt.as_bytes())
         .expect("HMAC accepts any key length");
@@ -889,7 +1074,7 @@ pub fn compute_subscription_health(
     let quota_state = if total > 0 {
         if used >= total {
             Some(QuotaHealth::Exhausted)
-        } else if percent >= 85.0 {
+        } else if percent >= 90.0 {
             Some(QuotaHealth::Near)
         } else {
             Some(QuotaHealth::Normal)
@@ -903,13 +1088,18 @@ pub fn compute_subscription_health(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let (days_remaining, is_expired, is_expiring_soon) = match info.expire {
-        Some(exp) if exp > 0 => {
-            let diff = (exp as i64) - now_secs;
+        Some(raw_exp) if raw_exp > 0 => {
+            let exp_secs = if raw_exp > 10_000_000_000 {
+                (raw_exp / 1000) as i64
+            } else {
+                raw_exp as i64
+            };
+            let diff = exp_secs - now_secs;
             if diff <= 0 {
                 (Some(0), true, false)
             } else {
                 let days = (diff + 86399) / 86400;
-                (Some(days), false, days <= 7)
+                (Some(days), false, days <= 3)
             }
         }
         _ => (None, false, false),
@@ -977,16 +1167,44 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
             .decode(cleaned.as_bytes())
             .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(cleaned.trim_end_matches('=').as_bytes()))?
     } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
-            .build()?;
-        let resp = client.get(trimmed).send().await?.error_for_status()?;
-        let raw = resp.bytes().await?;
-        if raw.is_empty() || raw.len() > 4 * 1024 * 1024 {
+        let parsed = Url::parse(trimmed).context("Invalid profile logo URL")?;
+        if let Some(host) = parsed.host_str() {
+            let h = host.to_ascii_lowercase();
+            if h == "localhost"
+                || h.ends_with(".localhost")
+                || h.ends_with(".local")
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+            {
+                bail!("Loopback profile logo URLs are blocked");
+            }
+        }
+        static ASSET_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = ASSET_CLIENT.get_or_init(|| {
+            reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
+                .build()
+                .expect("Failed to create shared asset HTTP client")
+        });
+        let mut resp = client.get(parsed).send().await?.error_for_status()?;
+        const MAX_LOGO_BYTES: usize = 4 * 1024 * 1024;
+        if resp.content_length().is_some_and(|n| n as usize > MAX_LOGO_BYTES) {
             bail!("Profile logo size out of bounds");
         }
-        raw.to_vec()
+        let mut raw = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if raw.len().saturating_add(chunk.len()) > MAX_LOGO_BYTES {
+                bail!("Profile logo size out of bounds");
+            }
+            raw.extend_from_slice(&chunk);
+        }
+        if raw.is_empty() {
+            bail!("Profile logo size out of bounds");
+        }
+        raw
     } else {
         bail!("Unsupported profile logo URL scheme");
     };
@@ -1103,16 +1321,39 @@ pub fn parse_offline_proxies(
             }
 
             if let Some(rel_path) = p_map.get("path").and_then(|v| v.as_str()) {
-                let candidate = mihomo_run_dir.join(rel_path);
-                if let Ok(meta) = std::fs::metadata(&candidate) {
-                    if meta.len() <= 8 * 1024 * 1024 {
-                        if let Ok(raw) = std::fs::read_to_string(&candidate) {
-                            if let Ok(parsed) = serde_yaml::from_str::<Value>(&raw) {
-                                if let Some(arr) = parsed.get("proxies").and_then(|v| v.as_array()) {
-                                    for item in arr {
-                                        if let Some(obj) = item.as_object() {
-                                            if let Some(n) = add_node(obj, prefix, suffix) {
-                                                prov_nodes.push(n);
+                let rel = Path::new(rel_path);
+                let has_traversal = rel.is_absolute()
+                    || rel.components().any(|c| {
+                        matches!(
+                            c,
+                            std::path::Component::ParentDir
+                                | std::path::Component::RootDir
+                                | std::path::Component::Prefix(_)
+                        )
+                    });
+                if !has_traversal {
+                    let candidate = mihomo_run_dir.join(rel);
+                    let confined = match (
+                        std::fs::canonicalize(mihomo_run_dir),
+                        std::fs::canonicalize(&candidate),
+                    ) {
+                        (Ok(base), Ok(target)) => target.starts_with(&base),
+                        _ => false,
+                    };
+                    if confined {
+                        if let Ok(meta) = std::fs::metadata(&candidate) {
+                            if meta.len() <= 8 * 1024 * 1024 {
+                                if let Ok(raw) = std::fs::read_to_string(&candidate) {
+                                    if let Ok(parsed) = serde_yaml::from_str::<Value>(&raw) {
+                                        if let Some(arr) =
+                                            parsed.get("proxies").and_then(|v| v.as_array())
+                                        {
+                                            for item in arr {
+                                                if let Some(obj) = item.as_object() {
+                                                    if let Some(n) = add_node(obj, prefix, suffix) {
+                                                        prov_nodes.push(n);
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1403,21 +1644,36 @@ pub async fn download_emoji_svg(emoji: &str, emoji_dir: &Path) -> Result<PathBuf
         "https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/{}.svg",
         hex
     );
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
-        .build()?;
-    let bytes = client
-        .get(&url)
-        .send()
-        .await?
-        .error_for_status()?
-        .bytes()
-        .await?;
-    if bytes.is_empty() || bytes.len() > 512 * 1024 {
+    static EMOJI_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = EMOJI_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("Failed to create shared emoji HTTP client")
+    });
+    let mut resp = client.get(&url).send().await?.error_for_status()?;
+    const MAX_EMOJI_BYTES: usize = 512 * 1024;
+    if resp
+        .content_length()
+        .is_some_and(|n| n as usize > MAX_EMOJI_BYTES)
+    {
         bail!("Invalid emoji SVG size");
     }
-    write_atomic(&dest, &bytes, false)?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_EMOJI_BYTES {
+            bail!("Invalid emoji SVG size");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        bail!("Invalid emoji SVG size");
+    }
+    let dest_clone = dest.clone();
+    tokio::task::spawn_blocking(move || write_atomic(&dest_clone, &bytes, false))
+        .await
+        .context("Emoji save task panicked")??;
     Ok(dest)
 }
 

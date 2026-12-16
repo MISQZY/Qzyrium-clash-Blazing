@@ -37,16 +37,40 @@ fn stage(path: &Path, content: &[u8]) -> Result<NamedTempFile> {
     Ok(file)
 }
 
+fn persist_with_retry(mut file: NamedTempFile, target: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        const RETRY_DELAYS_MS: [u64; 8] = [10, 20, 40, 60, 80, 100, 120, 150];
+        for delay_ms in RETRY_DELAYS_MS {
+            match file.persist(target) {
+                Ok(_) => return Ok(()),
+                Err(err) => {
+                    let retryable = err.error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(err.error.raw_os_error(), Some(5 | 32 | 33));
+                    if !retryable {
+                        return Err(err.error)
+                            .with_context(|| format!("Cannot replace {}", target.display()));
+                    }
+                    file = err.file;
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+            }
+        }
+    }
+    file.persist(target)
+        .map(|_| ())
+        .map_err(|e| e.error)
+        .with_context(|| format!("Cannot replace {}", target.display()))
+}
+
 /// Persist a sibling file without unlinking the destination on rename failure.
 pub fn write_atomic(path: &Path, content: &[u8], keep_backup: bool) -> Result<()> {
     let file = stage(path, content)?;
     if keep_backup && path.try_exists()? {
         let old = fs::read(path)?;
-        stage(path, &old)?.persist(backup_path(path))?;
+        persist_with_retry(stage(path, &old)?, &backup_path(path))?;
     }
-    file.persist(path)
-        .with_context(|| format!("Cannot replace {}", path.display()))?;
-    Ok(())
+    persist_with_retry(file, path)
 }
 
 struct Replacement {
@@ -84,12 +108,12 @@ impl WriteBatch {
     pub fn commit(self) -> Result<()> {
         let mut applied: Vec<(PathBuf, Option<NamedTempFile>)> = Vec::new();
         for Replacement { target, new, old } in self.0 {
-            if let Err(err) = new.persist(&target) {
+            if let Err(err) = persist_with_retry(new, &target) {
                 let mut failures = Vec::new();
                 for (path, original) in applied.into_iter().rev() {
                     let result = match original {
-                        Some(file) => file.persist(&path).map(|_| ()).map_err(|e| e.error),
-                        None => fs::remove_file(&path),
+                        Some(file) => persist_with_retry(file, &path).map_err(|e| e.to_string()),
+                        None => fs::remove_file(&path).map_err(|e| e.to_string()),
                     };
                     if let Err(error) = result {
                         failures.push(format!("{}: {}", path.display(), error));
@@ -103,7 +127,7 @@ impl WriteBatch {
                         failures.join(", ")
                     );
                 }
-                return Err(err).with_context(|| format!("Cannot replace {}", target.display()));
+                return Err(err);
             }
             applied.push((target, old));
         }

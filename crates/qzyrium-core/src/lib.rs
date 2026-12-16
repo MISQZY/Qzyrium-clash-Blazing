@@ -29,6 +29,7 @@ pub use profile_manager::{ProfileFetchOptions, ProfileManager};
 pub use settings::SettingService;
 pub use themes::{CustomLocalizationStore, CustomThemePack, ThemeStore};
 pub use traits::{SysProxyDriver, VpnTunnelDriver};
+pub use updater::AppReleaseTarget;
 
 pub fn core_version() -> &'static str {
     env!("CARGO_PKG_VERSION")

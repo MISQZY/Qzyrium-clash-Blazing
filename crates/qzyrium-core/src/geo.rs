@@ -124,7 +124,35 @@ pub fn guess_country_from_name(name: &str) -> Option<String> {
             && lookup_country_center(token).is_some()
             && !matches!(
                 token,
-                "V2" | "SS" | "IP" | "WS" | "H2" | "UP" | "OK" | "NO" | "ON" | "TV" | "AI"
+                "V2" | "SS"
+                    | "IP"
+                    | "WS"
+                    | "H2"
+                    | "UP"
+                    | "OK"
+                    | "NO"
+                    | "ON"
+                    | "TV"
+                    | "AI"
+                    | "IN"
+                    | "AT"
+                    | "TO"
+                    | "BY"
+                    | "IS"
+                    | "IT"
+                    | "MY"
+                    | "ME"
+                    | "AM"
+                    | "DO"
+                    | "ID"
+                    | "BE"
+                    | "SO"
+                    | "OR"
+                    | "AS"
+                    | "OF"
+                    | "IF"
+                    | "AN"
+                    | "GO"
             )
         {
             return Some(token.to_string());
@@ -134,15 +162,22 @@ pub fn guess_country_from_name(name: &str) -> Option<String> {
 }
 
 pub struct LocalGeoIp {
-    reader: Option<maxminddb::Reader<Vec<u8>>>,
+    reader: Option<maxminddb::Reader<maxminddb::Mmap>>,
 }
 
 impl LocalGeoIp {
     pub fn open(mmdb_path: &Path) -> Self {
-        let reader = std::fs::read(mmdb_path)
-            .ok()
-            .and_then(|bytes| maxminddb::Reader::from_source(bytes).ok());
+        let reader = maxminddb::Reader::open_mmap(mmdb_path).ok();
         Self { reader }
+    }
+
+    /// Drop the cached memory-mapped GeoIP database (releases file handle & mapped pages).
+    pub fn clear_cache() {
+        if let Some(lock) = CACHED_GEOIP.get() {
+            if let Ok(mut guard) = lock.write() {
+                *guard = None;
+            }
+        }
     }
 
     /// Return a cached `Arc<LocalGeoIp>` for `mmdb_path`, reloading only if path or mtime changed.
@@ -258,14 +293,44 @@ struct MinimalProxyEntry {
     dialer_proxy: Option<String>,
 }
 
+fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Deserialize, Default)]
+struct MinimalProviderOverride {
+    #[serde(rename = "additional-prefix", default)]
+    prefix: String,
+    #[serde(rename = "additional-suffix", default)]
+    suffix: String,
+}
+
+#[derive(Deserialize, Default)]
+struct MinimalProxyProvider {
+    #[serde(default, deserialize_with = "null_to_default")]
+    payload: Vec<MinimalProxyEntry>,
+    #[serde(rename = "override", default)]
+    override_cfg: Option<MinimalProviderOverride>,
+}
+
 #[derive(Deserialize)]
 struct MinimalProfileDoc {
     #[serde(rename = "mixed-port", default)]
     mixed_port: Option<u16>,
     #[serde(rename = "log-level", default)]
     log_level: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     proxies: Vec<MinimalProxyEntry>,
+    #[serde(
+        rename = "proxy-providers",
+        default,
+        deserialize_with = "null_to_default"
+    )]
+    proxy_providers: HashMap<String, MinimalProxyProvider>,
 }
 
 pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
@@ -281,6 +346,28 @@ pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
             server_map.insert(p.name, (p.server, p.dialer_proxy));
         }
     }
+    for prov in doc.proxy_providers.into_values() {
+        let prefix = prov
+            .override_cfg
+            .as_ref()
+            .map(|o| o.prefix.as_str())
+            .unwrap_or("");
+        let suffix = prov
+            .override_cfg
+            .as_ref()
+            .map(|o| o.suffix.as_str())
+            .unwrap_or("");
+        for p in prov.payload {
+            if !p.name.is_empty() {
+                let full_name = if prefix.is_empty() && suffix.is_empty() {
+                    p.name
+                } else {
+                    format!("{}{}{}", prefix, p.name, suffix)
+                };
+                server_map.entry(full_name).or_insert((p.server, p.dialer_proxy));
+            }
+        }
+    }
     CachedProfileHeader {
         mixed_port: doc.mixed_port,
         log_level: doc.log_level,
@@ -290,11 +377,14 @@ pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
 
 /// Resolve user's real direct origin geolocation (using ipwho.is / ipapi.co without proxy).
 pub async fn fetch_direct_origin() -> Option<GlobePoint> {
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(6))
-        .build()
-        .ok()?;
+    static DIRECT_CLIENT: OnceLock<Client> = OnceLock::new();
+    let client = DIRECT_CLIENT.get_or_init(|| {
+        Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(6))
+            .build()
+            .expect("Failed to initialize direct GeoIP HTTP client")
+    });
 
     if let Ok(resp) = client.get("https://ipwho.is/").send().await {
         if let Ok(val) = resp.json::<Value>().await {
@@ -302,8 +392,34 @@ pub async fn fetch_direct_origin() -> Option<GlobePoint> {
                 if let (Some(lat), Some(lon)) =
                     (val["latitude"].as_f64(), val["longitude"].as_f64())
                 {
+                    if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+                        let city = val["city"].as_str().map(String::from);
+                        let country = val["country"].as_str().map(String::from);
+                        let code = val["country_code"].as_str().map(|s| s.to_ascii_uppercase());
+                        let label = match (&city, &country) {
+                            (Some(ci), Some(co)) if !ci.is_empty() => format!("{}, {}", ci, co),
+                            (_, Some(co)) => co.clone(),
+                            _ => code.clone().unwrap_or_else(|| "Origin".to_string()),
+                        };
+                        return Some(GlobePoint {
+                            lat: lat as f32,
+                            lon: lon as f32,
+                            label,
+                            country_code: code,
+                            city,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(resp) = client.get("https://ipapi.co/json/").send().await {
+        if let Ok(val) = resp.json::<Value>().await {
+            if let (Some(lat), Some(lon)) = (val["latitude"].as_f64(), val["longitude"].as_f64()) {
+                if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
                     let city = val["city"].as_str().map(String::from);
-                    let country = val["country"].as_str().map(String::from);
+                    let country = val["country_name"].as_str().map(String::from);
                     let code = val["country_code"].as_str().map(|s| s.to_ascii_uppercase());
                     let label = match (&city, &country) {
                         (Some(ci), Some(co)) if !ci.is_empty() => format!("{}, {}", ci, co),
@@ -318,28 +434,6 @@ pub async fn fetch_direct_origin() -> Option<GlobePoint> {
                         city,
                     });
                 }
-            }
-        }
-    }
-
-    if let Ok(resp) = client.get("https://ipapi.co/json/").send().await {
-        if let Ok(val) = resp.json::<Value>().await {
-            if let (Some(lat), Some(lon)) = (val["latitude"].as_f64(), val["longitude"].as_f64()) {
-                let city = val["city"].as_str().map(String::from);
-                let country = val["country_name"].as_str().map(String::from);
-                let code = val["country_code"].as_str().map(|s| s.to_ascii_uppercase());
-                let label = match (&city, &country) {
-                    (Some(ci), Some(co)) if !ci.is_empty() => format!("{}, {}", ci, co),
-                    (_, Some(co)) => co.clone(),
-                    _ => code.clone().unwrap_or_else(|| "Origin".to_string()),
-                };
-                return Some(GlobePoint {
-                    lat: lat as f32,
-                    lon: lon as f32,
-                    label,
-                    country_code: code,
-                    city,
-                });
             }
         }
     }
@@ -375,6 +469,19 @@ pub fn resolve_globe_locations_for_mode(
     groups: &[ProxyGroup],
     nodes: &HashMap<String, ProxyNode>,
     connections: &[ConnectionItem],
+    active_mode: Option<crate::VpnMode>,
+) -> GlobeLocations {
+    resolve_globe_chains(origin, geoip, server_map, groups, nodes,
+        connections.iter().map(|c| (c.chains.as_slice(), 1)), active_mode)
+}
+
+pub fn resolve_globe_chains<'a>(
+    origin: Option<GlobePoint>,
+    geoip: Option<&LocalGeoIp>,
+    server_map: &HashMap<String, (String, Option<String>)>,
+    groups: &[ProxyGroup],
+    nodes: &HashMap<String, ProxyNode>,
+    connections: impl ExactSizeIterator<Item = (&'a [String], usize)>,
     active_mode: Option<crate::VpnMode>,
 ) -> GlobeLocations {
     let Some(mode) = active_mode else {
@@ -431,10 +538,10 @@ pub fn resolve_globe_locations_for_mode(
             *counts.entry(path).or_default() += count;
         }
     };
-    for connection in connections {
+    let has_connections = connections.len() > 0;
+    for (chains, count) in connections {
         // Mihomo reports exit first, followed by upstream nodes and group selectors.
-        let path = connection
-            .chains
+        let path = chains
             .iter()
             .enumerate()
             .rev()
@@ -444,7 +551,7 @@ pub fn resolve_globe_locations_for_mode(
             })
             .map(|(_, name)| name.clone())
             .collect();
-        add(path, 1);
+        add(path, count);
     }
     for group in groups {
         if group.name.eq_ignore_ascii_case("GLOBAL") != (mode == crate::VpnMode::Global)
@@ -513,7 +620,7 @@ pub fn resolve_globe_locations_for_mode(
         Some("originUnavailable".into())
     } else if !routes.is_empty() {
         None
-    } else if ranked.is_empty() && !connections.is_empty() {
+    } else if ranked.is_empty() && has_connections {
         Some("direct".into())
     } else if geoip.is_some_and(|g| g.is_available()) {
         Some("locating".into())
