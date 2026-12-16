@@ -37,26 +37,32 @@ fn stage(path: &Path, content: &[u8]) -> Result<NamedTempFile> {
     Ok(file)
 }
 
+#[cfg(windows)]
 fn persist_with_retry(mut file: NamedTempFile, target: &Path) -> Result<()> {
-    #[cfg(windows)]
-    {
-        const RETRY_DELAYS_MS: [u64; 8] = [10, 20, 40, 60, 80, 100, 120, 150];
-        for delay_ms in RETRY_DELAYS_MS {
-            match file.persist(target) {
-                Ok(_) => return Ok(()),
-                Err(err) => {
-                    let retryable = err.error.kind() == std::io::ErrorKind::PermissionDenied
-                        || matches!(err.error.raw_os_error(), Some(5 | 32 | 33));
-                    if !retryable {
-                        return Err(err.error)
-                            .with_context(|| format!("Cannot replace {}", target.display()));
-                    }
-                    file = err.file;
-                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+    const RETRY_DELAYS_MS: [u64; 8] = [10, 20, 40, 60, 80, 100, 120, 150];
+    for delay_ms in RETRY_DELAYS_MS {
+        match file.persist(target) {
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                let retryable = err.error.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(err.error.raw_os_error(), Some(5 | 32 | 33));
+                if !retryable {
+                    return Err(err.error)
+                        .with_context(|| format!("Cannot replace {}", target.display()));
                 }
+                file = err.file;
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
             }
         }
     }
+    file.persist(target)
+        .map(|_| ())
+        .map_err(|e| e.error)
+        .with_context(|| format!("Cannot replace {}", target.display()))
+}
+
+#[cfg(not(windows))]
+fn persist_with_retry(file: NamedTempFile, target: &Path) -> Result<()> {
     file.persist(target)
         .map(|_| ())
         .map_err(|e| e.error)
