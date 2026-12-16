@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""
+Build script for Qzyrium Clash Android (Phone, Tablet & Android TV universal APK).
+
+Steps:
+1. Optionally fetches official Android Mihomo binaries (`libmihomo.so`),
+   `hev-socks5-tunnel` (`libhev-socks5-tunnel.so`), and GeoIP/GeoSite databases (`--fetch-deps`).
+2. Builds `crates/qzyrium-mobile` via `cargo-ndk` into `android/app/src/main/jniLibs/<abi>/libqzyrium_mobile.so`.
+3. Copies bundled geodata (`country.mmdb`, `geoip.dat`, `geosite.dat`) into `android/app/src/main/assets/geo/`.
+4. Invokes Gradle (`assembleDebug` or `assembleRelease`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ANDROID_DIR = ROOT / "android"
+JNI_LIBS = ANDROID_DIR / "app" / "src" / "main" / "jniLibs"
+GEO_ASSETS = ANDROID_DIR / "app" / "src" / "main" / "assets" / "geo"
+DEFAULT_ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64"]
+USER_AGENT = "QzyriumClash-AndroidBuilder/1.0"
+RESOURCES_LOCK_PATH = ROOT / "scripts" / "resources.lock.json"
+
+
+def load_geodata_lock() -> list[dict[str, str]]:
+    lock = json.loads(RESOURCES_LOCK_PATH.read_text(encoding="utf-8"))
+    return lock["geodata"]["files"]
+
+
+def run(cmd: list[str], cwd: Path = ROOT) -> None:
+    print(f">>> {' '.join(cmd)}")
+    subprocess.run(cmd, cwd=str(cwd), check=True)
+
+
+def http_get_bytes(url: str, max_bytes: int = 120 * 1024 * 1024) -> bytes:
+    headers = {"User-Agent": USER_AGENT}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token and "api.github.com" in url:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        data = resp.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise RuntimeError(f"Download exceeded {max_bytes} bytes: {url}")
+        return data
+
+
+def verify_sha256(data: bytes, expected_hex: str | None, label: str) -> None:
+    if not expected_hex:
+        return
+    clean = expected_hex.lower().removeprefix("sha256:").strip()
+    actual = hashlib.sha256(data).hexdigest().lower()
+    if actual != clean:
+        raise RuntimeError(f"SHA-256 mismatch for {label}: expected {clean}, got {actual}")
+    print(f"Verified SHA-256 for {label}: {actual[:12]}…")
+
+
+def fetch_mihomo_android(abis: list[str]) -> None:
+    print("Fetching latest MetaCubeX/mihomo Android binaries...")
+    rel = json.loads(http_get_bytes("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"))
+    assets = rel.get("assets", [])
+
+    # Load optional checksums.txt if present
+    checksums: dict[str, str] = {}
+    for a in assets:
+        if a.get("name") == "checksums.txt":
+            txt = http_get_bytes(a["browser_download_url"], max_bytes=2 * 1024 * 1024).decode("utf-8", "ignore")
+            for line in txt.splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 2 and len(parts[0]) == 64:
+                    checksums[parts[-1].lstrip("*")] = parts[0].lower()
+            break
+
+    patterns = {
+        "arm64-v8a": re.compile(r"^mihomo-android-arm64-v8-v[\d.]+\.gz$"),
+        "armeabi-v7a": re.compile(r"^mihomo-android-armv7-v[\d.]+\.gz$"),
+        "x86_64": re.compile(r"^mihomo-android-amd64-compatible-v[\d.]+\.gz$|^mihomo-android-amd64-v[\d.]+\.gz$"),
+    }
+
+    for abi in abis:
+        pat = patterns.get(abi)
+        if not pat:
+            continue
+        asset = next((a for a in assets if pat.match(a.get("name", ""))), None)
+        if not asset:
+            # Relaxed fallback excluding go1xx variants
+            prefix = {
+                "arm64-v8a": "mihomo-android-arm64",
+                "armeabi-v7a": "mihomo-android-armv7",
+                "x86_64": "mihomo-android-amd64",
+            }[abi]
+            asset = next(
+                (
+                    a
+                    for a in assets
+                    if a.get("name", "").startswith(prefix)
+                    and a.get("name", "").endswith(".gz")
+                    and "-go1" not in a.get("name", "")
+                ),
+                None,
+            )
+        if not asset:
+            raise RuntimeError(f"Could not find Mihomo Android asset for ABI {abi}")
+
+        name = asset["name"]
+        print(f"Downloading {name} -> jniLibs/{abi}/libmihomo.so")
+        raw = http_get_bytes(asset["browser_download_url"])
+        expected = asset.get("digest") or checksums.get(name)
+        verify_sha256(raw, expected, name)
+
+        dest_dir = JNI_LIBS / abi
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_file = dest_dir / "libmihomo.so"
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+            dest_file.write_bytes(gz.read())
+        dest_file.chmod(0o755)
+
+
+def fetch_hev_socks5_tunnel(abis: list[str]) -> None:
+    print("Fetching latest heiher/hev-socks5-tunnel Android native libraries...")
+    try:
+        rel = json.loads(
+            http_get_bytes("https://api.github.com/repos/heiher/hev-socks5-tunnel/releases/latest")
+        )
+        assets = rel.get("assets", [])
+        aar = next(
+            (
+                a
+                for a in assets
+                if a.get("name", "").endswith(".aar")
+                or (
+                    a.get("name", "").endswith(".zip")
+                    and "android" in a.get("name", "").lower()
+                )
+            ),
+            None,
+        )
+        if not aar:
+            print("Warning: No prebuilt Android AAR found in heiher/hev-socks5-tunnel release; skipping.")
+            return
+        raw = http_get_bytes(aar["browser_download_url"])
+        verify_sha256(raw, aar.get("digest"), aar["name"])
+        extracted = 0
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            for member in zf.namelist():
+                if not member.endswith("libhev-socks5-tunnel.so"):
+                    continue
+                for abi in abis:
+                    if f"/{abi}/" in f"/{member}":
+                        dest_dir = JNI_LIBS / abi
+                        dest_dir.mkdir(parents=True, exist_ok=True)
+                        (dest_dir / "libhev-socks5-tunnel.so").write_bytes(zf.read(member))
+                        print(f"Extracted jniLibs/{abi}/libhev-socks5-tunnel.so")
+                        extracted += 1
+        if extracted == 0:
+            print("Warning: Archive contained no matching libhev-socks5-tunnel.so entries.")
+    except Exception as exc:
+        print(f"Warning: Could not fetch hev-socks5-tunnel automatically ({exc}); continuing without it.")
+
+
+def fetch_geodata_assets() -> None:
+    GEO_ASSETS.mkdir(parents=True, exist_ok=True)
+    for item in load_geodata_lock():
+        name = item["name"]
+        url = item["url"]
+        expected = item["sha256"].lower()
+        dst = GEO_ASSETS / name
+        if dst.is_file():
+            actual = hashlib.sha256(dst.read_bytes()).hexdigest().lower()
+            if actual == expected:
+                print(f"Verified existing geodata {name}: {actual[:12]}…")
+                continue
+        print(f"Downloading locked geodata {name}...")
+        data = http_get_bytes(url)
+        verify_sha256(data, expected, name)
+        dst.write_bytes(data)
+
+
+def build_rust_jni(abis: list[str], release: bool) -> None:
+    cmd = ["cargo", "ndk"]
+    for abi in abis:
+        cmd.extend(["-t", abi])
+    cmd.extend(["-o", str(JNI_LIBS), "build", "-p", "qzyrium-mobile"])
+    if release:
+        cmd.append("--release")
+    run(cmd, cwd=ROOT)
+
+
+def copy_geo_assets() -> None:
+    GEO_ASSETS.mkdir(parents=True, exist_ok=True)
+    search_dirs = [
+        ROOT / "resources" / "files",
+        ROOT / "crates" / "qzyrium-desktop" / "resources" / "files",
+    ]
+    for item in load_geodata_lock():
+        name = item["name"]
+        expected = item["sha256"].lower()
+        for src_dir in search_dirs:
+            candidate = src_dir / name
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                actual = hashlib.sha256(candidate.read_bytes()).hexdigest().lower()
+                if actual == expected:
+                    shutil.copy2(candidate, GEO_ASSETS / name)
+                    print(f"Copied verified geo asset: {name}")
+                    break
+                print(f"Skipping {candidate} (SHA-256 mismatch with resources.lock.json)")
+
+
+def copy_mihomo_binaries(mihomo_dir: Path | None, abis: list[str]) -> None:
+    if not mihomo_dir or not mihomo_dir.is_dir():
+        return
+    mapping = {
+        "arm64-v8a": ["mihomo-android-arm64-v8", "mihomo-android-arm64", "libmihomo-arm64-v8a.so"],
+        "armeabi-v7a": ["mihomo-android-armv7", "libmihomo-armeabi-v7a.so"],
+        "x86_64": ["mihomo-android-amd64", "mihomo-android-x86_64", "libmihomo-x86_64.so"],
+    }
+    for abi in abis:
+        dest_dir = JNI_LIBS / abi
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for cand_name in mapping.get(abi, []):
+            src = mihomo_dir / cand_name
+            if src.is_file():
+                dst = dest_dir / "libmihomo.so"
+                shutil.copy2(src, dst)
+                print(f"Bundled {src.name} -> {dst.relative_to(ROOT)}")
+                break
+
+
+def copy_hev_tunnel_libs(hev_dir: Path | None, abis: list[str]) -> None:
+    if not hev_dir or not hev_dir.is_dir():
+        return
+    for abi in abis:
+        candidates = [
+            hev_dir / abi / "libhev-socks5-tunnel.so",
+            hev_dir / f"libhev-socks5-tunnel-{abi}.so",
+        ]
+        for src in candidates:
+            if src.is_file():
+                dest_dir = JNI_LIBS / abi
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                dst = dest_dir / "libhev-socks5-tunnel.so"
+                shutil.copy2(src, dst)
+                print(f"Bundled {src} -> {dst.relative_to(ROOT)}")
+                break
+
+
+def read_android_version() -> tuple[str, int]:
+    gradle = (ANDROID_DIR / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    ver_match = re.search(r'\bversionName\s*=\s*"([^"]+)"', gradle)
+    code_match = re.search(r'\bversionCode\s*=\s*(\d+)', gradle)
+    if not ver_match or not code_match:
+        raise RuntimeError("Could not read versionName/versionCode from android/app/build.gradle.kts")
+    version_name = ver_match.group(1).strip()
+    version_code = int(code_match.group(1))
+    if version_code < 1:
+        raise RuntimeError(f"Invalid Android versionCode: {version_code}")
+    return version_name, version_code
+
+
+def run_gradle(release: bool, lint: bool = False) -> None:
+    wrapper = ANDROID_DIR / ("gradlew.bat" if os.name == "nt" else "gradlew")
+    gradle_bin = str(wrapper) if wrapper.exists() else ("gradle.bat" if os.name == "nt" else "gradle")
+    tasks = []
+    if lint:
+        tasks.append(":app:lintDebug")
+    tasks.append(":app:assembleRelease" if release else ":app:assembleDebug")
+    run([gradle_bin, *tasks], cwd=ANDROID_DIR)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build Qzyrium Clash Android & Android TV APK")
+    parser.add_argument(
+        "--check-tag",
+        default=None,
+        help="Verify Android release tag (expected android-v<versionName>) against build.gradle.kts and print versionName",
+    )
+    parser.add_argument("--release", action="store_true", help="Build release APK & Rust libs")
+    parser.add_argument("--lint", action="store_true", help="Run Android Lint (:app:lintDebug) during Gradle build")
+    parser.add_argument(
+        "--fetch-deps",
+        action="store_true",
+        help="Automatically download official Android Mihomo, hev-socks5-tunnel & geodata",
+    )
+    parser.add_argument("--skip-rust", action="store_true", help="Skip cargo-ndk build")
+    parser.add_argument("--skip-gradle", action="store_true", help="Skip Gradle APK build")
+    parser.add_argument("--abis", nargs="+", default=DEFAULT_ABIS, help="Target Android ABIs")
+    parser.add_argument(
+        "--mihomo-dir",
+        type=Path,
+        default=None,
+        help="Optional directory with prebuilt mihomo-android-* binaries to bundle as libmihomo.so",
+    )
+    parser.add_argument(
+        "--hev-dir",
+        type=Path,
+        default=None,
+        help="Optional directory with prebuilt libhev-socks5-tunnel.so per ABI for non-root TUN",
+    )
+    args = parser.parse_args()
+
+    if args.check_tag is not None:
+        version_name, _version_code = read_android_version()
+        expected = f"android-v{version_name}"
+        if args.check_tag != expected:
+            parser.error(f"Expected Android release tag {expected}, got {args.check_tag!r}")
+        print(version_name)
+        return 0
+
+    if not args.skip_rust:
+        build_rust_jni(args.abis, args.release)
+    copy_geo_assets()
+    copy_mihomo_binaries(args.mihomo_dir, args.abis)
+    copy_hev_tunnel_libs(args.hev_dir, args.abis)
+    if args.fetch_deps:
+        fetch_mihomo_android(args.abis)
+        fetch_hev_socks5_tunnel(args.abis)
+        fetch_geodata_assets()
+    if not args.skip_gradle:
+        run_gradle(args.release, lint=args.lint)
+    print("Android build pipeline finished successfully.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,868 @@
+package com.qzyrium.vpn.ui.screens
+
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.data.ProfileItem
+import com.qzyrium.vpn.data.SubscriptionUsage
+import com.qzyrium.vpn.data.formatBytes
+import com.qzyrium.vpn.ui.QzyriumUiState
+import com.qzyrium.vpn.ui.components.DesktopSwitch
+import com.qzyrium.vpn.ui.components.DesktopTextField
+import com.qzyrium.vpn.ui.components.QrCodeCanvas
+import com.qzyrium.vpn.ui.components.QrScannerDialog
+import com.qzyrium.vpn.ui.components.ProfileAvatar
+import com.qzyrium.vpn.ui.components.QzyriumEmptyState
+import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
+import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
+import com.qzyrium.vpn.ui.components.QzyriumIconButton
+import com.qzyrium.vpn.ui.components.QzyriumModalDialog
+import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
+import com.qzyrium.vpn.ui.components.SectionTitle
+import com.qzyrium.vpn.ui.theme.LocalDeviceClass
+import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.tr
+import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun formatProfilesCountRu(n: Int): String {
+    val mod100 = n % 100
+    val mod10 = n % 10
+    val word = when {
+        mod100 in 11..14 -> "профилей"
+        mod10 == 1 -> "профиль"
+        mod10 in 2..4 -> "профиля"
+        else -> "профилей"
+    }
+    return "$n $word"
+}
+
+private fun extractProfileHost(url: String?): String? {
+    if (url.isNullOrBlank()) return null
+    return runCatching {
+        URI(url.trim()).host?.takeIf { it.isNotBlank() }
+    }.getOrNull() ?: url.trim()
+}
+
+private fun formatUpdatedTimestamp(millis: Long): String {
+    if (millis <= 0L) return "—"
+    return runCatching {
+        SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(millis))
+    }.getOrDefault("—")
+}
+
+private val LAN_IMPORT_URL_REGEX = Regex(
+    """^http://(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):\d+/?(?:\?.*)?$""",
+)
+
+@Composable
+fun ProfilesScreen(
+    state: QzyriumUiState,
+    onSelectProfile: (String) -> Unit,
+    onRefreshProfile: (ProfileItem) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onReadProfileYaml: suspend (String) -> String,
+    onSaveProfileYaml: (id: String, yaml: String) -> Unit,
+    onImportUrl: (url: String, name: String?, sendHwid: Boolean) -> Unit,
+    onImportYaml: (name: String, yaml: String) -> Unit,
+    onDismissDeepLink: () -> Unit,
+    onStartTvImport: () -> Unit,
+    onStopTvImport: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val deviceClass = LocalDeviceClass.current
+    val isTv = deviceClass == UiDeviceClass.TV
+    val isPhone = deviceClass == UiDeviceClass.PHONE
+    val hasCamera = remember(context) {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
+
+    var showAddDialog by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
+    var editingProfile by remember { mutableStateOf<ProfileItem?>(null) }
+    var editingYamlText by remember { mutableStateOf("") }
+    var addDialogError by remember { mutableStateOf<String?>(null) }
+    var tvActionsProfile by remember { mutableStateOf<ProfileItem?>(null) }
+    var isLocalYamlMode by remember { mutableStateOf(false) }
+    var urlInput by remember { mutableStateOf("") }
+    var nameInput by remember { mutableStateOf("") }
+    var yamlInput by remember { mutableStateOf("") }
+    var sendHwid by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.pendingDeepLinkUrl) {
+        val dl = state.pendingDeepLinkUrl
+        if (!dl.isNullOrBlank()) {
+            urlInput = dl
+            nameInput = state.pendingDeepLinkName.orEmpty()
+            isLocalYamlMode = false
+            showAddDialog = true
+        }
+    }
+
+    val subtitle = tr(
+        formatProfilesCountRu(state.profiles.size),
+        "${state.profiles.size} ${if (state.profiles.size == 1) "profile" else "profiles"}",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = if (isTv) 28.dp else 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Clean header: clear hierarchy (primary Add CTA + secondary tonal QR / Wi-Fi)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionTitle(
+                title = tr("Профили", "Profiles"),
+                subtitle = subtitle,
+                modifier = Modifier.weight(1f).padding(end = 10.dp),
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isPhone && hasCamera) {
+                    QzyriumIconButton(
+                        icon = Icons.Rounded.QrCodeScanner,
+                        contentDescription = "QR",
+                        onClick = { showQrScanner = true },
+                    )
+                }
+                if (isPhone) {
+                    QzyriumIconButton(
+                        icon = Icons.Rounded.QrCode2,
+                        contentDescription = "Wi-Fi",
+                        active = state.tvImportUrl != null,
+                        onClick = {
+                            if (state.tvImportUrl == null) onStartTvImport() else onStopTvImport()
+                        },
+                    )
+                } else {
+                    if (!isTv && hasCamera) {
+                        QzyriumFocusableChip(
+                            label = "QR",
+                            icon = Icons.Rounded.QrCodeScanner,
+                            active = false,
+                            onClick = { showQrScanner = true },
+                        )
+                    }
+                    QzyriumFocusableChip(
+                        label = tr("Wi-Fi импорт", "Wi-Fi Import"),
+                        icon = Icons.Rounded.QrCode2,
+                        active = state.tvImportUrl != null,
+                        onClick = {
+                            if (state.tvImportUrl == null) onStartTvImport() else onStopTvImport()
+                        },
+                    )
+                }
+                QzyriumFocusableChip(
+                    label = if (state.importingProfile) tr("Загрузка…", "Importing…") else tr("Добавить", "Add"),
+                    icon = Icons.Rounded.Add,
+                    active = true,
+                    onClick = { showAddDialog = true },
+                )
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Android TV & LAN QR Web Import Card (scrollable with the list so phones never lose list space)
+            state.tvImportUrl?.let { lanUrl ->
+                item(key = "tv-web-import-card") {
+                    QzyriumFocusableCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp, contentPadding = 16.dp) {
+                        if (isPhone) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                QrCodeCanvas(content = lanUrl, size = 160.dp)
+                                Text(
+                                    text = tr("Импорт по Wi-Fi", "Import over Wi-Fi"),
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = c.foreground,
+                                )
+                                Text(
+                                    text = lanUrl,
+                                    fontSize = 13.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = c.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                QzyriumFocusableChip(
+                                    label = tr("Остановить", "Stop"),
+                                    active = false,
+                                    onClick = onStopTvImport,
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                QrCodeCanvas(content = lanUrl, size = if (isTv) 168.dp else 136.dp)
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = tr("Импорт по Wi-Fi", "Import over Wi-Fi"),
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.foreground,
+                                    )
+                                    Text(
+                                        text = tr(
+                                            "Отсканируйте QR-код с телефона или откройте адрес в той же сети Wi-Fi:",
+                                            "Scan this QR code from your phone or open the address on the same Wi-Fi:",
+                                        ),
+                                        fontSize = 13.sp,
+                                        color = c.mutedForeground,
+                                    )
+                                    Text(
+                                        text = lanUrl,
+                                        fontSize = 14.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    QzyriumFocusableChip(
+                                        label = tr("Остановить", "Stop"),
+                                        active = false,
+                                        onClick = onStopTvImport,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.profiles.isEmpty()) {
+                item(key = "profiles-empty") {
+                    QzyriumEmptyState(
+                        icon = Icons.Rounded.Description,
+                        title = tr("Нет профилей", "No profiles yet"),
+                        subtitle = tr(
+                            "Нажмите «Добавить» или используйте импорт по Wi-Fi.",
+                            "Tap 'Add' or use Wi-Fi QR import to add a subscription.",
+                        ),
+                    )
+                }
+            } else {
+                items(state.profiles, key = { it.id }) { profile ->
+                    val isActive = profile.id == state.activeProfile?.id
+                    CleanProfileCard(
+                        profile = profile,
+                        isActive = isActive,
+                        isTv = isTv,
+                        isBusy = state.importingProfile,
+                        onSelect = { onSelectProfile(profile.id) },
+                        onRefresh = { onRefreshProfile(profile) },
+                        onEditYaml = {
+                            scope.launch {
+                                editingYamlText = onReadProfileYaml(profile.id)
+                                editingProfile = profile
+                            }
+                        },
+                        onDelete = { onDeleteProfile(profile.id) },
+                        onOpenTvActions = { tvActionsProfile = profile },
+                    )
+                }
+            }
+        }
+    }
+
+    // Android TV D-pad Profile Actions Modal
+    tvActionsProfile?.let { prof ->
+        val isActive = prof.id == state.activeProfile?.id
+        QzyriumModalDialog(
+            title = prof.name,
+            onDismiss = { tvActionsProfile = null },
+        ) {
+            if (!isActive) {
+                QzyriumFocusableChip(
+                    label = tr("Выбрать профиль", "Select Profile"),
+                    icon = Icons.Rounded.Check,
+                    active = true,
+                    onClick = {
+                        onSelectProfile(prof.id)
+                        tvActionsProfile = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (!prof.url.isNullOrBlank()) {
+                QzyriumFocusableChip(
+                    label = tr("Обновить подписку", "Update Subscription"),
+                    icon = Icons.Rounded.Refresh,
+                    active = false,
+                    onClick = {
+                        onRefreshProfile(prof)
+                        tvActionsProfile = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            QzyriumFocusableChip(
+                label = tr("Редактировать YAML", "Edit YAML"),
+                icon = Icons.Rounded.Code,
+                active = false,
+                onClick = {
+                    val target = prof
+                    tvActionsProfile = null
+                    scope.launch {
+                        editingYamlText = onReadProfileYaml(target.id)
+                        editingProfile = target
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            QzyriumFocusableChip(
+                label = tr("Удалить профиль", "Delete Profile"),
+                icon = Icons.Rounded.DeleteOutline,
+                active = false,
+                accentColor = c.destructive,
+                onClick = {
+                    onDeleteProfile(prof.id)
+                    tvActionsProfile = null
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    if (showAddDialog) {
+        val emptyUrlMsg = tr("Введите URL подписки (https://...)", "Enter a subscription URL (https://...)")
+        val emptyYamlMsg = tr("Вставьте YAML или ссылки узлов", "Paste YAML or proxy share links")
+        val localDefaultName = tr("Локальный профиль", "Local Profile")
+        QzyriumModalDialog(
+            title = tr("Добавить профиль", "Add Profile"),
+            onDismiss = {
+                showAddDialog = false
+                addDialogError = null
+                onDismissDeepLink()
+            },
+            primaryActionLabel = tr("Импортировать", "Import"),
+            onPrimaryAction = {
+                if (!isLocalYamlMode) {
+                    val trimmedUrl = urlInput.trim()
+                    if (trimmedUrl.isBlank()) {
+                        addDialogError = emptyUrlMsg
+                    } else {
+                        onImportUrl(trimmedUrl, nameInput.trim().ifBlank { null }, sendHwid)
+                        urlInput = ""
+                        nameInput = ""
+                        addDialogError = null
+                        showAddDialog = false
+                        onDismissDeepLink()
+                    }
+                } else {
+                    if (yamlInput.isBlank()) {
+                        addDialogError = emptyYamlMsg
+                    } else {
+                        onImportYaml(nameInput.trim().ifBlank { localDefaultName }, yamlInput)
+                        yamlInput = ""
+                        nameInput = ""
+                        addDialogError = null
+                        showAddDialog = false
+                        onDismissDeepLink()
+                    }
+                }
+            },
+        ) {
+            val modeTabs = remember { listOf("URL", "YAML / URI") }
+            QzyriumSegmentedControl(
+                options = listOf(tr("URL подписки", "Subscription URL"), modeTabs[1]),
+                selectedIndex = if (isLocalYamlMode) 1 else 0,
+                onSelect = {
+                    isLocalYamlMode = it == 1
+                    addDialogError = null
+                },
+            )
+            DesktopTextField(
+                value = nameInput,
+                onValueChange = { nameInput = it },
+                label = tr("Название (необязательно)", "Name (optional)"),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!isLocalYamlMode) {
+                DesktopTextField(
+                    value = urlInput,
+                    onValueChange = {
+                        urlInput = it
+                        addDialogError = null
+                    },
+                    label = "https://...",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = tr("Отправлять HWID устройства", "Send device HWID"),
+                        fontSize = 13.sp,
+                        color = c.mutedForeground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 10.dp),
+                    )
+                    DesktopSwitch(checked = sendHwid, onCheckedChange = { sendHwid = it })
+                }
+            } else {
+                DesktopTextField(
+                    value = yamlInput,
+                    onValueChange = {
+                        yamlInput = it
+                        addDialogError = null
+                    },
+                    singleLine = false,
+                    minLines = 5,
+                    maxLines = 8,
+                    monospace = true,
+                    label = tr("YAML или ссылки vless:// / ss://", "YAML or vless:// / ss:// links"),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            addDialogError?.let { errText ->
+                Text(
+                    text = errText,
+                    fontSize = 12.sp,
+                    color = c.destructive,
+                )
+            }
+        }
+    }
+
+    editingProfile?.let { targetProf ->
+        QzyriumModalDialog(
+            title = "${tr("Редактор YAML", "YAML Editor")}: ${targetProf.name}",
+            onDismiss = { editingProfile = null },
+            primaryActionLabel = tr("Сохранить", "Save & Apply"),
+            onPrimaryAction = {
+                onSaveProfileYaml(targetProf.id, editingYamlText)
+                editingProfile = null
+            },
+            maxWidth = 560.dp,
+        ) {
+            DesktopTextField(
+                value = editingYamlText,
+                onValueChange = { editingYamlText = it },
+                singleLine = false,
+                minLines = 10,
+                maxLines = 16,
+                monospace = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    if (showQrScanner) {
+        QrScannerDialog(
+            onScanned = { scanned ->
+                showQrScanner = false
+                val trimmed = scanned.trim()
+                val deepLink = NativeCore.safeParseDeepLink(trimmed)
+                when {
+                    deepLink != null -> {
+                        urlInput = deepLink.first
+                        nameInput = deepLink.second.orEmpty()
+                        isLocalYamlMode = false
+                        showAddDialog = true
+                    }
+                    LAN_IMPORT_URL_REGEX.matches(trimmed) -> {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
+                        }
+                    }
+                    trimmed.startsWith("http://") || trimmed.startsWith("https://") -> {
+                        urlInput = trimmed
+                        nameInput = ""
+                        isLocalYamlMode = false
+                        showAddDialog = true
+                    }
+                    else -> {
+                        yamlInput = trimmed
+                        nameInput = "QR Import"
+                        isLocalYamlMode = true
+                        showAddDialog = true
+                    }
+                }
+            },
+            onDismiss = { showQrScanner = false },
+        )
+    }
+}
+
+/**
+ * Single-layer Desktop-inspired Profile card:
+ * No nested bordered inner box, no bordered icon squares, no boxed active badge.
+ * Clean typographic hierarchy + hairline separation + borderless ghost utility icons.
+ */
+@Composable
+private fun CleanProfileCard(
+    profile: ProfileItem,
+    isActive: Boolean,
+    isTv: Boolean,
+    isBusy: Boolean,
+    onSelect: () -> Unit,
+    onRefresh: () -> Unit,
+    onEditYaml: () -> Unit,
+    onDelete: () -> Unit,
+    onOpenTvActions: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    val isRemote = !profile.url.isNullOrBlank()
+    val hostSubtitle = remember(profile.url) { extractProfileHost(profile.url) }
+    val updatedLabel = remember(profile.updatedAt) { formatUpdatedTimestamp(profile.updatedAt) }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    // On Android TV, keep the entire card as a single focus target opening the TV actions dialog
+    // so selecting a profile never ejects D-Pad focus and avoids nested focus clutter.
+    QzyriumFocusableCard(
+        modifier = Modifier.fillMaxWidth(),
+        selected = isActive,
+        cornerRadius = 16.dp,
+        contentPadding = 16.dp,
+        onClick = if (isTv) onOpenTvActions else if (!isActive) onSelect else null,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // Top Row: Clean icon + Name & host + borderless ghost utility icons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ProfileAvatar(
+                    logo = profile.logo,
+                    isRemote = isRemote,
+                    size = 38.dp,
+                    showBadgeBackground = true,
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = profile.name,
+                        fontSize = if (isTv) 17.sp else 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = hostSubtitle ?: tr("Локальный файл", "Local file"),
+                        fontSize = 12.sp,
+                        color = c.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (!isTv) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isRemote) {
+                            QzyriumIconButton(
+                                icon = Icons.Rounded.Refresh,
+                                contentDescription = tr("Обновить", "Update"),
+                                enabled = !isBusy,
+                                onClick = onRefresh,
+                            )
+                        }
+                        Box {
+                            QzyriumIconButton(
+                                icon = Icons.Rounded.MoreVert,
+                                contentDescription = tr("Действия", "Actions"),
+                                onClick = { menuExpanded = true },
+                            )
+                            DropdownMenu(
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                                containerColor = c.popover,
+                            ) {
+                                if (!isActive) {
+                                    DropdownMenuItem(
+                                        text = { Text(tr("Выбрать", "Select"), color = c.foreground, fontSize = 13.sp) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Check, contentDescription = null, tint = c.primary, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onSelect()
+                                        },
+                                    )
+                                }
+                                if (isRemote) {
+                                    DropdownMenuItem(
+                                        text = { Text(tr("Обновить", "Update"), color = c.foreground, fontSize = 13.sp) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            onRefresh()
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(tr("Редактировать YAML", "Edit YAML"), color = c.foreground, fontSize = 13.sp) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Code, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onEditYaml()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(tr("Удалить", "Delete"), color = c.destructive, fontSize = 13.sp) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = c.destructive, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDelete()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Middle: Direct clean metrics (no nested box, no horizontal stripes)
+            if (isRemote) {
+                ProfileSubscriptionMetrics(usage = profile.usage)
+            }
+
+            // Footer: Quiet active indicator or clean Select action + updated date
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isActive) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(c.primary),
+                        )
+                        Text(
+                            text = tr("Активный", "Active"),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.primary,
+                        )
+                    }
+                } else if (!isTv) {
+                    QzyriumFocusableChip(
+                        label = tr("Выбрать", "Select"),
+                        active = false,
+                        onClick = onSelect,
+                    )
+                } else {
+                    Text(
+                        text = tr("Нажмите OK для действий", "Press OK for actions"),
+                        fontSize = 12.sp,
+                        color = c.mutedForeground,
+                    )
+                }
+
+                Text(
+                    text = updatedLabel,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = c.mutedForeground,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
+    val c = LocalQzyriumColors.current
+    val hasTotal = usage != null && usage.total > 0L
+    val remainingBytes = if (hasTotal) (usage!!.total - usage.used).coerceAtLeast(0L) else 0L
+    val ratio = usage?.ratio ?: 0f
+    val barColor = when {
+        ratio >= 0.9f -> c.destructive
+        ratio >= 0.75f -> c.warning
+        else -> c.primary
+    }
+
+    val expireSec = usage?.expire?.takeIf { it > 0L }
+    val nowSec = System.currentTimeMillis() / 1000L
+    val (daysText, daysColor) = when {
+        expireSec == null -> tr("Бессрочно", "No expiry") to c.foreground
+        expireSec <= nowSec -> tr("Истёк", "Expired") to c.destructive
+        else -> {
+            val daysLeft = ((expireSec - nowSec) / 86400L).coerceAtLeast(1L)
+            val color = if (daysLeft <= 7L) c.warning else c.foreground
+            tr("$daysLeft дн.", "$daysLeft d") to color
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = tr("Осталось", "Remaining"),
+                    fontSize = 11.sp,
+                    color = c.mutedForeground,
+                )
+                Text(
+                    text = if (hasTotal) formatBytes(remainingBytes) else tr("Безлимит", "Unlimited"),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (hasTotal) c.foreground else c.primary,
+                    maxLines = 1,
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = tr("Срок", "Expires"),
+                    fontSize = 11.sp,
+                    color = c.mutedForeground,
+                )
+                Text(
+                    text = daysText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = daysColor,
+                    maxLines = 1,
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = tr("Использовано", "Used"),
+                    fontSize = 11.sp,
+                    color = c.mutedForeground,
+                )
+                Text(
+                    text = if (usage != null && usage.used > 0L) {
+                        formatBytes(usage.used)
+                    } else {
+                        "0 B"
+                    },
+                    fontSize = 14.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    color = c.foreground,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        if (hasTotal) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(c.muted),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(ratio.coerceIn(0.02f, 1f))
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(barColor),
+                )
+            }
+        }
+    }
+}

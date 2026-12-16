@@ -1,0 +1,1190 @@
+package com.qzyrium.vpn.ui.components
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.core.ProfileLogoCache
+import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.SubscriptionUsage
+import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.formatBytes
+import com.qzyrium.vpn.tv.SimpleQrEncoder
+import com.qzyrium.vpn.ui.theme.LocalDeviceClass
+import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
+import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.tr
+
+/**
+ * Unified Touch + Android TV D-Pad interactive modifier.
+ * Relies on Compose's native `.clickable()` single focus target + D-Pad center/Enter handling
+ * (avoids double focus targets and stuck KeyUp events).
+ */
+fun Modifier.dpadClickable(
+    enabled: Boolean = true,
+    onFocusChange: (Boolean) -> Unit = {},
+    onClick: () -> Unit,
+): Modifier = this
+    .onFocusChanged { onFocusChange(it.isFocused || it.hasFocus) }
+    .clickable(enabled = enabled, onClick = onClick)
+
+/**
+ * Quiet section label sitting directly on the canvas above a grouped surface or control.
+ */
+@Composable
+fun QzyriumSectionLabel(
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val c = LocalQzyriumColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.mutedForeground,
+            letterSpacing = 0.3.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp),
+        )
+        trailing?.invoke()
+    }
+}
+
+/**
+ * Clean borderless tonal grouped container for lists, settings, presets, and rules.
+ * Replaces stacks of individually bordered cards.
+ */
+@Composable
+fun QzyriumGroupedSurface(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 14.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(cornerRadius),
+        color = c.card,
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+/**
+ * Open-canvas quiet empty state (never wraps empty text inside a bordered rectangle).
+ */
+@Composable
+fun QzyriumEmptyState(
+    icon: ImageVector,
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+) {
+    val c = LocalQzyriumColors.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(c.card),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = c.mutedForeground,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Text(
+            text = title,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = c.foreground,
+            textAlign = TextAlign.Center,
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = c.mutedForeground,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+/**
+ * Borderless circular ghost icon button (replaces harsh 34dp square outlined icon boxes).
+ */
+@Composable
+fun QzyriumIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color? = null,
+    active: Boolean = false,
+    enabled: Boolean = true,
+    size: Dp = 36.dp,
+    iconSize: Dp = 19.dp,
+    rotationDegrees: Float = 0f,
+) {
+    val c = LocalQzyriumColors.current
+    var focused by remember { mutableStateOf(false) }
+
+    val bg = when {
+        focused -> c.primary.copy(alpha = 0.20f)
+        active -> c.primarySoft
+        else -> Color.Transparent
+    }
+    val resolvedTint = when {
+        !enabled -> c.mutedForeground.copy(alpha = 0.4f)
+        focused -> c.primary
+        tint != null -> tint
+        active -> c.primary
+        else -> c.mutedForeground
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(bg)
+            .then(
+                if (focused) Modifier.border(1.8.dp, c.primary, CircleShape) else Modifier,
+            )
+            .dpadClickable(
+                enabled = enabled,
+                onFocusChange = { focused = it },
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = resolvedTint,
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer { rotationZ = rotationDegrees },
+        )
+    }
+}
+
+/**
+ * Sleek native segmented control (single recessed track + smooth elevated active thumb).
+ * Replaces rows of 2-3 separate bordered buttons.
+ */
+@Composable
+fun QzyriumSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    accentSelected: Boolean = false,
+) {
+    val c = LocalQzyriumColors.current
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(c.muted.copy(alpha = 0.72f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            var focused by remember { mutableStateOf(false) }
+
+            val bg = when {
+                selected && accentSelected -> if (focused) mixColor(c.foreground, 0.14f, c.primary) else c.primary
+                selected -> if (focused) mixColor(c.primary, 0.20f, c.card) else c.card
+                focused -> c.primary.copy(alpha = 0.16f)
+                else -> Color.Transparent
+            }
+            val fg = when {
+                selected && accentSelected -> c.primaryForeground
+                selected -> c.foreground
+                focused -> c.foreground
+                else -> c.mutedForeground
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(bg)
+                    .then(
+                        if (focused) {
+                            Modifier.border(
+                                1.8.dp,
+                                if (selected && accentSelected) c.foreground else c.primary,
+                                RoundedCornerShape(8.dp),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .dpadClickable(
+                        onFocusChange = { focused = it },
+                        onClick = { onSelect(idx) },
+                    )
+                    .padding(vertical = if (isTv) 9.dp else 7.dp, horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    fontSize = if (isTv) 13.sp else 12.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = fg,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Clean borderless filled search bar (no thick OutlinedTextField rectangle).
+ */
+@Composable
+fun QzyriumSearchBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    var focused by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.card)
+            .then(
+                if (focused) Modifier.border(1.2.dp, c.primary.copy(alpha = 0.65f), RoundedCornerShape(12.dp)) else Modifier,
+            )
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = if (focused) c.primary else c.mutedForeground,
+            modifier = Modifier.size(18.dp),
+        )
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    fontSize = 13.sp,
+                    color = c.mutedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    color = c.foreground,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.SansSerif,
+                ),
+                cursorBrush = SolidColor(c.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused },
+            )
+        }
+        if (value.isNotEmpty()) {
+            QzyriumIconButton(
+                icon = Icons.Rounded.Close,
+                contentDescription = tr("Очистить", "Clear"),
+                onClick = { onValueChange("") },
+                size = 28.dp,
+                iconSize = 15.dp,
+            )
+        }
+    }
+}
+
+/**
+ * Clean modern modal dialog with a borderless circular `✕` close icon in the top-right corner
+ * and no redundant bottom "Close/Cancel" button clutter.
+ */
+@Composable
+fun QzyriumModalDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    primaryActionLabel: String? = null,
+    onPrimaryAction: (() -> Unit)? = null,
+    maxWidth: Dp = 460.dp,
+    scrollable: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(vertical = 12.dp)
+                .fillMaxWidth(if (isTv) 0.56f else 0.92f)
+                .widthIn(max = maxWidth)
+                .heightIn(max = if (isTv) 480.dp else 640.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = c.popover,
+            border = BorderStroke(0.5.dp, c.border.copy(alpha = 0.5f)),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Header: Title on left + borderless circular `✕` in top-right
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = title,
+                        fontSize = if (isTv) 17.sp else 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    QzyriumIconButton(
+                        icon = Icons.Rounded.Close,
+                        contentDescription = tr("Закрыть", "Close"),
+                        onClick = onDismiss,
+                        size = 40.dp,
+                        iconSize = 18.dp,
+                    )
+                }
+
+                val bodyMod = Modifier
+                    .weight(1f, fill = false)
+                    .fillMaxWidth()
+                    .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+
+                Column(
+                    modifier = bodyMod,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content,
+                )
+
+                if (primaryActionLabel != null && onPrimaryAction != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, bottom = 16.dp, top = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        QzyriumFocusableChip(
+                            label = primaryActionLabel,
+                            active = true,
+                            onClick = onPrimaryAction,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Calm tonal surface card: NO default harsh gray border.
+ * Border highlights cleanly ONLY when selected or focused on TV.
+ */
+@Composable
+fun QzyriumFocusableCard(
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    cornerRadius: Dp = 14.dp,
+    contentPadding: Dp = 14.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    var focused by remember { mutableStateOf(false) }
+
+    val borderStroke = when {
+        focused -> BorderStroke(2.dp, c.primary)
+        selected -> BorderStroke(1.2.dp, c.primary.copy(alpha = 0.55f))
+        else -> null
+    }
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            focused -> mixColor(c.primary, 0.10f, c.card)
+            selected -> mixColor(c.primary, 0.07f, c.card)
+            else -> c.card
+        },
+        animationSpec = tween(120),
+        label = "cardBg",
+    )
+
+    val shape = RoundedCornerShape(cornerRadius)
+    val interactiveModifier = if (onClick != null) {
+        modifier
+            .clip(shape)
+            .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
+    } else {
+        modifier
+    }
+
+    Surface(
+        modifier = interactiveModifier,
+        shape = shape,
+        color = bgColor,
+        border = borderStroke,
+    ) {
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            content = content,
+        )
+    }
+}
+
+/**
+ * Clean action pill with clear visual hierarchy:
+ * - Primary (`active = true`): solid fill, no border (white focus ring on TV).
+ * - Secondary (`active = false, ghost = false`): soft tonal fill, no border (primary focus ring on TV).
+ * - Ghost (`ghost = true`): transparent quiet control for secondary toolbars.
+ */
+@Composable
+fun QzyriumFocusableChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    accentColor: Color? = null,
+    icon: ImageVector? = null,
+    ghost: Boolean = false,
+) {
+    val c = LocalQzyriumColors.current
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
+    var focused by remember { mutableStateOf(false) }
+
+    val activeBg = accentColor ?: c.primary
+    val activeFg = if (accentColor == c.destructive) c.destructiveForeground else c.primaryForeground
+    val bgColor = when {
+        active && ghost -> activeBg.copy(alpha = 0.16f)
+        active && focused -> mixColor(c.foreground, 0.14f, activeBg)
+        active -> activeBg
+        focused -> c.primary.copy(alpha = 0.18f)
+        ghost -> Color.Transparent
+        accentColor != null -> accentColor.copy(alpha = 0.12f)
+        else -> c.secondary.copy(alpha = 0.65f)
+    }
+    val fgColor = when {
+        active && ghost -> activeBg
+        active -> activeFg
+        accentColor != null -> accentColor
+        focused -> c.foreground
+        ghost -> c.mutedForeground
+        else -> c.foreground
+    }
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bgColor)
+            .then(
+                if (focused) {
+                    Modifier.border(
+                        width = 1.8.dp,
+                        color = if (active && !ghost) c.foreground else c.primary,
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
+            .padding(
+                horizontal = if (isTv) 14.dp else if (ghost) 9.dp else 12.dp,
+                vertical = if (isTv) 9.dp else if (ghost) 6.dp else 8.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(if (isTv) 16.dp else 15.dp),
+            )
+        }
+        Text(
+            text = label,
+            fontSize = if (isTv) 13.sp else 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = fgColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Exact Desktop 4-state Power Button ported 1-to-1 from `crates/qzyrium-gpui/src/pages/dashboard.rs`.
+ */
+@Composable
+fun DesktopPowerButton(
+    state: VpnConnectionState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 124.dp,
+) {
+    val c = LocalQzyriumColors.current
+    var focused by remember { mutableStateOf(false) }
+    val running = state == VpnConnectionState.CONNECTED
+    val switching = state == VpnConnectionState.CONNECTING
+    val isError = state == VpnConnectionState.ERROR
+
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            switching -> mixColor(c.primary, 0.12f, c.card)
+            isError -> mixColor(c.destructive, 0.10f, c.card)
+            running -> c.primary
+            focused -> mixColor(c.primary, 0.14f, c.muted)
+            else -> c.card
+        },
+        animationSpec = tween(200),
+        label = "powerBg",
+    )
+    val fgColor by animateColorAsState(
+        targetValue = when {
+            switching -> c.primary
+            isError -> c.destructive
+            running -> c.primaryForeground
+            focused -> c.foreground
+            else -> c.mutedForeground
+        },
+        animationSpec = tween(200),
+        label = "powerFg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            focused -> c.primary
+            switching -> mixColor(c.primary, 0.60f, c.border)
+            isError -> mixColor(c.destructive, 0.60f, c.border)
+            running -> c.primary
+            else -> c.border.copy(alpha = 0.5f)
+        },
+        animationSpec = tween(200),
+        label = "powerBorder",
+    )
+
+    val spinAngle = if (switching) {
+        val spinTransition = rememberInfiniteTransition(label = "powerSpin")
+        val a by spinTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "spinAngle",
+        )
+        a
+    } else {
+        0f
+    }
+
+    Box(
+        modifier = modifier.size(size + 18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (running || focused) {
+            Box(
+                modifier = Modifier
+                    .size(size + 14.dp)
+                    .clip(CircleShape)
+                    .border(
+                        width = if (focused) 2.5.dp else 2.dp,
+                        color = if (running && focused) c.foreground.copy(alpha = 0.9f) else c.primary.copy(alpha = if (focused) 0.9f else 0.45f),
+                        shape = CircleShape,
+                    ),
+            )
+        } else if (switching) {
+            Box(
+                modifier = Modifier
+                    .size(size + 10.dp)
+                    .clip(CircleShape)
+                    .border(4.dp, c.primary.copy(alpha = 0.14f), CircleShape),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(bgColor)
+                .border(1.dp, borderColor, CircleShape)
+                .dpadClickable(onFocusChange = { focused = it }, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (switching) Icons.Rounded.Sync else Icons.Rounded.PowerSettingsNew,
+                contentDescription = tr("Переключить VPN", "Toggle VPN"),
+                tint = fgColor,
+                modifier = Modifier
+                    .size(size * 0.375f)
+                    .graphicsLayer { rotationZ = spinAngle },
+            )
+        }
+    }
+}
+
+/**
+ * Exact Desktop Sidebar VPN ripple dot rendered in draw phase (zero layout/recomposition per frame).
+ */
+@Composable
+fun VpnStatusDot(
+    state: VpnConnectionState,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    val dotColor = when (state) {
+        VpnConnectionState.CONNECTED -> c.success
+        VpnConnectionState.CONNECTING -> c.warning
+        VpnConnectionState.ERROR -> c.destructive
+        VpnConnectionState.DISCONNECTED -> c.mutedForeground
+    }
+    // Animate ripple only during transient CONNECTING state; keep CONNECTED static (0 FPS idle
+    // so mobile LTPO displays & GPU drop to idle power state instead of spinning 60-120fps forever).
+    val hasRipple = state == VpnConnectionState.CONNECTING
+
+    val progressState = if (hasRipple) {
+        val rippleAnim = rememberInfiniteTransition(label = "vpnRipple")
+        rippleAnim.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1250),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "rippleProgress",
+        )
+    } else {
+        null
+    }
+
+    Canvas(modifier = modifier.size(18.dp)) {
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        if (progressState != null) {
+            val p = progressState.value
+            val ringRadius = (4.5f + 4.0f * p).dp.toPx()
+            drawCircle(
+                color = dotColor.copy(alpha = 0.6f * (1f - p)),
+                radius = ringRadius,
+                center = center,
+                style = Stroke(width = 1.dp.toPx()),
+            )
+        } else if (state == VpnConnectionState.CONNECTED) {
+            drawCircle(
+                color = dotColor.copy(alpha = 0.22f),
+                radius = 7.dp.toPx(),
+                center = center,
+            )
+        }
+        drawCircle(
+            color = dotColor,
+            radius = 4.dp.toPx(),
+            center = center,
+        )
+    }
+}
+
+/**
+ * Borderless recessed Rule / Global compact icon toggle (`sidebar.rs`).
+ */
+@Composable
+fun DesktopRoutingToggle(
+    selected: RoutingMode,
+    onSelect: (RoutingMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(c.muted.copy(alpha = 0.72f))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RoutingToggleIconButton(
+            iconRes = R.drawable.ic_tabler_route,
+            contentDescription = tr("Правила", "Rule"),
+            active = selected == RoutingMode.RULE,
+            onClick = { onSelect(RoutingMode.RULE) },
+        )
+        RoutingToggleIconButton(
+            iconRes = R.drawable.ic_tabler_world,
+            contentDescription = tr("Глобальный", "Global"),
+            active = selected == RoutingMode.GLOBAL,
+            onClick = { onSelect(RoutingMode.GLOBAL) },
+        )
+    }
+}
+
+@Composable
+private fun RoutingToggleIconButton(
+    iconRes: Int,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .size(width = 32.dp, height = 28.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (active) c.card else Color.Transparent)
+            .then(
+                if (focused) {
+                    Modifier.border(1.5.dp, c.primary, RoundedCornerShape(7.dp))
+                } else {
+                    Modifier
+                },
+            )
+            .dpadClickable(onFocusChange = { focused = it }, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(id = iconRes),
+            contentDescription = contentDescription,
+            tint = if (active) c.primary else c.mutedForeground,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
+fun DesktopSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    focusable: Boolean = onCheckedChange != null,
+) {
+    val c = LocalQzyriumColors.current
+    var focused by remember { mutableStateOf(false) }
+    Switch(
+        checked = checked,
+        onCheckedChange = if (focusable) onCheckedChange else null,
+        modifier = modifier
+            .then(
+                if (!focusable) {
+                    Modifier.focusProperties { canFocus = false }
+                } else {
+                    Modifier
+                        .onFocusChanged { focused = it.isFocused || it.hasFocus }
+                        .then(
+                            if (focused) {
+                                Modifier.border(2.dp, c.primary, RoundedCornerShape(99.dp))
+                            } else {
+                                Modifier
+                            },
+                        )
+                },
+            ),
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = c.primaryForeground,
+            checkedTrackColor = c.primary,
+            checkedBorderColor = Color.Transparent,
+            uncheckedThumbColor = c.mutedForeground,
+            uncheckedTrackColor = c.muted,
+            uncheckedBorderColor = Color.Transparent,
+        ),
+    )
+}
+
+@Composable
+fun DesktopTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    label: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    monospace: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+) {
+    val c = LocalQzyriumColors.current
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        keyboardOptions = keyboardOptions,
+        textStyle = TextStyle(
+            color = c.foreground,
+            fontSize = 13.sp,
+            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.SansSerif,
+        ),
+        placeholder = placeholder?.let {
+            { Text(it, color = c.mutedForeground, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        },
+        label = label?.let {
+            { Text(it, color = c.mutedForeground, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        },
+        shape = RoundedCornerShape(10.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = c.primary,
+            unfocusedBorderColor = c.border.copy(alpha = 0.45f),
+            focusedContainerColor = c.background,
+            unfocusedContainerColor = c.background,
+            cursorColor = c.primary,
+            focusedTextColor = c.foreground,
+            unfocusedTextColor = c.foreground,
+        ),
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun SubscriptionUsageBar(
+    usage: SubscriptionUsage,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    val ratio = usage.ratio
+    val barColor = when {
+        ratio >= 0.9f -> c.destructive
+        ratio >= 0.75f -> c.warning
+        else -> c.primary
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = tr("Использовано трафика", "Traffic used"),
+                fontSize = 11.sp,
+                color = c.mutedForeground,
+                maxLines = 1,
+            )
+            Text(
+                text = if (usage.total > 0) {
+                    "${formatBytes(usage.used)} / ${formatBytes(usage.total)}"
+                } else {
+                    tr("Безлимит", "Unlimited")
+                },
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (usage.total > 0) c.mutedForeground else barColor,
+                maxLines = 1,
+            )
+        }
+        if (usage.total > 0) {
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(c.muted),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(ratio.coerceIn(0.02f, 1f))
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(barColor),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun QrCodeCanvas(
+    content: String,
+    size: Dp = 180.dp,
+    modifier: Modifier = Modifier,
+) {
+    val matrix = remember(content) { SimpleQrEncoder.encode(content) }
+    if (matrix == null || matrix.isEmpty()) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(content, color = Color.Black, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+        }
+        return
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White)
+            .padding(10.dp),
+    ) {
+        Canvas(modifier = Modifier.size(size - 20.dp)) {
+            val n = matrix.size
+            val cell = this.size.width / n.toFloat()
+            for (r in 0 until n) {
+                for (col in 0 until n) {
+                    if (matrix[r][col]) {
+                        drawRect(
+                            color = Color.Black,
+                            topLeft = Offset(col * cell, r * cell),
+                            size = Size(cell + 0.5f, cell + 0.5f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DelayBadge(delayMs: Int?) {
+    val c = LocalQzyriumColors.current
+    val (text, color) = when {
+        delayMs == null -> "—" to c.mutedForeground.copy(alpha = 0.65f)
+        delayMs <= 0 -> tr("Таймаут", "Timeout") to c.destructive
+        delayMs < 180 -> "${delayMs} ms" to c.primary
+        delayMs < 450 -> "${delayMs} ms" to c.warning
+        else -> "${delayMs} ms" to c.destructive
+    }
+    Text(
+        text = text,
+        fontSize = 11.sp,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+    )
+}
+
+@Composable
+fun SectionTitle(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+) {
+    val c = LocalQzyriumColors.current
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
+    Column(modifier = modifier) {
+        Text(
+            text = title,
+            fontSize = if (isTv) 22.sp else 20.sp,
+            fontFamily = ScienceGothicFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            color = c.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = c.mutedForeground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Subscription/Profile icon rendering the provider logo from `profile-logo` / `x-profile-logo`
+ * HTTP headers when available (cached via `ProfileLogoCache`), falling back seamlessly to the
+ * remote/local vector icon.
+ */
+@Composable
+fun ProfileAvatar(
+    logo: String?,
+    isRemote: Boolean,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    showBadgeBackground: Boolean = false,
+) {
+    val c = LocalQzyriumColors.current
+    val context = LocalContext.current
+    var bitmap by remember(logo) { mutableStateOf(ProfileLogoCache.peek(logo)) }
+
+    LaunchedEffect(logo) {
+        if (!logo.isNullOrBlank() && bitmap == null) {
+            bitmap = ProfileLogoCache.loadOrFetch(context, logo)
+        }
+    }
+
+    val loaded = bitmap
+    if (loaded != null) {
+        Image(
+            bitmap = loaded,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(if (size >= 30.dp) 10.dp else 6.dp)),
+        )
+    } else if (showBadgeBackground) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background((if (isRemote) c.primary else c.warning).copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isRemote) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_tabler_world),
+                    contentDescription = null,
+                    tint = c.primary,
+                    modifier = Modifier.size(size * 0.56f),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Code,
+                    contentDescription = null,
+                    tint = c.warning,
+                    modifier = Modifier.size(size * 0.56f),
+                )
+            }
+        }
+    } else if (isRemote) {
+        Icon(
+            painter = painterResource(id = R.drawable.ic_tabler_world),
+            contentDescription = null,
+            tint = c.primary,
+            modifier = modifier.size(size),
+        )
+    } else {
+        Icon(
+            imageVector = Icons.Rounded.Code,
+            contentDescription = null,
+            tint = c.warning,
+            modifier = modifier.size(size),
+        )
+    }
+}

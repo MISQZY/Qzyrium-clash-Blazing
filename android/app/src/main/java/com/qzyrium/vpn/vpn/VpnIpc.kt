@@ -1,0 +1,380 @@
+package com.qzyrium.vpn.vpn
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.DeadObjectException
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.util.Log
+import com.qzyrium.vpn.data.LogEntry
+import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.VpnServiceSnapshot
+import com.qzyrium.vpn.data.VpnTrafficSnapshot
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+/**
+ * Cross-process Binder Messenger IPC protocol between the main UI process (`MainActivity`)
+ * and the lightweight isolated `:vpn` process (`QzyriumVpnService`).
+ */
+object VpnIpcContract {
+    const val ACTION_BIND_IPC = "com.qzyrium.vpn.action.BIND_IPC"
+
+    // Client (UI process) -> Service (:vpn process)
+    const val MSG_REGISTER_CLIENT = 1
+    const val MSG_UNREGISTER_CLIENT = 2
+    const val MSG_SET_LOGS_SUBSCRIBED = 3
+    const val MSG_CLEAR_LOGS = 4
+
+    // Service (:vpn process) -> Client (UI process)
+    const val MSG_SNAPSHOT = 10
+    const val MSG_TRAFFIC = 11
+    const val MSG_LOGS_SNAPSHOT = 12
+    const val MSG_LOG_ENTRY = 13
+
+    // Snapshot bundle keys
+    const val KEY_STATE = "state"
+    const val KEY_PROFILE_NAME = "profile_name"
+    const val KEY_MODE = "mode"
+    const val KEY_CONNECTED_SINCE = "connected_since"
+    const val KEY_ERROR_MSG = "error_msg"
+    const val KEY_CONTROLLER_PORT = "ctrl_port"
+    const val KEY_CONTROLLER_SECRET = "ctrl_secret"
+
+    // Traffic bundle keys
+    const val KEY_UP = "up"
+    const val KEY_DOWN = "down"
+    const val KEY_SESSION_DL = "session_dl"
+    const val KEY_SESSION_UL = "session_ul"
+
+    // Logs bundle keys
+    const val KEY_LOGS_JSON = "logs_json"
+    const val KEY_LOG_ID = "log_id"
+    const val KEY_LOG_LEVEL = "log_level"
+    const val KEY_LOG_PAYLOAD = "log_payload"
+    const val KEY_LOG_SOURCE = "log_source"
+    const val KEY_LOG_TIME = "log_time"
+
+    const val MAX_CLIENT_LOGS = 250
+    private const val MAX_LOGS_JSON_BYTES = 128 * 1024
+
+    val json = Json { ignoreUnknownKeys = true }
+
+    fun snapshotToBundle(
+        snap: VpnServiceSnapshot,
+        controllerPort: Int,
+        controllerSecret: String,
+    ): Bundle = Bundle(7).apply {
+        putString(KEY_STATE, snap.state.name)
+        putString(KEY_PROFILE_NAME, snap.activeProfileName)
+        putString(KEY_MODE, snap.mode.wireValue)
+        putLong(KEY_CONNECTED_SINCE, snap.connectedSinceMs ?: -1L)
+        if (snap.errorMessage != null) putString(KEY_ERROR_MSG, snap.errorMessage)
+        putInt(KEY_CONTROLLER_PORT, controllerPort)
+        putString(KEY_CONTROLLER_SECRET, controllerSecret)
+    }
+
+    fun bundleToSnapshot(b: Bundle): Triple<VpnServiceSnapshot, Int, String> {
+        val state = runCatching {
+            VpnConnectionState.valueOf(b.getString(KEY_STATE) ?: VpnConnectionState.DISCONNECTED.name)
+        }.getOrDefault(VpnConnectionState.DISCONNECTED)
+        val connectedSince = b.getLong(KEY_CONNECTED_SINCE, -1L).takeIf { it > 0L }
+        val snap = VpnServiceSnapshot(
+            state = state,
+            activeProfileName = b.getString(KEY_PROFILE_NAME).orEmpty(),
+            mode = RoutingMode.fromWire(b.getString(KEY_MODE)),
+            connectedSinceMs = connectedSince,
+            errorMessage = b.getString(KEY_ERROR_MSG),
+        )
+        val port = b.getInt(KEY_CONTROLLER_PORT, 9095)
+        val secret = b.getString(KEY_CONTROLLER_SECRET).orEmpty()
+        return Triple(snap, port, secret)
+    }
+
+    fun trafficToBundle(t: VpnTrafficSnapshot): Bundle = Bundle(4).apply {
+        putLong(KEY_UP, t.up)
+        putLong(KEY_DOWN, t.down)
+        putLong(KEY_SESSION_DL, t.sessionDownload)
+        putLong(KEY_SESSION_UL, t.sessionUpload)
+    }
+
+    fun bundleToTraffic(b: Bundle): VpnTrafficSnapshot = VpnTrafficSnapshot(
+        up = b.getLong(KEY_UP, 0L),
+        down = b.getLong(KEY_DOWN, 0L),
+        sessionDownload = b.getLong(KEY_SESSION_DL, 0L),
+        sessionUpload = b.getLong(KEY_SESSION_UL, 0L),
+    )
+
+    fun logEntryToBundle(entry: LogEntry): Bundle = Bundle(5).apply {
+        putLong(KEY_LOG_ID, entry.id)
+        putString(KEY_LOG_LEVEL, entry.level)
+        putString(KEY_LOG_PAYLOAD, entry.payload)
+        putString(KEY_LOG_SOURCE, entry.source)
+        putString(KEY_LOG_TIME, entry.time)
+    }
+
+    fun bundleToLogEntry(b: Bundle): LogEntry = LogEntry(
+        id = b.getLong(KEY_LOG_ID, 0L),
+        level = b.getString(KEY_LOG_LEVEL) ?: "info",
+        payload = b.getString(KEY_LOG_PAYLOAD).orEmpty(),
+        source = b.getString(KEY_LOG_SOURCE) ?: "app",
+        time = b.getString(KEY_LOG_TIME).orEmpty(),
+    )
+
+    fun logsSnapshotToBundle(entries: List<LogEntry>): Bundle {
+        var slice = entries
+        var encoded = json.encodeToString(slice)
+        // Guard against Binder TransactionTooLargeException on unusually verbose log bursts.
+        while (encoded.toByteArray(Charsets.UTF_8).size > MAX_LOGS_JSON_BYTES && slice.size > 16) {
+            slice = slice.drop(slice.size / 2)
+            encoded = json.encodeToString(slice)
+        }
+        return Bundle(1).apply {
+            putString(KEY_LOGS_JSON, encoded)
+        }
+    }
+
+    fun bundleToLogsSnapshot(b: Bundle): List<LogEntry> {
+        val raw = b.getString(KEY_LOGS_JSON) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<LogEntry>>(raw) }.getOrDefault(emptyList())
+    }
+}
+
+/**
+ * UI-process IPC client bridging live state, traffic, controller credentials, and on-demand logs
+ * from the isolated `:vpn` process.
+ *
+ * Uses passive binding (`flags = 0`) so opening the UI while VPN is disconnected never spawns
+ * an unnecessary `:vpn` process, while immediately connecting the moment VPN starts or if VPN
+ * is already running in the background. Unbinds cleanly on `MainActivity.onStop()` so Android
+ * can freely reclaim the UI process while `:vpn` keeps running.
+ */
+object VpnIpcClient {
+    private const val TAG = "VpnIpcClient"
+
+    private val _snapshot = MutableStateFlow(VpnServiceSnapshot())
+    val snapshot: StateFlow<VpnServiceSnapshot> = _snapshot.asStateFlow()
+
+    private val _traffic = MutableStateFlow(VpnTrafficSnapshot())
+    val traffic: StateFlow<VpnTrafficSnapshot> = _traffic.asStateFlow()
+
+    private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
+    val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
+
+    @Volatile
+    var controllerPort: Int = 9095
+        private set
+
+    @Volatile
+    var controllerSecret: String = ""
+        private set
+
+    private val lock = Any()
+    private var appContext: Context? = null
+    private var bindRequested: Boolean = false
+    private var serviceMessenger: Messenger? = null
+    private var wantLogs: Boolean = false
+
+    private val incomingHandler = Handler(Looper.getMainLooper()) { msg ->
+        when (msg.what) {
+            VpnIpcContract.MSG_SNAPSHOT -> {
+                val data = msg.data ?: return@Handler true
+                val (snap, port, secret) = VpnIpcContract.bundleToSnapshot(data)
+                if (port in 1024..65535) controllerPort = port
+                if (secret.isNotBlank()) controllerSecret = secret
+                _snapshot.value = snap
+                if (snap.state != VpnConnectionState.CONNECTED) {
+                    _traffic.value = VpnTrafficSnapshot()
+                }
+                true
+            }
+            VpnIpcContract.MSG_TRAFFIC -> {
+                val data = msg.data ?: return@Handler true
+                _traffic.value = VpnIpcContract.bundleToTraffic(data)
+                true
+            }
+            VpnIpcContract.MSG_LOGS_SNAPSHOT -> {
+                val data = msg.data ?: return@Handler true
+                if (wantLogs) {
+                    _logs.value = VpnIpcContract.bundleToLogsSnapshot(data)
+                }
+                true
+            }
+            VpnIpcContract.MSG_LOG_ENTRY -> {
+                val data = msg.data ?: return@Handler true
+                if (wantLogs) {
+                    val entry = VpnIpcContract.bundleToLogEntry(data)
+                    _logs.update { cur ->
+                        val base = if (cur.size >= VpnIpcContract.MAX_CLIENT_LOGS) {
+                            cur.drop(cur.size - VpnIpcContract.MAX_CLIENT_LOGS + 1)
+                        } else {
+                            cur
+                        }
+                        base + entry
+                    }
+                }
+                true
+            }
+            else -> false
+        }
+    }
+
+    private val replyMessenger = Messenger(incomingHandler)
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val remote = Messenger(service)
+            val logsWanted: Boolean
+            synchronized(lock) {
+                if (!bindRequested) {
+                    // Unbound before connection completed; do not register.
+                    return
+                }
+                serviceMessenger = remote
+                logsWanted = wantLogs
+            }
+            sendRegister(remote, logsWanted)
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            synchronized(lock) {
+                serviceMessenger = null
+            }
+            resetToDisconnected()
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            val ctxToRebind: Context?
+            synchronized(lock) {
+                serviceMessenger = null
+                ctxToRebind = if (bindRequested) appContext else null
+                if (bindRequested && appContext != null) {
+                    runCatching { appContext?.unbindService(this) }
+                    bindRequested = false
+                }
+            }
+            resetToDisconnected()
+            // Re-register passive bind so the next VPN start reconnects automatically.
+            if (ctxToRebind != null) {
+                bind(ctxToRebind)
+            }
+        }
+    }
+
+    fun bind(context: Context, forceRebindIfNotConnected: Boolean = false) {
+        val ctx = context.applicationContext
+        synchronized(lock) {
+            appContext = ctx
+            if (serviceMessenger != null) return
+            if (bindRequested) {
+                if (!forceRebindIfNotConnected) return
+                runCatching { ctx.unbindService(connection) }
+                bindRequested = false
+            }
+            val intent = Intent(ctx, QzyriumVpnService::class.java).setAction(VpnIpcContract.ACTION_BIND_IPC)
+            val ok = runCatching {
+                ctx.bindService(intent, connection, 0)
+            }.onFailure {
+                Log.w(TAG, "bindService failed: ${it.message}")
+            }.getOrDefault(false)
+            bindRequested = ok
+        }
+    }
+
+    fun unbind(context: Context) {
+        val ctx = context.applicationContext
+        val remote: Messenger?
+        val wasBound: Boolean
+        synchronized(lock) {
+            remote = serviceMessenger
+            serviceMessenger = null
+            wasBound = bindRequested
+            bindRequested = false
+            wantLogs = false
+        }
+        if (remote != null) {
+            sendUnregister(remote)
+        }
+        if (wasBound) {
+            runCatching { ctx.unbindService(connection) }
+        }
+        _logs.value = emptyList()
+    }
+
+    fun setLogsSubscribed(subscribed: Boolean) {
+        val remote: Messenger?
+        synchronized(lock) {
+            wantLogs = subscribed
+            remote = serviceMessenger
+        }
+        if (!subscribed) {
+            _logs.value = emptyList()
+        }
+        if (remote != null) {
+            val msg = Message.obtain(null, VpnIpcContract.MSG_SET_LOGS_SUBSCRIBED, if (subscribed) 1 else 0, 0)
+            msg.replyTo = replyMessenger
+            sendSafe(remote, msg)
+        }
+    }
+
+    fun clearLogs() {
+        _logs.value = emptyList()
+        val remote = synchronized(lock) { serviceMessenger } ?: return
+        val msg = Message.obtain(null, VpnIpcContract.MSG_CLEAR_LOGS)
+        sendSafe(remote, msg)
+    }
+
+    fun markDisconnectedLocally() {
+        resetToDisconnected()
+    }
+
+    private fun resetToDisconnected() {
+        _traffic.value = VpnTrafficSnapshot()
+        _snapshot.update { cur ->
+            if (cur.state != VpnConnectionState.DISCONNECTED && cur.state != VpnConnectionState.ERROR) {
+                VpnServiceSnapshot(
+                    state = VpnConnectionState.DISCONNECTED,
+                    activeProfileName = cur.activeProfileName,
+                    mode = cur.mode,
+                )
+            } else {
+                cur
+            }
+        }
+    }
+
+    private fun sendRegister(remote: Messenger, logsWanted: Boolean) {
+        val msg = Message.obtain(null, VpnIpcContract.MSG_REGISTER_CLIENT, if (logsWanted) 1 else 0, 0)
+        msg.replyTo = replyMessenger
+        sendSafe(remote, msg)
+    }
+
+    private fun sendUnregister(remote: Messenger) {
+        val msg = Message.obtain(null, VpnIpcContract.MSG_UNREGISTER_CLIENT)
+        msg.replyTo = replyMessenger
+        sendSafe(remote, msg)
+    }
+
+    private fun sendSafe(remote: Messenger, msg: Message) {
+        try {
+            remote.send(msg)
+        } catch (_: DeadObjectException) {
+            synchronized(lock) {
+                if (serviceMessenger === remote) serviceMessenger = null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "IPC send failed: ${e.message}")
+        }
+    }
+}

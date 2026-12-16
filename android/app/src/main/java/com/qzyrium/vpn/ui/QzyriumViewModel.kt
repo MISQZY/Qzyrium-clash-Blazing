@@ -1,0 +1,1216 @@
+package com.qzyrium.vpn.ui
+
+import android.app.Application
+import android.content.ComponentCallbacks2
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.qzyrium.vpn.BuildConfig
+import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.core.MihomoApiClient
+import com.qzyrium.vpn.core.NetworkClients
+import com.qzyrium.vpn.core.ProfileLogoCache
+import com.qzyrium.vpn.core.ServiceCheckRunner
+import com.qzyrium.vpn.data.AppRepository
+import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.data.ConnectionEntry
+import com.qzyrium.vpn.data.CustomRuleItem
+import com.qzyrium.vpn.data.CustomThemePack
+import com.qzyrium.vpn.data.ExitIpInfo
+import com.qzyrium.vpn.data.InstalledAppItem
+import com.qzyrium.vpn.data.LogEntry
+import com.qzyrium.vpn.data.NavDestination
+import com.qzyrium.vpn.data.ProfileItem
+import com.qzyrium.vpn.data.ProxyGroup
+import com.qzyrium.vpn.data.ProxyNodeInfo
+import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.RuleEntry
+import com.qzyrium.vpn.data.ServiceCheckResultItem
+import com.qzyrium.vpn.data.SplitTunnelMode
+import com.qzyrium.vpn.data.ThemePreference
+import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.VpnServiceSnapshot
+import com.qzyrium.vpn.tv.TvWebImportServer
+import com.qzyrium.vpn.vpn.QzyriumVpnService
+import com.qzyrium.vpn.vpn.VpnIpcClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Request
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+data class QzyriumUiState(
+    val activeDestination: NavDestination = NavDestination.DASHBOARD,
+    val settings: AppSettings = AppSettings(),
+    val customThemes: List<CustomThemePack> = emptyList(),
+    val profiles: List<ProfileItem> = emptyList(),
+    val activeProfileId: String? = null,
+    val vpn: VpnServiceSnapshot = VpnServiceSnapshot(),
+    val proxyGroups: List<ProxyGroup> = emptyList(),
+    val proxyNodes: Map<String, ProxyNodeInfo> = emptyMap(),
+    val selectedGroupName: String? = null,
+    val testingGroups: Set<String> = emptySet(),
+    val testingAllGroups: Boolean = false,
+    val connections: List<ConnectionEntry> = emptyList(),
+    val connectionsDownloadTotal: Long = 0L,
+    val connectionsUploadTotal: Long = 0L,
+    val serviceCheckOpen: Boolean = false,
+    val serviceCheckRunning: Boolean = false,
+    val serviceCheckIp: ExitIpInfo? = null,
+    val serviceCheckResults: List<ServiceCheckResultItem> = emptyList(),
+    val downloadingGeoTarget: String? = null,
+    val liveRules: List<RuleEntry> = emptyList(),
+    val logs: List<LogEntry> = emptyList(),
+    val logsPaused: Boolean = false,
+    val installedApps: List<InstalledAppItem> = emptyList(),
+    val loadingInstalledApps: Boolean = false,
+    val importingProfile: Boolean = false,
+    val tvImportUrl: String? = null,
+    val pendingDeepLinkUrl: String? = null,
+    val pendingDeepLinkName: String? = null,
+    val toastMessage: String? = null,
+    val coreVersion: String = "",
+    val mihomoVersion: String? = null,
+    val checkingAppUpdate: Boolean = false,
+    val appUpdateVersion: String? = null,
+    val appUpdateUrl: String? = null,
+    val appUpdateNotes: String? = null,
+) {
+    val downloadingGeo: Boolean get() = downloadingGeoTarget != null
+
+    val activeProfile: ProfileItem?
+        get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
+}
+
+class QzyriumViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = AppRepository(application.applicationContext)
+    private val apiClient = MihomoApiClient()
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val updateHttpClient = NetworkClients.sharedHttpClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    private val _uiState = MutableStateFlow(QzyriumUiState())
+    val uiState: StateFlow<QzyriumUiState> = _uiState.asStateFlow()
+
+    @Volatile
+    private var appInForeground: Boolean = true
+
+    private var tvServer: TvWebImportServer? = null
+    private var connectionsPollJob: Job? = null
+    private var logsCollectJob: Job? = null
+    private var offlineProxiesJob: Job? = null
+    private var loadingAppsJob: Job? = null
+
+    init {
+        loadInitialData()
+        observeVpnService()
+    }
+
+    private fun isRu(): Boolean = _uiState.value.settings.language.equals("ru", ignoreCase = true)
+    private fun msg(ru: String, en: String): String = if (isRu()) ru else en
+
+    private fun loadInitialData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val settings = repository.loadSettings()
+            val customThemes = repository.loadCustomThemes()
+            val (activeId, profiles) = repository.loadProfiles()
+            val coreVer = NativeCore.safeCoreVersion()
+            apiClient.port = settings.controllerPort
+            _uiState.update {
+                it.copy(
+                    settings = settings,
+                    customThemes = customThemes,
+                    profiles = profiles,
+                    activeProfileId = activeId,
+                    coreVersion = coreVer,
+                )
+            }
+            if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                refreshOfflineProxies()
+            }
+        }
+    }
+
+    private fun observeVpnService() {
+        viewModelScope.launch {
+            VpnIpcClient.snapshot.collect { snap ->
+                val secret = VpnIpcClient.controllerSecret
+                if (secret.isNotBlank()) {
+                    apiClient.secret = secret
+                }
+                val port = VpnIpcClient.controllerPort
+                if (port in 1024..65535) {
+                    apiClient.port = port
+                }
+                val wasConnected = _uiState.value.vpn.state == VpnConnectionState.CONNECTED
+                _uiState.update { it.copy(vpn = snap) }
+                if (snap.state == VpnConnectionState.CONNECTED && !wasConnected) {
+                    refreshLiveProxiesWithRetry()
+                    refreshMihomoVersion()
+                    if (appInForeground && _uiState.value.activeDestination == NavDestination.RULES) {
+                        refreshLiveRules()
+                    }
+                    if (appInForeground && _uiState.value.activeDestination == NavDestination.CONNECTIONS) {
+                        startConnectionsPolling()
+                    }
+                } else if (snap.state != VpnConnectionState.CONNECTED && wasConnected) {
+                    _uiState.update {
+                        it.copy(
+                            connections = emptyList(),
+                            connectionsDownloadTotal = 0L,
+                            connectionsUploadTotal = 0L,
+                            liveRules = emptyList(),
+                        )
+                    }
+                    refreshOfflineProxies()
+                }
+            }
+        }
+    }
+
+    private fun startLogsCollection() {
+        VpnIpcClient.setLogsSubscribed(!_uiState.value.logsPaused)
+        if (logsCollectJob?.isActive == true) return
+        logsCollectJob = viewModelScope.launch {
+            VpnIpcClient.logs.collect { list ->
+                if (!_uiState.value.logsPaused) {
+                    _uiState.update { it.copy(logs = list) }
+                }
+            }
+        }
+    }
+
+    private fun stopLogsCollection() {
+        logsCollectJob?.cancel()
+        logsCollectJob = null
+        VpnIpcClient.setLogsSubscribed(false)
+    }
+
+    fun onAppForegroundChanged(inForeground: Boolean) {
+        appInForeground = inForeground
+        if (inForeground) {
+            VpnIpcClient.bind(getApplication())
+            val dest = _uiState.value.activeDestination
+            if (dest == NavDestination.CONNECTIONS) {
+                startConnectionsPolling()
+            } else if (dest == NavDestination.LOGS) {
+                startLogsCollection()
+            } else if (dest == NavDestination.RULES && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                refreshLiveRules()
+            }
+        } else {
+            connectionsPollJob?.cancel()
+            connectionsPollJob = null
+            stopLogsCollection()
+            VpnIpcClient.unbind(getApplication())
+            // Release transient UI lists and idle HTTP sockets while backgrounded to minimize RAM.
+            _uiState.update {
+                it.copy(
+                    connections = emptyList(),
+                    installedApps = emptyList(),
+                    logs = emptyList(),
+                    liveRules = emptyList(),
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
+            }
+            ProfileLogoCache.clearMemory()
+        }
+    }
+
+    fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            _uiState.update {
+                it.copy(
+                    installedApps = emptyList(),
+                    connections = if (it.activeDestination != NavDestination.CONNECTIONS) emptyList() else it.connections,
+                    liveRules = if (it.activeDestination != NavDestination.RULES) emptyList() else it.liveRules,
+                    logs = if (it.activeDestination != NavDestination.LOGS) emptyList() else it.logs,
+                )
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
+            }
+            ProfileLogoCache.clearMemory()
+        }
+    }
+
+    fun selectDestination(dest: NavDestination) {
+        _uiState.update { it.copy(activeDestination = dest) }
+        if (dest == NavDestination.CONNECTIONS && appInForeground) {
+            startConnectionsPolling()
+        } else {
+            connectionsPollJob?.cancel()
+            connectionsPollJob = null
+        }
+        if (dest == NavDestination.LOGS && appInForeground) {
+            startLogsCollection()
+        } else {
+            stopLogsCollection()
+            if (_uiState.value.logs.isNotEmpty()) {
+                _uiState.update { it.copy(logs = emptyList()) }
+            }
+        }
+        when (dest) {
+            NavDestination.PROXIES -> {
+                if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    refreshLiveProxies()
+                } else {
+                    refreshOfflineProxies()
+                }
+            }
+            NavDestination.RULES -> {
+                if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    refreshLiveRules()
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun startConnectionsPolling() {
+        connectionsPollJob?.cancel()
+        connectionsPollJob = viewModelScope.launch {
+            while (isActive && appInForeground) {
+                if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    val (dl, ul, items) = apiClient.getConnections()
+                    _uiState.update {
+                        it.copy(
+                            connections = items,
+                            connectionsDownloadTotal = dl,
+                            connectionsUploadTotal = ul,
+                        )
+                    }
+                }
+                delay(2000L)
+            }
+        }
+    }
+
+    fun refreshConnections() {
+        if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return
+        viewModelScope.launch {
+            val (dl, ul, items) = apiClient.getConnections()
+            _uiState.update {
+                it.copy(
+                    connections = items,
+                    connectionsDownloadTotal = dl,
+                    connectionsUploadTotal = ul,
+                )
+            }
+        }
+    }
+
+    fun closeConnection(id: String) {
+        viewModelScope.launch {
+            apiClient.closeConnection(id)
+            refreshConnections()
+        }
+    }
+
+    fun closeAllConnections() {
+        viewModelScope.launch {
+            apiClient.closeAllConnections()
+            refreshConnections()
+        }
+    }
+
+    fun openAndRunServiceCheck() {
+        if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+            showToast(msg("Сначала подключите VPN для проверки сервисов", "Connect VPN first to run Service Check"))
+            return
+        }
+        if (_uiState.value.serviceCheckRunning) return
+        _uiState.update {
+            it.copy(
+                serviceCheckOpen = true,
+                serviceCheckRunning = true,
+                serviceCheckIp = null,
+                serviceCheckResults = emptyList(),
+            )
+        }
+        val port = _uiState.value.settings.mixedPort
+        viewModelScope.launch {
+            try {
+                val (ip, results) = ServiceCheckRunner.runChecks(port)
+                _uiState.update {
+                    it.copy(
+                        serviceCheckIp = ip,
+                        serviceCheckResults = results,
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(serviceCheckRunning = false) }
+            }
+        }
+    }
+
+    fun closeServiceCheck() {
+        _uiState.update { it.copy(serviceCheckOpen = false) }
+    }
+
+    fun clearToast() {
+        _uiState.update { it.copy(toastMessage = null) }
+    }
+
+    fun showToast(message: String) {
+        _uiState.update { it.copy(toastMessage = message) }
+    }
+
+    fun setRoutingMode(mode: RoutingMode) {
+        updateSettings { it.copy(mode = mode) }
+        if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+            viewModelScope.launch {
+                apiClient.setMode(mode)
+            }
+        }
+    }
+
+    fun selectProfile(profileId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (activeId, profiles) = repository.setActiveProfile(profileId)
+            _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
+            if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                QzyriumVpnService.reloadVpn(getApplication())
+            } else {
+                refreshOfflineProxies()
+            }
+        }
+    }
+
+    fun deleteProfile(profileId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val wasActive = _uiState.value.activeProfile?.id == profileId
+            val (activeId, profiles) = repository.deleteProfile(profileId)
+            _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
+            val connected = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
+                _uiState.value.vpn.state == VpnConnectionState.CONNECTING
+            if (connected && wasActive) {
+                if (activeId == null) {
+                    QzyriumVpnService.stopVpn(getApplication())
+                } else {
+                    QzyriumVpnService.reloadVpn(getApplication())
+                }
+            } else if (!connected) {
+                refreshOfflineProxies()
+            }
+        }
+    }
+
+    suspend fun readProfileYamlAsync(profileId: String): String = withContext(Dispatchers.IO) {
+        repository.readProfileYaml(profileId).orEmpty()
+    }
+
+    fun saveProfileYaml(profileId: String, yaml: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveProfileYaml(profileId, yaml).onSuccess {
+                val (activeId, profiles) = repository.loadProfiles()
+                _uiState.update {
+                    it.copy(
+                        activeProfileId = activeId,
+                        profiles = profiles,
+                        toastMessage = msg("YAML профиля сохранён", "Profile YAML saved"),
+                    )
+                }
+                if (activeId == profileId && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    QzyriumVpnService.reloadVpn(getApplication())
+                } else if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                    refreshOfflineProxies()
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: msg("Не удалось сохранить YAML", "Failed to save YAML"))
+            }
+        }
+    }
+
+    fun importSubscription(url: String, name: String?, sendHwid: Boolean = false) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(importingProfile = true) }
+            try {
+                val result = repository.importRemoteSubscription(url = url, customName = name, sendHwid = sendHwid)
+                result.onSuccess { item ->
+                    val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
+                    _uiState.update {
+                        it.copy(
+                            activeProfileId = activeId,
+                            profiles = profiles,
+                            pendingDeepLinkUrl = null,
+                            pendingDeepLinkName = null,
+                            toastMessage = msg("Импортировано: ${item.name}", "Imported: ${item.name}"),
+                        )
+                    }
+                    if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                        refreshOfflineProxies()
+                    }
+                }.onFailure { err ->
+                    showToast(err.message ?: msg("Ошибка импорта", "Import failed"))
+                }
+            } finally {
+                _uiState.update { it.copy(importingProfile = false) }
+            }
+        }
+    }
+
+    fun importLocalYaml(name: String, yaml: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(importingProfile = true) }
+            try {
+                val result = repository.importLocalYaml(name, yaml)
+                result.onSuccess { item ->
+                    val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
+                    _uiState.update {
+                        it.copy(
+                            activeProfileId = activeId,
+                            profiles = profiles,
+                            pendingDeepLinkUrl = null,
+                            pendingDeepLinkName = null,
+                            toastMessage = msg("Добавлено: ${item.name}", "Added: ${item.name}"),
+                        )
+                    }
+                    if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                        refreshOfflineProxies()
+                    }
+                }.onFailure { err ->
+                    showToast(err.message ?: msg("Некорректная конфигурация", "Invalid configuration"))
+                }
+            } finally {
+                _uiState.update { it.copy(importingProfile = false) }
+            }
+        }
+    }
+
+    fun refreshProfile(profile: ProfileItem) {
+        val url = profile.url ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(importingProfile = true) }
+            try {
+                val result = repository.importRemoteSubscription(
+                    url = url,
+                    customName = profile.name,
+                    sendHwid = profile.sendHwid,
+                    existingId = profile.id,
+                )
+                result.onSuccess { item ->
+                    val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
+                    _uiState.update {
+                        it.copy(
+                            activeProfileId = activeId,
+                            profiles = profiles,
+                            toastMessage = msg("Обновлено: ${item.name}", "Updated: ${item.name}"),
+                        )
+                    }
+                    if (activeId == item.id && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                        QzyriumVpnService.reloadVpn(getApplication())
+                    } else if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                        refreshOfflineProxies()
+                    }
+                }.onFailure { err ->
+                    showToast(err.message ?: msg("Ошибка обновления", "Update failed"))
+                }
+            } finally {
+                _uiState.update { it.copy(importingProfile = false) }
+            }
+        }
+    }
+
+    fun handleDeepLink(rawUri: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val parsed = NativeCore.safeParseDeepLink(rawUri) ?: return@launch
+            _uiState.update {
+                it.copy(
+                    activeDestination = NavDestination.PROFILES,
+                    pendingDeepLinkUrl = parsed.first,
+                    pendingDeepLinkName = parsed.second,
+                )
+            }
+        }
+    }
+
+    fun dismissPendingDeepLink() {
+        _uiState.update { it.copy(pendingDeepLinkUrl = null, pendingDeepLinkName = null) }
+    }
+
+    fun selectProxyGroup(groupName: String) {
+        _uiState.update { it.copy(selectedGroupName = groupName) }
+    }
+
+    fun selectProxyNode(groupName: String, nodeName: String) {
+        updateSettings { cur ->
+            val trimmed = if (cur.selectedGroupProxies.size > 64) {
+                cur.selectedGroupProxies.entries.toList().takeLast(63).associate { it.key to it.value }
+            } else {
+                cur.selectedGroupProxies
+            }
+            cur.copy(selectedGroupProxies = trimmed + (groupName to nodeName))
+        }
+        _uiState.update { st ->
+            st.copy(
+                proxyGroups = st.proxyGroups.map { g ->
+                    if (g.name == groupName) g.copy(now = nodeName) else g
+                },
+            )
+        }
+        if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+            viewModelScope.launch {
+                val ok = apiClient.selectProxy(groupName, nodeName)
+                if (ok) {
+                    apiClient.closeAllConnections()
+                }
+            }
+        }
+    }
+
+    fun testGroupDelays(groupName: String) {
+        if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+            showToast(msg("Подключите VPN для замера задержки", "Connect VPN to run latency tests"))
+            return
+        }
+        if (groupName in _uiState.value.testingGroups) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(testingGroups = it.testingGroups + groupName) }
+            try {
+                val st = _uiState.value.settings
+                val results = apiClient.testGroupDelay(groupName, st.delayTestUrl, st.delayTestTimeoutMs)
+                _uiState.update { cur ->
+                    val updatedNodes = cur.proxyNodes.toMutableMap()
+                    for ((nodeName, delay) in results) {
+                        val existing = updatedNodes[nodeName] ?: ProxyNodeInfo(name = nodeName)
+                        updatedNodes[nodeName] = existing.copy(delay = delay)
+                    }
+                    cur.copy(proxyNodes = updatedNodes)
+                }
+            } finally {
+                _uiState.update { cur -> cur.copy(testingGroups = cur.testingGroups - groupName) }
+            }
+        }
+    }
+
+    fun testAllGroupsDelays() {
+        if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+            showToast(msg("Подключите VPN для замера задержки", "Connect VPN to run latency tests"))
+            return
+        }
+        if (_uiState.value.testingAllGroups) return
+        val mode = _uiState.value.settings.mode
+        val visibleGroups = _uiState.value.proxyGroups.filter { g ->
+            !g.hidden &&
+                g.name != "DIRECT" &&
+                g.name != "REJECT" &&
+                (mode == RoutingMode.GLOBAL || g.name != "GLOBAL")
+        }
+        if (visibleGroups.isEmpty()) return
+
+        viewModelScope.launch {
+            val allNames = visibleGroups.map { it.name }.toSet()
+            _uiState.update {
+                it.copy(
+                    testingAllGroups = true,
+                    testingGroups = it.testingGroups + allNames,
+                )
+            }
+            try {
+                val st = _uiState.value.settings
+                val gate = Semaphore(3)
+                coroutineScope {
+                    visibleGroups.map { group ->
+                        async {
+                            gate.withPermit {
+                                if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@withPermit
+                                val results = apiClient.testGroupDelay(group.name, st.delayTestUrl, st.delayTestTimeoutMs)
+                                _uiState.update { cur ->
+                                    val updatedNodes = cur.proxyNodes.toMutableMap()
+                                    for ((nodeName, delay) in results) {
+                                        val existing = updatedNodes[nodeName] ?: ProxyNodeInfo(name = nodeName)
+                                        updatedNodes[nodeName] = existing.copy(delay = delay)
+                                    }
+                                    cur.copy(
+                                        proxyNodes = updatedNodes,
+                                        testingGroups = cur.testingGroups - group.name,
+                                    )
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } finally {
+                _uiState.update { cur ->
+                    cur.copy(
+                        testingAllGroups = false,
+                        testingGroups = cur.testingGroups - allNames,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleRulePreset(presetId: String, specs: List<Triple<String, String, String>>) {
+        val profile = _uiState.value.activeProfile ?: run {
+            showToast(msg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
+            return
+        }
+        val prefix = "preset:$presetId:"
+        val currentlyActive = profile.customRules.any { it.id.startsWith(prefix) && it.enabled }
+        val withoutPreset = profile.customRules.filterNot { it.id.startsWith(prefix) }
+        val updated = if (currentlyActive) {
+            withoutPreset
+        } else {
+            val newItems = specs.mapIndexed { idx, (type, payload, target) ->
+                CustomRuleItem(
+                    id = "$prefix$idx",
+                    type = type,
+                    payload = payload,
+                    proxy = target,
+                    position = "top",
+                    enabled = true,
+                )
+            }
+            newItems + withoutPreset
+        }
+        saveRulesAsync(profile.id, updated)
+    }
+
+    fun addCustomRule(action: String, ruleType: String, payload: String, target: String): Boolean {
+        val profile = _uiState.value.activeProfile ?: run {
+            showToast(msg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
+            return false
+        }
+        val (valid, err) = NativeCore.safeValidateRule(ruleType, payload)
+        if (!valid) {
+            showToast(err ?: msg("Некорректное правило", "Invalid rule"))
+            return false
+        }
+        val item = CustomRuleItem(
+            id = UUID.randomUUID().toString(),
+            type = ruleType,
+            payload = if (ruleType.equals("MATCH", ignoreCase = true)) "" else payload.trim(),
+            proxy = target,
+            position = if (action == "append") "bottom" else "top",
+            enabled = true,
+        )
+        val updated = profile.customRules + item
+        saveRulesAsync(profile.id, updated)
+        return true
+    }
+
+    fun toggleCustomRule(ruleId: String) {
+        val profile = _uiState.value.activeProfile ?: return
+        val updated = profile.customRules.map {
+            if (it.id == ruleId) it.copy(enabled = !it.enabled) else it
+        }
+        saveRulesAsync(profile.id, updated)
+    }
+
+    fun removeCustomRule(ruleId: String) {
+        val profile = _uiState.value.activeProfile ?: return
+        val updated = profile.customRules.filterNot { it.id == ruleId }
+        saveRulesAsync(profile.id, updated)
+    }
+
+    private fun saveRulesAsync(profileId: String, updated: List<CustomRuleItem>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (activeId, profiles) = repository.saveCustomRules(profileId, updated)
+            _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
+            if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                QzyriumVpnService.reloadVpn(getApplication())
+            }
+        }
+    }
+
+    fun toggleLogsPaused() {
+        val nextPaused = !_uiState.value.logsPaused
+        if (_uiState.value.activeDestination == NavDestination.LOGS && appInForeground) {
+            VpnIpcClient.setLogsSubscribed(!nextPaused)
+        }
+        _uiState.update {
+            it.copy(
+                logsPaused = nextPaused,
+                logs = if (nextPaused) it.logs else VpnIpcClient.logs.value,
+            )
+        }
+    }
+
+    fun clearLogs() {
+        VpnIpcClient.clearLogs()
+        _uiState.update { it.copy(logs = emptyList()) }
+    }
+
+    fun setLanguage(lang: String) = updateSettings { it.copy(language = lang) }
+
+    fun setTheme(pref: ThemePreference) = updateSettings {
+        val id = when (pref) {
+            ThemePreference.DARK -> "dark"
+            ThemePreference.LIGHT -> "light"
+            ThemePreference.SYSTEM -> "system"
+        }
+        it.copy(theme = pref, activeThemeId = id)
+    }
+
+    fun selectThemeId(themeId: String) {
+        val customPack = _uiState.value.customThemes.firstOrNull { it.id == themeId }
+        updateSettings {
+            val pref = when {
+                themeId.equals("light", ignoreCase = true) -> ThemePreference.LIGHT
+                themeId.equals("system", ignoreCase = true) -> ThemePreference.SYSTEM
+                customPack?.mode.equals("light", ignoreCase = true) -> ThemePreference.LIGHT
+                else -> ThemePreference.DARK
+            }
+            it.copy(theme = pref, activeThemeId = themeId)
+        }
+    }
+
+    fun importCustomThemeJson(rawJson: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.importCustomThemeJson(rawJson).onSuccess { pack ->
+                val all = repository.loadCustomThemes()
+                _uiState.update { it.copy(customThemes = all) }
+                selectThemeId(pack.id)
+                showToast(msg("Тема импортирована: ${pack.name}", "Theme imported: ${pack.name}"))
+            }.onFailure { err ->
+                showToast(err.message ?: msg("Некорректный JSON темы", "Invalid theme JSON"))
+            }
+        }
+    }
+
+    fun deleteCustomTheme(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.deleteCustomTheme(id)
+            val all = repository.loadCustomThemes()
+            val resetActive = _uiState.value.settings.activeThemeId == id
+            _uiState.update { it.copy(customThemes = all) }
+            if (resetActive) {
+                selectThemeId("dark")
+            }
+            showToast(msg("Тема удалена", "Theme deleted"))
+        }
+    }
+
+    fun sampleThemeTemplateJson(): String = repository.sampleThemeTemplateJson()
+    fun setEnableTun(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(enableTun = enabled) }
+    fun setIpv6(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(ipv6 = enabled) }
+    fun setAllowLan(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(allowLan = enabled) }
+    fun setAutoConnectOnBoot(enabled: Boolean) = updateSettings { it.copy(autoConnectOnBoot = enabled) }
+    fun setTvOverscan(enabled: Boolean) = updateSettings { it.copy(tvOverscanPadding = enabled) }
+    fun setSplitTunnelMode(mode: SplitTunnelMode) = updateSettings(reloadVpn = true) { it.copy(splitTunnelMode = mode) }
+    fun setDnsOverride(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(dnsOverrideEnabled = enabled) }
+    fun setDnsFakeIp(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(dnsFakeIp = enabled) }
+    fun setSnifferOverride(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(snifferOverrideEnabled = enabled) }
+    fun setSnifferEnabled(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(snifferEnabled = enabled) }
+    fun setDashboardSheetCollapsed(collapsed: Boolean) = updateSettings { it.copy(dashboardSheetCollapsed = collapsed) }
+
+    fun updateNetworkPorts(mixedPort: Int, controllerPort: Int, delayUrl: String, userAgent: String): Boolean {
+        if (mixedPort !in 1024..65535 || controllerPort !in 1024..65535) {
+            showToast(msg("Порты должны быть в диапазоне 1024–65535", "Ports must be between 1024 and 65535"))
+            return false
+        }
+        if (mixedPort == controllerPort) {
+            showToast(msg("Mixed и Controller порты не должны совпадать", "Mixed and Controller ports must differ"))
+            return false
+        }
+        updateSettings(reloadVpn = true) {
+            it.copy(
+                mixedPort = mixedPort,
+                controllerPort = controllerPort,
+                delayTestUrl = delayUrl.trim().ifBlank { it.delayTestUrl },
+                userAgent = userAgent.trim().ifBlank { it.userAgent },
+            )
+        }
+        showToast(msg("Сетевые настройки сохранены", "Network settings saved"))
+        return true
+    }
+
+    suspend fun exportBackupJsonAsync(): String = withContext(Dispatchers.IO) {
+        repository.exportBackupJson()
+    }
+
+    fun importBackupJson(raw: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.importBackupJson(raw).onSuccess { count ->
+                val settings = repository.loadSettings()
+                val customThemes = repository.loadCustomThemes()
+                val (activeId, profiles) = repository.loadProfiles()
+                apiClient.port = settings.controllerPort
+                _uiState.update {
+                    it.copy(
+                        settings = settings,
+                        customThemes = customThemes,
+                        profiles = profiles,
+                        activeProfileId = activeId,
+                        toastMessage = msg("Резервная копия восстановлена ($count)", "Restored backup ($count profiles)"),
+                    )
+                }
+                val connected = _uiState.value.vpn.state == VpnConnectionState.CONNECTED
+                if (connected) {
+                    if (activeId == null) {
+                        QzyriumVpnService.stopVpn(getApplication())
+                    } else {
+                        QzyriumVpnService.reloadVpn(getApplication())
+                    }
+                } else {
+                    refreshOfflineProxies()
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: msg("Ошибка восстановления бэкапа", "Backup restore failed"))
+            }
+        }
+    }
+
+    fun downloadGeodata(target: String) {
+        if (_uiState.value.downloadingGeo) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(downloadingGeoTarget = target) }
+            try {
+                repository.downloadGeodataFile(target).onSuccess { bytes ->
+                    showToast(msg("Обновлено $target (${bytes / 1024} КБ)", "Updated $target (${bytes / 1024} KB)"))
+                }.onFailure { err ->
+                    showToast(err.message ?: msg("Ошибка загрузки", "Download failed"))
+                }
+            } finally {
+                _uiState.update { it.copy(downloadingGeoTarget = null) }
+            }
+        }
+    }
+
+    fun toggleSplitTunnelPackage(pkg: String) {
+        updateSettings(reloadVpn = true) { cur ->
+            val next = if (pkg in cur.splitTunnelPackages) {
+                cur.splitTunnelPackages - pkg
+            } else {
+                cur.splitTunnelPackages + pkg
+            }
+            cur.copy(splitTunnelPackages = next)
+        }
+    }
+
+    fun loadInstalledApps() {
+        if (loadingAppsJob?.isActive == true) return
+        loadingAppsJob = viewModelScope.launch {
+            _uiState.update { it.copy(loadingInstalledApps = true) }
+            try {
+                val apps = repository.loadInstalledApps()
+                _uiState.update { it.copy(installedApps = apps) }
+            } finally {
+                _uiState.update { it.copy(loadingInstalledApps = false) }
+            }
+        }
+    }
+
+    fun startTvWebImport() {
+        if (tvServer != null && _uiState.value.tvImportUrl != null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val server = TvWebImportServer(
+                onImportUrl = { url, name ->
+                    importSubscription(url, name, sendHwid = false)
+                },
+                onImportYaml = { name, yaml ->
+                    importLocalYaml(name, yaml)
+                },
+            )
+            val url = server.start()
+            tvServer = server
+            _uiState.update { it.copy(tvImportUrl = url) }
+        }
+    }
+
+    fun stopTvWebImport() {
+        val srv = tvServer
+        tvServer = null
+        _uiState.update { it.copy(tvImportUrl = null) }
+        if (srv != null) {
+            viewModelScope.launch(Dispatchers.IO) { srv.stop() }
+        }
+    }
+
+    private fun refreshMihomoVersion() {
+        viewModelScope.launch {
+            val ver = apiClient.getVersion()
+            if (!ver.isNullOrBlank()) {
+                _uiState.update { it.copy(mihomoVersion = ver) }
+            }
+        }
+    }
+
+    fun checkAppUpdate() {
+        if (_uiState.value.checkingAppUpdate) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(checkingAppUpdate = true) }
+            try {
+                val result = runCatching {
+                    val req = Request.Builder()
+                        .url("https://api.github.com/repos/MISQZY/Qzyrium-clash-Blazing/releases?per_page=30")
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
+                        .build()
+                    updateHttpClient.newCall(req).execute().use { resp ->
+                        require(resp.isSuccessful) { "HTTP ${resp.code}" }
+                        val body = resp.body?.string() ?: error("Empty response")
+                        val releases = json.decodeFromString<JsonArray>(body)
+                            .mapNotNull { it as? JsonObject }
+                            .filter { rel ->
+                                val isDraft = (rel["draft"] as? JsonPrimitive)?.booleanOrNull == true
+                                val isPre = (rel["prerelease"] as? JsonPrimitive)?.booleanOrNull == true
+                                val tagName = (rel["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                                !isDraft && !isPre && parseAndroidReleaseVersion(tagName) != null
+                            }
+                        val latest = releases.maxWithOrNull(Comparator { a, b ->
+                            val va = parseAndroidReleaseVersion((a["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
+                            val vb = parseAndroidReleaseVersion((b["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
+                            compareSemver(va, vb)
+                        })
+                        if (latest == null) {
+                            Triple("", null, null)
+                        } else {
+                            val tag = parseAndroidReleaseVersion((latest["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
+                            val htmlUrl = (latest["html_url"] as? JsonPrimitive)?.contentOrNull
+                            val notes = (latest["body"] as? JsonPrimitive)?.contentOrNull
+                            val apkAssets = (latest["assets"] as? JsonArray)
+                                ?.mapNotNull { it as? JsonObject }
+                                ?.filter { a ->
+                                    (a["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase().endsWith(".apk")
+                                }
+                                .orEmpty()
+                            val preferredAbi = Build.SUPPORTED_ABIS.firstOrNull { abi ->
+                                apkAssets.any { a ->
+                                    (a["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase().contains(abi.lowercase())
+                                }
+                            }
+                            val pickedApk = (
+                                preferredAbi?.let { abi ->
+                                    apkAssets.firstOrNull { a ->
+                                        (a["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase().contains(abi.lowercase())
+                                    }
+                                }
+                                    ?: apkAssets.firstOrNull { a ->
+                                        (a["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase().contains("universal")
+                                    }
+                                    ?: apkAssets.firstOrNull()
+                                )
+                            val apkUrl = pickedApk
+                                ?.get("browser_download_url")
+                                ?.let { (it as? JsonPrimitive)?.contentOrNull }
+                            Triple(tag, apkUrl ?: htmlUrl, notes)
+                        }
+                    }
+                }
+                result.onSuccess { (latestTag, downloadUrl, notes) ->
+                    val current = BuildConfig.VERSION_NAME.trimStart('v', 'V')
+                    val hasNewer = latestTag.isNotBlank() && compareSemver(latestTag, current) > 0
+                    _uiState.update {
+                        it.copy(
+                            appUpdateVersion = if (hasNewer) latestTag else null,
+                            appUpdateUrl = if (hasNewer) downloadUrl else null,
+                            appUpdateNotes = if (hasNewer) notes?.takeIf { n -> n.isNotBlank() } else null,
+                            toastMessage = if (hasNewer) {
+                                msg("Доступно обновление v$latestTag", "Update v$latestTag available")
+                            } else {
+                                msg("Установлена последняя версия (v$current)", "You are on the latest version (v$current)")
+                            },
+                        )
+                    }
+                }.onFailure { err ->
+                    showToast(msg("Не удалось проверить обновления: ${err.message}", "Update check failed: ${err.message}"))
+                }
+            } finally {
+                _uiState.update { it.copy(checkingAppUpdate = false) }
+            }
+        }
+    }
+
+    private fun parseAndroidReleaseVersion(tagName: String): String? {
+        if (!tagName.startsWith("android-v")) return null
+        val version = tagName.removePrefix("android-v")
+        val parts = version.split('.')
+        if (parts.size != 3 || parts.any { it.isEmpty() || it.toIntOrNull() == null }) {
+            return null
+        }
+        return version
+    }
+
+    private fun compareSemver(a: String, b: String): Int {
+        val pa = a.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        val pb = b.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        val len = maxOf(pa.size, pb.size)
+        for (i in 0 until len) {
+            val va = pa.getOrElse(i) { 0 }
+            val vb = pb.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
+    }
+
+    private fun refreshLiveProxiesWithRetry() {
+        viewModelScope.launch {
+            var (groups, nodes) = apiClient.getProxies()
+            if (groups.isEmpty() && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                delay(1000L)
+                val retry = apiClient.getProxies()
+                groups = retry.first
+                nodes = retry.second
+            }
+            if (groups.isNotEmpty()) {
+                _uiState.update { cur ->
+                    val sel = cur.selectedGroupName?.takeIf { name -> groups.any { it.name == name } }
+                        ?: groups.firstOrNull()?.name
+                    cur.copy(proxyGroups = groups, proxyNodes = nodes, selectedGroupName = sel)
+                }
+            }
+        }
+    }
+
+    fun refreshLiveProxies() {
+        viewModelScope.launch {
+            val (groups, nodes) = apiClient.getProxies()
+            if (groups.isNotEmpty()) {
+                _uiState.update { cur ->
+                    val sel = cur.selectedGroupName?.takeIf { name -> groups.any { it.name == name } }
+                        ?: groups.firstOrNull()?.name
+                    cur.copy(proxyGroups = groups, proxyNodes = nodes, selectedGroupName = sel)
+                }
+            }
+        }
+    }
+
+    fun refreshLiveRules() {
+        viewModelScope.launch {
+            val rules = apiClient.getRules()
+            _uiState.update { it.copy(liveRules = rules) }
+        }
+    }
+
+    private fun refreshOfflineProxies() {
+        offlineProxiesJob?.cancel()
+        offlineProxiesJob = viewModelScope.launch(Dispatchers.IO) {
+            val activePair = repository.getActiveProfileWithYaml() ?: run {
+                if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                    _uiState.update { it.copy(proxyGroups = emptyList(), proxyNodes = emptyMap()) }
+                }
+                return@launch
+            }
+            val selectedJson = json.encodeToString(
+                kotlinx.serialization.serializer<Map<String, String>>(),
+                _uiState.value.settings.selectedGroupProxies,
+            )
+            val raw = NativeCore.safeParseOfflineProxies(
+                profileYaml = activePair.second,
+                runDir = repository.runDir.absolutePath,
+                selectedJson = selectedJson,
+            ) ?: return@launch
+            if (!isActive || _uiState.value.vpn.state == VpnConnectionState.CONNECTED) return@launch
+            runCatching {
+                val root = json.decodeFromString<JsonObject>(raw)
+                val groups = (root["groups"] as? JsonArray)?.mapNotNull { el ->
+                    val o = el as? JsonObject ?: return@mapNotNull null
+                    ProxyGroup(
+                        name = (o["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                        type = (o["group_type"] as? JsonPrimitive)?.contentOrNull
+                            ?: (o["type"] as? JsonPrimitive)?.contentOrNull
+                            ?: "Selector",
+                        now = (o["now"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                        all = (o["all"] as? JsonArray)
+                            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                            ?.distinct()
+                            ?: emptyList(),
+                        hidden = (o["hidden"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                    )
+                } ?: emptyList()
+
+                val nodes = mutableMapOf<String, ProxyNodeInfo>()
+                when (val nodesEl = root["nodes"]) {
+                    is JsonArray -> {
+                        for (el in nodesEl) {
+                            val o = el as? JsonObject ?: continue
+                            val name = (o["name"] as? JsonPrimitive)?.contentOrNull ?: continue
+                            nodes[name] = ProxyNodeInfo(
+                                name = name,
+                                type = (o["node_type"] as? JsonPrimitive)?.contentOrNull
+                                    ?: (o["type"] as? JsonPrimitive)?.contentOrNull
+                                    ?: "",
+                                udp = (o["udp"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                                delay = (o["delay"] as? JsonPrimitive)?.intOrNull,
+                            )
+                        }
+                    }
+                    is JsonObject -> {
+                        for ((name, el) in nodesEl) {
+                            val o = el as? JsonObject ?: continue
+                            nodes[name] = ProxyNodeInfo(
+                                name = name,
+                                type = (o["node_type"] as? JsonPrimitive)?.contentOrNull
+                                    ?: (o["type"] as? JsonPrimitive)?.contentOrNull
+                                    ?: "",
+                                udp = (o["udp"] as? JsonPrimitive)?.booleanOrNull ?: false,
+                                delay = (o["delay"] as? JsonPrimitive)?.intOrNull,
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+
+                if (isActive && _uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                    _uiState.update { cur ->
+                        val sel = cur.selectedGroupName?.takeIf { n -> groups.any { it.name == n } }
+                            ?: groups.firstOrNull()?.name
+                        cur.copy(proxyGroups = groups, proxyNodes = nodes.toMap(), selectedGroupName = sel)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateSettings(
+        reloadVpn: Boolean = false,
+        transform: (AppSettings) -> AppSettings,
+    ) {
+        var nextSettings: AppSettings? = null
+        _uiState.update { cur ->
+            val updated = transform(cur.settings)
+            nextSettings = updated
+            cur.copy(settings = updated)
+        }
+        val toPersist = nextSettings ?: return
+        apiClient.port = toPersist.controllerPort
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.saveSettings(toPersist)
+            if (reloadVpn && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                QzyriumVpnService.reloadVpn(getApplication())
+            }
+        }
+    }
+
+    override fun onCleared() {
+        connectionsPollJob?.cancel()
+        logsCollectJob?.cancel()
+        offlineProxiesJob?.cancel()
+        loadingAppsJob?.cancel()
+        VpnIpcClient.unbind(getApplication())
+        tvServer?.stop()
+        tvServer = null
+        super.onCleared()
+    }
+}

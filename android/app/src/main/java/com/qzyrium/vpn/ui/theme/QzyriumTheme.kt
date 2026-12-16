@@ -1,0 +1,595 @@
+package com.qzyrium.vpn.ui.theme
+
+import android.app.Activity
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.core.view.WindowCompat
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.data.CustomThemePack
+import com.qzyrium.vpn.data.ThemePreference
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+
+enum class UiDeviceClass {
+    PHONE,
+    TABLET,
+    TV,
+}
+
+val ScienceGothicFontFamily = FontFamily(
+    Font(R.font.science_gothic, FontWeight.Normal),
+    Font(R.font.science_gothic, FontWeight.Medium),
+    Font(R.font.science_gothic, FontWeight.SemiBold),
+    Font(R.font.science_gothic, FontWeight.Bold),
+)
+
+private val BaseTypography = Typography()
+val QzyriumTypography = Typography(
+    // Keep Science Gothic for brand / hero / page titles; use crisp system sans for body & UI controls
+    displayLarge = BaseTypography.displayLarge.copy(fontFamily = ScienceGothicFontFamily),
+    displayMedium = BaseTypography.displayMedium.copy(fontFamily = ScienceGothicFontFamily),
+    displaySmall = BaseTypography.displaySmall.copy(fontFamily = ScienceGothicFontFamily),
+    headlineLarge = BaseTypography.headlineLarge.copy(fontFamily = ScienceGothicFontFamily),
+    headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = ScienceGothicFontFamily),
+    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = ScienceGothicFontFamily),
+    titleLarge = BaseTypography.titleLarge.copy(fontFamily = ScienceGothicFontFamily),
+    titleMedium = BaseTypography.titleMedium.copy(fontFamily = FontFamily.SansSerif),
+    titleSmall = BaseTypography.titleSmall.copy(fontFamily = FontFamily.SansSerif),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = FontFamily.SansSerif),
+    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = FontFamily.SansSerif),
+    bodySmall = BaseTypography.bodySmall.copy(fontFamily = FontFamily.SansSerif),
+    labelLarge = BaseTypography.labelLarge.copy(fontFamily = FontFamily.SansSerif),
+    labelMedium = BaseTypography.labelMedium.copy(fontFamily = FontFamily.SansSerif),
+    labelSmall = BaseTypography.labelSmall.copy(fontFamily = FontFamily.SansSerif),
+)
+
+/**
+ * Exact OKLCH -> sRGB conversion ported 1-to-1 from `crates/qzyrium-gpui/src/theme.rs`.
+ */
+fun oklchColor(l: Float, c: Float, hDeg: Float, alpha: Float = 1f): Color {
+    val hRad = hDeg * (PI / 180.0)
+    val a = c * cos(hRad).toFloat()
+    val b = c * sin(hRad).toFloat()
+
+    val l_ = l + 0.39633778f * a + 0.21580376f * b
+    val m_ = l - 0.105561346f * a - 0.06385417f * b
+    val s_ = l - 0.08948418f * a - 1.2914855f * b
+
+    val l3 = l_ * l_ * l_
+    val m3 = m_ * m_ * m_
+    val s3 = s_ * s_ * s_
+
+    val linR = 4.0767417f * l3 - 3.3077116f * m3 + 0.23096994f * s3
+    val linG = -1.268438f * l3 + 2.6097574f * m3 - 0.34131938f * s3
+    val linB = -0.0041960863f * l3 - 0.7034186f * m3 + 1.7076147f * s3
+
+    fun toSrgb(v: Float): Float {
+        val x = v.coerceIn(0f, 1f)
+        return if (x <= 0.0031308f) {
+            12.92f * x
+        } else {
+            (1.055f * x.toDouble().pow(1.0 / 2.4).toFloat() - 0.055f).coerceIn(0f, 1f)
+        }
+    }
+
+    return Color(
+        red = toSrgb(linR),
+        green = toSrgb(linG),
+        blue = toSrgb(linB),
+        alpha = alpha.coerceIn(0f, 1f),
+    )
+}
+
+fun mixColor(c1: Color, weight1: Float, c2: Color): Color {
+    val w1 = weight1.coerceIn(0f, 1f)
+    val w2 = 1f - w1
+    return Color(
+        red = c1.red * w1 + c2.red * w2,
+        green = c1.green * w1 + c2.green * w2,
+        blue = c1.blue * w1 + c2.blue * w2,
+        alpha = c1.alpha * w1 + c2.alpha * w2,
+    )
+}
+
+private fun relativeLuminance(c: Color): Float {
+    fun lin(ch: Float): Float =
+        if (ch <= 0.03928f) ch / 12.92f else ((ch + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
+    return 0.2126f * lin(c.red) + 0.7152f * lin(c.green) + 0.0722f * lin(c.blue)
+}
+
+private fun contrastRatio(a: Color, b: Color): Float {
+    val la = relativeLuminance(a)
+    val lb = relativeLuminance(b)
+    val hi = max(la, lb)
+    val lo = min(la, lb)
+    return (hi + 0.05f) / (lo + 0.05f)
+}
+
+fun ensureReadableContrast(fg: Color, bg: Color, minRatio: Float): Color {
+    if (contrastRatio(fg, bg) >= minRatio) return fg
+    val bgLum = relativeLuminance(bg)
+    val target = if (bgLum < 0.5f) Color(0.96f, 0.98f, 0.97f, 1f) else Color(0.08f, 0.10f, 0.09f, 1f)
+    for (step in 1..10) {
+        val candidate = mixColor(target, step * 0.1f, fg)
+        if (contrastRatio(candidate, bg) >= minRatio) return candidate
+    }
+    return target
+}
+
+/**
+ * Full CSS color parser ported 1-to-1 from `crates/qzyrium-gpui/src/theme.rs`:
+ * supports `#rgb`, `#rrggbb`, `#rrggbbaa`, `oklch(...)`, `rgb(...)`, `rgba(...)`, `hsl(...)`, `hsla(...)`.
+ */
+private val WHITESPACE_REGEX = Regex("\\s+")
+private val COMMA_OR_SPACE_REGEX = Regex("[,\\s]+")
+
+private fun parseCssAlpha(token: String?): Float {
+    if (token.isNullOrBlank()) return 1f
+    val raw = if (token.endsWith("%")) {
+        token.dropLast(1).toFloatOrNull()?.div(100f)
+    } else {
+        token.toFloatOrNull()
+    }
+    return (raw ?: 1f).coerceIn(0f, 1f)
+}
+
+fun parseCssColor(raw: String, fallback: Color): Color {
+    val s = raw.trim()
+    if (s.startsWith("#")) {
+        val hex = s.removePrefix("#")
+        return runCatching {
+            when (hex.length) {
+                3 -> Color(
+                    red = hex.substring(0, 1).toInt(16) / 15f,
+                    green = hex.substring(1, 2).toInt(16) / 15f,
+                    blue = hex.substring(2, 3).toInt(16) / 15f,
+                    alpha = 1f,
+                )
+                6 -> Color(
+                    red = hex.substring(0, 2).toInt(16) / 255f,
+                    green = hex.substring(2, 4).toInt(16) / 255f,
+                    blue = hex.substring(4, 6).toInt(16) / 255f,
+                    alpha = 1f,
+                )
+                8 -> Color(
+                    red = hex.substring(0, 2).toInt(16) / 255f,
+                    green = hex.substring(2, 4).toInt(16) / 255f,
+                    blue = hex.substring(4, 6).toInt(16) / 255f,
+                    alpha = hex.substring(6, 8).toInt(16) / 255f,
+                )
+                else -> fallback
+            }
+        }.getOrDefault(fallback)
+    }
+    if (s.startsWith("oklch(", ignoreCase = true) && s.endsWith(")")) {
+        val inner = s.substring(6, s.length - 1)
+        val parts = inner.split("/", limit = 2)
+        val nums = parts[0].trim().split(WHITESPACE_REGEX).mapNotNull { t ->
+            if (t.endsWith("%")) t.dropLast(1).toFloatOrNull()?.div(100f) else t.toFloatOrNull()
+        }
+        if (nums.size >= 3) {
+            val alpha = parseCssAlpha(parts.getOrNull(1)?.trim())
+            return oklchColor(nums[0], nums[1], nums[2], alpha)
+        }
+    }
+    if ((s.startsWith("rgba(", ignoreCase = true) || s.startsWith("rgb(", ignoreCase = true)) && s.endsWith(")")) {
+        val inner = s.substringAfter("(").dropLast(1)
+        val tokens = inner.replace("/", ",").split(COMMA_OR_SPACE_REGEX).filter { it.isNotBlank() }
+        if (tokens.size >= 3) {
+            fun parseChannel(t: String): Float? = if (t.endsWith("%")) {
+                t.dropLast(1).toFloatOrNull()?.div(100f)
+            } else {
+                t.toFloatOrNull()?.div(255f)
+            }
+            val r = parseChannel(tokens[0])
+            val g = parseChannel(tokens[1])
+            val b = parseChannel(tokens[2])
+            if (r != null && g != null && b != null) {
+                return Color(
+                    red = r.coerceIn(0f, 1f),
+                    green = g.coerceIn(0f, 1f),
+                    blue = b.coerceIn(0f, 1f),
+                    alpha = parseCssAlpha(tokens.getOrNull(3)),
+                )
+            }
+        }
+    }
+    if ((s.startsWith("hsla(", ignoreCase = true) || s.startsWith("hsl(", ignoreCase = true)) && s.endsWith(")")) {
+        val inner = s.substringAfter("(").dropLast(1)
+        val tokens = inner.replace("/", ",").split(COMMA_OR_SPACE_REGEX).filter { it.isNotBlank() }
+        if (tokens.size >= 3) {
+            val hRaw = tokens[0].removeSuffix("deg").toFloatOrNull()
+            val sRaw = tokens[1].removeSuffix("%").toFloatOrNull()
+            val lRaw = tokens[2].removeSuffix("%").toFloatOrNull()
+            if (hRaw != null && sRaw != null && lRaw != null) {
+                val h = ((hRaw % 360f) + 360f) % 360f
+                val sat = (sRaw / 100f).coerceIn(0f, 1f)
+                val l = (lRaw / 100f).coerceIn(0f, 1f)
+                val a = parseCssAlpha(tokens.getOrNull(3))
+                val c = (1f - abs(2f * l - 1f)) * sat
+                val x = c * (1f - abs((h / 60f) % 2f - 1f))
+                val m = l - c / 2f
+                val (r1, g1, b1) = when {
+                    h < 60f -> Triple(c, x, 0f)
+                    h < 120f -> Triple(x, c, 0f)
+                    h < 180f -> Triple(0f, c, x)
+                    h < 240f -> Triple(0f, x, c)
+                    h < 300f -> Triple(x, 0f, c)
+                    else -> Triple(c, 0f, x)
+                }
+                return Color(
+                    red = (r1 + m).coerceIn(0f, 1f),
+                    green = (g1 + m).coerceIn(0f, 1f),
+                    blue = (b1 + m).coerceIn(0f, 1f),
+                    alpha = a,
+                )
+            }
+        }
+    }
+    return fallback
+}
+
+/**
+ * Full semantic palette ported 1-to-1 from Desktop `QzyriumPalette` (`crates/qzyrium-gpui/src/theme.rs`).
+ */
+@Immutable
+data class QzyriumColors(
+    val id: String,
+    val isDark: Boolean,
+    val background: Color,
+    val foreground: Color,
+    val card: Color,
+    val popover: Color,
+    val primary: Color,
+    val primaryForeground: Color,
+    val primarySoft: Color,
+    val secondary: Color,
+    val secondaryForeground: Color,
+    val muted: Color,
+    val mutedForeground: Color,
+    val accent: Color,
+    val accentForeground: Color,
+    val destructive: Color,
+    val destructiveForeground: Color,
+    val success: Color,
+    val warning: Color,
+    val info: Color,
+    val border: Color,
+    val input: Color,
+    val ring: Color,
+    val sidebar: Color,
+    val sidebarForeground: Color,
+    val sidebarPrimary: Color,
+    val sidebarAccent: Color,
+    val sidebarAccentForeground: Color,
+    val sidebarBorder: Color,
+    val globeSurface: Color,
+    val logDebug: Color,
+    val logInfo: Color,
+    val logWarning: Color,
+    val logError: Color,
+    val logDestination: Color,
+    val logRule: Color,
+    val logProxy: Color,
+    val logNode: Color,
+) {
+    val surface: Color get() = card
+    val surfaceElevated: Color get() = secondary
+    val onPrimary: Color get() = primaryForeground
+    val focusRing: Color get() = primary
+}
+
+val QzyriumDarkColors: QzyriumColors = run {
+    val background = oklchColor(0.115f, 0.002f, 165f)
+    val foreground = oklchColor(0.965f, 0.003f, 160f)
+    val primary = oklchColor(0.76f, 0.19f, 149f)
+    val border = Color.White.copy(alpha = 0.08f)
+    val mutedFg = oklchColor(0.70f, 0.005f, 160f)
+    val info = oklchColor(0.70f, 0.18f, 250f)
+    val success = oklchColor(0.76f, 0.11f, 178f)
+    val warning = oklchColor(0.80f, 0.15f, 75f)
+    val destructive = oklchColor(0.70f, 0.18f, 22f)
+    QzyriumColors(
+        id = "dark",
+        isDark = true,
+        background = background,
+        foreground = foreground,
+        card = oklchColor(0.16f, 0.0035f, 165f),
+        popover = oklchColor(0.17f, 0.0035f, 165f),
+        primary = primary,
+        primaryForeground = oklchColor(0.18f, 0.04f, 149f),
+        primarySoft = primary.copy(alpha = 0.14f),
+        secondary = oklchColor(0.20f, 0.004f, 165f),
+        secondaryForeground = foreground,
+        muted = oklchColor(0.18f, 0.003f, 165f),
+        mutedForeground = mutedFg,
+        accent = oklchColor(0.29f, 0.06f, 149f),
+        accentForeground = oklchColor(0.88f, 0.13f, 149f),
+        destructive = destructive,
+        destructiveForeground = oklchColor(0.12f, 0.02f, 22f),
+        success = success,
+        warning = warning,
+        info = info,
+        border = border,
+        input = Color.White.copy(alpha = 0.12f),
+        ring = primary,
+        sidebar = oklchColor(0.13f, 0.0025f, 165f),
+        sidebarForeground = foreground,
+        sidebarPrimary = primary,
+        sidebarAccent = oklchColor(0.19f, 0.003f, 165f),
+        sidebarAccentForeground = foreground,
+        sidebarBorder = border,
+        globeSurface = mixColor(foreground, 0.06f, background),
+        logDebug = mutedFg,
+        logInfo = info,
+        logWarning = warning,
+        logError = destructive,
+        logDestination = oklchColor(0.74f, 0.14f, 240f),
+        logRule = oklchColor(0.75f, 0.15f, 300f),
+        logProxy = primary,
+        logNode = oklchColor(0.80f, 0.14f, 65f),
+    )
+}
+
+val QzyriumLightColors: QzyriumColors = run {
+    val background = oklchColor(0.975f, 0.002f, 160f)
+    val foreground = oklchColor(0.17f, 0.004f, 160f)
+    val primary = oklchColor(0.60f, 0.19f, 149f)
+    val card = oklchColor(0.995f, 0.001f, 160f)
+    val border = oklchColor(0.91f, 0.003f, 160f)
+    val info = oklchColor(0.60f, 0.18f, 250f)
+    val success = oklchColor(0.58f, 0.11f, 178f)
+    val warning = oklchColor(0.68f, 0.15f, 62f)
+    val destructive = oklchColor(0.577f, 0.215f, 27f)
+    val mutedFg = oklchColor(0.40f, 0.005f, 160f)
+    QzyriumColors(
+        id = "light",
+        isDark = false,
+        background = background,
+        foreground = foreground,
+        card = card,
+        popover = card,
+        primary = primary,
+        primaryForeground = oklchColor(0.99f, 0.01f, 149f),
+        primarySoft = primary.copy(alpha = 0.12f),
+        secondary = oklchColor(0.95f, 0.003f, 160f),
+        secondaryForeground = oklchColor(0.22f, 0.004f, 160f),
+        muted = oklchColor(0.95f, 0.003f, 160f),
+        mutedForeground = mutedFg,
+        accent = oklchColor(0.95f, 0.03f, 149f),
+        accentForeground = oklchColor(0.36f, 0.10f, 149f),
+        destructive = destructive,
+        destructiveForeground = oklchColor(0.99f, 0.005f, 27f),
+        success = success,
+        warning = warning,
+        info = info,
+        border = border,
+        input = border,
+        ring = primary,
+        sidebar = oklchColor(0.985f, 0.0015f, 160f),
+        sidebarForeground = foreground,
+        sidebarPrimary = primary,
+        sidebarAccent = oklchColor(0.935f, 0.003f, 160f),
+        sidebarAccentForeground = foreground,
+        sidebarBorder = border,
+        globeSurface = mixColor(foreground, 0.08f, background),
+        logDebug = mutedFg,
+        logInfo = info,
+        logWarning = warning,
+        logError = destructive,
+        logDestination = oklchColor(0.45f, 0.14f, 250f),
+        logRule = oklchColor(0.50f, 0.16f, 300f),
+        logProxy = primary,
+        logNode = oklchColor(0.55f, 0.14f, 55f),
+    )
+}
+
+fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
+    val base = if (pack.mode.equals("light", ignoreCase = true)) QzyriumLightColors else QzyriumDarkColors
+    fun get(key: String, def: Color): Color =
+        pack.colors[key]?.let { parseCssColor(it, def) } ?: def
+
+    val bg = get("--background", base.background)
+    val fg = ensureReadableContrast(get("--foreground", base.foreground), bg, 4.5f)
+    val card = get("--card", base.card)
+    val popover = get("--popover", card)
+    val primary = get("--primary", base.primary)
+    val primaryFg = ensureReadableContrast(get("--primary-foreground", base.primaryForeground), primary, 4.5f)
+    val secondary = get("--secondary", base.secondary)
+    val secondaryFg = ensureReadableContrast(get("--secondary-foreground", fg), secondary, 4.5f)
+    val muted = get("--muted", base.muted)
+    val mutedFg = ensureReadableContrast(get("--muted-foreground", base.mutedForeground), bg, 3.5f)
+    val accent = get("--accent", primary.copy(alpha = 0.16f))
+    val accentFg = get("--accent-foreground", primary)
+    val destructive = get("--destructive", base.destructive)
+    val destructiveFg = get("--destructive-foreground", base.destructiveForeground)
+    val success = get("--success", base.success)
+    val warning = get("--warning", base.warning)
+    val info = get("--info", base.info)
+    val border = get("--border", base.border)
+    val input = get("--input", border)
+    val sidebar = get("--sidebar", base.sidebar)
+    val sidebarFg = ensureReadableContrast(get("--sidebar-foreground", fg), sidebar, 4.5f)
+    val sidebarPrimary = get("--sidebar-primary", primary)
+    val sidebarAccent = get("--sidebar-accent", base.sidebarAccent)
+    val sidebarAccentFg = ensureReadableContrast(get("--sidebar-accent-foreground", fg), sidebarAccent, 4.5f)
+    val sidebarBorder = get("--sidebar-border", border)
+
+    return base.copy(
+        id = pack.id,
+        background = bg,
+        foreground = fg,
+        card = card,
+        popover = popover,
+        primary = primary,
+        primaryForeground = primaryFg,
+        primarySoft = primary.copy(alpha = if (base.isDark) 0.15f else 0.12f),
+        secondary = secondary,
+        secondaryForeground = secondaryFg,
+        muted = muted,
+        mutedForeground = mutedFg,
+        accent = accent,
+        accentForeground = accentFg,
+        destructive = destructive,
+        destructiveForeground = destructiveFg,
+        success = success,
+        warning = warning,
+        info = info,
+        border = border,
+        input = input,
+        ring = get("--ring", primary),
+        sidebar = sidebar,
+        sidebarForeground = sidebarFg,
+        sidebarPrimary = sidebarPrimary,
+        sidebarAccent = sidebarAccent,
+        sidebarAccentForeground = sidebarAccentFg,
+        sidebarBorder = sidebarBorder,
+        globeSurface = mixColor(fg, if (base.isDark) 0.06f else 0.08f, bg),
+        logProxy = primary,
+    )
+}
+
+fun resolveQzyriumPalette(
+    activeThemeId: String,
+    fallbackPreference: ThemePreference,
+    systemDark: Boolean,
+    customThemes: List<CustomThemePack>,
+): QzyriumColors {
+    val id = activeThemeId.ifBlank {
+        when (fallbackPreference) {
+            ThemePreference.LIGHT -> "light"
+            ThemePreference.SYSTEM -> "system"
+            ThemePreference.DARK -> "dark"
+        }
+    }
+    return when (id.lowercase()) {
+        "system" -> if (systemDark) QzyriumDarkColors else QzyriumLightColors
+        "light" -> QzyriumLightColors
+        "dark" -> QzyriumDarkColors
+        else -> {
+            val pack = customThemes.firstOrNull { it.id == id }
+            if (pack != null) paletteFromPack(pack) else QzyriumDarkColors
+        }
+    }
+}
+
+val LocalQzyriumColors = staticCompositionLocalOf { QzyriumDarkColors }
+val LocalDeviceClass = staticCompositionLocalOf { UiDeviceClass.PHONE }
+val LocalIsRussian = staticCompositionLocalOf { true }
+
+fun detectDeviceClass(context: Context, smallestScreenWidthDp: Int): UiDeviceClass {
+    val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+    val isTvMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    val hasLeanback = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    val hasTouch = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    if (isTvMode || (hasLeanback && !hasTouch)) {
+        return UiDeviceClass.TV
+    }
+    return if (smallestScreenWidthDp >= 600) UiDeviceClass.TABLET else UiDeviceClass.PHONE
+}
+
+@Composable
+fun QzyriumTheme(
+    activeThemeId: String,
+    preference: ThemePreference,
+    customThemes: List<CustomThemePack>,
+    language: String,
+    content: @Composable () -> Unit,
+) {
+    val systemDark = isSystemInDarkTheme()
+    val palette = remember(activeThemeId, preference, systemDark, customThemes) {
+        resolveQzyriumPalette(activeThemeId, preference, systemDark, customThemes)
+    }
+    val colorScheme = remember(palette) {
+        if (palette.isDark) {
+            darkColorScheme(
+                primary = palette.primary,
+                onPrimary = palette.primaryForeground,
+                secondary = palette.secondary,
+                onSecondary = palette.secondaryForeground,
+                background = palette.background,
+                onBackground = palette.foreground,
+                surface = palette.card,
+                onSurface = palette.foreground,
+                surfaceVariant = palette.muted,
+                onSurfaceVariant = palette.mutedForeground,
+                outline = palette.border,
+                error = palette.destructive,
+                onError = palette.destructiveForeground,
+            )
+        } else {
+            lightColorScheme(
+                primary = palette.primary,
+                onPrimary = palette.primaryForeground,
+                secondary = palette.secondary,
+                onSecondary = palette.secondaryForeground,
+                background = palette.background,
+                onBackground = palette.foreground,
+                surface = palette.card,
+                onSurface = palette.foreground,
+                surfaceVariant = palette.muted,
+                onSurfaceVariant = palette.mutedForeground,
+                outline = palette.border,
+                error = palette.destructive,
+                onError = palette.destructiveForeground,
+            )
+        }
+    }
+
+    val context = LocalContext.current
+    val view = LocalView.current
+    val config = LocalConfiguration.current
+    val deviceClass = remember(context, config.smallestScreenWidthDp) {
+        detectDeviceClass(context, config.smallestScreenWidthDp)
+    }
+    val isRu = language.startsWith("ru", ignoreCase = true)
+
+    if (!view.isInEditMode) {
+        LaunchedEffect(view, palette.isDark) {
+            val window = (context as? Activity)?.window ?: return@LaunchedEffect
+            val ctrl = WindowCompat.getInsetsController(window, view)
+            ctrl.isAppearanceLightStatusBars = !palette.isDark
+            ctrl.isAppearanceLightNavigationBars = !palette.isDark
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalQzyriumColors provides palette,
+        LocalDeviceClass provides deviceClass,
+        LocalIsRussian provides isRu,
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = QzyriumTypography,
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun tr(ru: String, en: String): String = if (LocalIsRussian.current) ru else en

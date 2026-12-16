@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vpn_channel_name">VPN-подключение</string>
+    <string name="vpn_channel_desc">Постоянное уведомление о состоянии активного VPN-туннеля Qzyrium</string>
+    <string name="vpn_status_connected">Подключено</string>
+    <string name="vpn_status_connecting">Подключение…</string>
+    <string name="vpn_status_disconnected">Отключено</string>
+    <string name="action_disconnect">Отключить</string>
+</resources>
