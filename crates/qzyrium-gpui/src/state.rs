@@ -11,7 +11,7 @@ use qzyrium_core::converter::{
 };
 use qzyrium_core::geo::{
     CachedProfileHeader, LocalGeoIp, fetch_direct_origin, parse_profile_header_fast,
-    resolve_globe_locations_for_mode,
+    resolve_globe_chains,
 };
 use qzyrium_core::rule_editor::{
     collect_proxy_groups_from_yaml, merge_rule_overrides, parse_base_rules_from_yaml,
@@ -21,7 +21,8 @@ use qzyrium_core::service_check::{
     default_service_check_targets, remnawave_geocheck_targets, run_service_checks_for_node,
 };
 use qzyrium_core::updater::{
-    check_app_update, check_core_release, download_geo_file, fetch_whats_new_releases,
+    AppReleaseTarget, check_app_update, check_core_release, download_app_installer,
+    download_geo_file, fetch_whats_new_releases, fetch_whats_new_releases_since,
 };
 use qzyrium_core::{
     ActiveConfigBuilder, AddProfileDto, ConnectionItem, CoreVersionInfo, CustomLocalizationPack,
@@ -213,6 +214,24 @@ pub trait DesktopHooks: Send + Sync {
     fn install_core_binary(&self, _download_url: String) -> BoxFuture<Result<String>> {
         Box::pin(async { Err(anyhow::anyhow!("Core installation unavailable")) })
     }
+    fn install_core_binary_for_channel(
+        &self,
+        download_url: String,
+        _channel: String,
+    ) -> BoxFuture<Result<String>> {
+        self.install_core_binary(download_url)
+    }
+    fn switch_core_channel(&self, _channel: String) -> BoxFuture<Result<String>> {
+        Box::pin(async { Ok(String::new()) })
+    }
+    fn run_isolated_service_check(
+        &self,
+        _node: String,
+        _targets: Vec<ServiceCheckTarget>,
+    ) -> BoxFuture<Option<(Option<ProxyIpInfo>, Vec<ServiceCheckResult>)>> {
+        Box::pin(async { None })
+    }
+    fn enter_core_only(&self) {}
     fn open_path(&self, path: PathBuf) -> Result<()> {
         open::that(path)?;
         Ok(())
@@ -244,6 +263,7 @@ impl DesktopHooks for NoopDesktopHooks {
 }
 
 pub struct CoreServices {
+    pub app_version: String,
     pub tokio: TokioHandle,
     pub data_dir: PathBuf,
     pub settings: Arc<SettingService>,
@@ -305,8 +325,11 @@ pub struct ProxiesUiState {
     pub service_check_node: Option<String>,
     pub service_check_tab: ServiceCheckTab,
     pub service_check_running: bool,
+    pub service_check_gen: u64,
     pub service_check_ip_info: Option<ProxyIpInfo>,
     pub service_check_results: Vec<ServiceCheckResult>,
+    pub service_check_geo_cache: Option<(String, Vec<ServiceCheckResult>)>,
+    pub service_check_custom_cache: Option<(String, Vec<ServiceCheckResult>)>,
 }
 
 impl Default for ProxiesUiState {
@@ -329,8 +352,11 @@ impl Default for ProxiesUiState {
             service_check_node: None,
             service_check_tab: ServiceCheckTab::GeoCheck,
             service_check_running: false,
+            service_check_gen: 0,
             service_check_ip_info: None,
             service_check_results: Vec::new(),
+            service_check_geo_cache: None,
+            service_check_custom_cache: None,
         }
     }
 }
@@ -350,7 +376,6 @@ pub struct ProfilesUiState {
     pub add_prefill_name: Option<String>,
     pub delete_confirm_id: Option<String>,
     pub editor_dialog_id: Option<String>,
-    pub editor_content: String,
     pub editor_original: String,
     pub editor_show_diff: bool,
     pub editor_side_by_side: bool,
@@ -397,6 +422,7 @@ pub struct ConnectionsUiState {
     pub protocol_filter: String, // "all" | "tcp" | "udp"
     pub sort_mode: ConnectionSortMode,
     pub selected_id: Option<String>,
+    pub selected_snapshot: Option<ConnectionItem>,
     pub group_by_process: bool,
     pub selected_process: Option<String>,
     pub quick_rule_target: Option<QuickRuleTarget>,
@@ -413,6 +439,7 @@ impl Default for ConnectionsUiState {
             protocol_filter: "all".to_string(),
             sort_mode: ConnectionSortMode::Traffic,
             selected_id: None,
+            selected_snapshot: None,
             group_by_process: true,
             selected_process: None,
             quick_rule_target: None,
@@ -444,7 +471,10 @@ pub struct AppState {
     pub core_restart_attempts: u32,
     pub app_update_version: Option<String>,
     pub app_update_url: Option<String>,
+    pub app_update_installer_url: Option<String>,
+    pub app_update_installer_sha256: Option<String>,
     pub app_checking_update: bool,
+    pub app_downloading_update: bool,
     pub error: Option<String>,
     pub warning: Option<String>,
 
@@ -460,6 +490,7 @@ pub struct AppState {
     pub globe_origin: Option<GlobePoint>,
     pub globe_locations: Arc<GlobeLocations>,
     pub globe_version: u64,
+    globe_chains: HashMap<Vec<String>, usize>,
     pub globe_hovered_route: Option<String>,
     pub globe_pinned_route: Option<String>,
     pub active_profile_yaml_cache: String,
@@ -474,6 +505,8 @@ pub struct AppState {
     pub profiles_ui: ProfilesUiState,
     pub connections_ui: ConnectionsUiState,
     pub connections_version: u64,
+    connections_pending: bool,
+    pub view_suspended: bool,
     pub rules: Arc<Vec<RuleItem>>,
     rules_request: u64,
     pub rules_version: u64,
@@ -487,8 +520,8 @@ pub struct AppState {
     pub rule_editor_error: Option<String>,
 
     // Logs (dual source, O(1) ring buffer)
-    pub logs: VecDeque<LogMessage>,
-    pub app_logs: VecDeque<LogMessage>,
+    pub logs: VecDeque<Arc<LogMessage>>,
+    pub app_logs: VecDeque<Arc<LogMessage>>,
     pub logs_version: u64,
     pub log_source: LogSource,
     pub log_level_filter: String,
@@ -497,9 +530,10 @@ pub struct AppState {
 
     // Config preview & split tunneling modal state
     pub config_preview_open: bool,
-    pub config_preview_yaml: String,
+    pub config_preview_yaml: gpui::SharedString,
     pub config_preview_raw: String,
     pub config_preview_diff: bool,
+    pub config_preview_side_by_side: bool,
     pub split_tunnel_open: bool,
 
     // Overlays, themes & localizations
@@ -551,7 +585,10 @@ impl AppState {
             core_restart_attempts: 0,
             app_update_version: None,
             app_update_url: None,
+            app_update_installer_url: None,
+            app_update_installer_sha256: None,
             app_checking_update: false,
+            app_downloading_update: false,
             error: None,
             warning: None,
             traffic: TrafficSample::default(),
@@ -563,6 +600,7 @@ impl AppState {
             globe_origin: None,
             globe_locations: Arc::new(GlobeLocations::default()),
             globe_version: 0,
+            globe_chains: HashMap::new(),
             globe_hovered_route: None,
             globe_pinned_route: None,
             active_profile_yaml_cache: String::new(),
@@ -578,6 +616,8 @@ impl AppState {
             },
             connections_ui: ConnectionsUiState::default(),
             connections_version: 0,
+            connections_pending: false,
+            view_suspended: false,
             rules: Arc::default(),
             rules_request: 0,
             rules_version: 0,
@@ -601,9 +641,10 @@ impl AppState {
             log_auto_scroll: true,
             logs_paused: false,
             config_preview_open: false,
-            config_preview_yaml: String::new(),
+            config_preview_yaml: Default::default(),
             config_preview_raw: String::new(),
             config_preview_diff: false,
+            config_preview_side_by_side: false,
             split_tunnel_open: false,
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -653,8 +694,15 @@ impl AppState {
     }
 
     pub fn load_initial(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.load_initial_with_appearance(window.appearance(), cx);
+    }
+
+    pub fn load_initial_with_appearance(
+        &mut self,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) {
         let services = self.services.clone();
-        let appearance = window.appearance();
         cx.spawn(async move |this, cx| {
             let (settings, profiles, running, bin_ver, active_yaml) = services.tokio.clone().spawn(async move {
                     let s = services.settings.get_value().await;
@@ -693,7 +741,7 @@ impl AppState {
                 state.apply_settings_snapshot(&settings, appearance, cx);
                 state.profiles_ui.items = profiles.0;
                 state.profiles_ui.active_id = profiles.1;
-                state.set_active_profile_yaml(active_yaml);
+                state.set_active_profile_yaml(&active_yaml);
                 state.core_version = bin_ver;
                 state.core_status = if running {
                     CoreState::Running
@@ -703,10 +751,12 @@ impl AppState {
                 if running {
                     state.session_started_at = Some(std::time::Instant::now());
                     state.fetch_proxies(cx);
-                    state.fetch_rules(cx);
-                    state.fetch_connections(cx);
+                    if !state.view_suspended {
+                        state.fetch_rules(cx);
+                        state.fetch_connections(cx);
+                    }
                 } else {
-                    state.load_offline_proxies_from_active_yaml();
+                    state.load_offline_proxies_from_yaml(&active_yaml);
                 }
                 state.ensure_profile_logos_cached(cx);
                 state.ensure_proxy_icons_and_emojis_cached(cx);
@@ -719,13 +769,44 @@ impl AppState {
                 } else {
                     let last_seen = settings["general"]["lastWhatsNewVersion"]
                         .as_str()
-                        .unwrap_or("");
-                    let current = env!("CARGO_PKG_VERSION");
+                        .unwrap_or("")
+                        .to_string();
+                    let current = state.services.app_version.clone();
                     if last_seen != current {
                         state.save_settings_patch(
                             json!({ "general": { "lastWhatsNewVersion": current } }),
                             cx,
                         );
+                        // Auto-open What's New dialog on real version upgrades (matching classic)
+                        if !last_seen.is_empty() {
+                            let services = state.services.clone();
+                            cx.spawn(async move |this, cx| {
+                                let releases = services
+                                    .tokio
+                                    .clone()
+                                    .spawn(async move {
+                                        fetch_whats_new_releases_since(
+                                            AppReleaseTarget::Desktop,
+                                            &services.app_version,
+                                            Some(&last_seen),
+                                        )
+                                        .await
+                                    })
+                                    .await
+                                    .ok()
+                                    .and_then(|r| r.ok())
+                                    .unwrap_or_default();
+                                if !releases.is_empty() {
+                                    let _ = this.update(cx, |s, cx| {
+                                        s.whats_new_releases = releases;
+                                        s.whats_new_loading = false;
+                                        s.whats_new_open = true;
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .detach();
+                        }
                     }
                 }
 
@@ -764,6 +845,16 @@ impl AppState {
     }
 
     pub fn load_offline_proxies_from_active_yaml(&mut self) {
+        let yaml = self
+            .profiles_ui
+            .active_id
+            .as_deref()
+            .and_then(|id| std::fs::read_to_string(self.services.profiles.profile_yaml_path(id)).ok())
+            .unwrap_or_default();
+        self.load_offline_proxies_from_yaml(&yaml);
+    }
+
+    pub fn load_offline_proxies_from_yaml(&mut self, yaml: &str) {
         let selected: HashMap<String, String> = self.settings["selectedGroupProxies"]
             .as_object()
             .map(|m| {
@@ -773,8 +864,7 @@ impl AppState {
             })
             .unwrap_or_default();
         let run_dir = self.services.data_dir.join("run");
-        let (groups, nodes) =
-            parse_offline_proxies(&self.active_profile_yaml_cache, &run_dir, &selected);
+        let (groups, nodes) = parse_offline_proxies(yaml, &run_dir, &selected);
         if self.proxies_ui.expanded_groups.is_empty() {
             if let Some(first) = groups
                 .iter()
@@ -945,9 +1035,10 @@ impl AppState {
         .detach();
     }
 
-    pub fn set_active_profile_yaml(&mut self, yaml: String) {
-        self.cached_profile_header = parse_profile_header_fast(&yaml);
-        self.active_profile_yaml_cache = yaml;
+    pub fn set_active_profile_yaml(&mut self, yaml: &str) {
+        self.cached_profile_header = parse_profile_header_fast(yaml);
+        self.active_profile_yaml_cache.clear();
+        self.active_profile_yaml_cache.shrink_to_fit();
         self.effective_core = ActiveConfigBuilder::from_settings(self.settings.clone())
             .resolve_effective_core_from_header(
                 self.cached_profile_header.mixed_port,
@@ -964,7 +1055,7 @@ impl AppState {
     }
 
     pub fn recompute_globe_locations(&mut self) {
-        if self.active_tab != NavTab::Dashboard || self.lite_dashboard {
+        if self.view_suspended || self.active_tab != NavTab::Dashboard || self.lite_dashboard {
             return;
         }
         let mmdb_path = {
@@ -979,15 +1070,18 @@ impl AppState {
             }
         };
         let geoip = mmdb_path.as_deref().map(LocalGeoIp::open_cached);
-        let next = resolve_globe_locations_for_mode(
+        let next = resolve_globe_chains(
             self.globe_origin.clone(),
             geoip.as_deref(),
             &self.cached_profile_header.server_map,
             &self.proxies_ui.groups,
             &self.proxies_ui.nodes,
-            &self.connections_ui.items,
+            self.globe_chains.iter().map(|(path, count)| (path.as_slice(), *count)),
             (self.core_status == CoreState::Running).then_some(self.mode.to_vpn_mode()),
         );
+        if *self.globe_locations == next {
+            return;
+        }
         self.globe_locations = Arc::new(next);
         self.globe_version = self.globe_version.wrapping_add(1);
     }
@@ -1115,12 +1209,27 @@ impl AppState {
         palette.apply(cx);
     }
 
+    pub fn on_system_appearance_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let theme_pref = self.settings["general"]["theme"]
+            .as_str()
+            .unwrap_or("dark");
+        if theme_pref == "system" {
+            let palette = QzyriumPalette::resolve("system", window.appearance(), &self.custom_themes);
+            palette.apply(cx);
+            cx.notify();
+        }
+    }
+
     pub fn set_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         if self.active_tab != tab {
             if self.active_tab == NavTab::Rules {
                 self.release_rules();
             }
             self.active_tab = tab;
+            if tab != NavTab::Dashboard {
+                self.globe_chains = HashMap::new();
+                LocalGeoIp::clear_cache();
+            }
             if !self.needs_connection_rows() && !self.connections_ui.paused {
                 self.connections_ui.items = Arc::default();
                 self.connections_version = self.connections_version.wrapping_add(1);
@@ -1214,40 +1323,46 @@ impl AppState {
     }
 
     pub fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
-        match self.services.hooks.restart_as_admin() {
-            Ok(()) => {
-                cx.quit();
-            }
-            Err(e) => {
-                self.push_toast(format!("UAC: {}", e), ToastKind::Error, cx);
-            }
-        }
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services
+                .tokio
+                .clone()
+                .spawn_blocking(move || services.hooks.restart_as_admin())
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| match res {
+                Ok(()) => cx.quit(),
+                Err(e) => s.push_toast(format!("UAC: {}", e), ToastKind::Error, cx),
+            });
+        })
+        .detach();
     }
 
     fn clear_session(&mut self) {
+        self.globe_chains = HashMap::new();
+        self.globe_hovered_route = None;
+        self.globe_pinned_route = None;
+        self.proxies_ui.delays.clear();
         self.release_rules();
+        self.connections_ui.paused = false;
         self.connections_ui.selected_id = None;
+        self.connections_ui.selected_snapshot = None;
         self.connections_ui.selected_process = None;
         self.connections_ui.download_total = 0;
         self.connections_ui.upload_total = 0;
         self.connections_version = self.connections_version.wrapping_add(1);
-                            self.session_started_at = None;
-                            self.session_upload = 0;
-                            self.session_download = 0;
-                            self.traffic = TrafficSample::default();
-                            self.traffic_accounting.reset();
-                            self.connections_ui.items = Arc::default();
-                            self.load_offline_proxies_from_active_yaml();
-                            self.recompute_globe_locations();
+        self.session_started_at = None;
+        self.session_upload = 0;
+        self.session_download = 0;
+        self.traffic = TrafficSample::default();
+        self.traffic_accounting.reset();
+        self.connections_ui.items = Arc::default();
+        self.load_offline_proxies_from_active_yaml();
+        self.recompute_globe_locations();
     }
 
-    pub fn core_exited(&mut self, cx: &mut Context<Self>) {
-        if self.core_status != CoreState::Running { return; }
-        self.core_status = CoreState::Error;
-        self.clear_session();
-        let message = cx.t("app", "coreUnexpectedError");
-        self.error = Some(message.clone());
-        self.push_toast(message, ToastKind::Error, cx);
+    fn schedule_auto_restart(&mut self, cx: &mut Context<Self>) {
         let auto_restart = self.settings["general"]["autoRestartCore"]
             .as_bool()
             .unwrap_or(false);
@@ -1273,7 +1388,42 @@ impl AppState {
             })
             .detach();
         }
+    }
+
+    fn schedule_restart_counter_reset(&self, cx: &mut Context<Self>) {
+        if self.core_restart_attempts == 0 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(60))
+                .await;
+            let _ = this.update(cx, |s, _| {
+                if s.core_status == CoreState::Running {
+                    s.core_restart_attempts = 0;
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn core_exited(&mut self, cx: &mut Context<Self>) {
+        if self.core_status != CoreState::Running {
+            return;
+        }
+        self.core_status = CoreState::Error;
+        self.clear_session();
+        let message = cx.t("app", "coreUnexpectedError");
+        self.error = Some(message.clone());
+        self.push_toast(message, ToastKind::Error, cx);
+        self.schedule_auto_restart(cx);
         cx.notify();
+    }
+
+    pub fn start_kernel(&mut self, cx: &mut Context<Self>) {
+        if self.core_status != CoreState::Running {
+            self.toggle_kernel(cx);
+        }
     }
 
     pub fn toggle_kernel(&mut self, cx: &mut Context<Self>) {
@@ -1281,14 +1431,16 @@ impl AppState {
             return;
         }
         self.core_restart_attempts = 0;
-        if self.tun_enabled && !self.is_elevated && self.core_status != CoreState::Running {
+        let starting = self.core_status != CoreState::Running;
+        if starting && self.tun_enabled && !self.is_elevated {
             let title = cx.t("app", "adminPrivilegesRequired");
             let body = cx.t("app", "tunStartRequiresAdmin");
             self.push_rich_toast(Some(title), body, None, true, ToastKind::Warning, cx);
             return;
         }
 
-        let starting = self.core_status != CoreState::Running;
+        // Match classic Electron `PageContent.tsx`: auto-enable SysProxy when connecting with neither TUN nor SysProxy
+        let auto_enable_proxy = starting && !self.tun_enabled && !self.sys_proxy_enabled;
         self.busy = true;
         self.error = None;
         if starting {
@@ -1298,7 +1450,16 @@ impl AppState {
 
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    if auto_enable_proxy {
+                        let _ = services
+                            .settings
+                            .update_value(json!({ "sysProxy": { "enable": true } }))
+                            .await;
+                    }
                     if starting {
                         services.hooks.start_core().await
                     } else {
@@ -1313,6 +1474,10 @@ impl AppState {
                 match res {
                     Ok(()) => {
                         if starting {
+                            if auto_enable_proxy {
+                                s.sys_proxy_enabled = true;
+                                s.settings["sysProxy"]["enable"] = json!(true);
+                            }
                             s.core_status = CoreState::Running;
                             s.session_started_at = Some(std::time::Instant::now());
                             s.session_upload = 0;
@@ -1373,6 +1538,7 @@ impl AppState {
                         s.core_status = CoreState::Running;
                         s.session_started_at = Some(std::time::Instant::now());
                         s.error = None;
+                        s.schedule_restart_counter_reset(cx);
                         s.fetch_proxies(cx);
                         s.fetch_rules(cx);
                         s.fetch_connections(cx);
@@ -1383,6 +1549,9 @@ impl AppState {
                         s.clear_session();
                         s.error = Some(e.to_string());
                         s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        if s.core_restart_attempts > 0 {
+                            s.schedule_auto_restart(cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -1426,6 +1595,29 @@ impl AppState {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Re-apply System Proxy / PAC settings immediately when SysProxy is already active
+    /// (fixes Critical bug where editing Host/Mode/Bypass/PAC while enabled had no effect).
+    pub fn reapply_sys_proxy_if_active(&mut self, cx: &mut Context<Self>) {
+        if !self.sys_proxy_enabled || self.tun_enabled || self.core_status != CoreState::Running {
+            return;
+        }
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move { services.hooks.set_sys_proxy(true).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            if let Err(e) = res {
+                let _ = this.update(cx, |s, cx| {
+                    s.push_toast(e.to_string(), ToastKind::Error, cx);
+                });
+            }
         })
         .detach();
     }
@@ -1718,7 +1910,10 @@ impl AppState {
     }
 
     pub fn test_all_proxies_delay(&mut self, cx: &mut Context<Self>) {
-        if self.proxies_ui.testing_all || self.core_status != CoreState::Running {
+        if self.proxies_ui.testing_all
+            || !self.proxies_ui.testing_groups.is_empty()
+            || self.core_status != CoreState::Running
+        {
             return;
         }
         let mut unique = HashSet::new();
@@ -1882,11 +2077,55 @@ impl AppState {
     }
 
     pub fn run_service_check(&mut self, node: String, tab: ServiceCheckTab, cx: &mut Context<Self>) {
+        self.run_service_check_opts(node, tab, false, cx);
+    }
+
+    pub fn run_service_check_opts(
+        &mut self,
+        node: String,
+        tab: ServiceCheckTab,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let same_node = self.proxies_ui.service_check_node.as_deref() == Some(node.as_str());
+        if !same_node {
+            self.proxies_ui.service_check_geo_cache = None;
+            self.proxies_ui.service_check_custom_cache = None;
+            self.proxies_ui.service_check_ip_info = None;
+        }
         self.proxies_ui.service_check_node = Some(node.clone());
         self.proxies_ui.service_check_tab = tab;
+
+        if !force {
+            let cached = match tab {
+                ServiceCheckTab::GeoCheck => self
+                    .proxies_ui
+                    .service_check_geo_cache
+                    .as_ref()
+                    .filter(|(n, _)| n == &node)
+                    .map(|(_, r)| r.clone()),
+                ServiceCheckTab::Custom => self
+                    .proxies_ui
+                    .service_check_custom_cache
+                    .as_ref()
+                    .filter(|(n, _)| n == &node)
+                    .map(|(_, r)| r.clone()),
+            };
+            if let Some(results) = cached {
+                self.proxies_ui.service_check_running = false;
+                self.proxies_ui.service_check_results = results;
+                cx.notify();
+                return;
+            }
+        }
+
+        self.proxies_ui.service_check_gen = self.proxies_ui.service_check_gen.wrapping_add(1);
+        let gen = self.proxies_ui.service_check_gen;
         self.proxies_ui.service_check_running = true;
         self.proxies_ui.service_check_results.clear();
-        self.proxies_ui.service_check_ip_info = None;
+        if force || !same_node {
+            self.proxies_ui.service_check_ip_info = None;
+        }
         cx.notify();
 
         let targets: Vec<ServiceCheckTarget> = match tab {
@@ -1896,18 +2135,48 @@ impl AppState {
 
         let mixed_port = self.effective_core.mixed_port.max(1);
         let services = self.services.clone();
+        let node_c = node.clone();
         cx.spawn(async move |this, cx| {
-            let (ip_info, results) = services.tokio.clone().spawn(async move {
-                    run_service_checks_for_node(&services.api_client, mixed_port, &node, &targets)
+            let (ip_info, results) = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    if let Some(isolated) = services
+                        .hooks
+                        .run_isolated_service_check(node_c.clone(), targets.clone())
+                        .await
+                    {
+                        return isolated;
+                    }
+                    run_service_checks_for_node(&services.api_client, mixed_port, &node_c, &targets)
                         .await
                 })
                 .await
                 .unwrap_or((None, Vec::new()));
 
             let _ = this.update(cx, |s, cx| {
+                // Ignore stale results if user closed modal or started a newer check
+                if s.proxies_ui.service_check_gen != gen
+                    || s.proxies_ui.service_check_node.as_deref() != Some(node.as_str())
+                {
+                    return;
+                }
                 s.proxies_ui.service_check_running = false;
-                s.proxies_ui.service_check_ip_info = ip_info;
-                s.proxies_ui.service_check_results = results;
+                if ip_info.is_some() {
+                    s.proxies_ui.service_check_ip_info = ip_info;
+                }
+                match tab {
+                    ServiceCheckTab::GeoCheck => {
+                        s.proxies_ui.service_check_geo_cache = Some((node.clone(), results.clone()));
+                    }
+                    ServiceCheckTab::Custom => {
+                        s.proxies_ui.service_check_custom_cache =
+                            Some((node.clone(), results.clone()));
+                    }
+                }
+                if s.proxies_ui.service_check_tab == tab {
+                    s.proxies_ui.service_check_results = results;
+                }
                 cx.notify();
             });
         })
@@ -1916,39 +2185,104 @@ impl AppState {
 
     // ─── Connections ───────────────────────────────────────────────────────────
 
+    /// The core-only tray mode has no page to display rule or connection rows.
+    pub fn set_view_suspended(&mut self, suspended: bool, cx: &mut Context<Self>) {
+        if self.view_suspended == suspended {
+            return;
+        }
+        self.view_suspended = suspended;
+        if suspended {
+            self.release_rules();
+            LocalGeoIp::clear_cache();
+            crate::assets::clear_dynamic_assets();
+            self.globe_chains = HashMap::new();
+            self.globe_locations = Arc::default();
+            self.proxies_ui.service_check_geo_cache = None;
+            self.proxies_ui.service_check_custom_cache = None;
+            self.proxies_ui.service_check_results.clear();
+            self.proxies_ui.service_check_results.shrink_to_fit();
+            self.whats_new_releases.clear();
+            self.whats_new_releases.shrink_to_fit();
+            self.logs.shrink_to_fit();
+            self.app_logs.shrink_to_fit();
+            if !self.connections_ui.paused {
+                self.connections_ui.items = Arc::default();
+                self.connections_version = self.connections_version.wrapping_add(1);
+            }
+        } else {
+            if self.active_tab == NavTab::Dashboard {
+                self.recompute_globe_locations();
+            }
+            if self.core_status == CoreState::Running {
+                match self.active_tab {
+                    NavTab::Rules => self.fetch_rules(cx),
+                    NavTab::Dashboard | NavTab::Connections => self.fetch_connections(cx),
+                    _ => {}
+                }
+            }
+        }
+        cx.notify();
+    }
+
     fn needs_connection_rows(&self) -> bool {
-        self.active_tab == NavTab::Connections
-            || (self.active_tab == NavTab::Dashboard && !self.lite_dashboard)
+        !self.view_suspended
+            && (self.active_tab == NavTab::Connections
+                || (self.active_tab == NavTab::Rules && self.split_tunnel_open))
     }
 
     pub fn fetch_connections(&mut self, cx: &mut Context<Self>) {
-        if self.connections_ui.paused {
+        if (self.connections_ui.paused && self.needs_connection_rows()) || self.connections_pending {
             return;
         }
+        enum Snapshot {
+            Usage(qzyrium_core::UsageSnapshot),
+            Details(qzyrium_core::ConnectionsSnapshot),
+        }
+        self.connections_pending = true;
+        let details = self.needs_connection_rows();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move { services.api_client.get_connections_snapshot().await })
-                .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let res = services.tokio.clone().spawn(async move {
+                if details {
+                    services.api_client.get_connections_snapshot().await.map(Snapshot::Details)
+                } else {
+                    services.api_client.get_connection_usage().await.map(Snapshot::Usage)
+                }
+            }).await.unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
-                if s.core_status != CoreState::Running || s.connections_ui.paused { return; }
-                if let Ok(snap) = res {
-                    s.traffic_accounting.update_from_connections(&snap.connections);
+                s.connections_pending = false;
+                if s.core_status != CoreState::Running || (s.connections_ui.paused && s.needs_connection_rows()) { return; }
+                if details != s.needs_connection_rows() {
+                    s.fetch_connections(cx);
+                    return;
+                }
+                if let Ok(Snapshot::Usage(snap)) = res {
+                    s.traffic_accounting.update_from_usage_snapshot(&snap);
+                    let rows = snap.connections.unwrap_or_default();
                     s.connections_ui.download_total = snap.download_total;
                     s.connections_ui.upload_total = snap.upload_total;
-                    // A late response can still update totals without retaining every row.
-                    if !s.needs_connection_rows() {
-                        if s.active_tab == NavTab::Dashboard {
-                            cx.notify();
+                    if !s.view_suspended && s.active_tab == NavTab::Dashboard {
+                        s.globe_chains.clear();
+                        if !s.lite_dashboard {
+                            for row in rows {
+                                *s.globe_chains.entry(row.chains.unwrap_or_default()).or_default() += 1;
+                            }
+                            s.recompute_globe_locations();
                         }
-                        return;
+                        cx.notify();
                     }
-                    if s.connections_ui.selected_id.as_ref().is_some_and(|id| !snap.connections.iter().any(|c| &c.id == id)) {
-                        s.connections_ui.selected_id = None;
+                } else if let Ok(Snapshot::Details(snap)) = res {
+                    s.traffic_accounting.update_from_snapshot(&snap);
+                    s.connections_ui.download_total = snap.download_total;
+                    s.connections_ui.upload_total = snap.upload_total;
+                    // Keep ConnectionDetailsDialog snapshot alive even after connection closes (matches classic)
+                    if let Some(ref sel_id) = s.connections_ui.selected_id {
+                        if let Some(live) = snap.connections.iter().find(|c| &c.id == sel_id) {
+                            s.connections_ui.selected_snapshot = Some(live.clone());
+                        }
                     }
                     s.connections_ui.items = Arc::new(snap.connections);
                     s.connections_version = s.connections_version.wrapping_add(1);
-                    s.recompute_globe_locations();
                     cx.notify();
                 }
             });
@@ -1964,8 +2298,10 @@ impl AppState {
                 .await;
             let _ = this.update(cx, |s, cx| {
                 Arc::make_mut(&mut s.connections_ui.items).retain(|c| c.id != id);
+                s.connections_version = s.connections_version.wrapping_add(1);
                 if s.connections_ui.selected_id.as_deref() == Some(&id) {
                     s.connections_ui.selected_id = None;
+                    s.connections_ui.selected_snapshot = None;
                 }
                 cx.notify();
             });
@@ -1995,6 +2331,7 @@ impl AppState {
             let _ = this.update(cx, |s, cx| {
                 Arc::make_mut(&mut s.connections_ui.items)
                     .retain(|c| c.display_process() != process);
+                s.connections_version = s.connections_version.wrapping_add(1);
                 cx.notify();
             });
         })
@@ -2009,6 +2346,8 @@ impl AppState {
             let _ = this.update(cx, |s, cx| {
                 s.connections_ui.items = Arc::default();
                 s.connections_ui.selected_id = None;
+                s.connections_ui.selected_snapshot = None;
+                s.connections_version = s.connections_version.wrapping_add(1);
                 cx.notify();
             });
         })
@@ -2025,7 +2364,7 @@ impl AppState {
     }
 
     pub fn fetch_rules(&mut self, cx: &mut Context<Self>) {
-        if self.active_tab != NavTab::Rules || self.core_status != CoreState::Running {
+        if self.view_suspended || self.active_tab != NavTab::Rules || self.core_status != CoreState::Running {
             return;
         }
         self.rules_request = self.rules_request.wrapping_add(1);
@@ -2095,7 +2434,7 @@ impl AppState {
                             *p = updated;
                         }
                         s.rule_editor_dirty = false;
-                        s.profiles_ui.rule_editor_profile_id = None;
+                        s.finish_close("prof-rule-ed-backdrop");
                         let msg = cx.t("profiles", "rulesSaved");
                         s.push_toast(msg, ToastKind::Success, cx);
                         if is_active {
@@ -2135,6 +2474,7 @@ impl AppState {
                         .get_profile_by_id(&active_id)
                         .await
                         .ok_or_else(|| anyhow::anyhow!("Active profile not found"))?;
+                    let is_bottom = position == "bottom";
                     let item = qzyrium_core::CustomRuleItem {
                         id: uuid::Uuid::new_v4().to_string(),
                         rule_type: rule_type.to_ascii_uppercase(),
@@ -2142,7 +2482,7 @@ impl AppState {
                         proxy,
                         additional_params: Vec::new(),
                         position: Some(position),
-                        offset: Some(0),
+                        offset: if is_bottom { None } else { Some(0) },
                         source_rule: None,
                         source_occurrence: None,
                         replacement_rule: None,
@@ -2150,7 +2490,18 @@ impl AppState {
                         enabled: true,
                         validation_error: None,
                     };
-                    profile.custom_rules.insert(0, item);
+                    if is_bottom {
+                        profile.custom_rules.push(item);
+                    } else {
+                        for existing in &mut profile.custom_rules {
+                            if existing.position.as_deref() != Some("bottom") {
+                                if let Some(off) = existing.offset {
+                                    existing.offset = Some(off + 1);
+                                }
+                            }
+                        }
+                        profile.custom_rules.insert(0, item);
+                    }
                     services
                         .profiles
                         .save_custom_rules(&active_id, profile.custom_rules)
@@ -2295,7 +2646,18 @@ impl AppState {
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let results = services.tokio.clone().spawn(async move { services.profiles.update_all_remote_profiles(opts).await })
+            let (results, active_yaml) = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    let res = services.profiles.update_all_remote_profiles(opts).await;
+                    let yaml = services
+                        .profiles
+                        .get_active_profile_content()
+                        .await
+                        .unwrap_or_default();
+                    (res, yaml)
+                })
                 .await
                 .unwrap_or_default();
 
@@ -2339,7 +2701,12 @@ impl AppState {
                 s.ensure_profile_logos_cached(cx);
                 s.ensure_proxy_icons_and_emojis_cached(cx);
                 if active_updated {
-                    s.reload_core_if_running(cx);
+                    s.set_active_profile_yaml(&active_yaml);
+                    if s.core_status == CoreState::Running {
+                        s.reload_core_if_running(cx);
+                    } else {
+                        s.load_offline_proxies_from_yaml(&active_yaml);
+                    }
                 }
                 cx.notify();
             });
@@ -2383,9 +2750,9 @@ impl AppState {
                         s.profiles_ui.add_dialog_open = false;
                         s.profiles_ui.add_prefill_url = None;
                         s.profiles_ui.add_prefill_name = None;
-                        s.set_active_profile_yaml(active_yaml);
+                        s.set_active_profile_yaml(&active_yaml);
                         if s.core_status != CoreState::Running {
-                            s.load_offline_proxies_from_active_yaml();
+                            s.load_offline_proxies_from_yaml(&active_yaml);
                         }
                         s.ensure_profile_logos_cached(cx);
                         s.ensure_proxy_icons_and_emojis_cached(cx);
@@ -2442,9 +2809,9 @@ impl AppState {
                     Ok((aid, yaml)) => {
                         s.settings["activeProfileId"] = json!(aid);
                         s.profiles_ui.active_id = Some(aid);
-                        s.set_active_profile_yaml(yaml);
+                        s.set_active_profile_yaml(&yaml);
                         s.proxies_ui.expanded_groups.clear();
-                        s.load_offline_proxies_from_active_yaml();
+                        s.load_offline_proxies_from_yaml(&yaml);
                         s.ensure_proxy_icons_and_emojis_cached(cx);
                         if running {
                             s.fetch_proxies(cx);
@@ -2497,11 +2864,11 @@ impl AppState {
                         let msg = cx.t_args("profiles", "profileUpdated", &[("name", &updated.name)]);
                         s.push_toast(msg, ToastKind::Success, cx);
                         if is_active {
-                            s.set_active_profile_yaml(yaml);
+                            s.set_active_profile_yaml(&yaml);
                             if s.core_status == CoreState::Running {
                                 s.reload_core_if_running(cx);
                             } else {
-                                s.load_offline_proxies_from_active_yaml();
+                                s.load_offline_proxies_from_yaml(&yaml);
                             }
                         }
                         s.ensure_proxy_icons_and_emojis_cached(cx);
@@ -2515,6 +2882,7 @@ impl AppState {
     }
 
     pub fn delete_profile(&mut self, id: String, cx: &mut Context<Self>) {
+        let was_active = self.profiles_ui.active_id.as_deref() == Some(id.as_str());
         let services = self.services.clone();
         let id_c = id.clone();
         cx.spawn(async move |this, cx| {
@@ -2525,7 +2893,12 @@ impl AppState {
                         .settings
                         .update_value(json!({ "activeProfileId": active }))
                         .await;
-                    Ok::<Option<String>, anyhow::Error>(active)
+                    let active_yaml = services
+                        .profiles
+                        .get_active_profile_content()
+                        .await
+                        .unwrap_or_default();
+                    Ok::<(Option<String>, String), anyhow::Error>((active, active_yaml))
                 })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
@@ -2533,9 +2906,21 @@ impl AppState {
             let _ = this.update(cx, |s, cx| {
                 s.profiles_ui.delete_confirm_id = None;
                 match res {
-                    Ok(active) => {
+                    Ok((active, active_yaml)) => {
                         s.profiles_ui.items.retain(|p| p.id != id);
                         s.profiles_ui.active_id = active;
+                        if was_active {
+                            s.set_active_profile_yaml(&active_yaml);
+                            if s.core_status == CoreState::Running {
+                                if s.profiles_ui.active_id.is_some() {
+                                    s.reload_core_if_running(cx);
+                                } else {
+                                    s.toggle_kernel(cx);
+                                }
+                            } else {
+                                s.load_offline_proxies_from_yaml(&active_yaml);
+                            }
+                        }
                         let msg = cx.t("profiles", "profileDeleted");
                         s.push_toast(msg, ToastKind::Info, cx);
                     }
@@ -2585,8 +2970,7 @@ impl AppState {
                 .await
                 .unwrap_or_default();
             let _ = this.update(cx, |s, cx| {
-                s.profiles_ui.editor_original = content.clone();
-                s.profiles_ui.editor_content = content;
+                s.profiles_ui.editor_original = content;
                 s.profiles_ui.editor_show_diff = false;
                 s.profiles_ui.editor_side_by_side = false;
                 s.profiles_ui.editor_dialog_id = Some(id);
@@ -2607,9 +2991,9 @@ impl AppState {
             let _ = this.update(cx, |s, cx| {
                 match res {
                     Ok(()) => {
-                        s.profiles_ui.editor_dialog_id = None;
+                        s.finish_close("file-editor-backdrop");
                         if is_active {
-                            s.set_active_profile_yaml(content);
+                            s.set_active_profile_yaml(&content);
                             s.reload_core_if_running(cx);
                         }
                         let msg = cx.t("profiles", "profileYamlSaved");
@@ -2717,7 +3101,7 @@ impl AppState {
                 .unwrap_or_default();
             let _ = this.update(cx, |s, cx| {
                 s.config_preview_raw = raw;
-                s.config_preview_yaml = rendered;
+                s.config_preview_yaml = rendered.into();
                 s.config_preview_diff = false;
                 s.config_preview_open = true;
                 cx.notify();
@@ -2731,6 +3115,10 @@ impl AppState {
             "geoip" => (
                 "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
                 "Country.mmdb",
+            ),
+            "geoip-dat" => (
+                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat",
+                "geoip.dat",
             ),
             _ => (
                 "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
@@ -2746,6 +3134,7 @@ impl AppState {
         self.push_toast(dl_msg, ToastKind::Info, cx);
 
         let services = self.services.clone();
+        LocalGeoIp::clear_cache();
         cx.spawn(async move |this, cx| {
             let res = services.tokio.clone().spawn(async move { download_geo_file(url, &mirror, &dest).await })
                 .await
@@ -2774,23 +3163,30 @@ impl AppState {
     pub fn export_backup(&mut self, cx: &mut Context<Self>) {
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
                     let json = export_backup_json(
                         &services.settings,
                         &services.profiles,
                         &services.data_dir,
+                        &services.app_version,
                     )
                     .await?;
-                    let chosen = rfd::FileDialog::new()
-                        .set_file_name("qzyrium-backup.json")
-                        .add_filter("Qzyrium Backup", &["json"])
-                        .save_file();
-                    if let Some(path) = chosen {
-                        qzyrium_core::atomic::write_atomic(&path, json.as_bytes(), false)?;
-                        Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
-                    } else {
-                        Ok(None)
-                    }
+                    tokio::task::spawn_blocking(move || {
+                        let chosen = rfd::FileDialog::new()
+                            .set_file_name("qzyrium-backup.json")
+                            .add_filter("Qzyrium Backup", &["json"])
+                            .save_file();
+                        if let Some(path) = chosen {
+                            qzyrium_core::atomic::write_atomic(&path, json.as_bytes(), false)?;
+                            Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
+                        } else {
+                            Ok(None)
+                        }
+                    })
+                    .await?
                 })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
@@ -2812,14 +3208,23 @@ impl AppState {
     pub fn import_backup(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
-                    let chosen = rfd::FileDialog::new()
-                        .add_filter("Qzyrium Backup", &["json"])
-                        .pick_file();
-                    let Some(path) = chosen else {
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    let picked = tokio::task::spawn_blocking(|| {
+                        let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Qzyrium Backup", &["json"])
+                            .pick_file()
+                        else {
+                            return Ok::<Option<String>, anyhow::Error>(None);
+                        };
+                        Ok(Some(std::fs::read_to_string(&path)?))
+                    })
+                    .await??;
+                    let Some(raw) = picked else {
                         return Ok(None);
                     };
-                    let raw = std::fs::read_to_string(&path)?;
                     let archive = import_backup_json(
                         &raw,
                         &services.settings,
@@ -2828,21 +3233,31 @@ impl AppState {
                     )
                     .await?;
                     let active = services.profiles.get_active_profile_id().await;
-                    Ok::<Option<(Value, Vec<ProfileItem>, Option<String>)>, anyhow::Error>(Some((
-                        archive.settings,
-                        archive.profiles,
-                        active,
-                    )))
+                    let active_yaml = services
+                        .profiles
+                        .get_active_profile_content()
+                        .await
+                        .unwrap_or_default();
+                    Ok::<Option<(Value, Vec<ProfileItem>, Option<String>, String)>, anyhow::Error>(
+                        Some((archive.settings, archive.profiles, active, active_yaml)),
+                    )
                 })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 match res {
-                    Ok(Some((settings, profs, active))) => {
+                    Ok(Some((settings, profs, active, active_yaml))) => {
                         s.reload_custom_themes();
+                        s.reload_custom_localizations();
                         s.apply_settings_snapshot(&settings, appearance, cx);
                         s.profiles_ui.items = profs;
                         s.profiles_ui.active_id = active;
+                        s.set_active_profile_yaml(&active_yaml);
+                        if s.core_status != CoreState::Running {
+                            s.load_offline_proxies_from_yaml(&active_yaml);
+                        }
+                        s.ensure_profile_logos_cached(cx);
+                        s.ensure_proxy_icons_and_emojis_cached(cx);
                         let msg = cx.t("networksettings", "backupRestored");
                         s.push_toast(msg, ToastKind::Success, cx);
                         s.reload_core_if_running(cx);
@@ -2860,12 +3275,15 @@ impl AppState {
         let settings = self.settings.clone();
         let core_ver = self.core_version.clone();
         let elevated = self.is_elevated;
-        let mihomo_logs: Vec<LogMessage> = self.logs.iter().cloned().collect();
-        let app_logs: Vec<LogMessage> = self.app_logs.iter().cloned().collect();
+        let mihomo_logs: Vec<LogMessage> = self.logs.iter().map(|msg| (**msg).clone()).collect();
+        let app_logs: Vec<LogMessage> = self.app_logs.iter().map(|msg| (**msg).clone()).collect();
         let services = self.services.clone();
 
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
+            let res = services
+                .tokio
+                .clone()
+                .spawn_blocking(move || {
                     let chosen = rfd::FileDialog::new()
                         .set_file_name("qzyrium-diagnostics.zip")
                         .add_filter("ZIP Archive", &["zip"])
@@ -2876,6 +3294,7 @@ impl AppState {
                     export_diagnostics_zip(
                         &path,
                         &settings,
+                        &services.app_version,
                         &core_ver,
                         elevated,
                         &mihomo_logs,
@@ -2959,10 +3378,22 @@ impl AppState {
         self.busy = true;
         self.core_installing = true;
         cx.notify();
+        let channel = self.settings["kernel"]["channel"]
+            .as_str()
+            .unwrap_or("stable")
+            .to_string();
         let services = self.services.clone();
 
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move { services.hooks.install_core_binary(url).await })
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    services
+                        .hooks
+                        .install_core_binary_for_channel(url, channel)
+                        .await
+                })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
@@ -2983,6 +3414,85 @@ impl AppState {
         .detach();
     }
 
+    pub fn switch_core_channel(&mut self, channel: String, cx: &mut Context<Self>) {
+        let normalized = if channel == "alpha" { "alpha" } else { "stable" }.to_string();
+        self.save_settings_patch(json!({ "kernel": { "channel": normalized } }), cx);
+        self.core_update_info = None;
+        let services = self.services.clone();
+        let ch = normalized.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move { services.hooks.switch_core_channel(ch).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                match res {
+                    Ok(ver) if !ver.is_empty() => {
+                        s.core_version = ver;
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Warning, cx),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn enter_core_only(&mut self, _cx: &mut Context<Self>) {
+        self.services.hooks.enter_core_only();
+    }
+
+    pub fn download_and_launch_app_update(&mut self, cx: &mut Context<Self>) {
+        if self.app_downloading_update {
+            return;
+        }
+        let Some(installer_url) = self.app_update_installer_url.clone() else {
+            if let Some(url) = self.app_update_url.clone() {
+                let _ = self.services.hooks.open_external_url(url);
+            }
+            return;
+        };
+        let expected_sha = self.app_update_installer_sha256.clone();
+        self.app_downloading_update = true;
+        cx.notify();
+        let services = self.services.clone();
+        let dest_dir = services.data_dir.join("updates");
+        cx.spawn(async move |this, cx| {
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    download_app_installer(
+                        AppReleaseTarget::Desktop,
+                        &installer_url,
+                        expected_sha.as_deref(),
+                        &dest_dir,
+                    )
+                    .await
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                s.app_downloading_update = false;
+                match res {
+                    Ok(path) => {
+                        if let Err(e) = s.services.hooks.open_path(path) {
+                            s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        }
+                    }
+                    Err(e) => {
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn check_for_app_updates(&mut self, notify_up_to_date: bool, cx: &mut Context<Self>) {
         if self.app_checking_update {
             return;
@@ -2991,7 +3501,12 @@ impl AppState {
         cx.notify();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move { check_app_update().await })
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    check_app_update(AppReleaseTarget::Desktop, &services.app_version).await
+                })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
@@ -3001,6 +3516,8 @@ impl AppState {
                         if status.update_available {
                             s.app_update_version = Some(status.latest_version.clone());
                             s.app_update_url = status.release_url;
+                            s.app_update_installer_url = status.installer_url;
+                            s.app_update_installer_sha256 = status.installer_sha256;
                             let msg = cx.t_args(
                                 "networksettings",
                                 "updateAvailable",
@@ -3026,7 +3543,7 @@ impl AppState {
 
     pub fn open_whats_new(&mut self, cx: &mut Context<Self>) {
         self.whats_new_open = true;
-        if !self.whats_new_releases.is_empty() {
+        if self.whats_new_loading || !self.whats_new_releases.is_empty() {
             cx.notify();
             return;
         }
@@ -3034,7 +3551,12 @@ impl AppState {
         cx.notify();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move { fetch_whats_new_releases(5).await })
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    fetch_whats_new_releases(AppReleaseTarget::Desktop, &services.app_version).await
+                })
                 .await
                 .ok()
                 .and_then(|r| r.ok())
@@ -3050,9 +3572,18 @@ impl AppState {
 
     pub fn import_custom_theme(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
         let data_dir = self.services.data_dir.clone();
+        let title = cx.t("networksettings", "themeImportConflictTitle");
+        let description = cx.t("networksettings", "themeImportConflictDescription");
+        let replace = cx.t("networksettings", "themeImportReplace");
+        let copy = cx.t("networksettings", "themeImportCopy");
+        let copy_name = cx.t("networksettings", "themeCopyName");
+        let cancel = cx.t("networksettings", "cancel");
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
+            let res = services
+                .tokio
+                .clone()
+                .spawn_blocking(move || {
                     let Some(path) = rfd::FileDialog::new()
                         .add_filter("Theme JSON", &["json"])
                         .pick_file()
@@ -3060,7 +3591,26 @@ impl AppState {
                         return Ok(None);
                     };
                     let raw = std::fs::read_to_string(&path)?;
-                    let pack = ThemeStore::new(&data_dir).import_from_json(&raw)?;
+                    let store = ThemeStore::new(&data_dir);
+                    let mut pack: qzyrium_core::CustomThemePack = serde_json::from_str(&raw)?;
+                    ThemeStore::validate(&pack)?;
+                    if let Some(existing) = store.load_all().iter().find(|t| t.id.eq_ignore_ascii_case(&pack.id)) {
+                        use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
+                        let choice = MessageDialog::new()
+                            .set_title(title)
+                            .set_description(description.replace("{name}", &existing.name))
+                            .set_buttons(MessageButtons::YesNoCancelCustom(replace.clone(), copy.clone(), cancel))
+                            .show();
+                        if choice == MessageDialogResult::Custom(copy) || choice == MessageDialogResult::No {
+                            pack.id = uuid::Uuid::new_v4().to_string();
+                            pack.name = copy_name.replace("{name}", &pack.name.chars().take(64).collect::<String>());
+                        } else if choice == MessageDialogResult::Custom(replace) || choice == MessageDialogResult::Yes {
+                            pack.id = existing.id.clone();
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                    store.save(&pack)?;
                     Ok::<Option<qzyrium_core::CustomThemePack>, anyhow::Error>(Some(pack))
                 })
                 .await
@@ -3069,10 +3619,9 @@ impl AppState {
                 match res {
                     Ok(Some(pack)) => {
                         s.reload_custom_themes();
-                        let id = pack.id.clone();
-                        let palette = QzyriumPalette::resolve(&id, appearance, &s.custom_themes);
-                        palette.apply(cx);
-                        s.save_settings_patch(json!({ "general": { "theme": id } }), cx);
+                        if s.settings["general"]["theme"].as_str() == Some(&pack.id) {
+                            QzyriumPalette::resolve(&pack.id, appearance, &s.custom_themes).apply(cx);
+                        }
                         let msg = cx.t_args("networksettings", "themeImported", &[("name", &pack.name)]);
                         s.push_toast(msg, ToastKind::Success, cx);
                     }
@@ -3104,7 +3653,10 @@ impl AppState {
     pub fn download_theme_example(&mut self, cx: &mut Context<Self>) {
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
+            let res = services
+                .tokio
+                .clone()
+                .spawn_blocking(move || {
                     let Some(path) = rfd::FileDialog::new()
                         .set_file_name("qzyrium-theme-example.json")
                         .add_filter("Theme JSON", &["json"])
@@ -3138,7 +3690,10 @@ impl AppState {
         let data_dir = self.services.data_dir.clone();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
+            let res = services
+                .tokio
+                .clone()
+                .spawn_blocking(move || {
                     let Some(path) = rfd::FileDialog::new()
                         .add_filter("Localization JSON", &["json"])
                         .pick_file()
@@ -3155,11 +3710,12 @@ impl AppState {
                 match res {
                     Ok(Some(pack)) => {
                         s.reload_custom_localizations();
-                        let id = pack.id.clone();
-                        let mut next = s.settings.clone();
-                        next["general"]["customLocalization"] = json!(id);
-                        s.apply_settings_snapshot(&next, appearance, cx);
-                        s.save_settings_patch(json!({ "general": { "customLocalization": id } }), cx);
+                        if s.settings["general"]["customLocalization"].as_str() == Some(&pack.id) {
+                            let mut next = s.settings.clone();
+                            next["general"]["language"] = json!(pack.base_language);
+                            s.apply_settings_snapshot(&next, appearance, cx);
+                            s.save_settings_patch(json!({"general":{"language":pack.base_language}}), cx);
+                        }
                         let msg = cx.t_args("networksettings", "localizationLoaded", &[("name", &pack.name)]);
                         s.push_toast(msg, ToastKind::Success, cx);
                     }
@@ -3190,9 +3746,13 @@ impl AppState {
     }
 
     pub fn download_localization_example(&mut self, cx: &mut Context<Self>) {
+        let language = self.settings["general"]["language"].as_str().unwrap_or("en").to_owned();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
+            let res = services
+                .tokio
+                .clone()
+                .spawn_blocking(move || {
                     let Some(path) = rfd::FileDialog::new()
                         .set_file_name("qzyrium-localization-example.json")
                         .add_filter("Localization JSON", &["json"])
@@ -3200,7 +3760,7 @@ impl AppState {
                     else {
                         return Ok(None);
                     };
-                    let sample = CustomLocalizationStore::sample_template_json();
+                    let sample = crate::i18n::localization_example(&language);
                     qzyrium_core::atomic::write_atomic(&path, sample.as_bytes(), false)?;
                     Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
                 })
@@ -3241,7 +3801,7 @@ impl AppState {
                 LogSource::Mihomo => &mut self.logs,
                 LogSource::App => &mut self.app_logs,
             };
-            target.push_back(msg);
+            target.push_back(Arc::new(msg));
             while target.len() > max_logs {
                 target.pop_front();
             }
@@ -3315,16 +3875,35 @@ impl AppState {
     fn finish_close(&mut self, id: &str) {
         match id {
             "whats-new-backdrop" => self.whats_new_open = false,
-            "cfg-prev-backdrop" => self.config_preview_open = false,
+            "cfg-prev-backdrop" => {
+                self.config_preview_open = false;
+                self.config_preview_raw = Default::default();
+                self.config_preview_yaml = Default::default();
+            }
             "split-tunnel-backdrop" => self.split_tunnel_open = false,
-            "providers-dialog-backdrop" => self.proxies_ui.providers_open = false,
+            "providers-dialog-backdrop" => {
+                self.proxies_ui.providers_open = false;
+                self.proxies_ui.providers_list = Default::default();
+            }
             "service-check-backdrop" => self.proxies_ui.service_check_node = None,
             "quick-rule-backdrop" => self.connections_ui.quick_rule_target = None,
             "conn-details-backdrop" => self.connections_ui.selected_id = None,
-            "prof-rule-ed-backdrop" => self.profiles_ui.rule_editor_profile_id = None,
-            "file-editor-backdrop" => self.profiles_ui.editor_dialog_id = None,
+            "prof-rule-ed-backdrop" => {
+                self.profiles_ui.rule_editor_profile_id = None;
+                self.visual_base_rules = Default::default();
+                self.visual_rules = Default::default();
+                self.rule_editor_targets = Default::default();
+            }
+            "file-editor-backdrop" => {
+                self.profiles_ui.editor_dialog_id = None;
+                self.profiles_ui.editor_original = Default::default();
+            }
             "prof-settings-backdrop" => self.profiles_ui.info_dialog_id = None,
-            "diff-backdrop" => self.profiles_ui.diff_dialog_id = None,
+            "diff-backdrop" => {
+                self.profiles_ui.diff_dialog_id = None;
+                self.profiles_ui.diff_raw = Default::default();
+                self.profiles_ui.diff_rendered = Default::default();
+            }
             "del-prof-backdrop" => self.profiles_ui.delete_confirm_id = None,
             "add-prof-backdrop" => self.profiles_ui.add_dialog_open = false,
             _ => {}

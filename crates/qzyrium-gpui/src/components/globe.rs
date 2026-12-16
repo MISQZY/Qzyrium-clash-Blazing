@@ -12,6 +12,7 @@
 //!   dot opacity, and precomputed quadratic Bezier route arcs.
 
 use crate::assets::EmbeddedAssets;
+use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState};
 use crate::theme::{ActiveQzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla};
 use gpui::{
@@ -101,6 +102,77 @@ fn paint_circle_quad(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla)
     ));
 }
 
+struct Endpoint<'a> {
+    x: f32,
+    y: f32,
+    depth: f32,
+    active: bool,
+    color: Hsla,
+    name: &'a str,
+    count: usize,
+}
+
+fn paint_labels(
+    endpoints: &mut [Endpoint],
+    [left, top, right, bottom]: [f32; 4],
+    foreground: Hsla,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    endpoints.sort_by(|a, b| b.active.cmp(&a.active).then(b.depth.total_cmp(&a.depth)));
+    let mut placed: Vec<(f32, f32, f32)> = Vec::new();
+    for e in endpoints.iter() {
+        let text = if e.count > 1 {
+            format!("{} · {}", e.name, e.count)
+        } else {
+            e.name.to_owned()
+        };
+        let mut style = window.text_style();
+        style.color = if e.active { e.color } else { foreground };
+        style.font_weight = gpui::FontWeight::MEDIUM;
+        let run = style.to_run(text.len());
+        let line = window
+            .text_system()
+            .shape_line(text.into(), px(11.), &[run], None);
+        let width = f32::from(line.width).ceil() + 6.;
+        'position: for dy in [0., -20., 20., -40., 40., -60., 60., -80., 80.] {
+            let y = e.y + dy;
+            if y - 8. < top || y + 8. > bottom {
+                continue;
+            }
+            for x in [e.x + 10., e.x - width - 10.] {
+                if x < left
+                    || x + width > right
+                    || placed
+                        .iter()
+                        .any(|&(a, b, w)| (y - b).abs() < 20. && x < a + w + 5. && x + width + 5. > a)
+                    || endpoints
+                        .iter()
+                        .any(|m| (y - m.y).abs() < 15. && x < m.x + 7. && x + width > m.x - 7.)
+                {
+                    continue;
+                }
+                placed.push((x, y, width));
+                let mut leader = PathBuilder::stroke(px(1.));
+                leader.move_to(point(px(e.x), px(e.y)));
+                leader.line_to(point(px(if x < e.x { x + width } else { x }), px(y)));
+                if let Ok(path) = leader.build() {
+                    window.paint_path(path, e.color.opacity(0.75));
+                }
+                let _ = line.paint(
+                    point(px(x + 3.), px(y - 8.)),
+                    px(16.),
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+                break 'position;
+            }
+        }
+    }
+}
+
 /// Precomputed 3D quadratic Bezier route arcs matching Electron `prepareRouteProjection`.
 #[derive(Clone)]
 struct CachedRouteGeom {
@@ -109,6 +181,7 @@ struct CachedRouteGeom {
     arc_segments: Vec<Vec<[f32; 3]>>,
     hop_vecs: Vec<[f32; 3]>,
     dest_vec: [f32; 3],
+    destination: String,
 }
 
 #[derive(Default)]
@@ -117,8 +190,49 @@ struct CachedGlobeGeometry {
     routes: Vec<CachedRouteGeom>,
 }
 
+fn country(point: &qzyrium_core::GlobePoint, locale: &str) -> String {
+        // Intl.DisplayNames for the region codes in country-centers.json, in en/ru order.
+        static COUNTRIES: OnceLock<std::collections::HashMap<String, [String; 2]>> = OnceLock::new();
+        let countries = COUNTRIES.get_or_init(|| {
+            serde_json::from_str(include_str!("../../assets/country-names.json")).expect("country names")
+        });
+    let label = point.label.rsplit(", ").next().unwrap_or("").trim();
+    let code = point.country_code.as_deref().unwrap_or(label).trim().to_ascii_uppercase();
+    countries.get(&code).map(|names| names[usize::from(locale.starts_with("ru"))].clone())
+        .unwrap_or_else(|| if label.is_empty() { code } else { label.to_owned() })
+}
+
+pub(crate) fn route_path(route: &qzyrium_core::GlobeRoute, locale: &str) -> String {
+    let mut labels = std::iter::once(&route.from).chain(&route.hops).chain(std::iter::once(&route.to))
+        .map(|point| {
+            let name = country(point, locale);
+            let city = point.city.as_deref().or_else(|| point.label.split_once(", ").map(|(city, _)| city));
+            match city.map(str::trim) {
+                Some(city) if !city.is_empty() && !name.is_empty() && !city.eq_ignore_ascii_case(&name)
+                    && !point.country_code.as_deref().is_some_and(|code| city.eq_ignore_ascii_case(code)) =>
+                    format!("{city}, {name}"),
+                Some(city) if name.is_empty() => city.to_owned(),
+                _ => name,
+            }
+        }).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+    labels.dedup();
+    labels.join(" → ")
+}
+
+#[test]
+fn route_tooltip_localizes_and_collapses_duplicate_endpoints() {
+    use qzyrium_core::{GlobeRoute, GlobePoint};
+    let to = GlobePoint { label: "DE".into(), ..Default::default() };
+    let route = GlobeRoute {
+        from: GlobePoint { label: "Vidnoye, Russian Federation".into(), country_code: Some("RU".into()), ..Default::default() },
+        hops: vec![to.clone()], to, ..Default::default()
+    };
+    assert_eq!(route_path(&route, "en"), "Vidnoye, Russia → Germany");
+    assert_eq!(route_path(&route, "ru"), "Vidnoye, Россия → Германия");
+}
+
 impl CachedGlobeGeometry {
-    fn from_locations(loc: &GlobeLocations) -> Self {
+    fn from_locations(loc: &GlobeLocations, locale: &str) -> Self {
         let origin_vec = loc.origin.as_ref().map(|o| lonlat_to_vec(o.lon, o.lat));
         let mut routes = Vec::with_capacity(loc.routes.len());
         const ARC_SEGS: usize = 24;
@@ -169,6 +283,10 @@ impl CachedGlobeGeometry {
 
             routes.push(CachedRouteGeom {
                 id: route.id.clone(),
+                destination: {
+                    let name = country(&route.to, locale);
+                    if name.is_empty() { route.name.clone() } else { name }
+                },
                 color_index: route.color_index,
                 arc_segments,
                 hop_vecs,
@@ -180,6 +298,38 @@ impl CachedGlobeGeometry {
     }
 }
 
+const REVEAL_SECONDS: f32 = 2.5;
+
+// Both directions sample the same timeline, including interrupted transitions.
+struct Reveal {
+    since: Instant,
+    position: f32,
+}
+
+impl Reveal {
+    fn new(now: Instant) -> Self {
+        Self { since: now, position: 0. }
+    }
+
+    fn sample(&self, now: Instant, running: bool) -> f32 {
+        let elapsed = now.duration_since(self.since).as_secs_f32();
+        (self.position + if running { elapsed } else { -elapsed }).clamp(0., REVEAL_SECONDS)
+    }
+
+    fn reverse(&mut self, now: Instant, was_running: bool) {
+        self.position = self.sample(now, was_running);
+        self.since = now;
+    }
+
+    fn frame(&mut self, now: Instant, running: bool, animate: bool) -> f32 {
+        if !animate {
+            self.position = if running { REVEAL_SECONDS } else { 0. };
+            self.since = now;
+        }
+        self.sample(now, running)
+    }
+}
+
 pub struct GlobeView {
     pub target_camera: GlobeCamera,
     pub rendered_camera: GlobeCamera,
@@ -188,7 +338,8 @@ pub struct GlobeView {
     last_frame_at: Option<Instant>,
     pub running: bool,
     last_globe_version: u64,
-    routes_since: Instant,
+    globe_reveal: Reveal,
+    route_reveal: Reveal,
     highlight_since: Instant,
     geom: Arc<CachedGlobeGeometry>,
     highlight_route_id: Option<String>,
@@ -209,7 +360,7 @@ impl GlobeView {
                     .or_else(|| s.globe_hovered_route.clone()),
             )
         };
-        let geom = Arc::new(CachedGlobeGeometry::from_locations(&locations));
+        let geom = Arc::new(CachedGlobeGeometry::from_locations(&locations, cx.locale()));
 
         let subscription = cx.observe(&state, |this, st, cx| {
             let s = st.read(cx);
@@ -224,27 +375,36 @@ impl GlobeView {
             let running_changed = this.running != next_running;
             let highlight_changed = this.highlight_route_id.as_deref() != next_highlight;
 
-            if !version_changed && !running_changed && !highlight_changed {
+            if !running_changed && (!next_running || (!version_changed && !highlight_changed)) {
                 return;
             }
 
-            if running_changed
-                || this.geom.routes.iter().map(|r| &r.id).ne(s
-                    .globe_locations
-                    .routes
-                    .iter()
-                    .map(|r| &r.id))
-            {
-                this.routes_since = Instant::now();
+            let now = Instant::now();
+            if running_changed {
+                this.globe_reveal.reverse(now, this.running);
+                this.route_reveal.reverse(now, this.running);
+                this.running = next_running;
+            }
+
+            // Session cleanup replaces the routes. Keep the rendered geometry
+            // and selection until the last frame of the reverse animation.
+            if !next_running {
+                cx.notify();
+                return;
+            }
+
+            if version_changed || running_changed {
+                if this.geom.routes.iter().map(|r| &r.id).ne(
+                    s.globe_locations.routes.iter().map(|r| &r.id),
+                ) {
+                    this.route_reveal = Reveal::new(now);
+                }
+                this.last_globe_version = next_ver;
+                this.geom = Arc::new(CachedGlobeGeometry::from_locations(&s.globe_locations, cx.locale()));
             }
             if highlight_changed {
-                this.highlight_since = Instant::now();
-            }
-            this.running = next_running;
-            this.highlight_route_id = next_highlight.map(str::to_string);
-            if version_changed {
-                this.last_globe_version = next_ver;
-                this.geom = Arc::new(CachedGlobeGeometry::from_locations(&s.globe_locations));
+                this.highlight_since = now;
+                this.highlight_route_id = next_highlight.map(str::to_string);
             }
             cx.notify();
         });
@@ -258,7 +418,8 @@ impl GlobeView {
             last_frame_at: None,
             running,
             last_globe_version: globe_version,
-            routes_since: Instant::now(),
+            globe_reveal: Reveal::new(Instant::now()),
+            route_reveal: Reveal::new(Instant::now()),
             highlight_since: Instant::now(),
             geom,
             highlight_route_id,
@@ -356,43 +517,48 @@ impl Render for GlobeView {
         let is_dark = p.mode == ThemeModeKind::Dark;
         let camera = self.rendered_camera;
         let running = self.running;
+        let animate = window.is_window_active() && !super::reduced_motion();
+        let now = Instant::now();
+        let power = self.globe_reveal.frame(now, running, animate) / REVEAL_SECONDS;
+        let age = self.route_reveal.frame(now, running, animate);
+        if !running && age == 0. && (self.geom.origin_vec.is_some() || !self.geom.routes.is_empty()) {
+            self.geom = Arc::default();
+            self.highlight_route_id = None;
+        }
         let geom = self.geom.clone();
         let highlight_id = self.highlight_route_id.clone();
-        let animate = window.is_window_active() && !super::reduced_motion();
-        let age = if animate {
-            self.routes_since.elapsed().as_secs_f32()
-        } else {
-            5.
-        };
         let active_age = if animate {
             self.highlight_since.elapsed().as_secs_f32()
         } else {
             5.
         };
-        if running
-            && !geom.routes.is_empty()
-            && (age < 2.5 || (highlight_id.is_some() && active_age < 4.8))
-        {
+        let playing = if running {
+            power < 1. || (!geom.routes.is_empty()
+                && (age < REVEAL_SECONDS || (highlight_id.is_some() && active_age < 4.8)))
+        } else {
+            power > 0. || age > 0.
+        };
+        if playing {
             window.request_animation_frame();
         }
         let points = land_points();
-
-        // Exact Electron `canvas-globe.ts` & `overview.css` visual tokens
-        let dot_color = if running {
-            p.globe_active.opacity(if is_dark { 0.84 } else { 0.71 })
-        } else {
-            p.globe_inactive.opacity(0.58)
-        };
+        let intensity = super::ease_ui(power);
+        let markers = super::ease_ui(age / 0.35);
+        let dot_color = mix_hsla(
+            p.globe_active.opacity(if is_dark { 0.84 } else { 0.71 }),
+            intensity,
+            p.globe_inactive.opacity(0.58),
+        );
         // `background: color-mix(in srgb, var(--globe-surface) 92%, black)`
         let surface_color = mix_hsla(p.globe_surface, 0.92, gpui::black());
         // `box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 18%, transparent)`
         let rim_color = p.foreground.opacity(0.18);
-        let glow_primary = p.globe_active;
-        let origin_color = p.muted_foreground.opacity(0.60);
+        let glow_primary = p.globe_active.opacity(intensity);
+        let origin_color = p.muted_foreground.opacity(0.60 * markers);
 
         let globe_canvas = canvas(
             |_bounds, _window, _cx| {},
-            move |bounds: Bounds<Pixels>, _, window, _cx| {
+            move |bounds: Bounds<Pixels>, _, window, cx| {
                 let w: f32 = bounds.size.width.into();
                 let h: f32 = bounds.size.height.into();
                 if w < 20.0 || h < 20.0 {
@@ -422,8 +588,11 @@ impl Render for GlobeView {
                 );
                 let sphere_corners = Corners::all(px(radius));
 
-                // 0. Outer hardware Gaussian glow when running (exact Electron CSS box-shadow!)
-                if running {
+                // 0. Outer glow
+                if intensity > 0. {
+                    // Fit both Gaussian tails inside the available margin as the globe zooms.
+                    let margin = (available * 0.5 - radius).min(cy_pt - oy - radius).max(0.);
+                    let glow_scale = (margin / 154.).min(1.);
                     window.paint_drop_shadows(
                         sphere_bounds,
                         sphere_corners,
@@ -431,15 +600,15 @@ impl Render for GlobeView {
                             BoxShadow {
                                 color: glow_primary.opacity(0.12),
                                 offset: point(px(0.0), px(0.0)),
-                                blur_radius: px(40.0),
-                                spread_radius: px(6.0),
+                                blur_radius: px(40.0 * glow_scale),
+                                spread_radius: px(6.0 * glow_scale),
                                 inset: false,
                             },
                             BoxShadow {
                                 color: glow_primary.opacity(0.05),
                                 offset: point(px(0.0), px(0.0)),
-                                blur_radius: px(90.0),
-                                spread_radius: px(16.0),
+                                blur_radius: px(90.0 * glow_scale),
+                                spread_radius: px(16.0 * glow_scale),
                                 inset: false,
                             },
                         ],
@@ -494,8 +663,8 @@ impl Render for GlobeView {
                     }
                 });
 
-                // 3. Origin & Active Route Overlay (only when VPN core is running — never show dot in dormant mode!)
-                if running {
+                // 3. Origin and routes
+                if age > 0. {
                     window.paint_layer(|window| {
                         if let Some([x, y, z]) = geom.origin_vec {
                             let depth = -spct * x + st * y + cpct * z;
@@ -506,15 +675,16 @@ impl Render for GlobeView {
                             }
                         }
 
+                        let mut endpoints: Vec<Endpoint> = Vec::new();
                         for route in &geom.routes {
                             let is_active = highlight_id
                                 .as_deref()
                                 .map(|id| id == route.id)
                                 .unwrap_or(false);
                             let has_highlight = highlight_id.is_some();
-                            let base_col = globe_route_color(route.color_index, is_dark);
+                            let base_col = globe_route_color(route.color_index, is_dark).opacity(markers);
                             let t = (age - 0.35) / 1.6;
-                            let draw = super::ease_ui(if is_active { active_age } else { t });
+                            let draw = super::ease_ui(if is_active { active_age.min(t) } else { t });
                             let alpha = if is_active {
                                 0.2 + 0.75 * draw
                             } else if t < 0.2 {
@@ -614,8 +784,20 @@ impl Render for GlobeView {
                                     base_col.opacity(0.24),
                                 );
                                 paint_circle_quad(window, ex, ey, r_core, base_col);
+                                if let Some(group) = endpoints.iter_mut().find(|e| e.x == ex && e.y == ey) {
+                                    group.count += 1;
+                                    if is_active {
+                                        group.active = true;
+                                        group.color = base_col;
+                                    }
+                                } else {
+                                    endpoints.push(Endpoint { x: ex, y: ey, depth, active: is_active,
+                                        color: base_col, name: &route.destination, count: 1 });
+                                }
                             }
                         }
+                        paint_labels(&mut endpoints, [ox + 8., oy + 8., ox + available - 8., oy + h - 140.],
+                            p.foreground.opacity(markers), window, cx);
                     });
                 }
             },
@@ -689,5 +871,50 @@ impl Render for GlobeView {
                 cx.notify();
             }))
             .child(globe_canvas)
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn shutdown_retraces_startup() {
+        let start = Instant::now();
+        let stop = start + Duration::from_secs(5);
+        let mut reveal = Reveal::new(start);
+        for ms in [0, 100, 350, 1100, 1700, 1950, 2500] {
+            let at = reveal.sample(start + Duration::from_millis(ms), true);
+            let mut reverse = Reveal::new(start);
+            reverse.reverse(stop, true);
+            let back = reverse.sample(stop + Duration::from_millis(2500 - ms), false);
+            assert!((at - back).abs() < 0.00001);
+        }
+        reveal.reverse(stop, true);
+        assert_eq!(reveal.sample(stop + Duration::from_secs(3), false), 0.);
+    }
+
+    #[test]
+    fn quick_toggles_reverse_from_current_frame() {
+        let start = Instant::now();
+        let mut reveal = Reveal::new(start);
+        let stop = start + Duration::from_secs(1);
+        reveal.reverse(stop, true);
+        assert_eq!(reveal.sample(stop, false), 1.);
+        let restart = stop + Duration::from_millis(250);
+        reveal.reverse(restart, false);
+        assert_eq!(reveal.sample(restart, true), 0.75);
+        assert_eq!(reveal.sample(restart + Duration::from_millis(250), true), 1.);
+    }
+
+    #[test]
+    fn skipped_frames_snap_to_target_without_replay() {
+        let now = Instant::now();
+        let mut reveal = Reveal::new(now);
+        assert_eq!(reveal.frame(now, true, false), REVEAL_SECONDS);
+        reveal.reverse(now, true);
+        assert_eq!(reveal.frame(now, false, false), 0.);
+        assert_eq!(reveal.frame(now, false, true), 0.);
     }
 }

@@ -501,7 +501,7 @@ pub fn render_whats_new_dialog(
     let p = cx.palette().clone();
     let s = state_entity.read(cx);
     let loading = s.whats_new_loading;
-    let releases = s.whats_new_releases.clone();
+    let releases = &s.whats_new_releases;
     let st_close = state_entity.clone();
     let st_ok = state_entity.clone();
 
@@ -509,7 +509,7 @@ pub fn render_whats_new_dialog(
     let loading_lbl = cx.t("app", "whatsNewLoading");
     let empty_lbl = cx.t("app", "whatsNewEmpty");
     let close_lbl = cx.t("common", "close");
-    let current_ver = env!("CARGO_PKG_VERSION");
+    let current_ver = state_entity.read(cx).services.app_version.clone();
     let has_releases = !releases.is_empty();
 
     modal_backdrop("whats-new-backdrop", state_entity.read(cx).closing_dialog,
@@ -581,7 +581,7 @@ pub fn render_whats_new_dialog(
                 .child(
                     div()
                         .id("whats-new-scroll")
-                        .flex_1()
+                        .w_full()
                         .min_h(px(160.0))
                         .max_h(px(400.0))
                         .overflow_y_scroll()
@@ -600,45 +600,31 @@ pub fn render_whats_new_dialog(
                                 )
                         })
                         .when(!loading && has_releases, |col| {
-                            col.children(releases.into_iter().map(|rel| {
+                            col.children(releases.iter().map(|rel| {
+                                let heading = match &rel.previous_version {
+                                    Some(from) => cx.t_args("app", "whatsNewDescription", &[
+                                        ("from", from.as_str()), ("to", rel.version.as_str()),
+                                    ]),
+                                    None => format!("v{}", rel.version),
+                                };
                                 div()
-                                    .p(px(12.0))
-                                    .rounded(px(10.0))
-                                    .bg(p.muted.opacity(0.45))
-                                    .border_1()
-                                    .border_color(p.border)
+                                    .flex_shrink_0()
+                                    .w_full()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(6.0))
-                                    .child(
+                                    .gap(px(8.0))
+                                    .text_size(px(13.0))
+                                    .text_color(p.muted_foreground)
+                                    .child(div().font_semibold().text_color(p.foreground).child(heading))
+                                    .when(rel.notes.is_empty(), |el| el.child(empty_lbl.clone()))
+                                    .children(rel.notes.iter().map(|note| {
                                         div()
                                             .flex()
-                                            .items_center()
-                                            .justify_between()
+                                            .flex_shrink_0()
                                             .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w(px(0.0))
-                                                    .text_xs()
-                                                    .font_semibold()
-                                                    .text_color(p.foreground)
-                                                    .child(format!("v{} — {}", rel.version, rel.title)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_size(px(10.0))
-                                                    .text_color(p.muted_foreground)
-                                                    .child(rel.date),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.muted_foreground)
-                                            .child(rel.body),
-                                    )
+                                            .child(div().text_color(p.primary).child("\u{2022}"))
+                                            .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(note.clone()))
+                                    }))
                             }))
                         })
                         .when(!loading && !has_releases, |col| {

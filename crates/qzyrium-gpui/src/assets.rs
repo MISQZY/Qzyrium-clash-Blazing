@@ -14,6 +14,15 @@ pub fn register_dynamic_asset(path: String, bytes: Vec<u8>) {
     }
 }
 
+pub fn clear_dynamic_assets() {
+    if let Some(map) = DYNAMIC_SVGS.get() {
+        if let Ok(mut guard) = map.write() {
+            guard.clear();
+            guard.shrink_to_fit();
+        }
+    }
+}
+
 #[derive(RustEmbed)]
 #[folder = "assets"]
 pub struct EmbeddedAssets;

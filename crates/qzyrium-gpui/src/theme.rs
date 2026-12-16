@@ -211,6 +211,9 @@ pub fn ensure_readable_contrast(fg: Hsla, bg: Hsla, min_ratio: f32) -> Hsla {
 
 pub fn hex_color(hex: &str) -> Hsla {
     let hex = hex.trim().trim_start_matches('#');
+    if !hex.is_ascii() {
+        return gpui::black();
+    }
     let parse_byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0) as f32 / 255.0;
     match hex.len() {
         3 => {

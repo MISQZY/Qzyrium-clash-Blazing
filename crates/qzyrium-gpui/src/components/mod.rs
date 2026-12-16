@@ -1,4 +1,5 @@
 pub mod globe;
+pub mod process_icon;
 pub mod sidebar;
 pub mod titlebar;
 pub mod toast;
@@ -21,14 +22,27 @@ pub fn app_tooltip(
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let label: SharedString = text.into();
     move |window, cx| {
-        if has_flag(&label) {
-            let label = label.clone();
-            Tooltip::element(move |_, _| {
-                div().flex().flex_col().children(label.lines().map(flag_text))
-            }).build(window, cx)
-        } else {
-            Tooltip::new(label.clone()).build(window, cx)
-        }
+        let max_width = (f32::from(window.viewport_size().width) - 48.).clamp(96., 320.);
+        let label = label.clone();
+        Tooltip::element(move |_, _| {
+            div().flex().flex_col().min_w(px(0.)).max_w(px(max_width - 20.))
+                .text_xs().line_height(px(17.)).whitespace_normal().gap(px(3.))
+                .children(label.lines().map(|line| {
+                    let row = div().max_w(px(max_width - 20.)).whitespace_normal();
+                    if !has_flag(line) {
+                        return row.child(line.to_owned());
+                    }
+                    row.flex().flex_wrap().items_center().gap_x(px(4.)).children(
+                        line.split_whitespace().map(|word| {
+                            if has_flag(word) {
+                                flag_text(word)
+                            } else {
+                                div().max_w(px(max_width - 20.)).whitespace_normal().child(word.to_owned()).into_any_element()
+                            }
+                        })
+                    )
+                }))
+        }).max_w(px(max_width)).py(px(5.)).build(window, cx)
     }
 }
 
@@ -435,6 +449,16 @@ pub fn rotating_icon(
     size: Pixels,
     color: Hsla,
 ) -> impl IntoElement {
+    directed_rotating_icon(id, name, size, color, false)
+}
+
+pub(crate) fn directed_rotating_icon(
+    id: impl Into<ElementId>,
+    name: &str,
+    size: Pixels,
+    color: Hsla,
+    reverse: bool,
+) -> impl IntoElement {
     let icon = svg()
         .path(format!("icons/{name}.svg"))
         .size(size)
@@ -446,7 +470,10 @@ pub fn rotating_icon(
     icon.with_animation(
         id,
         Animation::new(Duration::from_secs(1)).repeat(),
-        |el, t| el.with_transformation(Transformation::rotate(percentage(t))),
+        move |el, t| {
+            let turn = if reverse { 1. - t } else { t };
+            el.with_transformation(Transformation::rotate(percentage(turn)))
+        },
     )
     .into_any_element()
 }

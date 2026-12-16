@@ -3,7 +3,7 @@
 
 use crate::assets::EmbeddedAssets;
 use gpui::{App, Global};
-use serde_json::Value;
+
 use std::collections::HashMap;
 
 const NAMESPACES: &[&str] = &[
@@ -29,34 +29,61 @@ pub struct I18n {
 
 impl Global for I18n {}
 
-fn load_locale_dir(lang: &str) -> HashMap<String, HashMap<String, String>> {
-    let mut map = HashMap::new();
-    for ns in NAMESPACES {
-        let path = format!("locales/{}/{}.json", lang, ns);
-        if let Some(file) = EmbeddedAssets::get(&path) {
-            if let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&file.data) {
-                let mut entries = HashMap::new();
-                for (k, v) in obj {
-                    if let Some(s) = v.as_str() {
-                        entries.insert(k, s.to_string());
-                    } else if let Some(plural_obj) = v.as_object() {
-                        if let Some(other) = plural_obj
+type Catalog = HashMap<String, HashMap<String, qzyrium_core::models::LocalizationMessage>>;
+
+fn catalog(lang: &str) -> Catalog {
+    NAMESPACES
+        .iter()
+        .filter_map(|ns| {
+            let file = EmbeddedAssets::get(&format!("locales/{lang}/{ns}.json"))?;
+            Some((ns.to_string(), serde_json::from_slice(&file.data).ok()?))
+        })
+        .collect()
+}
+
+pub fn localization_example(lang: &str) -> String {
+    serde_json::to_string_pretty(&serde_json::json!({
+        "id": "custom-localization", "name": "Custom localization",
+        "locale": lang, "baseLanguage": lang, "messages": catalog(lang)
+    }))
+    .expect("serializable translation catalog")
+}
+
+fn flatten(messages: Catalog) -> HashMap<String, HashMap<String, String>> {
+    use qzyrium_core::models::LocalizationMessage;
+    messages
+        .into_iter()
+        .map(|(ns, messages)| {
+            let mut entries = HashMap::new();
+            for (key, message) in messages {
+                match message {
+                    LocalizationMessage::Text(text) => {
+                        entries.insert(key, text);
+                    }
+                    LocalizationMessage::Plural(forms) => {
+                        if let Some(other) = forms
                             .get("other")
-                            .or_else(|| plural_obj.get("many"))
-                            .or_else(|| plural_obj.get("one"))
-                            .and_then(|x| x.as_str())
+                            .or_else(|| forms.get("many"))
+                            .or_else(|| forms.get("one"))
                         {
-                            entries.insert(k.clone(), other.to_string());
+                            entries.insert(key.clone(), other.clone());
                         }
-                        for (form, val) in plural_obj {
-                            if let Some(s) = val.as_str() {
-                                entries.insert(format!("{}.{}", k, form), s.to_string());
-                            }
+                        for (form, text) in forms {
+                            entries.insert(format!("{key}.{form}"), text);
                         }
                     }
                 }
-                map.insert((*ns).to_string(), entries);
             }
+            (ns, entries)
+        })
+        .collect()
+}
+
+fn catalog_with_shared(lang: &str) -> Catalog {
+    let mut map = catalog(lang);
+    if let Some(file) = EmbeddedAssets::get(&format!("locales/shared/{lang}.json")) {
+        if let Ok(shared) = serde_json::from_slice(&file.data) {
+            map.insert("shared".to_string(), shared);
         }
     }
     map
@@ -66,8 +93,8 @@ impl I18n {
     pub fn new(locale: &str) -> Self {
         Self {
             locale: locale.to_string(),
-            en: load_locale_dir("en"),
-            ru: load_locale_dir("ru"),
+            en: flatten(catalog_with_shared("en")),
+            ru: flatten(catalog_with_shared("ru")),
             custom: HashMap::new(),
         }
     }
@@ -76,8 +103,8 @@ impl I18n {
         self.locale = locale.to_string();
     }
 
-    pub fn set_custom_overrides(&mut self, overrides: HashMap<String, HashMap<String, String>>) {
-        self.custom = overrides;
+    pub fn set_custom_overrides(&mut self, overrides: Catalog) {
+        self.custom = flatten(overrides);
     }
 
     pub fn has_key(&self, ns: &str, key: &str) -> bool {
@@ -130,7 +157,12 @@ impl I18n {
         };
         let count_s = count.to_string();
         let specific_key = format!("{}.{}", key, form);
-        if self.has_key(ns, &specific_key) {
+        let custom = self.custom.get(ns);
+        if custom.is_some_and(|m| m.contains_key(key) && !m.contains_key(&specific_key)) {
+            return self.t_args(ns, key, &[("count", &count_s)]);
+        }
+        if custom.is_some_and(|m| m.contains_key(&specific_key)) || self.has_key(ns, &specific_key)
+        {
             self.t_args(ns, &specific_key, &[("count", &count_s)])
         } else {
             self.t_args(ns, key, &[("count", &count_s)])
@@ -161,5 +193,40 @@ pub trait ActiveI18n {
 impl ActiveI18n for App {
     fn i18n(&self) -> &I18n {
         self.global::<I18n>()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qzyrium_core::CustomLocalizationPack;
+
+    #[test]
+    fn examples_include_every_namespace_and_can_be_loaded() {
+        for lang in ["ru", "en"] {
+            let pack: CustomLocalizationPack =
+                serde_json::from_str(&localization_example(lang)).unwrap();
+            assert_eq!(pack.base_language, lang);
+            for ns in NAMESPACES {
+                assert!(!pack.overrides[*ns].is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn original_and_legacy_translations_fall_back_to_base_language() {
+        let mut i18n = I18n::new("ru");
+        let fallback = i18n.t("networksettings", "language");
+        for key in ["messages", "overrides"] {
+            let pack: CustomLocalizationPack = serde_json::from_value(serde_json::json!({
+                "id":"test", "name":"Test", "baseLanguage":"ru",
+                (key): {"app":{"title":"Title","items":{"one":"single","few":"few","other":"other"}}}
+            })).unwrap();
+            i18n.set_custom_overrides(pack.overrides);
+            assert_eq!(i18n.t("app", "title"), "Title");
+            assert_eq!(i18n.t_plural("app", "items", 2), "few");
+            assert_eq!(i18n.t_plural("app", "items", 12), "other");
+            assert_eq!(i18n.t("networksettings", "language"), fallback);
+        }
     }
 }
