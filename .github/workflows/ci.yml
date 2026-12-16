@@ -3,21 +3,15 @@ name: CI
 on:
   push:
     branches: ['**']
-    tags: ['v*.*.*']
   pull_request:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: Existing version tag to test, package and publish (blank for checks only)
-        required: false
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ inputs.release_tag || github.ref_name }}
-  cancel-in-progress: ${{ inputs.release_tag == '' && !startsWith(github.ref, 'refs/tags/') }}
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,7 +32,6 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
       - &python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
@@ -58,11 +51,6 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-      - name: Check release tag
-        if: inputs.release_tag || startsWith(github.ref, 'refs/tags/')
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: python scripts/release.py version
       - name: Report formatting differences
         continue-on-error: true
         run: cargo fmt --all -- --check
@@ -83,14 +71,12 @@ jobs:
       - *python
       - *rust
       - *cache
-      - &linux-deps
-        name: Linux desktop dependencies
+      - name: Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libfontconfig1-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev libclang-dev libdbus-1-dev pkg-config
-      - &resources
-        name: Prepare and verify Mihomo and geodata
+      - name: Prepare and verify Mihomo and geodata
         run: python scripts/release.py prepare
       - name: Test HTTP proxy and shutdown on loopback
         run: python scripts/test-proxy.py
@@ -109,7 +95,7 @@ jobs:
           cargo run --locked -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/en en light 1040 720
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($locale in 'ru','en') {
-            if (@(Get-ChildItem "artifacts/ui/$locale/*.png").Count -ne 13) { throw "Incomplete UI captures for $locale" }
+            if (@(Get-ChildItem "artifacts/ui/$locale/*.png").Count -lt 15) { throw "Incomplete UI captures for $locale" }
           }
       - name: Upload diagnostics
         if: ${{ !cancelled() }}
@@ -120,62 +106,44 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  release:
-    name: Build and verify ${{ matrix.platform }} packages
-    needs: functional
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && startsWith(inputs.release_tag, 'v'))
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-2022
-            platform: windows
-          - os: ubuntu-24.04
-            platform: linux
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    env:
-      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+  android:
+    name: Build Android & Android TV Debug APK
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - *checkout
       - *python
       - *rust
       - *cache
-      - *linux-deps
-      - if: runner.os == 'Linux'
-        run: sudo apt-get install -y rpm squashfs-tools
-      - if: runner.os == 'Windows'
-        run: choco install nsis -y --no-progress
-      - run: python scripts/release.py version
-      - *resources
-      - run: cargo build --locked --release -p qzyrium-desktop --bin qzyrium-vpn
-      - run: python scripts/release.py package
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
-          name: release-${{ matrix.platform }}
-          path: dist/${{ matrix.platform }}/
-          compression-level: 0
-          if-no-files-found: error
-
-  publish:
-    needs: release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          pattern: release-*
-          path: release-assets
-          merge-multiple: true
-      - name: Verify checksums and publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+          gradle-version: '8.11.1'
+      - name: Install Rust Android targets and cargo-ndk
         run: |
-          cd "release-assets/${RELEASE_TAG#v}"
-          sha256sum --check SHA256SUMS-windows SHA256SUMS-linux
-          flags=()
-          if [[ "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$RELEASE_TAG" --generate-notes "${flags[@]}"
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked
+      - name: Locate Android NDK
+        run: |
+          NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$NDK_DIR" ]; then
+            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          fi
+      - name: Build Rust JNI libraries, fetch Android core/TUN/geodata, lint, and build APK
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python scripts/build-android.py --lint --fetch-deps --abis arm64-v8a armeabi-v7a x86_64
+      - name: Upload Android & Android TV Debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: qzyrium-android-tv-apk-${{ github.run_id }}
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

@@ -55,17 +55,25 @@ cargo test --locked --workspace
 cargo build --release --locked -p qzyrium-desktop --bin qzyrium-vpn
 ```
 
-The resource step checks the archive, executable and geodata against
-[`scripts/resources.lock.json`](scripts/resources.lock.json). It leaves mismatched local
-files untouched. Use `--dest target/verified-resources` to prepare a separate copy.
+Both commands `prepare` and `package` accept a trusted local executable through
+`--mihomo PATH` or `MIHOMO_BINARY`. Otherwise they use the local core in
+`resources/sidecar`. When no local core is present, they fetch the latest stable
+Mihomo release for x64 and verify its archive against the published SHA-256 digest.
+The build reports the actual binary version and hash. Geodata checksums are in
+[`scripts/resources.lock.json`](scripts/resources.lock.json).
+Use `--dest target/verified-resources` to prepare a separate copy.
 The desktop lifecycle test expects the default `resources/sidecar` location.
 
 ## Packaging and CI
 
-Run `python scripts/release.py package --tag v0.1.0` after building, replacing the tag
-with the current workspace version prefixed by `v`. The output is under
-`dist/<platform>/<version>/`. Packaging checks the bundled resources without opening
-the VPN interface or changing system proxy settings.
+Platform versions and releases are decoupled so Desktop and Mobile can ship on independent schedules:
+
+- **Desktop (Windows + Linux):** version lives in [`crates/qzyrium-desktop/Cargo.toml`](crates/qzyrium-desktop/Cargo.toml).
+  Run `python scripts/release.py package --tag desktop-v0.2.0` after building (legacy `v0.2.0` tags are also accepted for backwards compatibility). Output is under `dist/<platform>/<version>/`.
+  Push a tag `desktop-vX.Y.Z` (or `vX.Y.Z`) to trigger [`.github/workflows/release-desktop.yml`](.github/workflows/release-desktop.yml).
+- **Android & Android TV:** version lives in [`android/app/build.gradle.kts`](android/app/build.gradle.kts) (`versionName` / `versionCode`).
+  Verify the tag locally with `python scripts/build-android.py --check-tag android-v0.1.0`.
+  Push a tag `android-vX.Y.Z` to trigger [`.github/workflows/release-android.yml`](.github/workflows/release-android.yml).
 
 - Windows x64 requires NSIS 3. Set `MAKENSIS` to its executable if necessary.
   The per-user installer and the portable EXE include Mihomo and geodata.
@@ -75,9 +83,4 @@ the VPN interface or changing system proxy settings.
   AppImage, deb, rpm and tar.gz packages. Linux support is experimental. Use the local
   proxy port. Windows system proxy control, elevation, tray and autostart are unavailable.
 
-Pushes and pull requests run Rust checks and tests, including a real Mihomo lifecycle
-test. Windows also captures the GPUI pages in Russian and English. Formatting differences
-are reported without blocking CI. Push a version tag matching Cargo.toml to package
-and publish. To retry an existing tag, run CI from main with the `release_tag` input.
-An empty input runs checks only. Both platforms must pass before GitHub Release creation.
-Tags such as `v0.1.0-beta.1` create prereleases.
+Pushes and pull requests run [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (Rust checks, workspace tests including a real Mihomo lifecycle test, GPUI page captures on Windows, and an Android debug APK build). Formatting differences are reported without blocking CI. To retry an existing release tag, dispatch the corresponding platform release workflow from `main` with the `release_tag` input. Tags with a prerelease suffix such as `desktop-v0.2.0-beta.1` or `android-v0.7.1-rc.1` create prereleases.

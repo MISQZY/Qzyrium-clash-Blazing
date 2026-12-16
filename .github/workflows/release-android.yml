@@ -1,0 +1,157 @@
+name: Release Android
+
+on:
+  push:
+    tags:
+      - 'android-v*.*.*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing Android version tag to test, build and publish (e.g. android-v0.7.0)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_DEV_OPT_LEVEL: '0'
+  CARGO_PROFILE_TEST_OPT_LEVEL: '0'
+  CI: 'true'
+
+jobs:
+  checks:
+    name: Core & Mobile checks
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+      - &python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - &rust
+        name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustc --version
+      - &cache
+        name: Cache downloaded crates
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check Android release tag against build.gradle.kts
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: python scripts/build-android.py --check-tag "$RELEASE_TAG"
+      - run: cargo clippy --locked -p qzyrium-core -p qzyrium-mobile --all-targets -- -D warnings
+      - run: cargo test --locked -p qzyrium-core -p qzyrium-mobile
+
+  package:
+    name: Build Android & Android TV Release APK
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - *checkout
+      - *python
+      - *rust
+      - *cache
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Install Rust Android targets and cargo-ndk
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --locked
+      - name: Locate Android NDK and optional Release Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$NDK_DIR" ]; then
+            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          fi
+      - name: Build signed Android & Android TV Release APKs (per-ABI + universal)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VER=$(python scripts/build-android.py --check-tag "$RELEASE_TAG")
+          python scripts/build-android.py --release --lint --fetch-deps --abis arm64-v8a armeabi-v7a x86_64
+          OUT_DIR="dist/android/${VER}"
+          mkdir -p "$OUT_DIR"
+          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+            APK_SRC=$(ls android/app/build/outputs/apk/release/*-"${abi}"-release*.apk 2>/dev/null | head -n 1 || true)
+            if [ -n "$APK_SRC" ]; then
+              cp "$APK_SRC" "${OUT_DIR}/Qzyrium-clash-${VER}-android-tv-${abi}.apk"
+            fi
+          done
+          if ! ls "${OUT_DIR}"/*.apk >/dev/null 2>&1; then
+            echo "No release APKs produced" >&2
+            exit 1
+          fi
+          (cd "$OUT_DIR" && sha256sum ./*.apk | sed 's| \./| |' > SHA256SUMS-android)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-android
+          path: dist/android/
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    name: Publish Android GitHub Release
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: release-android
+          path: release-assets
+          merge-multiple: true
+      - name: Verify checksums and publish Android GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          VER="${RELEASE_TAG#android-v}"
+          cd "release-assets/${VER}"
+          sha256sum --check SHA256SUMS-android
+          flags=(--latest=false)
+          if [[ "$VER" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Android v${VER}" --generate-notes "${flags[@]}"

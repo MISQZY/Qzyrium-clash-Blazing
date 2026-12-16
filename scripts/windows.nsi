@@ -1,17 +1,24 @@
 Unicode true
 !include "FileFunc.nsh"
-!define PRODUCT "Qzyrium-clash Blazing"
+!define PRODUCT "Qzyrium - Clash (Blaze)"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\QzyriumBlazing"
 Name "${PRODUCT} ${VERSION}"
 OutFile "${OUTPUT}"
 Icon "..\resources\icon.ico"
 RequestExecutionLevel user
+VIProductVersion "${FILEVERSION}"
+VIAddVersionKey /LANG=1033 "ProductName" "${PRODUCT}"
+VIAddVersionKey /LANG=1033 "FileDescription" "${PRODUCT}"
+VIAddVersionKey /LANG=1033 "CompanyName" "MISQZY"
+VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (C) MISQZY"
 SetCompressor /SOLID lzma
 Var CheckBundle
 
 !ifdef SETUP
   !include "MUI2.nsh"
-  InstallDir "$LOCALAPPDATA\Programs\Qzyrium-clash-Blazing"
+  InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
   InstallDirRegKey HKCU "${UNINSTALL}" "InstallLocation"
   !define MUI_ICON "..\resources\icon.ico"
   !insertmacro MUI_PAGE_DIRECTORY
@@ -53,6 +60,8 @@ Section
     Quit
   normal:
   !ifdef SETUP
+    Delete "$DESKTOP\Qzyrium-clash Blazing.lnk"
+    Delete "$SMPROGRAMS\Qzyrium-clash Blazing.lnk"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\qzyrium-vpn.exe"
     CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\qzyrium-vpn.exe"
@@ -63,7 +72,7 @@ Section
     WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   !else
     ClearErrors
-    ExecWait '"$INSTDIR\qzyrium-vpn.exe" $R0' $0
+    ExecWait '"$INSTDIR\qzyrium-vpn.exe" --portable $R0' $0
     IfErrors failed
     SetErrorLevel $0
   !endif

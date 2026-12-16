@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OS = platform.system().lower()
 EXT = ".exe" if OS == "windows" else ""
 LOCK = json.loads((ROOT / "scripts/resources.lock.json").read_text())
-VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+VERSION = tomllib.loads((ROOT / "crates/qzyrium-desktop/Cargo.toml").read_text())["package"]["version"]
 NAME = f"Qzyrium-clash-Blazing_{VERSION}_x64"
 APP = "qzyrium-vpn" + EXT
 CORE = "mihomo" + EXT
@@ -44,10 +44,45 @@ def fetch(url, expected):
         return path.read_bytes()
 
 
-def prepare(dest):
-    core = LOCK["mihomo"]["targets"][OS]
-    entries = [(Path("sidecar") / CORE, core)]
-    entries.extend((Path("files") / g["name"], g) for g in LOCK["geodata"]["files"])
+def latest_core():
+    release = json.loads(subprocess.check_output([
+        "curl.exe" if OS == "windows" else "curl", "-fsSL", "--proto", "=https",
+        "--retry", "3", "--max-time", "60",
+        "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
+    ]))
+    tag = release["tag_name"]
+    filename = f"mihomo-{OS}-amd64-v1-{tag}" + (".zip" if OS == "windows" else ".gz")
+    asset = next((a for a in release["assets"] if a["name"] == filename), None)
+    if not asset or not (asset.get("digest") or "").startswith("sha256:"):
+        raise ValueError(f"No verified {filename} asset available. Supply --mihomo PATH.")
+    archive = fetch(asset["browser_download_url"], asset["digest"][7:])
+    if OS == "windows":
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            exe, = [file for file in z.namelist() if file.endswith(".exe")]
+            return z.read(exe)
+    return gzip.decompress(archive)
+
+
+def prepare_core(dest, source):
+    target = dest / "sidecar" / CORE
+    target.parent.mkdir(parents=True, exist_ok=True)
+    local = source or ROOT / "resources/sidecar" / CORE
+    if not target.exists():
+        data = local.read_bytes() if source or local.is_file() else latest_core()
+        with target.open("xb") as stream:
+            stream.write(data)
+    if source and digest(target) != digest(source):
+        raise ValueError(f"Existing {target} differs from {source}. Use a separate --dest.")
+    target.chmod(0o755)
+    version = subprocess.check_output([target.resolve(), "-v"], timeout=30, text=True)
+    if "mihomo" not in version.lower():
+        raise ValueError(f"Invalid Mihomo executable: {target}")
+    print("Mihomo:", version.splitlines()[0], "SHA-256:", digest(target))
+
+
+def prepare(dest, source=None):
+    prepare_core(dest, source)
+    entries = [(Path("files") / g["name"], g) for g in LOCK["geodata"]["files"]]
     for rel, item in entries:
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -56,14 +91,6 @@ def prepare(dest):
             local = ROOT / "resources" / rel
             if local.is_file() and digest(local) == expected:
                 data = local.read_bytes()
-            elif "archiveSha256" in item:
-                archive = fetch(item["url"], item["archiveSha256"])
-                if OS == "windows":
-                    with zipfile.ZipFile(io.BytesIO(archive)) as z:
-                        exe, = [file for file in z.namelist() if file.endswith(".exe")]
-                        data = z.read(exe)
-                else:
-                    data = gzip.decompress(archive)
             else:
                 data = fetch(item["url"], expected)
             if hashlib.sha256(data).hexdigest() != expected:
@@ -72,18 +99,16 @@ def prepare(dest):
                 stream.write(data)
         if digest(target) != expected:
             raise ValueError(f"Unexpected existing {target}. Move it aside before preparing CI resources.")
-        if rel.name == CORE:
-            target.chmod(0o755)
         print("Verified", rel)
 
 
-def bundle(dest):
+def bundle(dest, source):
     meta = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version=1", "--no-deps"], cwd=ROOT))
     binary = Path(meta["target_directory"]) / "release" / APP
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(binary, dest / APP)
-    prepare(dest / "resources")
+    prepare(dest / "resources", source)
     notices = dest / "licenses"
     shutil.copytree(ROOT / "resources/licenses", notices)
     shutil.copyfile(ROOT / "LICENSE", notices / "GPL-3.0")
@@ -91,22 +116,20 @@ def bundle(dest):
         shutil.copyfile(ROOT / "crates/qzyrium-gpui/assets/flags" / name, notices / ("Twemoji-" + name))
     run(dest / APP, "--check-bundle", cwd=dest, timeout=30)
     binary = dest / "resources/sidecar" / CORE
-    version = subprocess.check_output([binary, "-v"], cwd=dest, timeout=30, text=True)
-    if LOCK["mihomo"]["version"] not in version:
-        raise ValueError(f"Unexpected Mihomo version: {version}")
     with tempfile.TemporaryDirectory() as work:
         config = Path(work) / "check.yaml"
         config.write_text("proxies: []\nrules:\n  - MATCH,DIRECT\n", encoding="utf-8")
         run(binary, "-t", "-d", work, "-f", config, cwd=work, timeout=30)
 
 
-def windows(work, out):
+def windows(work, out, source):
     payload = work / "payload"
-    bundle(payload)
+    bundle(payload, source)
     nsis = os.environ.get("MAKENSIS") or shutil.which("makensis") or r"C:\Program Files (x86)\NSIS\makensis.exe"
     def build(kind):
         target = out / (NAME + ("_setup" if kind == "setup" else "") + ".exe")
-        run(nsis, "/V2", f"/DVERSION={VERSION}", f"/DPAYLOAD={payload}",
+        file_version = VERSION.split("-")[0].split("+")[0] + ".0"
+        run(nsis, "/V2", f"/DVERSION={VERSION}", f"/DFILEVERSION={file_version}", f"/DPAYLOAD={payload}",
             f"/DOUTPUT={target}", f"/D{kind.upper()}", ROOT / "scripts/windows.nsi")
         # This switch extracts the actual packaged payload into a temporary directory.
         run(target, "/CHECKBUNDLE", timeout=120)
@@ -116,15 +139,15 @@ def windows(work, out):
         list(pool.map(build, ("portable", "setup")))
 
 
-def linux(work, out):
+def linux(work, out, source):
     root = work / "root"
     payload = root / "opt/qzyrium-blazing"
-    bundle(payload)
+    bundle(payload, source)
     slug = "qzyrium-blazing"
     desktop = root / f"usr/share/applications/{slug}.desktop"
     desktop.parent.mkdir(parents=True)
     desktop.write_text(
-        "[Desktop Entry]\nType=Application\nName=Qzyrium-clash Blazing\n"
+        "[Desktop Entry]\nType=Application\nName=Qzyrium - Clash (Blaze)\n"
         f"Exec={slug} %u\nIcon={slug}\nCategories=Network;\nTerminal=false\n"
     )
     icon = root / f"usr/share/pixmaps/{slug}.png"
@@ -154,7 +177,7 @@ License: GPL-3.0-only
 %global debug_package %{{nil}}
 %global __os_install_post %{{nil}}
 %description
-Qzyrium-clash Blazing
+Qzyrium - Clash (Blaze)
 %install
 mkdir -p "%{{buildroot}}"
 cp -a "{root}/." "%{{buildroot}}/"
@@ -189,12 +212,15 @@ def main():
     parser.add_argument("command", choices=["prepare", "version", "package"])
     parser.add_argument("--tag", default=os.environ.get("RELEASE_TAG"))
     parser.add_argument("--dest", type=Path, default=ROOT / "resources")
+    parser.add_argument("--mihomo", type=Path, default=os.environ.get("MIHOMO_BINARY"),
+                        help="Trusted local Mihomo executable for this build")
     args = parser.parse_args()
     if args.command == "prepare":
-        prepare(args.dest)
+        prepare(args.dest, args.mihomo)
         return
-    if args.tag != "v" + VERSION:
-        parser.error(f"Expected tag v{VERSION}, got {args.tag!r}")
+    expected_tags = (f"desktop-v{VERSION}", f"v{VERSION}")
+    if args.tag not in expected_tags:
+        parser.error(f"Expected tag desktop-v{VERSION} (or legacy v{VERSION}), got {args.tag!r}")
     if args.command == "version":
         print(VERSION)
         return
@@ -206,7 +232,7 @@ def main():
         work = Path(tmp)
         stage = work / "assets"
         stage.mkdir()
-        (windows if OS == "windows" else linux)(work, stage)
+        (windows if OS == "windows" else linux)(work, stage, args.mihomo)
         files = sorted(stage.iterdir())
         if not files or any(f.stat().st_size < 1_000_000 for f in files):
             raise ValueError("Missing or incomplete release assets")
