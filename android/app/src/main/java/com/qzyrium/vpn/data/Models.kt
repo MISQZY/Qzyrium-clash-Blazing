@@ -1,0 +1,242 @@
+package com.qzyrium.vpn.data
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import java.util.Locale
+
+@Serializable
+enum class RoutingMode(val wireValue: String) {
+    RULE("rule"),
+    GLOBAL("global"),
+    DIRECT("direct");
+
+    companion object {
+        fun fromWire(value: String?): RoutingMode = when (value?.lowercase()) {
+            "global" -> GLOBAL
+            "direct" -> DIRECT
+            else -> RULE
+        }
+    }
+}
+
+@Serializable
+enum class SplitTunnelMode {
+    DISABLED,
+    BYPASS_SELECTED,
+    PROXY_ONLY_SELECTED,
+}
+
+@Serializable
+enum class ThemePreference {
+    DARK,
+    LIGHT,
+    SYSTEM,
+}
+
+/**
+ * Custom theme pack compatible 1-to-1 with Desktop `crates/qzyrium-core/src/themes.rs` JSON format.
+ */
+@Serializable
+data class CustomThemePack(
+    val id: String,
+    val name: String,
+    val mode: String = "dark", // "dark" | "light"
+    val colors: Map<String, String> = emptyMap(),
+    val builtIn: Boolean = false,
+)
+
+@Serializable
+data class SubscriptionUsage(
+    val upload: Long = 0L,
+    val download: Long = 0L,
+    val total: Long = 0L,
+    val expire: Long? = null,
+) {
+    val used: Long get() = (upload + download).coerceAtLeast(0L)
+    val ratio: Float get() = if (total > 0L) (used.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+}
+
+@Serializable
+data class CustomRuleItem(
+    val id: String,
+    @SerialName("type") val type: String,
+    val payload: String = "",
+    val proxy: String = "DIRECT",
+    val position: String = "top", // "top" | "bottom"
+    val enabled: Boolean = true,
+) {
+    val displayRule: String
+        get() = if (type.equals("MATCH", ignoreCase = true) || payload.isBlank()) {
+            "$type,$proxy"
+        } else {
+            "$type,$payload,$proxy"
+        }
+}
+
+@Serializable
+data class ProfileItem(
+    val id: String,
+    val name: String,
+    val url: String? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val usage: SubscriptionUsage? = null,
+    val customRules: List<CustomRuleItem> = emptyList(),
+    val sendHwid: Boolean = false,
+    val announcement: String? = null,
+    val logo: String? = null,
+)
+
+@Serializable
+data class AppSettings(
+    val language: String = "ru", // "ru" | "en"
+    val theme: ThemePreference = ThemePreference.DARK,
+    val activeThemeId: String = "dark", // "dark" | "light" | "system" | custom pack id
+    val mode: RoutingMode = RoutingMode.RULE,
+    val mixedPort: Int = 7895,
+    val controllerPort: Int = 9095,
+    val allowLan: Boolean = false,
+    val ipv6: Boolean = false,
+    val enableTun: Boolean = true,
+    val autoConnectOnBoot: Boolean = false,
+    val autoUpdateProfiles: Boolean = true,
+    val userAgent: String = "clash.meta/qzyrium",
+    val delayTestUrl: String = "https://www.gstatic.com/generate_204",
+    val delayTestTimeoutMs: Int = 5000,
+    val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.DISABLED,
+    val splitTunnelPackages: Set<String> = emptySet(),
+    val tvOverscanPadding: Boolean = true,
+    val dnsOverrideEnabled: Boolean = false,
+    val dnsFakeIp: Boolean = true,
+    val snifferOverrideEnabled: Boolean = false,
+    val snifferEnabled: Boolean = true,
+    val dashboardSheetCollapsed: Boolean = false,
+    val selectedGroupProxies: Map<String, String> = emptyMap(),
+)
+
+@Serializable
+data class ProxyGroup(
+    val name: String,
+    val type: String = "Selector",
+    val now: String = "",
+    val all: List<String> = emptyList(),
+    val hidden: Boolean = false,
+)
+
+@Serializable
+data class ProxyNodeInfo(
+    val name: String,
+    val type: String = "",
+    val udp: Boolean = false,
+    val delay: Int? = null,
+)
+
+@Serializable
+data class TrafficSample(
+    @SerialName("up") val up: Long = 0L,
+    @SerialName("down") val down: Long = 0L,
+)
+
+@Serializable
+data class RuleEntry(
+    val type: String = "",
+    val payload: String = "",
+    val proxy: String = "",
+)
+
+@Serializable
+data class ConnectionEntry(
+    val id: String = "",
+    val host: String = "",
+    val destinationIp: String = "",
+    val destinationPort: String = "",
+    val network: String = "tcp",
+    val rule: String = "",
+    val chains: List<String> = emptyList(),
+    val download: Long = 0L,
+    val upload: Long = 0L,
+)
+
+data class ExitIpInfo(
+    val ip: String,
+    val country: String,
+    val countryCode: String,
+    val isp: String,
+)
+
+data class ServiceCheckResultItem(
+    val id: String,
+    val name: String,
+    val available: Boolean,
+    val statusText: String,
+    val latencyMs: Long,
+)
+
+@Serializable
+data class LogEntry(
+    val id: Long,
+    val level: String,
+    val payload: String,
+    val source: String, // "mihomo" | "app"
+    val time: String,
+)
+
+data class InstalledAppItem(
+    val packageName: String,
+    val label: String,
+    val isSystem: Boolean,
+)
+
+enum class VpnConnectionState {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED,
+    ERROR,
+}
+
+data class VpnTrafficSnapshot(
+    val up: Long = 0L,
+    val down: Long = 0L,
+    val sessionDownload: Long = 0L,
+    val sessionUpload: Long = 0L,
+)
+
+data class VpnServiceSnapshot(
+    val state: VpnConnectionState = VpnConnectionState.DISCONNECTED,
+    val activeProfileName: String = "",
+    val mode: RoutingMode = RoutingMode.RULE,
+    val connectedSinceMs: Long? = null,
+    val errorMessage: String? = null,
+)
+
+enum class NavDestination {
+    DASHBOARD,
+    PROXIES,
+    PROFILES,
+    CONNECTIONS,
+    RULES,
+    LOGS,
+    SETTINGS,
+}
+
+private val BYTE_UNITS = arrayOf("B", "KB", "MB", "GB", "TB")
+
+fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    var value = bytes.toDouble()
+    var idx = 0
+    while (value >= 1024.0 && idx < BYTE_UNITS.lastIndex) {
+        value /= 1024.0
+        idx++
+    }
+    return if (idx == 0) "${value.toLong()} B" else String.format(Locale.US, "%.2f %s", value, BYTE_UNITS[idx])
+}
+
+fun formatSpeed(bytesPerSec: Long): String = "${formatBytes(bytesPerSec)}/s"
+
+fun formatDuration(elapsedMs: Long): String {
+    val totalSecs = (elapsedMs / 1000L).coerceAtLeast(0L)
+    val h = totalSecs / 3600L
+    val m = (totalSecs % 3600L) / 60L
+    val s = totalSecs % 60L
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+}

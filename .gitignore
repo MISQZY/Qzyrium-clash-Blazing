@@ -32,8 +32,8 @@ desktop.ini
 # Local Mihomo binaries and downloaded runtime data
 resources/sidecar/
 resources/files/
-extra/
-data/
+/extra/
+/data/
 
 # Build artifacts & logs
 /build/
