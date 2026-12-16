@@ -39,5 +39,18 @@
   "resGeodataMode": "Use GeoIP DAT format",
   "resGeoAutoUpdate": "Update geodata automatically",
   "resGeodataLoader": "Geodata loader",
-  "resGeoUpdateInterval": "Geodata update interval (h)"
+  "resGeoUpdateInterval": "Geodata update interval (h)",
+  "dnsIpv6Timeout": "IPv6 timeout (ms)",
+  "dnsFakeIpRange6": "Fake-IP IPv6 range",
+  "dnsFakeIpFilterMode": "Fake-IP filter mode",
+  "dnsProxyServerNameserver": "Proxy server nameserver",
+  "dnsDirectNameserver": "Direct nameserver",
+  "dnsCacheAlgorithm": "DNS cache algorithm",
+  "snifferSkipSrcAddress": "Skip source IP/CIDR",
+  "snifferSkipDstAddress": "Skip destination IP/CIDR",
+  "resStoreSelected": "Store selected proxies",
+  "resStoreFakeIp": "Store Fake-IP cache",
+  "resGeoxMmdb": "Country MMDB URL",
+  "resGeoxGeoip": "GeoIP DAT URL",
+  "resGeoxGeosite": "GeoSite DAT URL"
 }

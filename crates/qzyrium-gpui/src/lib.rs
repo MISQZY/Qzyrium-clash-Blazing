@@ -27,7 +27,21 @@ pub use state::{
 };
 pub use theme::{ActiveQzyriumPalette, CustomThemePack, QzyriumPalette, ThemeModeKind};
 
-actions!(qzyrium, [ToggleSidebar, CloseModal]);
+actions!(
+    qzyrium,
+    [
+        ToggleSidebar,
+        CloseModal,
+        FocusSearch,
+        SwitchTab1,
+        SwitchTab2,
+        SwitchTab3,
+        SwitchTab4,
+        SwitchTab5,
+        SwitchTab6,
+        SwitchTab7
+    ]
+);
 
 enum ActivePage {
     Dashboard(Entity<components::globe::GlobeView>),
@@ -72,6 +86,11 @@ impl QzyriumRootView {
     /// Build the page tree with a preloaded state; only the active tab is kept in memory.
     pub fn from_state(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.state
+                .update(cx, |s, cx| s.on_system_appearance_changed(window, cx));
+        })
+        .detach();
         let initial_tab = state.read(cx).active_tab;
         let active_page = Self::build_page(initial_tab, &state, window, cx);
         let focus_handle = cx.focus_handle();
@@ -217,12 +236,24 @@ impl Render for QzyriumRootView {
                     .overflow_hidden()
                     .text_size(px(12.))
                     .line_height(px(16.))
-                    .child(
-                        div()
+                    .child({
+                        let is_subpage = active_tab.is_network_subtab();
+                        let st_crumb = self.state.clone();
+                        let mut crumb = div()
+                            .id("ws-breadcrumb-group")
                             .text_color(p.muted_foreground)
                             .truncate()
-                            .child(group_label),
-                    )
+                            .child(group_label);
+                        if is_subpage {
+                            crumb = crumb
+                                .cursor_pointer()
+                                .hover(move |st| st.text_color(p.foreground))
+                                .on_click(move |_, _, cx| {
+                                    st_crumb.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
+                                });
+                        }
+                        crumb
+                    })
                     .child(lucide_icon(
                         "chevron-right",
                         px(12.0),
@@ -339,6 +370,13 @@ impl Render for QzyriumRootView {
                     )
                 });
 
+        let skip_glows = {
+            let s = self.state.read(cx);
+            s.lite_dashboard
+                || s.settings["general"]["lowMemoryMode"]
+                    .as_bool()
+                    .unwrap_or(false)
+        };
         let main_content = div()
             .relative()
             .flex_1()
@@ -348,7 +386,7 @@ impl Render for QzyriumRootView {
             .flex_col()
             .bg(p.background)
             .overflow_hidden()
-            .child(render_ambient_glows(p.glow_secondary))
+            .when(!skip_glows, |el| el.child(render_ambient_glows(p.glow_secondary)))
             .child(workspace_header)
             .child(
                 div()
@@ -409,10 +447,44 @@ impl Render for QzyriumRootView {
             .id("qzyrium-root")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.state.update(cx, |s, cx| s.toggle_sidebar(cx));
+                this.state.update(cx, |s, cx| {
+                    if !s.sidebar_position.is_horizontal() {
+                        s.toggle_sidebar(cx);
+                    }
+                });
             }))
             .on_action(cx.listener(|this, _: &CloseModal, _, cx| {
                 this.state.update(cx, |s, cx| s.close_active_modal(cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                match &this.active_page {
+                    ActivePage::Proxies(v) => v.update(cx, |v, cx| v.focus_search(window, cx)),
+                    ActivePage::Connections(v) => v.update(cx, |v, cx| v.focus_search(window, cx)),
+                    ActivePage::Rules(v) => v.update(cx, |v, cx| v.focus_search(window, cx)),
+                    ActivePage::Logs(v) => v.update(cx, |v, cx| v.focus_search(window, cx)),
+                    _ => {}
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SwitchTab1, _, cx| {
+                this.state.update(cx, |s, cx| s.set_tab(NavTab::Dashboard, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SwitchTab2, _, cx| {
+                this.state.update(cx, |s, cx| s.set_tab(NavTab::Proxies, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SwitchTab3, _, cx| {
+                this.state.update(cx, |s, cx| s.set_tab(NavTab::Profiles, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SwitchTab4, _, cx| {
+                this.state.update(cx, |s, cx| s.set_tab(NavTab::Connections, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SwitchTab5, _, cx| {
+                this.state.update(cx, |s, cx| s.set_tab(NavTab::Rules, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SwitchTab6, _, cx| {
+                this.state.update(cx, |s, cx| s.set_tab(NavTab::Logs, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SwitchTab7, _, cx| {
+                this.state.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
             }))
             .relative()
             .size_full()
@@ -428,15 +500,41 @@ impl Render for QzyriumRootView {
     }
 }
 
-pub fn init_gpui(cx: &mut App, locale: &str, theme_pref: &str, custom_themes: &[CustomThemePack]) {
+pub fn ensure_fonts_registered(cx: &mut App) {
+    static REGISTERED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if !REGISTERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        register_fonts(cx);
+    }
+}
+
+pub fn init_gpui_headless(
+    cx: &mut App,
+    locale: &str,
+    theme_pref: &str,
+    custom_themes: &[CustomThemePack],
+) {
     gpui_component::init(cx);
-    register_fonts(cx);
     I18n::init(cx, locale);
     let palette = QzyriumPalette::resolve(theme_pref, cx.window_appearance(), custom_themes);
     palette.apply(cx);
     cx.bind_keys([
-        KeyBinding::new("ctrl-b", ToggleSidebar, None),
-        KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-b", ToggleSidebar, Some("!Input")),
+        KeyBinding::new("cmd-b", ToggleSidebar, Some("!Input")),
+        KeyBinding::new("ctrl-f", FocusSearch, None),
+        KeyBinding::new("cmd-f", FocusSearch, None),
+        KeyBinding::new("ctrl-1", SwitchTab1, Some("!Input")),
+        KeyBinding::new("ctrl-2", SwitchTab2, Some("!Input")),
+        KeyBinding::new("ctrl-3", SwitchTab3, Some("!Input")),
+        KeyBinding::new("ctrl-4", SwitchTab4, Some("!Input")),
+        KeyBinding::new("ctrl-5", SwitchTab5, Some("!Input")),
+        KeyBinding::new("ctrl-6", SwitchTab6, Some("!Input")),
+        KeyBinding::new("ctrl-7", SwitchTab7, Some("!Input")),
         KeyBinding::new("escape", CloseModal, None),
     ]);
+}
+
+pub fn init_gpui(cx: &mut App, locale: &str, theme_pref: &str, custom_themes: &[CustomThemePack]) {
+    init_gpui_headless(cx, locale, theme_pref, custom_themes);
+    ensure_fonts_registered(cx);
 }

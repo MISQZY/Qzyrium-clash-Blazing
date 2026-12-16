@@ -39,5 +39,18 @@
   "resGeodataMode": "Использовать формат GeoIP DAT",
   "resGeoAutoUpdate": "Автоматически обновлять геоданные",
   "resGeodataLoader": "Загрузчик геоданных",
-  "resGeoUpdateInterval": "Интервал обновления геоданных (ч)"
+  "resGeoUpdateInterval": "Интервал обновления геоданных (ч)",
+  "dnsIpv6Timeout": "Таймаут IPv6 (мс)",
+  "dnsFakeIpRange6": "Диапазон Fake-IP IPv6",
+  "dnsFakeIpFilterMode": "Режим фильтра Fake-IP",
+  "dnsProxyServerNameserver": "DNS для адресов прокси-серверов",
+  "dnsDirectNameserver": "DNS для прямых подключений",
+  "dnsCacheAlgorithm": "Алгоритм кэша DNS",
+  "snifferSkipSrcAddress": "Исключить IP/CIDR источника",
+  "snifferSkipDstAddress": "Исключить IP/CIDR назначения",
+  "resStoreSelected": "Сохранять выбранные прокси",
+  "resStoreFakeIp": "Сохранять кэш Fake-IP",
+  "resGeoxMmdb": "URL базы Country MMDB",
+  "resGeoxGeoip": "URL базы GeoIP DAT",
+  "resGeoxGeosite": "URL базы GeoSite DAT"
 }

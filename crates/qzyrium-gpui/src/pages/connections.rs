@@ -2,6 +2,7 @@
 //! Includes default ProcessGroupCard view + Level-2 ProcessGroupHero drilldown, Protocol & Sort filters,
 //! 5-section ConnectionDetailsDialog with copy actions, and editable QuickRuleDialog with real proxy groups.
 
+use crate::components::process_icon::process_icon;
 use crate::components::{
     lucide_icon, modal_backdrop, render_emoji_text, render_switch_visual, tour_target_probe,
 };
@@ -54,6 +55,11 @@ impl ConnectionsPageView {
             _subs: vec![sub1, sub2],
         }
     }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = gpui::Focusable::focus_handle(self.search_input.read(cx), cx);
+        window.focus(&handle, cx);
+    }
 }
 
 impl Render for ConnectionsPageView {
@@ -67,6 +73,7 @@ impl Render for ConnectionsPageView {
         let group_by_process = s.connections_ui.group_by_process;
         let selected_process = s.connections_ui.selected_process.clone();
         let selected_id = s.connections_ui.selected_id.clone();
+        let selected_snapshot = s.connections_ui.selected_snapshot.clone();
         let quick_target = s.connections_ui.quick_rule_target.clone();
         let tour_open = s.tour_open;
         let all_items = s.connections_ui.items.clone();
@@ -87,11 +94,16 @@ impl Render for ConnectionsPageView {
             list
         };
 
-        // Sync quick rule modal seed when target changes
+        // Sync quick rule modal seed when target changes; reset on close
         if let Some(ref qt) = quick_target {
             let seed = format!("{}|{}|{}", qt.host, qt.process, qt.dest_ip);
             if seed != self.quick_rule_last_seed {
                 self.quick_rule_last_seed = seed;
+                self.quick_rule_position = "top".to_string();
+                self.quick_rule_target_proxy = available_groups
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "DIRECT".to_string());
                 if !qt.host.is_empty() {
                     self.quick_rule_type = "DOMAIN-SUFFIX".to_string();
                     let val = extract_domain_suffix(&qt.host);
@@ -99,17 +111,37 @@ impl Render for ConnectionsPageView {
                 } else if !qt.process.is_empty() {
                     self.quick_rule_type = "PROCESS-NAME".to_string();
                     self.quick_payload_input.update(cx, |inp, cx| inp.set_value(qt.process.clone(), window, cx));
+                } else if qt.dest_ip.contains(':') {
+                    self.quick_rule_type = "IP-CIDR6".to_string();
+                    let cidr = format!("{}/128", qt.dest_ip);
+                    self.quick_payload_input.update(cx, |inp, cx| inp.set_value(cidr, window, cx));
                 } else {
                     self.quick_rule_type = "IP-CIDR".to_string();
-                    let cidr = if qt.dest_ip.contains(':') {
-                        format!("{}/128", qt.dest_ip)
-                    } else {
-                        format!("{}/32", qt.dest_ip)
-                    };
+                    let cidr = format!("{}/32", qt.dest_ip);
                     self.quick_payload_input.update(cx, |inp, cx| inp.set_value(cidr, window, cx));
                 }
             }
+        } else if !self.quick_rule_last_seed.is_empty() {
+            self.quick_rule_last_seed.clear();
         }
+
+        // Auto-exit Level-2 process drilldown if all connections for `selected_process` closed (matches classic)
+        let selected_process = if let Some(ref proc_name) = selected_process {
+            if all_items.iter().any(|c| c.display_process() == proc_name) {
+                selected_process
+            } else {
+                let st_reset = self.state.clone();
+                cx.defer(move |cx| {
+                    st_reset.update(cx, |s, cx| {
+                        s.connections_ui.selected_process = None;
+                        cx.notify();
+                    });
+                });
+                None
+            }
+        } else {
+            None
+        };
 
         // Filter items by query, protocol, and drilldown process
         let mut filtered: Vec<usize> = (0..all_items.len())
@@ -155,9 +187,18 @@ impl Render for ConnectionsPageView {
             }
         }
 
-        let selected_conn = selected_id
-            .as_ref()
-            .and_then(|id| all_items.iter().find(|c| c.id == *id).cloned());
+        let selected_conn = selected_id.as_ref().and_then(|id| {
+            all_items
+                .iter()
+                .find(|c| c.id == *id)
+                .cloned()
+                .or_else(|| {
+                    selected_snapshot
+                        .as_ref()
+                        .filter(|snap| snap.id == *id)
+                        .cloned()
+                })
+        });
 
         let title = cx.t("connections", "connections");
         let pause_lbl = cx.t("connections", "pause");
@@ -486,6 +527,7 @@ impl Render for ConnectionsPageView {
                                 .flex()
                                 .items_center()
                                 .gap(px(12.0))
+                                .child(process_icon(&path_str, &proc_name, 34., p.muted_foreground))
                                 .child(
                                     div()
                                         .flex()
@@ -687,11 +729,7 @@ impl Render for ConnectionsPageView {
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap(px(12.0))
-                                                                .child(lucide_icon(
-                                                                    "app-window",
-                                                                    px(18.0),
-                                                                    p_c.muted_foreground,
-                                                                ))
+                                                                .child(process_icon(proc_path, proc_name, 28., p_c.muted_foreground))
                                                                 .child(
                                                                     div()
                                                                         .flex_1()
@@ -941,13 +979,19 @@ impl Render for ConnectionsPageView {
                                                         .hover(move |st| {
                                                             st.border_color(p_h.primary.opacity(0.4))
                                                         })
-                                                        .on_click(move |_, _, cx| {
-                                                            st_det.update(cx, |s, cx| {
-                                                                s.connections_ui.selected_id =
-                                                                    Some(cid_det.clone());
-                                                                cx.notify();
-                                                            });
+                                                        .on_click({
+                                                            let conn_snap = conn.clone();
+                                                            move |_, _, cx| {
+                                                                st_det.update(cx, |s, cx| {
+                                                                    s.connections_ui.selected_id =
+                                                                        Some(cid_det.clone());
+                                                                    s.connections_ui.selected_snapshot =
+                                                                        Some(conn_snap.clone());
+                                                                    cx.notify();
+                                                                });
+                                                            }
                                                         })
+                                                        .child(process_icon(&conn.process_path, conn.display_process(), 22., p_c.muted_foreground))
                                                         .child(
                                                             div()
                                                                 .flex_1()
@@ -1000,6 +1044,7 @@ impl Render for ConnectionsPageView {
                                                                                 .whitespace_nowrap()
                                                                                 .on_click(
                                                                                     move |_, _, cx| {
+                                                                                        cx.stop_propagation();
                                                                                         cx.write_to_clipboard(
                                                                                             gpui::ClipboardItem::new_string(
                                                                                                 host_copy.clone(),
@@ -1207,8 +1252,8 @@ impl Render for ConnectionsPageView {
                 el.child(render_connection_details_dialog(self.state.clone(), conn, cx))
             })
             // QuickRuleDialog with editable payload & real proxy groups
-            .when_some(quick_target, |el, _qt| {
-                el.child(self.render_quick_rule_dialog(available_groups, cx))
+            .when_some(quick_target, |el, qt| {
+                el.child(self.render_quick_rule_dialog(available_groups, qt, cx))
             })
     }
 }
@@ -1218,6 +1263,7 @@ impl ConnectionsPageView {
     fn render_quick_rule_dialog(
         &mut self,
         proxy_targets: Vec<String>,
+        target: QuickRuleTarget,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
@@ -1257,6 +1303,7 @@ impl ConnectionsPageView {
                             .items_start()
                             .justify_between()
                             .gap(px(12.0))
+                            .child(process_icon(&target.process_path, &target.process, 28., p.muted_foreground))
                             .child(
                                 div()
                                     .flex_1()
@@ -1318,7 +1365,7 @@ impl ConnectionsPageView {
                                     })
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.quick_rule_type = t_owned.clone();
+                                        let mut effective_type = t_owned.clone();
                                         if let Some(ref qt) = this.state.read(cx).connections_ui.quick_rule_target {
                                             let next_val = match t_owned.as_str() {
                                                 "DOMAIN-SUFFIX" => extract_domain_suffix(&qt.host),
@@ -1327,6 +1374,7 @@ impl ConnectionsPageView {
                                                 "PROCESS-PATH" => qt.process_path.clone(),
                                                 "IP-CIDR" => {
                                                     if qt.dest_ip.contains(':') {
+                                                        effective_type = "IP-CIDR6".to_string();
                                                         format!("{}/128", qt.dest_ip)
                                                     } else if !qt.dest_ip.is_empty() {
                                                         format!("{}/32", qt.dest_ip)
@@ -1342,6 +1390,7 @@ impl ConnectionsPageView {
                                                 });
                                             }
                                         }
+                                        this.quick_rule_type = effective_type;
                                         cx.notify();
                                     }))
                                     .child(*t)
@@ -1352,10 +1401,13 @@ impl ConnectionsPageView {
                     // Real Mihomo Proxy Groups + Builtins selector
                     .child(
                         div()
+                            .id("qr-proxy-list")
                             .flex()
                             .flex_wrap()
+                            .max_h(px(120.0))
+                            .overflow_y_scroll()
                             .gap(px(6.0))
-                            .children(proxy_targets.into_iter().take(10).map(|target| {
+                            .children(proxy_targets.into_iter().map(|target| {
                                 let active = cur_proxy == target;
                                 let t_c = target.clone();
                                 div()
@@ -1580,6 +1632,7 @@ fn render_connection_details_dialog(
                         .items_start()
                         .justify_between()
                         .gap(px(12.0))
+                        .child(process_icon(&conn.process_path, conn.display_process(), 28., p.muted_foreground))
                         .child(
                             div()
                                 .flex_1()
@@ -1798,18 +1851,6 @@ fn extract_domain_suffix(host: &str) -> String {
 
 fn paused_badge(label: String, warning: gpui::Hsla) -> impl IntoElement {
     let dot = div().size(px(6.0)).rounded_full().bg(gpui::rgb(0xf59e0b));
-    let dot = if crate::components::reduced_motion() {
-        dot.into_any_element()
-    } else {
-        dot.with_animation(
-            "connections-paused-pulse",
-            Animation::new(std::time::Duration::from_secs(2)).repeat(),
-            |el, t| {
-                let progress = 1.0 - (2.0 * t - 1.0).abs();
-                el.opacity(1.0 - 0.5 * crate::components::cubic_bezier(progress, 0.4, 0.0, 0.6, 1.0))
-            },
-        ).into_any_element()
-    };
     div()
         .flex()
         .items_center()

@@ -37,7 +37,7 @@
   "custom": "Своё",
   "actions": "Действия",
   "source": "Источник",
-  "splitTunneling": "Split Tunneling",
+  "splitTunneling": "Маршруты приложений",
   "splitTunnelingTitle": "Маршруты приложений",
   "splitTunnelingDescription": "Выберите маршрут для каждого приложения в активном профиле.",
   "configuredApps": "Настроенные приложения",

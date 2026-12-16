@@ -83,21 +83,39 @@ pub fn render_dashboard(
     } else {
         288.0
     };
+    let only_vpn = s.only_vpn_traffic;
+    let is_unprotected = running && !switching && !s.tun_enabled && !s.sys_proxy_enabled;
+    let active_profile = s.active_profile().cloned();
+    let announce = active_profile
+        .as_ref()
+        .and_then(|prof| prof.announce.clone());
+    let support_url = active_profile
+        .as_ref()
+        .and_then(|prof| prof.support_url.clone());
+    let dense_panel = is_unprotected || announce.is_some();
+
     let responsive = |normal, short, smallest| {
-        if tiny {
+        if tiny || (compact && dense_panel) {
             smallest
-        } else if compact {
+        } else if compact || dense_panel {
             short
         } else {
             normal
         }
     };
-    let section_padding = responsive(if narrow { 14.0 } else { 16.0 }, 14.0, 10.0);
-    let duration_size = responsive(24.0, 20.0, 16.0);
-    let icon_size = responsive(48.0, 36.0, 28.0);
+    let section_padding = responsive(if narrow { 14.0 } else { 16.0 }, 12.0, 10.0);
+    let duration_size = responsive(24.0, if dense_panel { 18.0 } else { 20.0 }, 16.0);
+    let icon_size = responsive(48.0, if dense_panel { 32.0 } else { 36.0 }, 26.0);
+    let power_size = if tiny || (dense_panel && compact) {
+        64.0
+    } else if dense_panel {
+        88.0
+    } else if compact {
+        96.0
+    } else {
+        128.0
+    };
     let animate = window.is_window_active() && !crate::components::reduced_motion();
-    let only_vpn = s.only_vpn_traffic;
-    let is_unprotected = running && !switching && !s.tun_enabled && !s.sys_proxy_enabled;
 
     let status_label = if switching {
         cx.t("dashboard", "pleaseWait")
@@ -116,28 +134,37 @@ pub fn render_dashboard(
         _ => "00:00:00".to_string(),
     };
 
-    let active_profile = s.active_profile().cloned();
-    let announce = active_profile
-        .as_ref()
-        .and_then(|prof| prof.announce.clone());
-    let support_url = active_profile
-        .as_ref()
-        .and_then(|prof| prof.support_url.clone());
-
     let locale = cx.locale().to_string();
     let traffic_down_rate = format_speed_locale(if running { s.traffic.down } else { 0 }, &locale);
     let traffic_up_rate = format_speed_locale(if running { s.traffic.up } else { 0 }, &locale);
 
-    let (disp_down, disp_up) = if !running {
-        (0, 0)
-    } else if only_vpn {
-        (
-            s.traffic_accounting.vpn_down.max(s.session_download),
-            s.traffic_accounting.vpn_up.max(s.session_upload),
-        )
-    } else {
-        (s.session_download, s.session_upload)
+    let metric = |vpn: u64, total: u64, sampled: u64, key: &str| {
+        let vpn = if running { vpn } else { 0 };
+        let total = if running { total.max(vpn).max(sampled) } else { 0 };
+        let title = format!("{} · {}", cx.t("dashboard", key), cx.t("dashboard", "trafficBreakdown"));
+        let lines = [
+            (cx.t("dashboard", "trafficVpn"), format_bytes_locale(vpn, &locale)),
+            (cx.t("dashboard", "trafficTotal"), format_bytes_locale(total, &locale)),
+        ];
+        let tip = move |window: &mut Window, cx: &mut App| {
+            let title = title.clone();
+            let lines = lines.clone();
+            gpui_component::tooltip::Tooltip::element(move |_, cx| {
+                let p = cx.palette();
+                div().flex().flex_col().min_w(px(160.)).max_w(px(280.)).gap(px(4.)).py(px(4.))
+                    .text_size(px(11.)).whitespace_normal()
+                    .child(div().font_semibold().pb(px(4.)).border_b_1().border_color(p.border).child(title.clone()))
+                    .children(lines.iter().map(|(label, value)| {
+                        div().flex().justify_between().gap(px(12.))
+                            .child(div().text_color(p.muted_foreground).child(label.clone()))
+                            .child(div().font_family("Consolas").child(value.clone()))
+                    }))
+            }).build(window, cx)
+        };
+        (if only_vpn { vpn } else { total }, tip)
     };
+    let (disp_down, down_tip) = metric(s.traffic_accounting.vpn_down, s.connections_ui.download_total, s.session_download, "download");
+    let (disp_up, up_tip) = metric(s.traffic_accounting.vpn_up, s.connections_ui.upload_total, s.session_upload, "upload");
     let total_down = format_bytes_locale(disp_down, &locale);
     let total_up = format_bytes_locale(disp_up, &locale);
     let traffic_gap = responsive(if narrow { 8.0 } else { 12.0 }, 8.0, 6.0);
@@ -172,6 +199,7 @@ pub fn render_dashboard(
 
     let toggle_entity = state_entity.clone();
     let sysproxy_entity = state_entity.clone();
+    let tun_entity = state_entity.clone();
     let settings_entity = state_entity.clone();
     let support_entity = state_entity.clone();
 
@@ -224,10 +252,10 @@ pub fn render_dashboard(
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(responsive(12.0, 8.0, 4.0)))
-                .pt(px(responsive(18.0, 10.0, 6.0)))
-                .pb(px(responsive(14.0, 8.0, 4.0)))
-                .px(px(responsive(if narrow { 16.0 } else { 20.0 }, 16.0, 12.0)))
+                .gap(px(responsive(12.0, if dense_panel { 6.0 } else { 8.0 }, 4.0)))
+                .pt(px(responsive(18.0, if dense_panel { 10.0 } else { 12.0 }, 6.0)))
+                .pb(px(responsive(14.0, if dense_panel { 8.0 } else { 10.0 }, 4.0)))
+                .px(px(responsive(if narrow { 16.0 } else { 20.0 }, 14.0, 12.0)))
                 .child(
                     div()
                         .min_h(px(20.0))
@@ -240,7 +268,7 @@ pub fn render_dashboard(
                     div()
                         .id("overview-power-btn")
                         .relative()
-                        .size(px(responsive(128.0, 96.0, 80.0)))
+                        .size(px(power_size))
                         .flex_shrink_0()
                         .rounded_full()
                         .border_1()
@@ -287,11 +315,12 @@ pub fn render_dashboard(
                             toggle_entity.update(cx, |state, cx| state.toggle_kernel(cx));
                         })
                         .child(if switching && animate {
-                            crate::components::rotating_icon(
+                            crate::components::directed_rotating_icon(
                                 "power-spin",
                                 "loader-circle",
                                 gpui::px(icon_size),
                                 power_fg,
+                                running,
                             )
                             .into_any_element()
                         } else {
@@ -315,22 +344,25 @@ pub fn render_dashboard(
                         .child(duration_str),
                 ),
         )
-        // Unprotected traffic notice (matching Electron DashboardPage.tsx)
+        // Unprotected traffic notice (matching Electron DashboardPage.tsx + quick TUN toggle)
         .when(is_unprotected, |el| {
+            let banner_pad = if tiny || compact { 8.0 } else { 10.0 };
+            let banner_mb = if tiny || compact { 6.0 } else { 10.0 };
             el.child(
                 div()
                     .flex_shrink_0()
-                    .mx(px(14.0))
-                    .mb(px(12.0))
-                    .p(px(12.0))
-                    .rounded(px(12.0))
+                    .mx(px(12.0))
+                    .mb(px(banner_mb))
+                    .p(px(banner_pad))
+                    .rounded(px(10.0))
                     .bg(p.warning.opacity(0.10))
                     .border_1()
                     .border_color(p.warning.opacity(0.28))
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .text_xs()
+                    .gap(px(if tiny || compact { 4.0 } else { 6.0 }))
+                    .text_size(px(11.0))
+                    .line_height(px(15.0))
                     .text_color(p.warning)
                     .child(cx.t("dashboard", "localProxyIsAvailableEnableACaptureModeBelow"))
                     .child(
@@ -338,17 +370,17 @@ pub fn render_dashboard(
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(px(5.0))
                             .child(
                                 div()
                                     .id("enable-sysproxy-quick")
-                                    .px(px(10.0))
-                                    .py(px(5.0))
+                                    .px(px(8.0))
+                                    .py(px(4.0))
                                     .rounded(px(6.0))
                                     .border_1()
                                     .border_color(p.warning.opacity(0.35))
                                     .text_color(p.warning)
-                                    .text_xs()
+                                    .text_size(px(11.0))
                                     .font_medium()
                                     .whitespace_nowrap()
                                     .cursor_pointer()
@@ -362,12 +394,33 @@ pub fn render_dashboard(
                             )
                             .child(
                                 div()
+                                    .id("enable-tun-quick")
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(p.warning.opacity(0.35))
+                                    .text_color(p.warning)
+                                    .text_size(px(11.0))
+                                    .font_medium()
+                                    .whitespace_nowrap()
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.warning.opacity(0.18)))
+                                    .on_click(move |_, _, cx| {
+                                        tun_entity.update(cx, |s, cx| {
+                                            s.set_connection_routing("tun", cx);
+                                        });
+                                    })
+                                    .child("TUN"),
+                            )
+                            .child(
+                                div()
                                     .id("open-settings-quick")
-                                    .px(px(10.0))
-                                    .py(px(5.0))
+                                    .px(px(8.0))
+                                    .py(px(4.0))
                                     .rounded(px(6.0))
                                     .text_color(p.warning)
-                                    .text_xs()
+                                    .text_size(px(11.0))
                                     .whitespace_nowrap()
                                     .cursor_pointer()
                                     .hover(move |st| st.bg(p.warning.opacity(0.12)))
@@ -428,6 +481,7 @@ pub fn render_dashboard(
                         // Download column (FIRST, centered)
                         .child(
                             div()
+                                .id("traffic-down").tooltip(down_tip)
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .flex()
@@ -474,6 +528,7 @@ pub fn render_dashboard(
                         // Upload column (SECOND, centered)
                         .child(
                             div()
+                                .id("traffic-up").tooltip(up_tip)
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .flex()
@@ -547,6 +602,8 @@ pub fn render_dashboard(
                             .child(
                                 div()
                                     .text_color(p.muted_foreground)
+                                    .id("profile-traffic-hint")
+                                    .tooltip(app_tooltip(cx.t("profiles", "trafficSnapshotHint")))
                                     .child(cx.t("profiles", "trafficUsed")),
                             )
                             .child(
@@ -754,7 +811,6 @@ pub fn render_dashboard(
                 .when(stacked, |layout| {
                     layout.overflow_y_scroll().flex().flex_col().gap(px(16.0))
                 })
-                .when(!stacked, |layout| layout.overflow_hidden())
                 .when(!lite_mode, |layout| {
                     layout.child(
                         div()
@@ -802,12 +858,7 @@ pub fn render_dashboard(
                                                     let rid_hover = route.id.clone();
                                                     let delay_str = route.delay.filter(|&d| d > 0)
                                                         .map(|d| cx.t_args("dashboard", "latency", &[("value", &d.to_string())]));
-                                                    let path = std::iter::once(&route.from)
-                                                        .chain(&route.hops)
-                                                        .chain(std::iter::once(&route.to))
-                                                        .map(|point| point.label.as_str())
-                                                        .filter(|label| !label.is_empty())
-                                                        .collect::<Vec<_>>().join(" → ");
+                                                    let path = crate::components::globe::route_path(&route, cx.locale());
                                                     let title = format!("{path}\n{}", route.name);
                                                     let p_h = p.clone();
                                                     let active_bg =

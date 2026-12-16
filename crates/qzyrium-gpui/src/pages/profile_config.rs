@@ -41,8 +41,14 @@ pub struct ProfileConfigPageView {
     dns_respect_rules: bool,
     dns_listen_input: Entity<InputState>,
     dns_fakeip_range_input: Entity<InputState>,
+    dns_fakeip_range6_input: Entity<InputState>,
+    dns_ipv6_timeout_input: Entity<InputState>,
+    dns_fakeip_filter_mode: String,
+    dns_cache_algorithm: String,
     dns_default_ns_input: Entity<TextareaState>,
     dns_nameserver_input: Entity<TextareaState>,
+    dns_proxy_server_ns_input: Entity<TextareaState>,
+    dns_direct_ns_input: Entity<TextareaState>,
     dns_fallback_input: Entity<TextareaState>,
     dns_fakeip_filter_input: Entity<TextareaState>,
     resilient_dns: bool,
@@ -55,12 +61,19 @@ pub struct ProfileConfigPageView {
     sniffer_force_dns_mapping: bool,
     sniffer_force_domain_input: Entity<TextareaState>,
     sniffer_skip_domain_input: Entity<TextareaState>,
+    sniffer_skip_src_input: Entity<TextareaState>,
+    sniffer_skip_dst_input: Entity<TextareaState>,
     // Resources draft
     res_override: bool,
     res_geodata_mode: bool,
     res_geodata_loader: String,
     res_geo_auto_update: bool,
     res_geo_interval_input: Entity<InputState>,
+    res_store_selected: bool,
+    res_store_fake_ip: bool,
+    res_geox_mmdb_input: Entity<InputState>,
+    res_geox_geoip_input: Entity<InputState>,
+    res_geox_geosite_input: Entity<InputState>,
     _subs: Vec<Subscription>,
     initial_text: Vec<String>,
 }
@@ -84,10 +97,16 @@ impl ProfileConfigPageView {
             dns_respect_rules: false,
             dns_listen_input: cx.new(|cx| InputState::new(window, cx).placeholder("0.0.0.0:1053")),
             dns_fakeip_range_input: cx.new(|cx| InputState::new(window, cx).placeholder("198.18.0.1/16")),
+            dns_fakeip_range6_input: cx.new(|cx| InputState::new(window, cx).placeholder("fc00::/18")),
+            dns_ipv6_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("300")),
+            dns_fakeip_filter_mode: "blacklist".into(),
+            dns_cache_algorithm: "lru".into(),
             dns_default_ns_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("1.1.1.1\n8.8.8.8")),
             dns_nameserver_input: cx.new(|cx| {
                 TextareaState::new(window, cx).placeholder("https://dns.cloudflare.com/dns-query\nhttps://dns.google/dns-query")
             }),
+            dns_proxy_server_ns_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("https://dns.cloudflare.com/dns-query")),
+            dns_direct_ns_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("system")),
             dns_fallback_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("https://dns.quad9.net/dns-query")),
             dns_fakeip_filter_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("*.lan\n+.local")),
             resilient_dns: false,
@@ -99,11 +118,18 @@ impl ProfileConfigPageView {
             sniffer_force_dns_mapping: true,
             sniffer_force_domain_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("+.v2ex.com")),
             sniffer_skip_domain_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("Mijia Cloud")),
+            sniffer_skip_src_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("192.168.1.0/24")),
+            sniffer_skip_dst_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("192.168.0.0/16")),
             res_override: false,
             res_geodata_mode: true,
             res_geodata_loader: "memconservative".into(),
             res_geo_auto_update: true,
             res_geo_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("24")),
+            res_store_selected: true,
+            res_store_fake_ip: true,
+            res_geox_mmdb_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb")),
+            res_geox_geoip_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat")),
+            res_geox_geosite_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat")),
             _subs: vec![sub],
             initial_text: Vec::new(),
         };
@@ -124,16 +150,32 @@ impl ProfileConfigPageView {
         page
     }
 
-    fn inputs(&self) -> [Entity<InputState>; 3] {
-        [self.dns_listen_input.clone(), self.dns_fakeip_range_input.clone(), self.res_geo_interval_input.clone()]
+    fn inputs(&self) -> [Entity<InputState>; 8] {
+        [
+            self.dns_listen_input.clone(),
+            self.dns_fakeip_range_input.clone(),
+            self.dns_fakeip_range6_input.clone(),
+            self.dns_ipv6_timeout_input.clone(),
+            self.res_geo_interval_input.clone(),
+            self.res_geox_mmdb_input.clone(),
+            self.res_geox_geoip_input.clone(),
+            self.res_geox_geosite_input.clone(),
+        ]
     }
 
-    fn lists(&self) -> [Entity<TextareaState>; 7] {
+    fn lists(&self) -> [Entity<TextareaState>; 11] {
         [
-            self.dns_default_ns_input.clone(), self.dns_nameserver_input.clone(),
-            self.dns_fallback_input.clone(), self.dns_fakeip_filter_input.clone(),
-            self.fallback_dns_input.clone(), self.sniffer_force_domain_input.clone(),
+            self.dns_default_ns_input.clone(),
+            self.dns_nameserver_input.clone(),
+            self.dns_proxy_server_ns_input.clone(),
+            self.dns_direct_ns_input.clone(),
+            self.dns_fallback_input.clone(),
+            self.dns_fakeip_filter_input.clone(),
+            self.fallback_dns_input.clone(),
+            self.sniffer_force_domain_input.clone(),
             self.sniffer_skip_domain_input.clone(),
+            self.sniffer_skip_src_input.clone(),
+            self.sniffer_skip_dst_input.clone(),
         ]
     }
 
@@ -168,11 +210,25 @@ impl ProfileConfigPageView {
         self.dns_fakeip_range_input.update(cx, |i, cx| {
             i.set_value(dns["fake-ip-range"].as_str().unwrap_or("198.18.0.1/16"), window, cx);
         });
+        self.dns_fakeip_range6_input.update(cx, |i, cx| {
+            i.set_value(dns["fake-ip-range6"].as_str().unwrap_or(""), window, cx);
+        });
+        self.dns_ipv6_timeout_input.update(cx, |i, cx| {
+            i.set_value(dns["ipv6-timeout"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
+        });
+        self.dns_fakeip_filter_mode = dns["fake-ip-filter-mode"].as_str().unwrap_or("blacklist").to_string();
+        self.dns_cache_algorithm = dns["cache-algorithm"].as_str().unwrap_or("lru").to_string();
         self.dns_default_ns_input.update(cx, |i, cx| {
             i.set_value(join_str_arr(&dns["default-nameserver"]), window, cx);
         });
         self.dns_nameserver_input.update(cx, |i, cx| {
             i.set_value(join_str_arr(&dns["nameserver"]), window, cx);
+        });
+        self.dns_proxy_server_ns_input.update(cx, |i, cx| {
+            i.set_value(join_str_arr(&dns["proxy-server-nameserver"]), window, cx);
+        });
+        self.dns_direct_ns_input.update(cx, |i, cx| {
+            i.set_value(join_str_arr(&dns["direct-nameserver"]), window, cx);
         });
         self.dns_fallback_input.update(cx, |i, cx| {
             i.set_value(join_str_arr(&dns["fallback"]), window, cx);
@@ -198,6 +254,12 @@ impl ProfileConfigPageView {
         self.sniffer_skip_domain_input.update(cx, |i, cx| {
             i.set_value(join_str_arr(&sn["skip-domain"]), window, cx);
         });
+        self.sniffer_skip_src_input.update(cx, |i, cx| {
+            i.set_value(join_str_arr(&sn["skip-src-address"]), window, cx);
+        });
+        self.sniffer_skip_dst_input.update(cx, |i, cx| {
+            i.set_value(join_str_arr(&sn["skip-dst-address"]), window, cx);
+        });
 
         // Resources
         let res = &k["resources"];
@@ -214,6 +276,17 @@ impl ProfileConfigPageView {
                 window,
                 cx,
             );
+        });
+        self.res_store_selected = res["profile"]["store-selected"].as_bool().unwrap_or(true);
+        self.res_store_fake_ip = res["profile"]["store-fake-ip"].as_bool().unwrap_or(true);
+        self.res_geox_mmdb_input.update(cx, |i, cx| {
+            i.set_value(res["geox-url"]["mmdb"].as_str().unwrap_or(""), window, cx);
+        });
+        self.res_geox_geoip_input.update(cx, |i, cx| {
+            i.set_value(res["geox-url"]["geoip"].as_str().unwrap_or(""), window, cx);
+        });
+        self.res_geox_geosite_input.update(cx, |i, cx| {
+            i.set_value(res["geox-url"]["geosite"].as_str().unwrap_or(""), window, cx);
         });
 
         self.initial_text = self.text_values(cx);
@@ -235,7 +308,16 @@ impl ProfileConfigPageView {
                         "use-system-hosts": self.dns_use_system_hosts,
                         "respect-rules": self.dns_respect_rules,
                         "fake-ip-range": self.dns_fakeip_range_input.read(cx).value().trim().to_string(),
+                        "fake-ip-filter-mode": self.dns_fakeip_filter_mode,
+                        "cache-algorithm": self.dns_cache_algorithm,
                     });
+                    let r6 = self.dns_fakeip_range6_input.read(cx).value().trim().to_string();
+                    if !r6.is_empty() {
+                        obj["fake-ip-range6"] = json!(r6);
+                    }
+                    if let Ok(t) = self.dns_ipv6_timeout_input.read(cx).value().trim().parse::<u64>() {
+                        obj["ipv6-timeout"] = json!(t);
+                    }
                     let def_ns = split_csv(&self.dns_default_ns_input.read(cx).value());
                     if !def_ns.is_empty() {
                         obj["default-nameserver"] = json!(def_ns);
@@ -243,6 +325,14 @@ impl ProfileConfigPageView {
                     let ns = split_csv(&self.dns_nameserver_input.read(cx).value());
                     if !ns.is_empty() {
                         obj["nameserver"] = json!(ns);
+                    }
+                    let ps_ns = split_csv(&self.dns_proxy_server_ns_input.read(cx).value());
+                    if !ps_ns.is_empty() {
+                        obj["proxy-server-nameserver"] = json!(ps_ns);
+                    }
+                    let dir_ns = split_csv(&self.dns_direct_ns_input.read(cx).value());
+                    if !dir_ns.is_empty() {
+                        obj["direct-nameserver"] = json!(dir_ns);
                     }
                     let fb = split_csv(&self.dns_fallback_input.read(cx).value());
                     if !fb.is_empty() {
@@ -262,7 +352,7 @@ impl ProfileConfigPageView {
                         "dns": dns_val,
                         "tun": {
                             "resilientDns": self.resilient_dns,
-                            "fallbackDns": if fb_dns.is_empty() { vec!["77.88.8.8".to_string()] } else { fb_dns }
+                            "fallbackDns": fb_dns
                         }
                     }
                 })
@@ -283,6 +373,14 @@ impl ProfileConfigPageView {
                     if !sd.is_empty() {
                         obj["skip-domain"] = json!(sd);
                     }
+                    let ss = split_csv(&self.sniffer_skip_src_input.read(cx).value());
+                    if !ss.is_empty() {
+                        obj["skip-src-address"] = json!(ss);
+                    }
+                    let sd2 = split_csv(&self.sniffer_skip_dst_input.read(cx).value());
+                    if !sd2.is_empty() {
+                        obj["skip-dst-address"] = json!(sd2);
+                    }
                     obj
                 } else {
                     Value::Null
@@ -299,12 +397,27 @@ impl ProfileConfigPageView {
                         .parse::<u64>()
                         .unwrap_or(24)
                         .clamp(1, 720);
-                    json!({
+                    let mut obj = json!({
                         "geodata-mode": self.res_geodata_mode,
                         "geodata-loader": self.res_geodata_loader,
                         "geo-auto-update": self.res_geo_auto_update,
                         "geo-update-interval": iv,
-                    })
+                        "profile": {
+                            "store-selected": self.res_store_selected,
+                            "store-fake-ip": self.res_store_fake_ip,
+                        },
+                    });
+                    let mut geox = serde_json::Map::new();
+                    let mmdb = self.res_geox_mmdb_input.read(cx).value().trim().to_string();
+                    let geoip = self.res_geox_geoip_input.read(cx).value().trim().to_string();
+                    let geosite = self.res_geox_geosite_input.read(cx).value().trim().to_string();
+                    if !mmdb.is_empty() { geox.insert("mmdb".into(), json!(mmdb)); }
+                    if !geoip.is_empty() { geox.insert("geoip".into(), json!(geoip)); }
+                    if !geosite.is_empty() { geox.insert("geosite".into(), json!(geosite)); }
+                    if !geox.is_empty() {
+                        obj["geox-url"] = Value::Object(geox);
+                    }
+                    obj
                 } else {
                     Value::Null
                 };
@@ -318,9 +431,23 @@ impl ProfileConfigPageView {
         if let Some(fields) = patch["kernel"][section].as_object_mut() {
             if let Some(existing) = self.state.read(cx).settings["kernel"][section].as_object() {
                 let editable_lists: &[&str] = match tab {
-                    NavTab::Dns => &["default-nameserver", "nameserver", "fallback", "fake-ip-filter"],
-                    NavTab::Sniffer => &["force-domain", "skip-domain"],
-                    _ => &[],
+                    NavTab::Dns => &[
+                        "default-nameserver",
+                        "nameserver",
+                        "proxy-server-nameserver",
+                        "direct-nameserver",
+                        "fallback",
+                        "fake-ip-filter",
+                        "fake-ip-range6",
+                        "ipv6-timeout",
+                    ],
+                    NavTab::Sniffer => &[
+                        "force-domain",
+                        "skip-domain",
+                        "skip-src-address",
+                        "skip-dst-address",
+                    ],
+                    _ => &["geox-url"],
                 };
                 for (key, value) in existing {
                     if !editable_lists.contains(&key.as_str()) && !fields.contains_key(key) {
@@ -406,33 +533,49 @@ impl Render for ProfileConfigPageView {
                     .flex()
                     .flex_col()
                     .gap(px(16.0))
-                    .when(!override_on, |col| {
-                        col.child(
-                            div()
-                                .flex_shrink_0()
-                                .p(px(14.0))
-                                .rounded(px(10.0))
-                                .bg(p.muted.opacity(0.45))
-                                .border_1()
-                                .border_color(p.border)
-                                .text_xs()
-                                .text_color(p.muted_foreground)
-                                .child(cx.t("networksettings", "subscriptionSettingsHint"))
-                                .child(div().mt(px(8.)).flex().items_center().gap(px(8.))
-                                    .child(div().id("pc-enable-override").cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            match tab {
-                                                NavTab::Dns => this.dns_override = true,
-                                                NavTab::Sniffer => this.sniffer_override = true,
-                                                _ => this.res_override = true,
-                                            }
-                                            this.dirty = true;
-                                            cx.notify();
-                                        }))
-                                        .child(render_switch_visual(false, &p)))
-                                    .child(cx.t_args("networksettings", "overrideSection", &[("name", &title)]))),
-                        )
-                    })
+                    // Override toggle banner (allows enabling OR disabling section override)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .p(px(14.0))
+                            .rounded(px(10.0))
+                            .bg(p.muted.opacity(0.45))
+                            .border_1()
+                            .border_color(p.border)
+                            .text_xs()
+                            .text_color(p.muted_foreground)
+                            .when(!override_on, |el| {
+                                el.child(cx.t("networksettings", "subscriptionSettingsHint"))
+                            })
+                            .child(
+                                div()
+                                    .when(!override_on, |el| el.mt(px(8.)))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .id("pc-toggle-override")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                match tab {
+                                                    NavTab::Dns => this.dns_override = !this.dns_override,
+                                                    NavTab::Sniffer => this.sniffer_override = !this.sniffer_override,
+                                                    _ => this.res_override = !this.res_override,
+                                                }
+                                                this.dirty = true;
+                                                cx.notify();
+                                            }))
+                                            .child(render_switch_visual(override_on, &p)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(p.foreground)
+                                            .font_medium()
+                                            .child(cx.t_args("networksettings", "overrideSection", &[("name", &title)])),
+                                    ),
+                            ),
+                    )
                     // DNS Section
                     .when(tab == NavTab::Dns, |col| {
                         let doh_presets: &[(&str, &str, &str)] = &[
@@ -663,10 +806,74 @@ impl Render for ProfileConfigPageView {
                                                         .child(*m)
                                                 })),
                                         )
-                                        .child(labeled_input(&p, &cx.t("profileconfig", "dnsListen"), &self.dns_listen_input))
-                                        .child(labeled_input(&p, &cx.t("profileconfig", "dnsFakeIpRange"), &self.dns_fakeip_range_input))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .gap(px(14.0))
+                                                .child(
+                                                    div().flex().items_center().gap(px(6.0))
+                                                        .child(div().text_xs().text_color(p.muted_foreground).child(format!("{}:", cx.t("profileconfig", "dnsFakeIpFilterMode"))))
+                                                        .children(["blacklist", "whitelist"].iter().map(|m| {
+                                                            let active = self.dns_fakeip_filter_mode == *m;
+                                                            let m_s = (*m).to_string();
+                                                            let lbl = if *m == "blacklist" {
+                                                                cx.t("networksettings", "optionBlacklist")
+                                                            } else {
+                                                                cx.t("networksettings", "optionWhitelist")
+                                                            };
+                                                            div()
+                                                                .id(SharedString::from(format!("dns-ffm-{}", *m)))
+                                                                .px(px(10.0)).py(px(5.0)).rounded(px(6.0))
+                                                                .bg(if active { p.primary } else { p.muted })
+                                                                .text_xs()
+                                                                .text_color(if active { p.primary_foreground } else { p.foreground })
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.dns_fakeip_filter_mode = m_s.clone();
+                                                                    this.dirty = true;
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(lbl)
+                                                        })),
+                                                )
+                                                .child(
+                                                    div().flex().items_center().gap(px(6.0))
+                                                        .child(div().text_xs().text_color(p.muted_foreground).child(format!("{}:", cx.t("profileconfig", "dnsCacheAlgorithm"))))
+                                                        .children(["lru", "arc"].iter().map(|a| {
+                                                            let active = self.dns_cache_algorithm == *a;
+                                                            let a_s = (*a).to_string();
+                                                            div()
+                                                                .id(SharedString::from(format!("dns-ca-{}", *a)))
+                                                                .px(px(10.0)).py(px(5.0)).rounded(px(6.0))
+                                                                .bg(if active { p.primary } else { p.muted })
+                                                                .text_xs()
+                                                                .text_color(if active { p.primary_foreground } else { p.foreground })
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.dns_cache_algorithm = a_s.clone();
+                                                                    this.dirty = true;
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(a.to_ascii_uppercase())
+                                                        })),
+                                                ),
+                                        )
+                                        .child(
+                                            div().flex().flex_wrap().gap(px(10.0))
+                                                .child(div().flex_1().min_w(px(180.0)).child(labeled_input(&p, &cx.t("profileconfig", "dnsListen"), &self.dns_listen_input)))
+                                                .child(div().w(px(150.0)).child(labeled_input(&p, &cx.t("profileconfig", "dnsIpv6Timeout"), &self.dns_ipv6_timeout_input))),
+                                        )
+                                        .child(
+                                            div().flex().flex_wrap().gap(px(10.0))
+                                                .child(div().flex_1().min_w(px(180.0)).child(labeled_input(&p, &cx.t("profileconfig", "dnsFakeIpRange"), &self.dns_fakeip_range_input)))
+                                                .child(div().flex_1().min_w(px(180.0)).child(labeled_input(&p, &cx.t("profileconfig", "dnsFakeIpRange6"), &self.dns_fakeip_range6_input))),
+                                        )
                                         .child(multiline_field(&p, cx.t("profileconfig", "dnsDefaultNameserver"), String::new(), &self.dns_default_ns_input, 3))
                                         .child(multiline_field(&p, cx.t("profileconfig", "dnsNameserver"), String::new(), &self.dns_nameserver_input, 3))
+                                        .child(multiline_field(&p, cx.t("profileconfig", "dnsProxyServerNameserver"), String::new(), &self.dns_proxy_server_ns_input, 2))
+                                        .child(multiline_field(&p, cx.t("profileconfig", "dnsDirectNameserver"), String::new(), &self.dns_direct_ns_input, 2))
                                         .child(multiline_field(&p, cx.t("profileconfig", "dnsFallback"), String::new(), &self.dns_fallback_input, 3))
                                         .child(multiline_field(&p, cx.t("profileconfig", "dnsFakeIpFilter"), String::new(), &self.dns_fakeip_filter_input, 3)),
                                 )
@@ -711,7 +918,9 @@ impl Render for ProfileConfigPageView {
                                         }))),
                                 )
                                 .child(multiline_field(&p, cx.t("profileconfig", "snifferForceDomain"), String::new(), &self.sniffer_force_domain_input, 3))
-                                .child(multiline_field(&p, cx.t("profileconfig", "snifferSkipDomain"), String::new(), &self.sniffer_skip_domain_input, 3)),
+                                .child(multiline_field(&p, cx.t("profileconfig", "snifferSkipDomain"), String::new(), &self.sniffer_skip_domain_input, 3))
+                                .child(multiline_field(&p, cx.t("profileconfig", "snifferSkipSrcAddress"), String::new(), &self.sniffer_skip_src_input, 2))
+                                .child(multiline_field(&p, cx.t("profileconfig", "snifferSkipDstAddress"), String::new(), &self.sniffer_skip_dst_input, 2)),
                         )
                     })
                     // Resources Section
@@ -741,6 +950,16 @@ impl Render for ProfileConfigPageView {
                                             })))
                                             .child(toggle_chip(&p, "res-auto", &cx.t("profileconfig", "resGeoAutoUpdate"), self.res_geo_auto_update, cx.listener(|this, _, _, cx| {
                                                 this.res_geo_auto_update = !this.res_geo_auto_update;
+                                                this.dirty = true;
+                                                cx.notify();
+                                            })))
+                                            .child(toggle_chip(&p, "res-store-sel", &cx.t("profileconfig", "resStoreSelected"), self.res_store_selected, cx.listener(|this, _, _, cx| {
+                                                this.res_store_selected = !this.res_store_selected;
+                                                this.dirty = true;
+                                                cx.notify();
+                                            })))
+                                            .child(toggle_chip(&p, "res-store-fip", &cx.t("profileconfig", "resStoreFakeIp"), self.res_store_fake_ip, cx.listener(|this, _, _, cx| {
+                                                this.res_store_fake_ip = !this.res_store_fake_ip;
                                                 this.dirty = true;
                                                 cx.notify();
                                             }))),
@@ -776,7 +995,10 @@ impl Render for ProfileConfigPageView {
                                                     .child(lbl)
                                             })),
                                     )
-                                    .child(labeled_input(&p, &cx.t("profileconfig", "resGeoUpdateInterval"), &self.res_geo_interval_input)),
+                                    .child(labeled_input(&p, &cx.t("profileconfig", "resGeoUpdateInterval"), &self.res_geo_interval_input))
+                                    .child(labeled_input(&p, &cx.t("profileconfig", "resGeoxMmdb"), &self.res_geox_mmdb_input))
+                                    .child(labeled_input(&p, &cx.t("profileconfig", "resGeoxGeoip"), &self.res_geox_geoip_input))
+                                    .child(labeled_input(&p, &cx.t("profileconfig", "resGeoxGeosite"), &self.res_geox_geosite_input)),
                             )
                         })
                         // Manual GeoIP / GeoSite database update card
@@ -814,47 +1036,57 @@ impl Render for ProfileConfigPageView {
                                                 .child(cx.t("networksettings", "geoDatabasesDescription")),
                                         ),
                                 )
-                                .child(
+                                .child({
+                                    let run_dir = self.state.read(cx).services.data_dir.join("run");
+                                    let locale = cx.locale().to_string();
+                                    let geo_btn = |id: &'static str, kind: &'static str, file: &'static str, st: Entity<AppState>, p: &crate::theme::QzyriumPalette| {
+                                        let size_txt = std::fs::metadata(run_dir.join(file))
+                                            .or_else(|_| std::fs::metadata(run_dir.join(file.to_ascii_lowercase())))
+                                            .map(|m| crate::format::format_bytes_locale(m.len(), &locale))
+                                            .unwrap_or_else(|_| "—".to_string());
+                                        let p_h = p.clone();
+                                        div()
+                                            .id(id)
+                                            .px(px(10.0))
+                                            .py(px(6.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.card.opacity(0.6))
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .text_xs()
+                                            .font_medium()
+                                            .whitespace_nowrap()
+                                            .text_color(p.foreground)
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(p_h.muted))
+                                            .on_click(move |_, _, cx| {
+                                                st.update(cx, |s, cx| s.download_geodata(kind, cx));
+                                            })
+                                            .child(lucide_icon("download", px(13.0), p.primary))
+                                            .child(file)
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_normal()
+                                                    .font_family("Consolas")
+                                                    .text_color(p.muted_foreground)
+                                                    .child(size_txt),
+                                            )
+                                    };
+                                    let st_geoip_dat = self.state.clone();
                                     div()
                                         .flex_shrink_0()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
                                         .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .id("pc-dl-geoip")
-                                                .px(px(12.0))
-                                                .py(px(7.0))
-                                                .rounded(px(8.0))
-                                                .bg(p.primary)
-                                                .text_xs()
-                                                .font_medium()
-                                                .whitespace_nowrap()
-                                                .text_color(p.primary_foreground)
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    st_geoip.update(cx, |s, cx| s.download_geodata("geoip", cx));
-                                                })
-                                                .child("Country.mmdb"),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("pc-dl-geosite")
-                                                .px(px(12.0))
-                                                .py(px(7.0))
-                                                .rounded(px(8.0))
-                                                .bg(p.muted)
-                                                .text_xs()
-                                                .font_medium()
-                                                .whitespace_nowrap()
-                                                .text_color(p.foreground)
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    st_geosite.update(cx, |s, cx| s.download_geodata("geosite", cx));
-                                                })
-                                                .child("geosite.dat"),
-                                        ),
-                                ),
+                                        .child(geo_btn("pc-dl-geoip", "geoip", "Country.mmdb", st_geoip, &p))
+                                        .child(geo_btn("pc-dl-geoip-dat", "geoip-dat", "geoip.dat", st_geoip_dat, &p))
+                                        .child(geo_btn("pc-dl-geosite", "geosite", "geosite.dat", st_geosite, &p))
+                                }),
                         )
                     }),
             )

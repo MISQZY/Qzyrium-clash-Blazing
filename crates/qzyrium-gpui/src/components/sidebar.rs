@@ -96,6 +96,60 @@ fn link_hover(
     (progress, hover)
 }
 
+#[derive(Default)]
+struct VpnRippleDotView {
+    dot_color: gpui::Hsla,
+    has_ripple: bool,
+    animate: bool,
+    stopping: bool,
+    ms: u64,
+}
+
+impl gpui::Render for VpnRippleDotView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let dot_color = self.dot_color;
+        let stopping = self.stopping;
+        let ms = self.ms.max(1);
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .rounded_full()
+            .relative()
+            .flex_shrink_0()
+            .when(self.has_ripple && self.animate, |r| {
+                use gpui::AnimationExt;
+                r.child(
+                    div()
+                        .absolute()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(dot_color)
+                        .with_animation(
+                            ("vpn-ripple", ms as usize),
+                            gpui::Animation::new(std::time::Duration::from_millis(ms)).repeat(),
+                            move |ring, t| {
+                                let k = super::cubic_bezier(
+                                    (if stopping { 1. - t } else { t / 0.7 }).min(1.0),
+                                    0.0,
+                                    0.0,
+                                    0.58,
+                                    1.0,
+                                );
+                                let size = 14.0 * (0.75 + 0.6 * k);
+                                ring.size(px(size))
+                                    .left(px(8.0 - size / 2.0))
+                                    .top(px(8.0 - size / 2.0))
+                                    .opacity(0.6 * (1.0 - k))
+                            },
+                        ),
+                )
+            })
+            .child(div().size(px(10.0)).rounded_full().bg(dot_color))
+    }
+}
+
 pub fn render_sidebar(
     state_entity: Entity<AppState>,
     window: &mut Window,
@@ -110,11 +164,17 @@ pub fn render_sidebar(
     let mode = s.mode;
     let status_kind = s.vpn_status_kind();
     let busy = s.busy || matches!(status_kind, VpnStatusKind::Starting);
+    let low_memory = s.settings["general"]["lowMemoryMode"]
+        .as_bool()
+        .unwrap_or(false);
     let app_update_version = s.app_update_version.clone();
     let app_update_url = s.app_update_url.clone();
     let tour_open = s.tour_open;
 
-    let animate = window.is_window_active() && !s.has_page_modal_open() && !super::reduced_motion();
+    let animate = window.is_window_active()
+        && !s.has_page_modal_open()
+        && !super::reduced_motion()
+        && !low_memory;
     let rule_active = mode == TunnelMode::Rule;
     let global_active = mode == TunnelMode::Global;
     let motion = window.use_state(cx, |_, _| SidebarMotion {
@@ -149,14 +209,14 @@ pub fn render_sidebar(
         VpnStatusKind::Error => cx.t("common", "vpnError"),
         VpnStatusKind::Tun => cx.t("common", "tunMode"),
         VpnStatusKind::SysProxy => cx.t("common", "systemProxy"),
-        VpnStatusKind::CoreOnly => cx.t("common", "vpnOn"),
+        VpnStatusKind::CoreOnly => cx.t("dashboard", "coreRunningState"),
         VpnStatusKind::Disconnected => cx.t("common", "disconnected"),
     };
 
     let (dot_color, has_ripple) = match status_kind {
         VpnStatusKind::Tun => (p.success, true),
         VpnStatusKind::SysProxy => (p.info, true),
-        VpnStatusKind::CoreOnly => (p.success, true),
+        VpnStatusKind::CoreOnly => (p.warning, true),
         VpnStatusKind::Starting => (p.warning, true),
         VpnStatusKind::Error => (p.destructive, false),
         VpnStatusKind::Disconnected => (p.muted_foreground, false),
@@ -273,8 +333,6 @@ pub fn render_sidebar(
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .border_b_1()
-                    .border_color(p.border)
                     .child(
                         div()
                             .id("sidebar-toggle")
@@ -332,12 +390,11 @@ pub fn render_sidebar(
                 .child(tour_target_probe("navigation", tour_open))
                 .map(|nav| {
                     if is_horizontal {
-                        nav.overflow_x_scroll()
-                            .flex_row()
+                        nav.flex_row()
                             .items_center()
                             .gap(px(8.0))
                     } else {
-                        nav.overflow_y_scroll().flex_col().pt(px(8.0)).pb(px(12.0))
+                        nav.flex_col().pt(px(8.0)).pb(px(12.0))
                     }
                 })
                 .child(
@@ -420,23 +477,27 @@ pub fn render_sidebar(
                         f.flex_row()
                             .pl(px(12.0))
                             .gap(px(12.0))
-                            .border_l_1()
-                            .border_color(p.border)
                     } else if open {
                         f.flex_row()
                             .py(px(12.0))
-                            .border_t_1()
-                            .border_color(p.border)
                     } else {
                         f.flex_col()
                             .items_center()
                             .py(px(12.0))
-                            .border_t_1()
-                            .border_color(p.border)
                     }
                 })
-                // VPN status dot with ripple halo
-                .child(
+                // VPN status dot with isolated ripple halo (never forces root view 60-144 FPS repaints)
+                .child({
+                    let ripple_dot = window.use_state(cx, |_, _| VpnRippleDotView::default());
+                    let stopping = busy && !matches!(status_kind, VpnStatusKind::Starting);
+                    let ms = if busy { 1250 } else { 2800 };
+                    ripple_dot.update(cx, |v, _| {
+                        v.dot_color = dot_color;
+                        v.has_ripple = has_ripple;
+                        v.animate = animate;
+                        v.stopping = stopping;
+                        v.ms = ms;
+                    });
                     div()
                         .id("sidebar-vpn-status")
                         .flex()
@@ -448,53 +509,7 @@ pub fn render_sidebar(
                             b.w_full().justify_center().px(px(0.0))
                         })
                         .when(!open, |b| b.tooltip(app_tooltip(status_tip)))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(16.0))
-                                .rounded_full()
-                                .relative()
-                                .when(has_ripple && animate, |r| {
-                                    use gpui::AnimationExt;
-                                    let ms = if matches!(status_kind, VpnStatusKind::Starting) {
-                                        1250
-                                    } else {
-                                        2800
-                                    };
-                                    r.child(
-                                        div()
-                                            .absolute()
-                                            .rounded_full()
-                                            .border_1()
-                                            .border_color(dot_color)
-                                            .with_animation(
-                                                ("vpn-ripple", ms as usize),
-                                                gpui::Animation::new(
-                                                    std::time::Duration::from_millis(ms),
-                                                )
-                                                .repeat(),
-                                                move |ring, t| {
-                                                    let k = super::cubic_bezier(
-                                                        (t / 0.7).min(1.0),
-                                                        0.0,
-                                                        0.0,
-                                                        0.58,
-                                                        1.0,
-                                                    );
-                                                    let size = 14.0 * (0.75 + 0.6 * k);
-                                                    ring.size(px(size))
-                                                        .left(px(8.0 - size / 2.0))
-                                                        .top(px(8.0 - size / 2.0))
-                                                        .opacity(0.6 * (1.0 - k))
-                                                },
-                                            ),
-                                    )
-                                })
-                                .flex_shrink_0()
-                                .child(div().size(px(10.0)).rounded_full().bg(dot_color)),
-                        )
+                        .child(ripple_dot)
                         .when(open, |b| {
                             b.child(
                                 div()
@@ -506,8 +521,8 @@ pub fn render_sidebar(
                                     .whitespace_nowrap()
                                     .child(status_text),
                             )
-                        }),
-                )
+                        })
+                })
                 // Routing mode toggle (Rule / Global)
                 .child(
                     div()

@@ -15,11 +15,12 @@ use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab, SidebarPosition, ToastKind};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Animation, AnimationExt as _, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, img,
-    point, prelude::FluentBuilder as _, px, uniform_list,
+    Animation, AnimationExt as _, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, img, point,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
-use gpui_component::StyledExt;
+use gpui_component::{Sizable, StyledExt};
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
@@ -70,12 +71,43 @@ pub struct SettingsPageView {
     delay_url_input: Entity<InputState>,
     delay_timeout_input: Entity<InputState>,
     delay_conc_input: Entity<InputState>,
+    // Performance / Subscriptions / Connection / Log Storage numeric inputs
+    conn_interval_input: Entity<InputState>,
+    max_logs_input: Entity<InputState>,
+    auto_release_mins_input: Entity<InputState>,
+    prof_upd_interval_input: Entity<InputState>,
+    prof_stale_hours_input: Entity<InputState>,
+    resume_delay_input: Entity<InputState>,
+    restart_delay_input: Entity<InputState>,
+    restart_max_input: Entity<InputState>,
+    app_log_mb_input: Entity<InputState>,
+    app_log_arch_input: Entity<InputState>,
+    app_log_days_input: Entity<InputState>,
+    conn_log_mb_input: Entity<InputState>,
+    conn_log_arch_input: Entity<InputState>,
+    conn_log_days_input: Entity<InputState>,
+    // Advanced TUN inputs (kernel.tun.options)
+    tun_device_input: Entity<InputState>,
+    tun_udp_timeout_input: Entity<InputState>,
+    tun_route_addr_input: Entity<TextareaState>,
+    tun_route_excl_input: Entity<TextareaState>,
+    // Advanced Core inputs (kernel.options)
+    core_iface_input: Entity<InputState>,
+    core_fp_input: Entity<InputState>,
+    core_ka_idle_input: Entity<InputState>,
+    core_ka_interval_input: Entity<InputState>,
+    core_http_port_input: Entity<InputState>,
+    core_socks_port_input: Entity<InputState>,
+    core_bind_addr_input: Entity<InputState>,
     // Service Check add inputs
     svc_name_input: Entity<InputState>,
     svc_url_input: Entity<InputState>,
     svc_codes_input: Entity<InputState>,
-    // Shortcut inputs (6 global shortcuts)
+    // Shortcut inputs (6 global shortcuts) + click-to-record state
     shortcut_inputs: HashMap<&'static str, Entity<InputState>>,
+    recording_shortcut: Option<&'static str>,
+    shortcut_focus: FocusHandle,
+    reset_confirm: bool,
     _sub: Subscription,
 }
 
@@ -130,10 +162,38 @@ impl SettingsPageView {
             delay_url_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://www.gstatic.com/generate_204")),
             delay_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("5000")),
             delay_conc_input: cx.new(|cx| InputState::new(window, cx).placeholder("6")),
+            conn_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("2000")),
+            max_logs_input: cx.new(|cx| InputState::new(window, cx).placeholder("500")),
+            auto_release_mins_input: cx.new(|cx| InputState::new(window, cx).placeholder("10")),
+            prof_upd_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("60")),
+            prof_stale_hours_input: cx.new(|cx| InputState::new(window, cx).placeholder("24")),
+            resume_delay_input: cx.new(|cx| InputState::new(window, cx).placeholder("5")),
+            restart_delay_input: cx.new(|cx| InputState::new(window, cx).placeholder("3")),
+            restart_max_input: cx.new(|cx| InputState::new(window, cx).placeholder("3")),
+            app_log_mb_input: cx.new(|cx| InputState::new(window, cx).placeholder("10")),
+            app_log_arch_input: cx.new(|cx| InputState::new(window, cx).placeholder("20")),
+            app_log_days_input: cx.new(|cx| InputState::new(window, cx).placeholder("30")),
+            conn_log_mb_input: cx.new(|cx| InputState::new(window, cx).placeholder("10")),
+            conn_log_arch_input: cx.new(|cx| InputState::new(window, cx).placeholder("20")),
+            conn_log_days_input: cx.new(|cx| InputState::new(window, cx).placeholder("30")),
+            tun_device_input: cx.new(|cx| InputState::new(window, cx).placeholder("Qzyrium")),
+            tun_udp_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("300")),
+            tun_route_addr_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("0.0.0.0/1\n128.0.0.0/1")),
+            tun_route_excl_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("192.168.0.0/16\n10.0.0.0/8")),
+            core_iface_input: cx.new(|cx| InputState::new(window, cx).placeholder("Ethernet")),
+            core_fp_input: cx.new(|cx| InputState::new(window, cx).placeholder("chrome")),
+            core_ka_idle_input: cx.new(|cx| InputState::new(window, cx).placeholder("600")),
+            core_ka_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("15")),
+            core_http_port_input: cx.new(|cx| InputState::new(window, cx).placeholder("0")),
+            core_socks_port_input: cx.new(|cx| InputState::new(window, cx).placeholder("0")),
+            core_bind_addr_input: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
             svc_name_input: cx.new(|cx| InputState::new(window, cx).placeholder(svc_name_ph)),
             svc_url_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/")),
             svc_codes_input: cx.new(|cx| InputState::new(window, cx).placeholder("200-399")),
             shortcut_inputs,
+            recording_shortcut: None,
+            shortcut_focus: cx.focus_handle(),
+            reset_confirm: false,
             _sub: sub,
         }
     }
@@ -192,6 +252,91 @@ impl SettingsPageView {
         self.delay_conc_input.update(cx, |i, cx| {
             i.set_value(s["general"]["delayTestConcurrency"].as_u64().unwrap_or(6).to_string(), window, cx);
         });
+        let g = &s["general"];
+        self.conn_interval_input.update(cx, |i, cx| {
+            i.set_value(g["connectionInterval"].as_u64().unwrap_or(2000).to_string(), window, cx);
+        });
+        self.max_logs_input.update(cx, |i, cx| {
+            i.set_value(g["maxLogs"].as_u64().unwrap_or(500).to_string(), window, cx);
+        });
+        self.auto_release_mins_input.update(cx, |i, cx| {
+            i.set_value(g["autoReleaseWindowMinutes"].as_u64().unwrap_or(5).to_string(), window, cx);
+        });
+        self.prof_upd_interval_input.update(cx, |i, cx| {
+            i.set_value(g["profileUpdateInterval"].as_u64().unwrap_or(60).to_string(), window, cx);
+        });
+        self.prof_stale_hours_input.update(cx, |i, cx| {
+            i.set_value(g["profileStartupMaxAgeHours"].as_u64().unwrap_or(24).to_string(), window, cx);
+        });
+        self.resume_delay_input.update(cx, |i, cx| {
+            i.set_value(g["resumeDelaySeconds"].as_u64().unwrap_or(5).to_string(), window, cx);
+        });
+        self.restart_delay_input.update(cx, |i, cx| {
+            i.set_value(g["coreRestartDelaySeconds"].as_u64().unwrap_or(3).to_string(), window, cx);
+        });
+        self.restart_max_input.update(cx, |i, cx| {
+            i.set_value(g["coreRestartMaxAttempts"].as_u64().unwrap_or(3).to_string(), window, cx);
+        });
+        self.app_log_mb_input.update(cx, |i, cx| {
+            i.set_value(g["appLogMaxSizeMb"].as_u64().unwrap_or(10).to_string(), window, cx);
+        });
+        self.app_log_arch_input.update(cx, |i, cx| {
+            i.set_value(g["appLogArchives"].as_u64().unwrap_or(20).to_string(), window, cx);
+        });
+        self.app_log_days_input.update(cx, |i, cx| {
+            i.set_value(g["appLogRetentionDays"].as_u64().unwrap_or(30).to_string(), window, cx);
+        });
+        self.conn_log_mb_input.update(cx, |i, cx| {
+            i.set_value(g["connectionLogMaxSizeMb"].as_u64().unwrap_or(10).to_string(), window, cx);
+        });
+        self.conn_log_arch_input.update(cx, |i, cx| {
+            i.set_value(g["connectionLogArchives"].as_u64().unwrap_or(20).to_string(), window, cx);
+        });
+        self.conn_log_days_input.update(cx, |i, cx| {
+            i.set_value(g["connectionLogRetentionDays"].as_u64().unwrap_or(30).to_string(), window, cx);
+        });
+
+        let topts = &s["kernel"]["tun"]["options"];
+        self.tun_device_input.update(cx, |i, cx| {
+            i.set_value(topts["device"].as_str().unwrap_or(""), window, cx);
+        });
+        self.tun_udp_timeout_input.update(cx, |i, cx| {
+            i.set_value(topts["udp-timeout"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
+        });
+        let join_arr = |v: &Value| {
+            v.as_array()
+                .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default()
+        };
+        self.tun_route_addr_input.update(cx, |i, cx| {
+            i.set_value(join_arr(&topts["route-address"]), window, cx);
+        });
+        self.tun_route_excl_input.update(cx, |i, cx| {
+            i.set_value(join_arr(&topts["route-exclude-address"]), window, cx);
+        });
+
+        let kopts = &s["kernel"]["options"];
+        self.core_iface_input.update(cx, |i, cx| {
+            i.set_value(kopts["interface-name"].as_str().unwrap_or(""), window, cx);
+        });
+        self.core_fp_input.update(cx, |i, cx| {
+            i.set_value(kopts["global-client-fingerprint"].as_str().unwrap_or(""), window, cx);
+        });
+        self.core_ka_idle_input.update(cx, |i, cx| {
+            i.set_value(kopts["keep-alive-idle"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
+        });
+        self.core_ka_interval_input.update(cx, |i, cx| {
+            i.set_value(kopts["keep-alive-interval"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
+        });
+        self.core_http_port_input.update(cx, |i, cx| {
+            i.set_value(kopts["port"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
+        });
+        self.core_socks_port_input.update(cx, |i, cx| {
+            i.set_value(kopts["socks-port"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
+        });
+        self.core_bind_addr_input.update(cx, |i, cx| {
+            i.set_value(kopts["bind-address"].as_str().unwrap_or(""), window, cx);
+        });
 
         for (key, inp) in &self.shortcut_inputs {
             let val = s["general"]["shortcuts"][*key].as_str().unwrap_or("").to_string();
@@ -209,6 +354,10 @@ impl Render for SettingsPageView {
         }
 
         let preview_open = self.state.read(cx).config_preview_open;
+        if !preview_open && !self.preview_diff_lines.is_empty() {
+            self.preview_diff_key = 0;
+            self.preview_diff_lines = Rc::default();
+        }
         let content = match tab {
             NavTab::SysProxy => self.render_sysproxy_subpage(window, cx).into_any_element(),
             NavTab::Tun => self.render_tun_subpage(window, cx).into_any_element(),
@@ -256,12 +405,15 @@ impl SettingsPageView {
         let auto_check_upd = settings["general"]["autoCheckUpdates"].as_bool().unwrap_or(true);
         let app_log_en = settings["general"]["appLogEnabled"].as_bool().unwrap_or(true);
         let conn_log_en = settings["general"]["connectionLogEnabled"].as_bool().unwrap_or(true);
-        let custom_themes = s.custom_themes.clone();
-        let custom_locs = s.custom_localizations.clone();
+        let low_mem_mode = settings["general"]["lowMemoryMode"].as_bool().unwrap_or(false);
+        let auto_release = settings["general"]["autoReleaseWindow"].as_bool().unwrap_or(true);
+        let custom_themes = s.custom_themes.iter().map(|theme| (theme.id.clone(), theme.name.clone())).collect::<Vec<_>>();
+        let custom_locs = s.custom_localizations.iter().map(|loc| (format!("custom:{}", loc.id), loc.name.clone())).collect::<Vec<_>>();
         let selected_loc = settings["general"]["customLocalization"].as_str().map(String::from);
         let core_ver = s.core_version.clone();
         let core_channel = settings["kernel"]["channel"].as_str().unwrap_or("stable").to_string();
         let app_checking = s.app_checking_update;
+        let app_downloading = s.app_downloading_update;
         let app_upd_ver = s.app_update_version.clone();
         let data_dir = s.services.data_dir.clone();
 
@@ -286,7 +438,6 @@ impl SettingsPageView {
         let st_imp_bak = self.state.clone();
         let st_diag = self.state.clone();
         let st_core_nav = self.state.clone();
-        let st_reset = self.state.clone();
 
         let sp_host = settings["sysProxy"]["host"]
             .as_str()
@@ -399,38 +550,100 @@ impl SettingsPageView {
                     .flex_wrap()
                     .gap(px(14.0))
                     .child(page_heading(cx.t("networksettings", "settings"), &p))
-                    .child(
-                        div()
-                            .id("settings-reset-section")
-                            .h(px(30.0))
-                            .px(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.6))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .text_color(p.muted_foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted).text_color(p.foreground))
-                            .on_click(move |_, _, cx| {
-                                st_reset.update(cx, |s, cx| {
-                                    let defaults = qzyrium_core::settings::default_app_config_json();
-                                    let gen_def = defaults["general"].clone();
-                                    s.save_settings_patch_then(json!({ "general": gen_def }), cx, move |saved,s,cx| {
-                                        if saved {
-                                            let snapshot = s.settings.clone();
-                                            s.apply_settings_snapshot(&snapshot, appearance, cx);
-                                            s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
-                                        }
-                                    });
-                                });
-                            })
-                            .child(lucide_icon("rotate-ccw", px(13.0), p.muted_foreground))
-                            .child(cx.t("networksettings", "resetSection")),
-                    ),
+                    .child({
+                        let confirming = self.reset_confirm;
+                        if confirming {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("settings-reset-cancel")
+                                        .h(px(30.0))
+                                        .px(px(10.0))
+                                        .rounded(px(8.0))
+                                        .bg(p.card.opacity(0.6))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .flex()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(p.muted_foreground)
+                                        .cursor_pointer()
+                                        .hover(move |st| st.bg(p.muted).text_color(p.foreground))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reset_confirm = false;
+                                            cx.notify();
+                                        }))
+                                        .child(cx.t("networksettings", "cancel")),
+                                )
+                                .child(
+                                    div()
+                                        .id("settings-reset-confirm")
+                                        .h(px(30.0))
+                                        .px(px(10.0))
+                                        .rounded(px(8.0))
+                                        .bg(p.destructive.opacity(0.16))
+                                        .border_1()
+                                        .border_color(p.destructive.opacity(0.45))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(p.destructive)
+                                        .cursor_pointer()
+                                        .hover(move |st| st.bg(p.destructive.opacity(0.24)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.reset_confirm = false;
+                                            let st = this.state.clone();
+                                            let page_entity = cx.entity().downgrade();
+                                            st.update(cx, |s, cx| {
+                                                let defaults = qzyrium_core::settings::default_app_config_json();
+                                                let gen_def = defaults["general"].clone();
+                                                s.save_settings_patch_then(json!({ "general": gen_def }), cx, move |saved, s, cx| {
+                                                    if saved {
+                                                        let snapshot = s.settings.clone();
+                                                        s.apply_settings_snapshot(&snapshot, appearance, cx);
+                                                        let _ = page_entity.update(cx, |page, cx| {
+                                                            page.loaded_tab = None;
+                                                            cx.notify();
+                                                        });
+                                                        s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+                                                    }
+                                                });
+                                            });
+                                        }))
+                                        .child(lucide_icon("triangle-alert", px(13.0), p.destructive))
+                                        .child(cx.t("networksettings", "resetSection")),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .id("settings-reset-section")
+                                .h(px(30.0))
+                                .px(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(p.card.opacity(0.6))
+                                .border_1()
+                                .border_color(p.border)
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .cursor_pointer()
+                                .hover(move |st| st.bg(p.muted).text_color(p.foreground))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reset_confirm = true;
+                                    cx.notify();
+                                }))
+                                .child(lucide_icon("rotate-ccw", px(13.0), p.muted_foreground))
+                                .child(cx.t("networksettings", "resetSection"))
+                                .into_any_element()
+                        }
+                    }),
             )
             // 1. Compact single-row Connection Modes Card (NO extra subtitle) + conditional AdminElevationNotice
             .child(
@@ -621,7 +834,6 @@ impl SettingsPageView {
                         let p_h = p.clone();
                         let cfg_lbl = configure_lbl.clone();
                         let hint_lbl = sub_hint_lbl.clone();
-                        let can_configure = override_opt.map(|(_, on)| on).unwrap_or(true);
                         div()
                             .id(SharedString::from(format!("net-link-{}", key)))
                             .w_full()
@@ -725,18 +937,11 @@ impl SettingsPageView {
                                             .items_center()
                                             .gap(px(4.0))
                                             .text_xs()
-                                            .text_color(if can_configure {
-                                                p.foreground
-                                            } else {
-                                                p.muted_foreground
-                                            })
-                                            .when(!can_configure, |b| b.opacity(0.45))
-                                            .when(can_configure, |b| {
-                                                b.cursor_pointer()
-                                                    .hover(move |st| st.bg(p_h.muted))
-                                                    .on_click(move |_, _, cx| {
-                                                        st_nav.update(cx, |s, cx| s.set_tab(target_tab, cx));
-                                                    })
+                                            .text_color(p.foreground)
+                                            .cursor_pointer()
+                                            .hover(move |st| st.bg(p_h.muted))
+                                            .on_click(move |_, _, cx| {
+                                                st_nav.update(cx, |s, cx| s.set_tab(target_tab, cx));
                                             })
                                             .child(cfg_lbl)
                                             .child(lucide_icon("chevron-right", px(13.0), p.muted_foreground)),
@@ -754,293 +959,45 @@ impl SettingsPageView {
                     let st_lang = this.state.clone();
                     let st_theme = this.state.clone();
                     let st_pos = this.state.clone();
-                    let st_th_imp = this.state.clone();
-                    let st_th_ex = this.state.clone();
                     let st_lite = this.state.clone();
                     let st_thover = this.state.clone();
-                    let st_loc_imp = this.state.clone();
-                    let st_loc_ex = this.state.clone();
+                    let mut languages = vec![("ru".to_owned(), "Русский".to_owned()), ("en".to_owned(), "English".to_owned())];
+                    languages.extend(custom_locs);
+                    let mut themes = vec![
+                        ("dark".to_owned(), cx.t("networksettings", "dark")),
+                        ("light".to_owned(), cx.t("networksettings", "light")),
+                        ("system".to_owned(), cx.t("networksettings", "system")),
+                    ];
+                    themes.extend(custom_themes);
 
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        // Language
-                        .child(
-                            setting_row(
-                                &p,
-                                cx.t("networksettings", "language"),
-                                cx.t("networksettings", "languageHint"),
-                                settings_select(
-                                    "set-lang",
-                                    lang.clone(),
-                                    vec![
-                                        ("ru", "Русский".to_string()),
-                                        ("en", "English".to_string()),
-                                    ],
-                                    move |val, cx| {
-                                        st_lang.update(cx, |s, cx| {
-                                            let mut next = s.settings.clone();
-                                            next["general"]["language"] = json!(val);
-                                            s.apply_settings_snapshot(&next, appearance, cx);
-                                            s.save_settings_patch(json!({ "general": { "language": val } }), cx);
-                                        });
-                                    },
-                                ),
-                            ),
-                        )
-                        // Theme + Custom Themes Manager
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .child(setting_row(
-                                    &p,
-                                    cx.t("networksettings", "themeLabel"),
-                                    cx.t("networksettings", "followYourSystemThemeOrChooseOneExplicitly"),
-                                    settings_select(
-                                        "set-theme",
-                                        theme_pref.clone(),
-                                        vec![
-                                            ("dark", cx.t("networksettings", "dark")),
-                                            ("light", cx.t("networksettings", "light")),
-                                            ("system", cx.t("networksettings", "system")),
-                                        ],
-                                        move |val, cx| {
-                                            st_theme.update(cx, |s, cx| {
-                                                let mut next = s.settings.clone();
-                                                next["general"]["theme"] = json!(val);
-                                                s.apply_settings_snapshot(&next, appearance, cx);
-                                                s.save_settings_patch(json!({ "general": { "theme": val } }), cx);
-                                            });
-                                        },
-                                    ),
-                                ))
-                                // Custom themes list + Upload / Example buttons
-                                .child(
-                                    div()
-                                        .p(px(10.0))
-                                        .rounded(px(9.0))
-                                        .bg(p.background)
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .justify_between()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .text_color(p.foreground)
-                                                        .child(cx.t("networksettings", "customThemesTitle")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .gap(px(6.0))
-                                                        .child(
-                                                            div()
-                                                                .id("th-dl-example")
-                                                                .px(px(8.0))
-                                                                .py(px(4.0))
-                                                                .rounded(px(6.0))
-                                                                .bg(p.muted)
-                                                                .text_size(px(11.0))
-                                                                .text_color(p.foreground)
-                                                                .cursor_pointer()
-                                                                .on_click(move |_, _, cx| {
-                                                                    st_th_ex.update(cx, |s, cx| s.download_theme_example(cx));
-                                                                })
-                                                                .child(cx.t("networksettings", "downloadExample")),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id("th-upload")
-                                                                .px(px(8.0))
-                                                                .py(px(4.0))
-                                                                .rounded(px(6.0))
-                                                                .bg(p.primary)
-                                                                .text_size(px(11.0))
-                                                                .font_medium()
-                                                                .text_color(p.primary_foreground)
-                                                                .cursor_pointer()
-                                                                .on_click(move |_, _, cx| {
-                                                                    st_th_imp.update(cx, |s, cx| s.import_custom_theme(appearance, cx));
-                                                                })
-                                                                .child(cx.t("networksettings", "upload")),
-                                                        ),
-                                                ),
-                                        )
-                                        .when(!custom_themes.is_empty(), |col| {
-                                            col.child(
-                                                div()
-                                                    .flex()
-                                                    .flex_wrap()
-                                                    .gap(px(6.0))
-                                                    .children(custom_themes.iter().map(|ct| {
-                                                        let active = theme_pref == ct.id;
-                                                        let id_sel = ct.id.clone();
-                                                        let id_del = ct.id.clone();
-                                                        let st_sel = this.state.clone();
-                                                        let st_del = this.state.clone();
-                                                        div()
-                                                            .px(px(8.0))
-                                                            .py(px(4.0))
-                                                            .rounded(px(6.0))
-                                                            .bg(if active { p.primary.opacity(0.16) } else { p.card })
-                                                            .border_1()
-                                                            .border_color(if active { p.primary } else { p.border })
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(6.0))
-                                                            .child(
-                                                                div()
-                                                                    .id(SharedString::from(format!("ct-sel-{}", id_sel.clone())))
-                                                                    .text_xs()
-                                                                    .text_color(if active { p.primary } else { p.foreground })
-                                                                    .cursor_pointer()
-                                                                    .on_click(move |_, _, cx| {
-                                                                        st_sel.update(cx, |s, cx| {
-                                                                            let mut next = s.settings.clone();
-                                                                            next["general"]["theme"] = json!(id_sel);
-                                                                            s.apply_settings_snapshot(&next, appearance, cx);
-                                                                            s.save_settings_patch(json!({ "general": { "theme": id_sel } }), cx);
-                                                                        });
-                                                                    })
-                                                                    .child(crate::components::flag_text(&ct.name)),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .id(SharedString::from(format!("ct-del-{}", id_del.clone())))
-                                                                    .cursor_pointer()
-                                                                    .on_click(move |_, _, cx| {
-                                                                        st_del.update(cx, |s, cx| s.delete_custom_theme(id_del.clone(), appearance, cx));
-                                                                    })
-                                                                    .child(lucide_icon("x", px(11.0), p.destructive)),
-                                                            )
-                                                    })),
-                                            )
-                                        }),
-                                ),
-                        )
-                        // Custom Localizations
-                        .child(
-                            div()
-                                .p(px(10.0))
-                                .rounded(px(9.0))
-                                .bg(p.background)
-                                .border_1()
-                                .border_color(p.border)
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_medium()
-                                                .text_color(p.foreground)
-                                                .child(cx.t("networksettings", "customLocalizationTitle")),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    div()
-                                                        .id("loc-dl-example")
-                                                        .px(px(8.0))
-                                                        .py(px(4.0))
-                                                        .rounded(px(6.0))
-                                                        .bg(p.muted)
-                                                        .text_size(px(11.0))
-                                                        .text_color(p.foreground)
-                                                        .cursor_pointer()
-                                                        .on_click(move |_, _, cx| {
-                                                            st_loc_ex.update(cx, |s, cx| s.download_localization_example(cx));
-                                                        })
-                                                        .child(cx.t("networksettings", "downloadExample")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("loc-upload")
-                                                        .px(px(8.0))
-                                                        .py(px(4.0))
-                                                        .rounded(px(6.0))
-                                                        .bg(p.primary)
-                                                        .text_size(px(11.0))
-                                                        .font_medium()
-                                                        .text_color(p.primary_foreground)
-                                                        .cursor_pointer()
-                                                        .on_click(move |_, _, cx| {
-                                                            st_loc_imp.update(cx, |s, cx| s.import_custom_localization(appearance, cx));
-                                                        })
-                                                        .child(cx.t("networksettings", "uploadLocalization")),
-                                                ),
-                                        ),
-                                )
-                                .when(!custom_locs.is_empty(), |col| {
-                                    col.child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .gap(px(6.0))
-                                            .children(custom_locs.iter().map(|loc| {
-                                                let active = selected_loc.as_deref() == Some(loc.id.as_str());
-                                                let id_sel = loc.id.clone();
-                                                let id_del = loc.id.clone();
-                                                let st_sel = this.state.clone();
-                                                let st_del = this.state.clone();
-                                                div()
-                                                    .px(px(8.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(6.0))
-                                                    .bg(if active { p.primary.opacity(0.16) } else { p.card })
-                                                    .border_1()
-                                                    .border_color(if active { p.primary } else { p.border })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(6.0))
-                                                    .child(
-                                                        div()
-                                                            .id(SharedString::from(format!("cloc-sel-{}", id_sel.clone())))
-                                                            .text_xs()
-                                                            .text_color(if active { p.primary } else { p.foreground })
-                                                            .cursor_pointer()
-                                                            .on_click(move |_, _, cx| {
-                                                                st_sel.update(cx, |s, cx| {
-                                                                    let val = if active { Value::Null } else { json!(id_sel) };
-                                                                    let mut next = s.settings.clone();
-                                                                    next["general"]["customLocalization"] = val.clone();
-                                                                    s.apply_settings_snapshot(&next, appearance, cx);
-                                                                    s.save_settings_patch(json!({ "general": { "customLocalization": val } }), cx);
-                                                                });
-                                                            })
-                                                            .child(crate::components::flag_text(&loc.name)),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id(SharedString::from(format!("cloc-del-{}", id_del.clone())))
-                                                            .cursor_pointer()
-                                                            .on_click(move |_, _, cx| {
-                                                                st_del.update(cx, |s, cx| s.delete_custom_localization(id_del.clone(), appearance, cx));
-                                                            })
-                                                            .child(lucide_icon("x", px(11.0), p.destructive)),
-                                                    )
-                                            })),
-                                    )
-                                }),
-                        )
+                    div().flex().flex_col().gap(px(8.))
+                        .child(setting_row(&p, cx.t("networksettings", "language"), cx.t("networksettings", "languageHint"),
+                            settings_select("set-lang", selected_loc.map(|id| format!("custom:{id}")).unwrap_or(lang),
+                                languages, move |val, cx| {
+                                    st_lang.update(cx, |s, cx| {
+                                        let id = val.strip_prefix("custom:");
+                                        let base = s.custom_localizations.iter().find(|pack| Some(pack.id.as_str()) == id)
+                                            .map(|pack| pack.base_language.as_str()).unwrap_or(&val);
+                                        let mut next = s.settings.clone();
+                                        next["general"]["language"] = json!(base);
+                                        next["general"]["customLocalization"] = json!(id);
+                                        let patch = json!({"general":{"language":base, "customLocalization":id}});
+                                        s.apply_settings_snapshot(&next, appearance, cx);
+                                        s.save_settings_patch(patch, cx);
+                                    });
+                                })))
+                        .child(setting_row(&p, cx.t("networksettings", "themeLabel"),
+                            cx.t("networksettings", "followYourSystemThemeOrChooseOneExplicitly"),
+                            settings_select("set-theme", theme_pref.clone(), themes, move |val, cx| {
+                                st_theme.update(cx, |s, cx| {
+                                    let mut next = s.settings.clone();
+                                    next["general"]["theme"] = json!(val);
+                                    s.apply_settings_snapshot(&next, appearance, cx);
+                                    s.save_settings_patch(json!({"general":{"theme":val}}), cx);
+                                });
+                            })))
+                        .child(this.pack_manager(false, appearance, cx))
+                        .child(this.pack_manager(true, appearance, cx))
                         // Sidebar Position
                         .child(setting_row(
                             &p,
@@ -1189,6 +1146,102 @@ impl SettingsPageView {
                         ))
                 },
             ))
+            // Performance Group (lowMemoryMode, connectionInterval, maxLogs, autoReleaseWindow, Core-Only button)
+            .child(self.render_group_card(
+                "performance",
+                cx.t("networksettings", "performanceGroup"),
+                cx.t("networksettings", "performanceDescription"),
+                cx,
+                |this, cx| {
+                    let st_lm = this.state.clone();
+                    let st_ar = this.state.clone();
+                    let st_co = this.state.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(setting_row(
+                            &p,
+                            cx.t("networksettings", "lowMemoryMode"),
+                            cx.t("networksettings", "lowMemoryModeDescription"),
+                            toggle_pill(&p, "set-lowmem", low_mem_mode, move |cx| {
+                                st_lm.update(cx, |s, cx| {
+                                    s.save_settings_patch(json!({ "general": { "lowMemoryMode": !low_mem_mode } }), cx);
+                                });
+                            }),
+                        ))
+                        .child(setting_row(
+                            &p,
+                            cx.t("networksettings", "autoReleaseWindow"),
+                            cx.t("networksettings", "autoReleaseWindowDescription"),
+                            toggle_pill(&p, "set-autorelease", auto_release, move |cx| {
+                                st_ar.update(cx, |s, cx| {
+                                    s.save_settings_patch(json!({ "general": { "autoReleaseWindow": !auto_release } }), cx);
+                                });
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_end()
+                                .gap(px(8.0))
+                                .child(div().w(px(190.0)).child(field_block(&p, cx.t("networksettings", "connectionInterval"), &this.conn_interval_input)))
+                                .child(div().w(px(160.0)).child(field_block(&p, cx.t("networksettings", "maxLogs"), &this.max_logs_input)))
+                                .child(div().w(px(160.0)).child(field_block(&p, cx.t("networksettings", "autoReleaseWindowMinutes"), &this.auto_release_mins_input)))
+                                .child(
+                                    div()
+                                        .id("save-perf-nums")
+                                        .px(px(12.0))
+                                        .py(px(7.0))
+                                        .rounded(px(7.0))
+                                        .bg(p.primary)
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(p.primary_foreground)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let ci = this.conn_interval_input.read(cx).value().trim().parse::<u64>().unwrap_or(2000).clamp(500, 15000);
+                                            let ml = this.max_logs_input.read(cx).value().trim().parse::<u64>().unwrap_or(500).clamp(100, 10000);
+                                            let arm = this.auto_release_mins_input.read(cx).value().trim().parse::<u64>().unwrap_or(10).clamp(1, 240);
+                                            this.state.update(cx, |s, cx| {
+                                                s.save_settings_patch_then(json!({
+                                                    "general": {
+                                                        "connectionInterval": ci,
+                                                        "maxLogs": ml,
+                                                        "autoReleaseWindowMinutes": arm
+                                                    }
+                                                }), cx, |saved, s, cx| {
+                                                    if saved { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
+                                                });
+                                            });
+                                        }))
+                                        .child(cx.t("common", "save")),
+                                ),
+                        )
+                        .child(setting_row(
+                            &p,
+                            cx.t("networksettings", "coreOnlyMode"),
+                            cx.t("networksettings", "coreOnlyDescription"),
+                            div()
+                                .id("btn-enter-core-only")
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .rounded(px(7.0))
+                                .bg(p.muted)
+                                .border_1()
+                                .border_color(p.border)
+                                .text_xs()
+                                .font_medium()
+                                .text_color(p.foreground)
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    st_co.update(cx, |s, cx| s.enter_core_only(cx));
+                                })
+                                .child(cx.t("networksettings", "enableCoreOnly")),
+                        ))
+                },
+            ))
             // Subscriptions, Connection & Latency Group
             .child(self.render_group_card(
                 "subscriptions",
@@ -1213,6 +1266,42 @@ impl SettingsPageView {
                         .child(setting_row(&p, cx.t("networksettings", "subscriptionNotifications"), cx.t("networksettings", "subscriptionNotificationsDescription"), toggle_pill(&p, "set-snot", sub_notifs, move |cx| {
                             st3.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "subscriptionNotifications": !sub_notifs } }), cx));
                         })))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_end()
+                                .gap(px(8.0))
+                                .child(div().w(px(210.0)).child(field_block(&p, cx.t("networksettings", "profileUpdateInterval"), &this.prof_upd_interval_input)))
+                                .child(div().w(px(210.0)).child(field_block(&p, cx.t("networksettings", "profileStartupMaxAgeHours"), &this.prof_stale_hours_input)))
+                                .child(
+                                    div()
+                                        .id("save-sub-nums")
+                                        .px(px(12.0))
+                                        .py(px(7.0))
+                                        .rounded(px(7.0))
+                                        .bg(p.primary)
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(p.primary_foreground)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let iv = this.prof_upd_interval_input.read(cx).value().trim().parse::<u64>().unwrap_or(60).clamp(5, 10080);
+                                            let mh = this.prof_stale_hours_input.read(cx).value().trim().parse::<u64>().unwrap_or(24).clamp(1, 720);
+                                            this.state.update(cx, |s, cx| {
+                                                s.save_settings_patch_then(json!({
+                                                    "general": {
+                                                        "profileUpdateInterval": iv,
+                                                        "profileStartupMaxAgeHours": mh
+                                                    }
+                                                }), cx, |saved, s, cx| {
+                                                    if saved { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
+                                                });
+                                            });
+                                        }))
+                                        .child(cx.t("common", "save")),
+                                ),
+                        )
                 },
             ))
             .child(self.render_group_card(
@@ -1225,7 +1314,7 @@ impl SettingsPageView {
                     let st5 = this.state.clone();
                     let st6 = this.state.clone();
                     let st7 = this.state.clone();
-                    div().flex().flex_col()
+                    div().flex().flex_col().gap(px(6.0))
                         .child(setting_row(&p, cx.t("networksettings", "onlyVpnTraffic"), cx.t("networksettings", "onlyVpnTrafficDescription"), toggle_pill(&p, "set-ovpn", only_vpn, move |cx| {
                             st4.update(cx, |s, cx| {
                                 s.only_vpn_traffic = !only_vpn;
@@ -1241,6 +1330,46 @@ impl SettingsPageView {
                         .child(setting_row(&p, cx.t("networksettings", "autoRestartCore"), cx.t("networksettings", "autoRestartCoreDescription"), toggle_pill(&p, "set-arc", auto_restart, move |cx| {
                             st7.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "autoRestartCore": !auto_restart } }), cx));
                         })))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_end()
+                                .gap(px(8.0))
+                                .pt(px(4.0))
+                                .child(div().w(px(175.0)).child(field_block(&p, cx.t("networksettings", "resumeDelaySeconds"), &this.resume_delay_input)))
+                                .child(div().w(px(195.0)).child(field_block(&p, cx.t("networksettings", "coreRestartDelaySeconds"), &this.restart_delay_input)))
+                                .child(div().w(px(185.0)).child(field_block(&p, cx.t("networksettings", "coreRestartMaxAttempts"), &this.restart_max_input)))
+                                .child(
+                                    div()
+                                        .id("save-conn-nums")
+                                        .px(px(12.0))
+                                        .py(px(7.0))
+                                        .rounded(px(7.0))
+                                        .bg(p.primary)
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(p.primary_foreground)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let rd = this.resume_delay_input.read(cx).value().trim().parse::<u64>().unwrap_or(5).clamp(0, 30);
+                                            let cd = this.restart_delay_input.read(cx).value().trim().parse::<u64>().unwrap_or(3).clamp(1, 60);
+                                            let ma = this.restart_max_input.read(cx).value().trim().parse::<u64>().unwrap_or(3).clamp(1, 20);
+                                            this.state.update(cx, |s, cx| {
+                                                s.save_settings_patch_then(json!({
+                                                    "general": {
+                                                        "resumeDelaySeconds": rd,
+                                                        "coreRestartDelaySeconds": cd,
+                                                        "coreRestartMaxAttempts": ma
+                                                    }
+                                                }), cx, |saved, s, cx| {
+                                                    if saved { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
+                                                });
+                                            });
+                                        }))
+                                        .child(cx.t("common", "save")),
+                                ),
+                        )
                 },
             ))
             .child(self.render_group_card(
@@ -1252,12 +1381,12 @@ impl SettingsPageView {
                     div().flex().flex_col()
                         .child(
                             div()
-                                .flex()
+                                .flex_wrap().items_end().flex()
                                 .gap(px(8.0))
-                                .child(div().flex_1().child(Input::new(&this.ua_input)))
-                                .child(div().flex_1().child(Input::new(&this.delay_url_input)))
-                                .child(div().w(px(90.0)).child(Input::new(&this.delay_timeout_input)))
-                                .child(div().w(px(70.0)).child(Input::new(&this.delay_conc_input)))
+                                .child(div().flex_1().min_w(px(200.)).child(field_block(&p, cx.t("networksettings", "userAgentLabel"), &this.ua_input)))
+                                .child(div().flex_1().min_w(px(200.)).child(field_block(&p, cx.t("networksettings", "delayTestUrlLabel"), &this.delay_url_input)))
+                                .child(div().w(px(120.)).child(field_block(&p, cx.t("networksettings", "delayTestTimeoutLabel"), &this.delay_timeout_input)))
+                                .child(div().w(px(110.)).child(field_block(&p, cx.t("networksettings", "delayTestConcurrencyLabel"), &this.delay_conc_input)))
                                 .child(
                                     div()
                                         .id("save-latency-ua")
@@ -1343,11 +1472,11 @@ impl SettingsPageView {
                         }))
                         .child(
                             div()
-                                .flex()
+                                .flex_wrap().items_center().flex()
                                 .gap(px(6.0))
-                                .child(div().w(px(140.0)).child(Input::new(&this.svc_name_input)))
-                                .child(div().flex_1().child(Input::new(&this.svc_url_input)))
-                                .child(div().w(px(90.0)).child(Input::new(&this.svc_codes_input)))
+                                .child(div().w(px(140.0)).child(settings_input(&this.svc_name_input)))
+                                .child(div().flex_1().min_w(px(200.)).child(settings_input(&this.svc_url_input)))
+                                .child(div().w(px(120.)).child(settings_input(&this.svc_codes_input)))
                                 .child(
                                     div()
                                         .id("add-svc-target")
@@ -1431,31 +1560,150 @@ impl SettingsPageView {
                 |this, cx| {
                     let st2 = this.state.clone();
                     let st3 = this.state.clone();
-                    div().flex().flex_col()
+                    div().flex().flex_col().gap(px(8.0))
                         .child(setting_row(&p, cx.t("networksettings", "appLogEnabled"), cx.t("networksettings", "appLogEnabledDescription"), toggle_pill(&p, "set-ale", app_log_en, move |cx| {
                             st2.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "appLogEnabled": !app_log_en } }), cx));
                         })))
+                        .when(app_log_en, |col| {
+                            col.child(
+                                div().flex().flex_wrap().gap(px(8.0))
+                                    .child(div().w(px(140.0)).child(field_block(&p, cx.t("networksettings", "logMaxSizeMb"), &this.app_log_mb_input)))
+                                    .child(div().w(px(120.0)).child(field_block(&p, cx.t("networksettings", "logArchives"), &this.app_log_arch_input)))
+                                    .child(div().w(px(130.0)).child(field_block(&p, cx.t("networksettings", "logRetentionDays"), &this.app_log_days_input))),
+                            )
+                        })
                         .child(setting_row(&p, cx.t("networksettings", "connectionLogEnabled"), cx.t("networksettings", "connectionLogEnabledDescription"), toggle_pill(&p, "set-cle", conn_log_en, move |cx| {
                             st3.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "connectionLogEnabled": !conn_log_en } }), cx));
                         })))
+                        .when(conn_log_en, |col| {
+                            col.child(
+                                div().flex().flex_wrap().gap(px(8.0))
+                                    .child(div().w(px(140.0)).child(field_block(&p, cx.t("networksettings", "logMaxSizeMb"), &this.conn_log_mb_input)))
+                                    .child(div().w(px(120.0)).child(field_block(&p, cx.t("networksettings", "logArchives"), &this.conn_log_arch_input)))
+                                    .child(div().w(px(130.0)).child(field_block(&p, cx.t("networksettings", "logRetentionDays"), &this.conn_log_days_input))),
+                            )
+                        })
+                        .child(
+                            div().flex().justify_end().child(
+                                div()
+                                    .id("save-log-limits")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(p.primary)
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(p.primary_foreground)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let amb = this.app_log_mb_input.read(cx).value().trim().parse::<u64>().unwrap_or(10).clamp(1, 500);
+                                        let aar = this.app_log_arch_input.read(cx).value().trim().parse::<u64>().unwrap_or(20).clamp(1, 100);
+                                        let ady = this.app_log_days_input.read(cx).value().trim().parse::<u64>().unwrap_or(30).clamp(1, 365);
+                                        let cmb = this.conn_log_mb_input.read(cx).value().trim().parse::<u64>().unwrap_or(10).clamp(1, 500);
+                                        let car = this.conn_log_arch_input.read(cx).value().trim().parse::<u64>().unwrap_or(20).clamp(1, 100);
+                                        let cdy = this.conn_log_days_input.read(cx).value().trim().parse::<u64>().unwrap_or(30).clamp(1, 365);
+                                        this.state.update(cx, |s, cx| {
+                                            s.save_settings_patch_then(json!({
+                                                "general": {
+                                                    "appLogMaxSizeMb": amb,
+                                                    "appLogArchives": aar,
+                                                    "appLogRetentionDays": ady,
+                                                    "connectionLogMaxSizeMb": cmb,
+                                                    "connectionLogArchives": car,
+                                                    "connectionLogRetentionDays": cdy
+                                                }
+                                            }), cx, |saved, s, cx| {
+                                                if saved { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
+                                            });
+                                        });
+                                    }))
+                                    .child(cx.t("common", "save")),
+                            ),
+                        )
                 },
             ))
-            // Global Shortcuts Group (all 6 configurable actions)
+            // Global Shortcuts Group (all 6 configurable actions with Click-to-Record capture)
             .child(self.render_group_card(
                 "shortcuts",
                 cx.t("networksettings", "shortcutsGroup"),
                 cx.t("networksettings", "shortcutsDescription"),
                 cx,
                 |this, cx| {
+                    let rec_active = this.recording_shortcut;
                     div()
+                        .track_focus(&this.shortcut_focus)
+                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                            let Some(target_key) = this.recording_shortcut else {
+                                return;
+                            };
+                            let k = ev.keystroke.key.as_str();
+                            if k.eq_ignore_ascii_case("escape") {
+                                this.recording_shortcut = None;
+                                cx.notify();
+                                return;
+                            }
+                            if matches!(
+                                k.to_ascii_lowercase().as_str(),
+                                "control" | "shift" | "alt" | "meta" | "super" | "command"
+                            ) {
+                                return;
+                            }
+                            let mut parts: Vec<String> = Vec::new();
+                            if ev.keystroke.modifiers.control {
+                                parts.push("Ctrl".into());
+                            }
+                            if ev.keystroke.modifiers.alt {
+                                parts.push("Alt".into());
+                            }
+                            if ev.keystroke.modifiers.shift {
+                                parts.push("Shift".into());
+                            }
+                            if ev.keystroke.modifiers.platform {
+                                parts.push("Super".into());
+                            }
+                            let key_up = if k.len() == 1 {
+                                k.to_ascii_uppercase()
+                            } else {
+                                let mut chars = k.chars();
+                                match chars.next() {
+                                    Some(c) => format!("{}{}", c.to_ascii_uppercase(), chars.as_str()),
+                                    None => return,
+                                }
+                            };
+                            let is_fn = key_up.starts_with('F')
+                                && key_up[1..].parse::<u8>().is_ok_and(|n| (1..=24).contains(&n));
+                            if parts.is_empty() && !is_fn {
+                                return;
+                            }
+                            parts.push(key_up);
+                            let combo = parts.join("+");
+                            if let Some(inp) = this.shortcut_inputs.get(target_key) {
+                                inp.update(cx, |i, cx| i.set_value(combo.clone(), window, cx));
+                            }
+                            this.recording_shortcut = None;
+                            cx.notify();
+                        }))
                         .flex()
                         .flex_col()
                         .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .child(if rec_active.is_some() {
+                                    cx.t("networksettings", "shortcutRecordingHint")
+                                } else {
+                                    cx.t("networksettings", "shortcutSaveHint")
+                                }),
+                        )
                         .children(SHORTCUT_ACTIONS.iter().filter_map(|(key, i18n_k)| {
                             let inp = this.shortcut_inputs.get(key)?.clone();
                             let inp_clr = inp.clone();
                             let st_clr = this.state.clone();
                             let k_s = (*key).to_string();
+                            let key_static = *key;
+                            let is_rec = rec_active == Some(key_static);
+                            let current_val = inp.read(cx).value().trim().to_string();
                             let action_lbl = cx.t("networksettings", i18n_k);
                             let clear_tip = cx.t_args("networksettings", "shortcutClear", &[("action", &action_lbl)]);
                             Some(div()
@@ -1469,7 +1717,46 @@ impl SettingsPageView {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .child(div().w(px(180.0)).child(Input::new(&inp)))
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("rec-sc-{}", key_static)))
+                                                .min_w(px(160.0))
+                                                .h(px(30.0))
+                                                .px(px(10.0))
+                                                .rounded(px(6.0))
+                                                .bg(if is_rec { p.primary.opacity(0.16) } else { p.background })
+                                                .border_1()
+                                                .border_color(if is_rec { p.primary } else { p.border })
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .font_family("Consolas")
+                                                .text_color(if is_rec {
+                                                    p.primary
+                                                } else if current_val.is_empty() {
+                                                    p.muted_foreground
+                                                } else {
+                                                    p.foreground
+                                                })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    if this.recording_shortcut == Some(key_static) {
+                                                        this.recording_shortcut = None;
+                                                    } else {
+                                                        this.recording_shortcut = Some(key_static);
+                                                        window.focus(&this.shortcut_focus, cx);
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(if is_rec {
+                                                    cx.t("networksettings", "shortcutListening")
+                                                } else if current_val.is_empty() {
+                                                    cx.t("networksettings", "shortcutUnassigned")
+                                                } else {
+                                                    current_val
+                                                }),
+                                        )
                                         .child(
                                             div()
                                                 .id(SharedString::from(format!("clr-sc-{}", *key)))
@@ -1512,6 +1799,7 @@ impl SettingsPageView {
                                         .text_color(p.primary_foreground)
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
+                                            this.recording_shortcut = None;
                                             let mut map = serde_json::Map::new();
                                             for (k, inp) in &this.shortcut_inputs {
                                                 let v = inp.read(cx).value().trim().to_string();
@@ -1520,7 +1808,15 @@ impl SettingsPageView {
                                                 }
                                             }
                                             this.state.update(cx, |s, cx| {
-                                                s.save_settings_patch(json!({ "general": { "shortcuts": map } }), cx);
+                                                s.save_settings_patch_then(
+                                                    json!({ "general": { "shortcuts": map } }),
+                                                    cx,
+                                                    |saved, s, cx| {
+                                                        if saved {
+                                                            s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+                                                        }
+                                                    },
+                                                );
                                             });
                                         }))
                                         .child(cx.t("common", "save")),
@@ -1546,6 +1842,7 @@ impl SettingsPageView {
                     .child(tour_target_probe("restart-tour", tour_open))
                     .child(
                         div()
+                            .flex_1().min_w(px(0.))
                             .flex()
                             .items_center()
                             .gap(px(14.0))
@@ -1557,6 +1854,7 @@ impl SettingsPageView {
                             ))
                             .child(
                                 div()
+                                    .flex_1().min_w(px(0.))
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
@@ -1633,14 +1931,15 @@ impl SettingsPageView {
                                     .gap(px(8.0))
                                     .child(
                                         div()
+                                            .flex_1()
                                             .flex()
                                             .items_center()
-                                            .gap(px(8.0))
+                                            .gap(px(6.0))
                                             .min_w(px(0.0))
-                                            .child(img("brand/druse.png").size(px(24.0)).flex_shrink_0())
+                                            .child(img("brand/druse.png").size(px(20.0)).flex_shrink_0())
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(11.5))
                                                     .font_semibold()
                                                     .text_color(p.foreground)
                                                     .truncate()
@@ -1657,7 +1956,7 @@ impl SettingsPageView {
                                             .text_size(px(10.0))
                                             .font_medium()
                                             .text_color(p.primary)
-                                            .child("Blazing"),
+                                            .child("Blaze"),
                                     ),
                             )
                             .child(
@@ -1670,7 +1969,10 @@ impl SettingsPageView {
                                             .text_xs()
                                             .font_family("Consolas")
                                             .text_color(p.muted_foreground)
-                                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                                            .child(format!(
+                                                "v{}",
+                                                self.state.read(cx).services.app_version
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -1691,9 +1993,45 @@ impl SettingsPageView {
                                             .child(lucide_icon("sparkles", px(13.0), p.primary)),
                                     ),
                             )
+                            .when_some(app_upd_ver, |c, v| {
+                                let st_dl = self.state.clone();
+                                c.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(p.success)
+                                                .child(cx.t_args("networksettings", "updateAvailable", &[("version", &v)])),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("overview-dl-app-upd")
+                                                .px(px(8.0))
+                                                .py(px(3.0))
+                                                .rounded(px(5.0))
+                                                .bg(p.primary)
+                                                .text_size(px(11.0))
+                                                .font_medium()
+                                                .text_color(p.primary_foreground)
+                                                .cursor_pointer()
+                                                .on_click(move |_, _, cx| {
+                                                    st_dl.update(cx, |s, cx| s.download_and_launch_app_update(cx));
+                                                })
+                                                .child(if app_downloading {
+                                                    cx.t("networksettings", "updateDownloading")
+                                                } else {
+                                                    cx.t("networksettings", "downloadUpdate")
+                                                }),
+                                        ),
+                                )
+                            })
                             .child(
                                 div()
-                                    .id("overview-check-upd")
+                                    .id("overview-check-upd").mt_auto().flex_shrink_0()
                                     .h(px(30.0))
                                     .px(px(10.0))
                                     .rounded(px(7.0))
@@ -1717,15 +2055,7 @@ impl SettingsPageView {
                                     } else {
                                         cx.t("networksettings", "checkForUpdates")
                                     }),
-                            )
-                            .when_some(app_upd_ver, |c, v| {
-                                c.child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(p.success)
-                                        .child(cx.t_args("networksettings", "updateAvailable", &[("version", &v)])),
-                                )
-                            }),
+                            ),
                     )
                     // Mihomo Core Version Card
                     .child(
@@ -1763,7 +2093,7 @@ impl SettingsPageView {
                             )
                             .child(
                                 div()
-                                    .id("overview-open-core")
+                                    .id("overview-open-core").mt_auto().flex_shrink_0()
                                     .h(px(30.0))
                                     .px(px(10.0))
                                     .rounded(px(7.0))
@@ -1797,64 +2127,75 @@ impl SettingsPageView {
                     .flex_col()
                     .gap(px(12.0))
                     .child(div().text_sm().font_semibold().text_color(p.foreground).child(cx.t("networksettings", "applicationFiles")))
-                    .child(
+                    .child({
+                        let render_dir_btn = |key: &'static str, path: std::path::PathBuf, cx: &mut Context<Self>| {
+                            let st_open = self.state.clone();
+                            let p_h = p.clone();
+                            div()
+                                .id(SharedString::from(format!("open-dir-{}", key)))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .h(px(32.0))
+                                .px(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(p.card.opacity(0.6))
+                                .border_1()
+                                .border_color(p.border)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .cursor_pointer()
+                                .hover(move |st| st.bg(p_h.muted).text_color(p_h.foreground))
+                                .on_click(move |_, _, cx| {
+                                    let _ = std::fs::create_dir_all(&path);
+                                    if let Err(e) = st_open.read(cx).services.hooks.open_path(path.clone()) {
+                                        st_open.update(cx, |s, cx| s.push_toast(e.to_string(), ToastKind::Error, cx));
+                                    }
+                                })
+                                .child(lucide_icon("folder-open", px(13.0), p.muted_foreground))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(cx.t("networksettings", key)),
+                                )
+                        };
                         div()
                             .w_full()
                             .flex()
-                            .flex_row()
+                            .flex_col()
                             .gap(px(8.0))
-                            .children([
-                                ("dataFolder", data_dir.clone()),
-                                ("profilesFolder", data_dir.join("profiles")),
-                                ("appLogsFolder", data_dir.join("logs").join("app")),
-                                ("connectionLogsFolder", data_dir.join("logs").join("connections")),
-                            ].into_iter().map(|(key, path)| {
-                                let st_open = self.state.clone();
-                                let p_h = p.clone();
+                            .child(
                                 div()
-                                    .id(SharedString::from(format!("open-dir-{}", key)))
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .h(px(32.0))
-                                    .px(px(10.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
-                                    .border_1()
-                                    .border_color(p.border)
+                                    .w_full()
                                     .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(6.0))
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p_h.muted).text_color(p_h.foreground))
-                                    .on_click(move |_, _, cx| {
-                                        let _ = std::fs::create_dir_all(&path);
-                                        if let Err(e) = st_open.read(cx).services.hooks.open_path(path.clone()) {
-                                            st_open.update(cx, |s, cx| s.push_toast(e.to_string(), ToastKind::Error, cx));
-                                        }
-                                    })
-                                    .child(lucide_icon("folder-open", px(13.0), p.muted_foreground))
-                                    .child(
-                                        div()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .child(cx.t("networksettings", key)),
-                                    )
-                            })),
-                    )
+                                    .gap(px(8.0))
+                                    .child(render_dir_btn("dataFolder", data_dir.clone(), cx))
+                                    .child(render_dir_btn("profilesFolder", data_dir.join("profiles"), cx)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .gap(px(8.0))
+                                    .child(render_dir_btn("appLogsFolder", data_dir.join("logs").join("app"), cx))
+                                    .child(render_dir_btn("connectionLogsFolder", data_dir.join("logs").join("connections"), cx)),
+                            )
+                    })
                     .child(
                         div()
-                            .pt(px(10.0))
-                            .border_t_1()
-                            .border_color(p.border)
+                            .pt(px(2.0))
+                            .w_full()
                             .flex()
                             .flex_wrap()
                             .gap(px(8.0))
                             .child(
                                 div()
                                     .id("btn-export-backup")
+                                    .flex_1()
+                                    .min_w(px(185.0))
                                     .h(px(32.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
@@ -1863,6 +2204,7 @@ impl SettingsPageView {
                                     .border_color(p.border)
                                     .flex()
                                     .items_center()
+                                    .justify_center()
                                     .gap(px(6.0))
                                     .text_xs()
                                     .font_medium()
@@ -1873,11 +2215,13 @@ impl SettingsPageView {
                                         st_exp_bak.update(cx, |s, cx| s.export_backup(cx));
                                     })
                                     .child(lucide_icon("download", px(13.0), p.muted_foreground))
-                                    .child(cx.t("networksettings", "exportBackup")),
+                                    .child(div().truncate().child(cx.t("networksettings", "exportBackup"))),
                             )
                             .child(
                                 div()
                                     .id("btn-import-backup")
+                                    .flex_1()
+                                    .min_w(px(185.0))
                                     .h(px(32.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
@@ -1886,6 +2230,7 @@ impl SettingsPageView {
                                     .border_color(p.border)
                                     .flex()
                                     .items_center()
+                                    .justify_center()
                                     .gap(px(6.0))
                                     .text_xs()
                                     .text_color(p.foreground)
@@ -1895,11 +2240,13 @@ impl SettingsPageView {
                                         st_imp_bak.update(cx, |s, cx| s.import_backup(appearance, cx));
                                     })
                                     .child(lucide_icon("upload", px(13.0), p.muted_foreground))
-                                    .child(cx.t("networksettings", "importBackup")),
+                                    .child(div().truncate().child(cx.t("networksettings", "importBackup"))),
                             )
                             .child(
                                 div()
                                     .id("btn-export-diag")
+                                    .flex_1()
+                                    .min_w(px(185.0))
                                     .h(px(32.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
@@ -1908,6 +2255,7 @@ impl SettingsPageView {
                                     .border_color(p.border)
                                     .flex()
                                     .items_center()
+                                    .justify_center()
                                     .gap(px(6.0))
                                     .text_xs()
                                     .text_color(p.foreground)
@@ -1917,7 +2265,7 @@ impl SettingsPageView {
                                         st_diag.update(cx, |s, cx| s.export_diagnostics(cx));
                                     })
                                     .child(lucide_icon("bug", px(13.0), p.muted_foreground))
-                                    .child(cx.t("networksettings", "exportDiagnostics")),
+                                    .child(div().truncate().child(cx.t("networksettings", "exportDiagnostics"))),
                             ),
                     ),
             )
@@ -1937,92 +2285,135 @@ impl SettingsPageView {
         let host = s.settings["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1").to_owned();
         let disabled = tun_en || s.busy;
 
+        let (pad, gap) = page_spacing(window);
         div()
-            .id("sp-sub-scroll")
             .size_full()
-            .overflow_y_scroll()
-            .p(page_spacing(window).0)
             .flex()
             .flex_col()
-            .gap(page_spacing(window).1)
-            .child(subpage_header(&p, cx.t("networksettings", "systemProxy"), cx.t("networksettings", "backToSettings"), move |cx| {
-                st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
-            }))
+            .child(
+                div()
+                    .id("sp-sub-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .p(pad)
+                    .flex()
+                    .flex_col()
+                    .gap(gap)
+                    .child(subpage_header(&p, cx.t("networksettings", "systemProxy"), cx.t("networksettings", "backToSettings"), move |cx| {
+                        st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .p(px(18.0))
+                            .rounded(px(12.0))
+                            .bg(p.card)
+                            .border_1()
+                            .border_color(p.border)
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0))
+                            .child(setting_row(
+                                &p,
+                                cx.t("networksettings", "systemProxy"),
+                                if tun_en { cx.t("networksettings","sysProxyDisabledDueToTun") } else {
+                                    cx.t_args("networksettings", "endpoint", &[("host", &host), ("port", &mixed_port.to_string())])
+                                },
+                                div().id("sp-en-tog")
+                                    .when(disabled, |el| el.opacity(0.5))
+                                    .when(!disabled, |el| el.cursor_pointer().on_click(move |_, _, cx| {
+                                        st_toggle.update(cx, |s, cx| s.set_connection_routing(if sp_en { "off" } else { "sysproxy" }, cx));
+                                    }))
+                                    .child(render_switch_visual(sp_en, &p)),
+                            ))
+                            .child(setting_row(
+                                &p,
+                                cx.t("networksettings", "proxyMode"),
+                                String::new(),
+                                settings_select("sp-mode", sp_mode.clone(), vec![("manual", cx.t("networksettings", "manualProxy")), ("pac", "PAC".into())],
+                                    move |mode, cx| st_mode.update(cx, |s, cx| persist_proxy_settings(s, json!({"sysProxy":{"mode":mode}}), cx))),
+                            ))
+                            .child(field_block(&p, cx.t("networksettings", "proxyHost"), &self.sp_host_input))
+                            .when(sp_mode == "pac", |c| {
+                                c.child(multiline_field(&p, cx.t("networksettings", "pacScript"),
+                                    cx.t("networksettings", "pacScriptHint"), &self.sp_pac_input, 7))
+                            })
+                            .child(div().text_xs().text_color(p.muted_foreground).child(cx.t("networksettings",
+                                "applicationsThatHonorWindowsProxySettingsWillUseThisEndpointTUNCanCaptureTrafficFromOtherApplications")))
+                            .child(multiline_field(&p, cx.t("networksettings", "bypassList"),
+                                cx.t("networksettings", "oneHostOrWildcardPerLineLocalDestinationsAreExcludedByDefault"),
+                                &self.sp_bypass_input, 9)),
+                    ),
+            )
+            // Sticky footer Save/Reset bar
             .child(
                 div()
                     .flex_shrink_0()
-                    .p(px(18.0))
-                    .rounded(px(12.0))
-                    .bg(p.card)
-                    .border_1()
+                    .px(pad)
+                    .py(px(10.0))
+                    .border_t_1()
                     .border_color(p.border)
+                    .bg(p.card)
                     .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .child(setting_row(
-                        &p,
-                        cx.t("networksettings", "systemProxy"),
-                        if tun_en { cx.t("networksettings","sysProxyDisabledDueToTun") } else {
-                            cx.t_args("networksettings", "endpoint", &[("host", &host), ("port", &mixed_port.to_string())])
-                        },
-                        div().id("sp-en-tog")
-                            .when(disabled, |el| el.opacity(0.5))
-                            .when(!disabled, |el| el.cursor_pointer().on_click(move |_, _, cx| {
-                                st_toggle.update(cx, |s, cx| s.set_connection_routing(if sp_en { "off" } else { "sysproxy" }, cx));
-                            }))
-                            .child(render_switch_visual(sp_en, &p)),
-                    ))
-                    .child(setting_row(
-                        &p,
-                        cx.t("networksettings", "proxyMode"),
-                        String::new(),
-                        settings_select("sp-mode", sp_mode.clone(), vec![("manual", cx.t("networksettings", "manualProxy")), ("pac", "PAC".into())],
-                            move |mode, cx| st_mode.update(cx, |s, cx| persist_proxy_settings(s, json!({"sysProxy":{"mode":mode}}), cx))),
-                    ))
-                    .child(field_block(&p, cx.t("networksettings", "proxyHost"), &self.sp_host_input))
-                    .when(sp_mode == "pac", |c| {
-                        c.child(multiline_field(&p, cx.t("networksettings", "pacScript"),
-                            cx.t("networksettings", "pacScriptHint"), &self.sp_pac_input, 7))
-                    })
-                    .child(div().text_xs().text_color(p.muted_foreground).child(cx.t("networksettings",
-                        "applicationsThatHonorWindowsProxySettingsWillUseThisEndpointTUNCanCaptureTrafficFromOtherApplications")))
-                    .child(multiline_field(&p, cx.t("networksettings", "bypassList"),
-                        cx.t("networksettings", "oneHostOrWildcardPerLineLocalDestinationsAreExcludedByDefault"),
-                        &self.sp_bypass_input, 9))
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .flex()
-                            .justify_end()
-                            .child(
-                                div()
-                                    .id("sp-save-btn")
-                                    .px(px(16.0))
-                                    .py(px(7.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let host = this.sp_host_input.read(cx).value().trim().to_string();
-                                        let bypass: Vec<String> = this
-                                            .sp_bypass_input
-                                            .read(cx)
-                                            .value()
-                                            .split([',', ';', '\n'])
-                                            .map(|x| x.trim().to_string())
-                                            .filter(|x| !x.is_empty())
-                                            .collect();
-                                        let pac = this.sp_pac_input.read(cx).value().to_string();
-                                        this.state.update(cx, |s, cx| {
-                                            persist_proxy_settings(s, json!({
-                                                "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
-                                            }), cx);
-                                        });
-                                    }))
-                                    .child(cx.t("networksettings", "saveChanges")),
-                            ),
+                            .id("sp-reset-btn")
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(p.muted)
+                            .text_xs()
+                            .text_color(p.muted_foreground)
+                            .cursor_pointer()
+                            .hover(move |st| st.text_color(p.foreground))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let page_e = cx.entity().downgrade();
+                                let def_sp = qzyrium_core::settings::default_app_config_json()["sysProxy"].clone();
+                                this.state.update(cx, |s, cx| {
+                                    s.save_settings_patch_then(json!({ "sysProxy": def_sp }), cx, move |saved, s, cx| {
+                                        if saved {
+                                            s.reapply_sys_proxy_if_active(cx);
+                                            let _ = page_e.update(cx, |page, cx| { page.loaded_tab = None; cx.notify(); });
+                                            s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+                                        }
+                                    });
+                                });
+                            }))
+                            .child(cx.t("networksettings", "resetSection")),
+                    )
+                    .child(
+                        div()
+                            .id("sp-save-btn")
+                            .px(px(16.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(p.primary)
+                            .text_xs()
+                            .font_medium()
+                            .text_color(p.primary_foreground)
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let host = this.sp_host_input.read(cx).value().trim().to_string();
+                                let bypass: Vec<String> = this
+                                    .sp_bypass_input
+                                    .read(cx)
+                                    .value()
+                                    .split([',', ';', '\n'])
+                                    .map(|x| x.trim().to_string())
+                                    .filter(|x| !x.is_empty())
+                                    .collect();
+                                let pac = this.sp_pac_input.read(cx).value().to_string();
+                                this.state.update(cx, |s, cx| {
+                                    persist_proxy_settings(s, json!({
+                                        "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
+                                    }), cx);
+                                });
+                            }))
+                            .child(cx.t("networksettings", "saveChanges")),
                     ),
             )
     }
@@ -2030,12 +2421,19 @@ impl SettingsPageView {
     fn render_tun_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let s = self.state.read(cx);
+        let sp_en = s.sys_proxy_enabled;
         let tun_en = s.tun_enabled;
         let is_elevated = s.is_elevated;
+        let tun_disabled = sp_en || s.busy;
         let stack = s.settings["kernel"]["tun"]["stack"].as_str().unwrap_or("gvisor").to_string();
         let auto_route = s.settings["kernel"]["tun"]["autoRoute"].as_bool().unwrap_or(true);
         let strict_route = s.settings["kernel"]["tun"]["strictRoute"].as_bool().unwrap_or(true);
         let tun_ipv6 = s.settings["kernel"]["tun"]["ipv6"].as_bool().unwrap_or(false);
+        let topts = s.settings["kernel"]["tun"]["options"].clone();
+        let tun_auto_detect = topts["auto-detect-interface"].as_bool().unwrap_or(true);
+        let tun_eim = topts["endpoint-independent-nat"].as_bool().unwrap_or(false);
+        let tun_no_icmp = topts["disable-icmp-forwarding"].as_bool().unwrap_or(false);
+        let adv_tun_open = self.expanded_groups.contains("adv_tun");
 
         let st_back = self.state.clone();
         let st_tog = self.state.clone();
@@ -2043,15 +2441,28 @@ impl SettingsPageView {
         let st_ar = self.state.clone();
         let st_sr = self.state.clone();
         let st_v6 = self.state.clone();
+        let st_ad = self.state.clone();
+        let st_eim = self.state.clone();
+        let st_icmp = self.state.clone();
+        let topts_ad = topts.clone();
+        let topts_eim = topts.clone();
+        let topts_icmp = topts.clone();
 
+        let (pad, gap) = page_spacing(window);
         div()
-            .id("tun-sub-scroll")
             .size_full()
-            .overflow_y_scroll()
-            .p(page_spacing(window).0)
             .flex()
             .flex_col()
-            .gap(page_spacing(window).1)
+            .child(
+                div()
+                    .id("tun-sub-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .p(pad)
+                    .flex()
+                    .flex_col()
+                    .gap(gap)
             .child(subpage_header(&p, cx.t("networksettings", "tUNInterface"), cx.t("networksettings", "backToSettings"), move |cx| {
                 st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
             }))
@@ -2121,9 +2532,26 @@ impl SettingsPageView {
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
-                    .child(setting_row(&p, cx.t("networksettings", "enableTUN"), cx.t("networksettings", "capturesTrafficFromApplicationsThatDoNotUseTheSystemProxy"), toggle_pill(&p, "tun-en-tog", tun_en, move |cx| {
-                        st_tog.update(cx, |s, cx| s.set_connection_routing(if tun_en { "off" } else { "tun" }, cx));
-                    })))
+                    .child(setting_row(
+                        &p,
+                        cx.t("networksettings", "enableTUN"),
+                        if sp_en {
+                            cx.t("networksettings", "tunDisabledDueToSysProxy")
+                        } else {
+                            cx.t("networksettings", "capturesTrafficFromApplicationsThatDoNotUseTheSystemProxy")
+                        },
+                        div()
+                            .id("tun-en-tog")
+                            .when(tun_disabled, |el| el.opacity(0.5))
+                            .when(!tun_disabled, |el| {
+                                el.cursor_pointer().on_click(move |_, _, cx| {
+                                    st_tog.update(cx, |s, cx| {
+                                        s.set_connection_routing(if tun_en { "off" } else { "tun" }, cx);
+                                    });
+                                })
+                            })
+                            .child(render_switch_visual(tun_en, &p)),
+                    ))
                     .child(setting_row(
                         &p,
                         cx.t("networksettings", "networkStack"),
@@ -2146,30 +2574,138 @@ impl SettingsPageView {
                     .child(field_block(&p, "MTU".into(), &self.tun_mtu_input))
                     .child(multiline_field(&p, cx.t("networksettings", "dNSHijackDestinations"),
                         cx.t("networksettings", "oneEntryPerLineForExampleAny53"), &self.tun_hijack_input, 3))
+                    // Collapsible Advanced TUN (kernel.tun.options)
                     .child(
                         div()
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(p.border.opacity(0.7))
+                            .bg(p.muted.opacity(0.2))
                             .flex()
-                            .justify_end()
+                            .flex_col()
                             .child(
                                 div()
-                                    .id("tun-save-btn")
-                                    .px(px(16.0))
-                                    .py(px(7.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary_foreground)
+                                    .id("toggle-adv-tun")
+                                    .px(px(12.0))
+                                    .py(px(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let mtu = this.tun_mtu_input.read(cx).value().trim().parse::<u64>().unwrap_or(9000).clamp(1280, 65535);
-                                        let hijack: Vec<String> = this.tun_hijack_input.read(cx).value().split([',', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                                        this.state.update(cx, |s, cx| {
-                                            s.save_and_reload(json!({ "kernel": { "tun": { "mtu": mtu, "dnsHijack": hijack } } }), cx);
-                                        });
+                                        if !this.expanded_groups.remove("adv_tun") {
+                                            this.expanded_groups.insert("adv_tun");
+                                        }
+                                        cx.notify();
                                     }))
-                                    .child(cx.t("networksettings", "saveChanges")),
-                            ),
+                                    .child(div().text_xs().font_semibold().text_color(p.foreground).child(cx.t("networksettings", "advancedTun")))
+                                    .child(lucide_icon(if adv_tun_open { "chevron-down" } else { "chevron-right" }, px(14.0), p.muted_foreground)),
+                            )
+                            .when(adv_tun_open, |box_el| {
+                                box_el.child(
+                                    div()
+                                        .px(px(12.0))
+                                        .pb(px(12.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(10.0))
+                                        .child(setting_row(&p, cx.t("networksettings", "tunAutoDetectInterface"), String::new(), toggle_pill(&p, "tun-opt-ad", tun_auto_detect, move |cx| {
+                                            let mut opts = topts_ad.as_object().cloned().unwrap_or_default();
+                                            opts.insert("auto-detect-interface".into(), json!(!tun_auto_detect));
+                                            st_ad.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx));
+                                        })))
+                                        .child(setting_row(&p, cx.t("networksettings", "tunEndpointIndependentNat"), String::new(), toggle_pill(&p, "tun-opt-eim", tun_eim, move |cx| {
+                                            let mut opts = topts_eim.as_object().cloned().unwrap_or_default();
+                                            opts.insert("endpoint-independent-nat".into(), json!(!tun_eim));
+                                            st_eim.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx));
+                                        })))
+                                        .child(setting_row(&p, cx.t("networksettings", "tunDisableIcmpForwarding"), String::new(), toggle_pill(&p, "tun-opt-icmp", tun_no_icmp, move |cx| {
+                                            let mut opts = topts_icmp.as_object().cloned().unwrap_or_default();
+                                            opts.insert("disable-icmp-forwarding".into(), json!(!tun_no_icmp));
+                                            st_icmp.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx));
+                                        })))
+                                        .child(
+                                            div().flex().gap(px(10.0))
+                                                .child(div().flex_1().child(field_block(&p, cx.t("networksettings", "tunDevice"), &self.tun_device_input)))
+                                                .child(div().w(px(160.0)).child(field_block(&p, cx.t("networksettings", "tunUdpTimeout"), &self.tun_udp_timeout_input))),
+                                        )
+                                        .child(multiline_field(&p, cx.t("networksettings", "tunRouteAddress"), cx.t("networksettings", "onePerLine"), &self.tun_route_addr_input, 3))
+                                        .child(multiline_field(&p, cx.t("networksettings", "tunRouteExcludeAddress"), cx.t("networksettings", "onePerLine"), &self.tun_route_excl_input, 3)),
+                                )
+                            }),
+                    ),
+                ),
+            )
+            // Sticky footer Save/Reset bar
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(pad)
+                    .py(px(10.0))
+                    .border_t_1()
+                    .border_color(p.border)
+                    .bg(p.card)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id("tun-reset-btn")
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(p.muted)
+                            .text_xs()
+                            .text_color(p.muted_foreground)
+                            .cursor_pointer()
+                            .hover(move |st| st.text_color(p.foreground))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let page_e = cx.entity().downgrade();
+                                let def_tun = qzyrium_core::settings::default_app_config_json()["kernel"]["tun"].clone();
+                                this.state.update(cx, |s, cx| {
+                                    s.save_settings_patch_then(json!({ "kernel": { "tun": def_tun } }), cx, move |saved, s, cx| {
+                                        if saved {
+                                            s.reload_core_if_running(cx);
+                                            let _ = page_e.update(cx, |page, cx| { page.loaded_tab = None; cx.notify(); });
+                                            s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+                                        }
+                                    });
+                                });
+                            }))
+                            .child(cx.t("networksettings", "resetSection")),
+                    )
+                    .child(
+                        div()
+                            .id("tun-save-btn")
+                            .px(px(16.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(p.primary)
+                            .text_xs()
+                            .font_medium()
+                            .text_color(p.primary_foreground)
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let mtu = this.tun_mtu_input.read(cx).value().trim().parse::<u64>().unwrap_or(9000).clamp(1280, 65535);
+                                let hijack: Vec<String> = this.tun_hijack_input.read(cx).value().split([',', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                                let mut opts = this.state.read(cx).settings["kernel"]["tun"]["options"]
+                                    .as_object()
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let dev = this.tun_device_input.read(cx).value().trim().to_string();
+                                if dev.is_empty() { opts.remove("device"); } else { opts.insert("device".into(), json!(dev)); }
+                                let udp_to = this.tun_udp_timeout_input.read(cx).value().trim().to_string();
+                                if let Ok(v) = udp_to.parse::<u64>() { opts.insert("udp-timeout".into(), json!(v)); } else if udp_to.is_empty() { opts.remove("udp-timeout"); }
+                                let ra: Vec<String> = this.tun_route_addr_input.read(cx).value().split([',', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                                if ra.is_empty() { opts.remove("route-address"); } else { opts.insert("route-address".into(), json!(ra)); }
+                                let rx: Vec<String> = this.tun_route_excl_input.read(cx).value().split([',', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+                                if rx.is_empty() { opts.remove("route-exclude-address"); } else { opts.insert("route-exclude-address".into(), json!(rx)); }
+                                this.state.update(cx, |s, cx| {
+                                    s.save_and_reload(json!({ "kernel": { "tun": { "mtu": mtu, "dnsHijack": hijack, "options": opts } } }), cx);
+                                });
+                            }))
+                            .child(cx.t("networksettings", "saveChanges")),
                     ),
             )
     }
@@ -2184,6 +2720,12 @@ impl SettingsPageView {
         let inherit_mp = s.settings["kernel"]["inheritMixedPort"].as_bool().unwrap_or(false);
         let inherit_ll = s.settings["kernel"]["inheritLogLevel"].as_bool().unwrap_or(false);
         let mirror_rp = s.settings["kernel"]["mirrorRuleProviders"].as_bool().unwrap_or(false);
+        let geo_auto_upd = s.settings["kernel"]["geoAutoUpdate"].as_bool().unwrap_or(true);
+        let kopts = s.settings["kernel"]["options"].clone();
+        let k_unified_delay = kopts["unified-delay"].as_bool().unwrap_or(false);
+        let k_tcp_conc = kopts["tcp-concurrent"].as_bool().unwrap_or(false);
+        let k_find_proc = kopts["find-process-mode"].as_str().unwrap_or("strict").to_string();
+        let adv_core_open = self.expanded_groups.contains("adv_core");
         let core_ver = s.core_version.clone();
         let core_info = s.core_update_info.clone();
         let checking = s.core_checking;
@@ -2199,15 +2741,29 @@ impl SettingsPageView {
         let st_imp = self.state.clone();
         let st_ill = self.state.clone();
         let st_mrp = self.state.clone();
+        let st_gau = self.state.clone();
+        let st_ud = self.state.clone();
+        let st_tc = self.state.clone();
+        let st_fp = self.state.clone();
+        let kopts_ud = kopts.clone();
+        let kopts_tc = kopts.clone();
+        let kopts_fp = kopts.clone();
 
+        let (pad, gap) = page_spacing(window);
         div()
-            .id("mihomo-sub-scroll")
             .size_full()
-            .overflow_y_scroll()
-            .p(page_spacing(window).0)
             .flex()
             .flex_col()
-            .gap(page_spacing(window).1)
+            .child(
+                div()
+                    .id("mihomo-sub-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .p(pad)
+                    .flex()
+                    .flex_col()
+                    .gap(gap)
             .child(subpage_header(&p, cx.t("networksettings", "mihomoCore"), cx.t("networksettings", "backToSettings"), move |cx| {
                 st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
             }))
@@ -2246,7 +2802,7 @@ impl SettingsPageView {
                                         ("alpha", cx.t("networksettings", "channelAlpha")),
                                     ],
                                     move |val, cx| {
-                                        st_c.update(cx, |s, cx| s.save_settings_patch(json!({ "kernel": { "channel": val } }), cx));
+                                        st_c.update(cx, |s, cx| s.switch_core_channel(val.to_string(), cx));
                                     },
                                 )
                             }),
@@ -2334,13 +2890,26 @@ impl SettingsPageView {
                             .child(div().text_sm().font_semibold().text_color(p.foreground).child(cx.t("networksettings", "effectiveCoreTitle")))
                             .child(
                                 div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_x(px(8.0))
+                                    .gap_y(px(2.0))
                                     .text_xs()
                                     .font_family("Consolas")
                                     .text_color(p.muted_foreground)
-                                    .child(format!(
-                                        "mixed-port: {} ({}) · controller: {} · log-level: {} ({})",
-                                        eff.mixed_port, mp_src_lbl, eff.controller_port, eff.log_level, ll_src_lbl
-                                    )),
+                                    .child(div().whitespace_nowrap().child(format!(
+                                        "mixed-port: {} ({})",
+                                        eff.mixed_port, mp_src_lbl
+                                    )))
+                                    .child(div().whitespace_nowrap().child(format!(
+                                        "· controller: {}",
+                                        eff.controller_port
+                                    )))
+                                    .child(div().whitespace_nowrap().child(format!(
+                                        "· log-level: {} ({})",
+                                        eff.log_level, ll_src_lbl
+                                    ))),
                             ),
                     )
                     .child(
@@ -2376,17 +2945,17 @@ impl SettingsPageView {
                         div()
                             .flex()
                             .gap(px(10.0))
-                            .child(div().flex_1().child(field_block(&p, cx.t("networksettings", "mixedPortHTTPSOCKS5"), &self.mixed_port_input)))
-                            .child(div().flex_1().child(field_block(&p, cx.t("networksettings", "controllerPort"), &self.ctrl_port_input))),
+                            .child(div().flex_1().min_w(px(0.)).when(inherit_mp, |el| el.opacity(0.5)).child(field_block(&p, cx.t("networksettings", "mixedPortHTTPSOCKS5"), &self.mixed_port_input)))
+                            .child(div().flex_1().min_w(px(0.)).child(field_block(&p, cx.t("networksettings", "controllerPort"), &self.ctrl_port_input))),
                     )
                     .child(div().flex().flex_col().gap(px(4.))
                         .child(div().text_xs().text_color(p.muted_foreground).child(cx.t("networksettings", "controllerSecret")))
-                        .child(Input::new(&self.ctrl_secret_input).mask_toggle()))
+                        .child(settings_input(&self.ctrl_secret_input).mask_toggle()))
                     .child(setting_row(
                         &p,
                         cx.t("networksettings", "logLevel"),
                         cx.t("networksettings", "controlsTheVerbosityOfTheCoreLogStream"),
-                        {
+                        div().when(inherit_ll, |el| el.opacity(0.5)).child({
                             let st_l = self.state.clone();
                             settings_select(
                                 "set-log-level",
@@ -2399,10 +2968,12 @@ impl SettingsPageView {
                                     ("silent", cx.t("common", "silent")),
                                 ],
                                 move |val, cx| {
-                                    st_l.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "logLevel": val } }), cx));
+                                    if !inherit_ll {
+                                        st_l.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "logLevel": val } }), cx));
+                                    }
                                 },
                             )
-                        },
+                        }),
                     ))
                     .child(setting_row(&p, cx.t("networksettings", "allowLANAccess"), cx.t("networksettings", "letOtherDevicesConnectToTheLocalProxy"), toggle_pill(&p, "k-lan", allow_lan, move |cx| {
                         st_lan.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "allowLan": !allow_lan } }), cx));
@@ -2419,22 +2990,174 @@ impl SettingsPageView {
                     .child(setting_row(&p, cx.t("networksettings", "mirrorRuleProviders"), cx.t("networksettings", "mirrorRuleProvidersDescription"), toggle_pill(&p, "k-mrp", mirror_rp, move |cx| {
                         st_mrp.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "mirrorRuleProviders": !mirror_rp } }), cx));
                     })))
+                    .child(setting_row(&p, cx.t("networksettings", "geoAutoUpdate"), cx.t("networksettings", "geoAutoUpdateDescription"), toggle_pill(&p, "k-gau", geo_auto_upd, move |cx| {
+                        st_gau.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "geoAutoUpdate": !geo_auto_upd } }), cx));
+                    })))
                     .child(
                         div()
                             .flex()
                             .gap(px(10.0))
-                            .child(div().flex_1().child(field_block(&p, cx.t("networksettings", "coreDownloadMirror"), &self.mirror_input)))
+                            .child(div().flex_1().min_w(px(0.)).child(field_block(&p, cx.t("networksettings", "coreDownloadMirror"), &self.mirror_input)))
                             .child(div().w(px(180.0)).child(field_block(&p, cx.t("networksettings", "subscriptionTimeout"), &self.sub_timeout_input))),
                     )
+                    // Mirror preset chips
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
+                            .gap(px(6.0))
+                            .children([
+                                ("direct", cx.t("networksettings", "coreMirrorDirect"), ""),
+                                ("ghfast", "ghfast.top".to_string(), "https://ghfast.top"),
+                                ("ghproxy", "ghproxy.net".to_string(), "https://ghproxy.net"),
+                            ].into_iter().map(|(id, label, url)| {
+                                let url_s = url.to_string();
+                                div()
+                                    .id(SharedString::from(format!("mirror-pre-{}", id)))
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(p.muted.opacity(0.6))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .text_size(px(11.0))
+                                    .text_color(p.foreground)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.mirror_input.update(cx, |i, cx| i.set_value(url_s.clone(), window, cx));
+                                        cx.notify();
+                                    }))
+                                    .child(label)
+                            })),
+                    )
+                    // Collapsible Advanced Core (kernel.options)
+                    .child(
+                        div()
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(p.border.opacity(0.7))
+                            .bg(p.muted.opacity(0.2))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .id("toggle-adv-core")
+                                    .px(px(12.0))
+                                    .py(px(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if !this.expanded_groups.remove("adv_core") {
+                                            this.expanded_groups.insert("adv_core");
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(div().text_xs().font_semibold().text_color(p.foreground).child(cx.t("networksettings", "advancedCore")))
+                                    .child(lucide_icon(if adv_core_open { "chevron-down" } else { "chevron-right" }, px(14.0), p.muted_foreground)),
+                            )
+                            .when(adv_core_open, |box_el| {
+                                box_el.child(
+                                    div()
+                                        .px(px(12.0))
+                                        .pb(px(12.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(10.0))
+                                        .child(setting_row(&p, cx.t("networksettings", "coreUnifiedDelay"), String::new(), toggle_pill(&p, "kopt-ud", k_unified_delay, move |cx| {
+                                            let mut opts = kopts_ud.as_object().cloned().unwrap_or_default();
+                                            opts.insert("unified-delay".into(), json!(!k_unified_delay));
+                                            st_ud.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "options": opts } }), cx));
+                                        })))
+                                        .child(setting_row(&p, cx.t("networksettings", "coreTcpConcurrent"), String::new(), toggle_pill(&p, "kopt-tc", k_tcp_conc, move |cx| {
+                                            let mut opts = kopts_tc.as_object().cloned().unwrap_or_default();
+                                            opts.insert("tcp-concurrent".into(), json!(!k_tcp_conc));
+                                            st_tc.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "options": opts } }), cx));
+                                        })))
+                                        .child(setting_row(
+                                            &p,
+                                            cx.t("networksettings", "coreFindProcessMode"),
+                                            String::new(),
+                                            settings_select(
+                                                "kopt-fp",
+                                                k_find_proc.clone(),
+                                                vec![
+                                                    ("strict", cx.t("networksettings", "optionStrict")),
+                                                    ("always", cx.t("networksettings", "optionAlways")),
+                                                    ("off", cx.t("networksettings", "optionOff")),
+                                                ],
+                                                move |val, cx| {
+                                                    let mut opts = kopts_fp.as_object().cloned().unwrap_or_default();
+                                                    opts.insert("find-process-mode".into(), json!(val));
+                                                    st_fp.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "options": opts } }), cx));
+                                                },
+                                            ),
+                                        ))
+                                        .child(
+                                            div().flex().flex_wrap().gap(px(8.0))
+                                                .child(div().flex_1().min_w(px(150.0)).child(field_block(&p, cx.t("networksettings", "coreInterfaceName"), &self.core_iface_input)))
+                                                .child(div().flex_1().min_w(px(150.0)).child(field_block(&p, cx.t("networksettings", "coreClientFingerprint"), &self.core_fp_input)))
+                                                .child(div().flex_1().min_w(px(140.0)).child(field_block(&p, cx.t("networksettings", "coreBindAddress"), &self.core_bind_addr_input))),
+                                        )
+                                        .child(
+                                            div().flex().flex_wrap().gap(px(8.0))
+                                                .child(div().w(px(135.0)).child(field_block(&p, cx.t("networksettings", "coreHttpPort"), &self.core_http_port_input)))
+                                                .child(div().w(px(135.0)).child(field_block(&p, cx.t("networksettings", "coreSocksPort"), &self.core_socks_port_input)))
+                                                .child(div().w(px(145.0)).child(field_block(&p, cx.t("networksettings", "coreKeepAliveIdle"), &self.core_ka_idle_input)))
+                                                .child(div().w(px(155.0)).child(field_block(&p, cx.t("networksettings", "coreKeepAliveInterval"), &self.core_ka_interval_input))),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
+            )
+            // Sticky footer Save/Reset bar
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px(pad)
+                    .py(px(10.0))
+                    .border_t_1()
+                    .border_color(p.border)
+                    .bg(p.card)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(div().flex_1().min_w(px(180.0)).text_size(px(11.0)).text_color(p.muted_foreground).child(cx.t("networksettings", "savingCoreSettingsRestartsMihomoExistingSessionsWillReconnect")))
+                    .child(
+                        div()
+                            .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .pt(px(6.0))
-                            .child(div().flex_1().min_w(px(200.0)).text_size(px(11.0)).text_color(p.muted_foreground).child(cx.t("networksettings", "savingCoreSettingsRestartsMihomoExistingSessionsWillReconnect")))
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("core-reset-btn")
+                                    .px(px(12.0))
+                                    .py(px(7.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.muted)
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .cursor_pointer()
+                                    .hover(move |st| st.text_color(p.foreground))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let page_e = cx.entity().downgrade();
+                                        let def_k = qzyrium_core::settings::default_app_config_json()["kernel"].clone();
+                                        this.state.update(cx, |s, cx| {
+                                            s.save_settings_patch_then(json!({ "kernel": def_k }), cx, move |saved, s, cx| {
+                                                if saved {
+                                                    s.reload_core_if_running(cx);
+                                                    let _ = page_e.update(cx, |page, cx| { page.loaded_tab = None; cx.notify(); });
+                                                    s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+                                                }
+                                            });
+                                        });
+                                    }))
+                                    .child(cx.t("networksettings", "resetSection")),
+                            )
                             .child(
                                 div()
                                     .id("core-save-btn")
@@ -2448,6 +3171,7 @@ impl SettingsPageView {
                                     .whitespace_nowrap()
                                     .text_color(p.primary_foreground)
                                     .cursor_pointer()
+                                    .hover(move |st| st.bg(p.primary.opacity(0.9)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let mp = this.mixed_port_input.read(cx).value().trim().parse::<u16>().unwrap_or(7895);
                                         let cp = this.ctrl_port_input.read(cx).value().trim().parse::<u16>().unwrap_or(9095);
@@ -2460,6 +3184,23 @@ impl SettingsPageView {
                                         let sec = this.ctrl_secret_input.read(cx).value().to_string();
                                         let mir = this.mirror_input.read(cx).value().trim().to_string();
                                         let to = this.sub_timeout_input.read(cx).value().trim().parse::<u64>().unwrap_or(60).clamp(5, 300);
+                                        let mut opts = this.state.read(cx).settings["kernel"]["options"]
+                                            .as_object()
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let set_opt_str = |map: &mut serde_json::Map<String, Value>, k: &str, v: String| {
+                                            if v.is_empty() { map.remove(k); } else { map.insert(k.into(), json!(v)); }
+                                        };
+                                        let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &str, raw: String| {
+                                            if let Ok(n) = raw.parse::<u64>() { map.insert(k.into(), json!(n)); } else if raw.is_empty() { map.remove(k); }
+                                        };
+                                        set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
+                                        set_opt_str(&mut opts, "global-client-fingerprint", this.core_fp_input.read(cx).value().trim().to_string());
+                                        set_opt_str(&mut opts, "bind-address", this.core_bind_addr_input.read(cx).value().trim().to_string());
+                                        set_opt_u64(&mut opts, "port", this.core_http_port_input.read(cx).value().trim().to_string());
+                                        set_opt_u64(&mut opts, "socks-port", this.core_socks_port_input.read(cx).value().trim().to_string());
+                                        set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string());
+                                        set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string());
                                         this.state.update(cx, |s, cx| {
                                             s.save_and_reload(json!({
                                                 "kernel": {
@@ -2467,7 +3208,8 @@ impl SettingsPageView {
                                                     "controllerPort": cp,
                                                     "controllerSecret": sec,
                                                     "coreDownloadMirror": mir,
-                                                    "subscriptionTimeoutSeconds": to
+                                                    "subscriptionTimeoutSeconds": to,
+                                                    "options": opts
                                                 }
                                             }), cx);
                                         });
@@ -2476,6 +3218,214 @@ impl SettingsPageView {
                             ),
                     ),
             )
+    }
+
+    fn pack_manager(
+        &self,
+        themes: bool,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let key = if themes {
+            "customThemesTitle"
+        } else {
+            "customLocalizationTitle"
+        };
+        let open = self.expanded_groups.contains(key);
+        let p = cx.palette().clone();
+        let card = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.border.opacity(0.6))
+            .bg(p.muted.opacity(0.2))
+            .text_xs()
+            .text_color(p.muted_foreground)
+            .child(
+                div()
+                    .id(key)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .p(px(12.))
+                    .cursor_pointer()
+                    .hover(move |el| el.text_color(p.foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded_groups.remove(key) {
+                            this.expanded_groups.insert(key);
+                        }
+                        cx.notify();
+                    }))
+                    .child(cx.t("networksettings", key))
+                    .child(lucide_icon(
+                        if open { "chevron-down" } else { "chevron-right" },
+                        px(14.),
+                        p.muted_foreground,
+                    )),
+            );
+        if !open {
+            return card;
+        }
+
+        let mut actions = div().flex().flex_wrap().gap(px(8.));
+        for upload in [false, true] {
+            let state = self.state.clone();
+            let label = if !upload {
+                "downloadExample"
+            } else if themes {
+                "upload"
+            } else {
+                "uploadLocalization"
+            };
+            actions = actions.child(
+                div()
+                    .id(SharedString::from(format!("{key}-{label}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .text_color(p.foreground)
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(p.muted))
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| match (themes, upload) {
+                            (true, true) => s.import_custom_theme(appearance, cx),
+                            (true, false) => s.download_theme_example(cx),
+                            (false, true) => s.import_custom_localization(appearance, cx),
+                            (false, false) => s.download_localization_example(cx),
+                        })
+                    })
+                    .child(lucide_icon(
+                        if upload { "upload" } else { "download" },
+                        px(14.),
+                        p.foreground,
+                    ))
+                    .child(cx.t("networksettings", label)),
+            );
+        }
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .px(px(12.))
+            .pb(px(12.))
+            .when(!themes, |el| {
+                el.child(
+                    div()
+                        .line_height(px(18.))
+                        .child(cx.t("networksettings", "customLocalizationHint")),
+                )
+            })
+            .child(actions);
+        let state = self.state.read(cx);
+        let mut list = div()
+            .id(SharedString::from(format!("{key}-list")))
+            .max_h(px(192.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(6.));
+        let row = |id: &str, name: &str, detail: gpui::Div| {
+            let state = self.state.clone();
+            let id = id.to_owned();
+            let prompt = cx.t_args("networksettings", "deleteConfirm", &[("name", name)]);
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(6.))
+                .bg(p.card)
+                .rounded(px(6.))
+                .border_1()
+                .border_color(p.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_color(p.foreground)
+                        .child(name.to_owned()),
+                )
+                .child(detail)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("delete-{key}-{id}")))
+                        .p(px(5.))
+                        .cursor_pointer()
+                        .hover(move |el| el.bg(p.destructive.opacity(0.1)))
+                        .on_click(move |_, _, cx| {
+                            if !themes {
+                                state.update(cx, |s, cx| {
+                                    s.delete_custom_localization(id.clone(), appearance, cx);
+                                });
+                                return;
+                            }
+                            let st = state.clone();
+                            let id_del = id.clone();
+                            let prompt_c = prompt.clone();
+                            let tokio_rt = st.read(cx).services.tokio.clone();
+                            cx.spawn(async move |cx| {
+                                let confirmed = tokio_rt
+                                    .spawn_blocking(move || {
+                                        rfd::MessageDialog::new()
+                                            .set_description(&prompt_c)
+                                            .set_buttons(rfd::MessageButtons::OkCancel)
+                                            .show()
+                                            == rfd::MessageDialogResult::Ok
+                                    })
+                                    .await
+                                    .unwrap_or(false);
+                                if confirmed {
+                                    st.update(cx, |s, cx| {
+                                        s.delete_custom_theme(id_del, appearance, cx);
+                                    });
+                                }
+                            })
+                            .detach();
+                        })
+                        .child(lucide_icon("trash", px(14.), p.destructive)),
+                )
+        };
+        if themes && !state.custom_themes.is_empty() {
+            for theme in &state.custom_themes {
+                let colors = QzyriumPalette::from_pack(theme);
+                let preview = div().flex().gap(px(4.)).children(
+                    [colors.background, colors.card, colors.primary, colors.foreground].map(|color| {
+                        div()
+                            .size(px(14.))
+                            .rounded_full()
+                            .bg(color)
+                            .border_1()
+                            .border_color(p.border)
+                    }),
+                );
+                list = list.child(row(&theme.id, &theme.name, preview));
+            }
+            body = body.child(list);
+        } else if !themes && !state.custom_localizations.is_empty() {
+            for loc in &state.custom_localizations {
+                let locale = if loc.locale.is_empty() {
+                    &loc.base_language
+                } else {
+                    &loc.locale
+                };
+                list = list.child(row(
+                    &loc.id,
+                    &loc.name,
+                    div().text_size(px(10.)).child(locale.clone()),
+                ));
+            }
+            body = body.child(list);
+        }
+        card.child(body)
     }
 
     fn render_group_card<E: IntoElement>(
@@ -2529,8 +3479,7 @@ impl SettingsPageView {
         if !open {
             return card;
         }
-        let body = div().mt(px(12.0)).pt(px(12.0)).border_t_1()
-            .border_color(p.border.opacity(0.6)).child(content(self, cx));
+        let body = div().mt(px(12.0)).child(content(self, cx));
         if collapsible && !crate::components::reduced_motion() {
             card.child(body.with_animation(
                 SharedString::from(format!("settings-reveal-{key}")),
@@ -2545,22 +3494,24 @@ impl SettingsPageView {
 
     fn render_config_preview_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
-        let (show_diff, yaml, raw) = {
+        let (show_diff, side_by_side, yaml, raw) = {
             let s = self.state.read(cx);
             (
                 s.config_preview_diff,
+                s.config_preview_side_by_side,
                 s.config_preview_yaml.clone(),
-                s.config_preview_raw.clone(),
+                s.config_preview_raw.as_str(),
             )
         };
         let st_close = self.state.clone();
         let st_tab1 = self.state.clone();
         let st_tab2 = self.state.clone();
+        let st_sbs = self.state.clone();
 
         if show_diff {
-            let fp = diff_fp(&raw, &yaml);
+            let fp = diff_fp(raw, yaml.as_ref());
             if self.preview_diff_key != fp {
-                let diff = TextDiff::from_lines(&raw, &yaml);
+                let diff = TextDiff::from_lines(raw, yaml.as_ref());
                 let lines: Vec<(ChangeTag, SharedString)> = diff
                     .iter_all_changes()
                     .map(|ch| {
@@ -2621,6 +3572,14 @@ impl SettingsPageView {
                                     .child(pill_btn(&p, "cp-diff", cx.t("networksettings", "configPreviewDiff"), show_diff, move |cx| {
                                         st_tab2.update(cx, |s, cx| { s.config_preview_diff = true; cx.notify(); });
                                     }))
+                                    .when(show_diff, |bar| {
+                                        bar.child(pill_btn(&p, "cp-sbs", cx.t("profiles", "sideBySide"), side_by_side, move |cx| {
+                                            st_sbs.update(cx, |s, cx| {
+                                                s.config_preview_side_by_side = !s.config_preview_side_by_side;
+                                                cx.notify();
+                                            });
+                                        }))
+                                    })
                                     .child(
                                         div()
                                             .id("cp-close")
@@ -2644,27 +3603,56 @@ impl SettingsPageView {
                             .border_1()
                             .border_color(p.border)
                             .when(!show_diff, |c| {
+                                let yaml_lines: Rc<Vec<SharedString>> = Rc::new(
+                                    yaml.lines()
+                                        .map(|l| SharedString::from(l.to_owned()))
+                                        .collect(),
+                                );
+                                let line_count = yaml_lines.len();
+                                let fg = p.foreground;
+                                let muted = p.muted_foreground;
                                 c.child(
-                                    div()
-                                        .id("cp-yaml-scroll")
-                                        .size_full()
-                                        .overflow_y_scroll()
-                                        .font_family("Consolas")
-                                        .text_size(px(11.5))
-                                        .text_color(p.foreground)
-                                        .child(yaml.clone()),
+                                    uniform_list("cp-yaml-list", line_count, move |range, _, _| {
+                                        range
+                                            .filter_map(|i| yaml_lines.get(i).map(|l| (i, l)))
+                                            .map(|(i, line)| {
+                                                div()
+                                                    .h(px(19.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(10.0))
+                                                    .px(px(6.0))
+                                                    .font_family("Consolas")
+                                                    .text_size(px(11.5))
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .child(
+                                                        div()
+                                                            .w(px(36.0))
+                                                            .flex_shrink_0()
+                                                            .text_right()
+                                                            .text_color(muted.opacity(0.6))
+                                                            .child(format!("{}", i + 1)),
+                                                    )
+                                                    .child(div().text_color(fg).child(line.clone()))
+                                            })
+                                            .collect()
+                                    })
+                                    .size_full(),
                                 )
                             })
-                            .when(show_diff, |c| {
+                            .when(show_diff && !side_by_side, |c| {
+                                let p_u = p_d.clone();
+                                let cd_u = cached_diff.clone();
                                 c.child(
                                     uniform_list("cp-diff-list", diff_count, move |range, _, _| {
                                         range
-                                            .filter_map(|i| cached_diff.get(i))
+                                            .filter_map(|i| cd_u.get(i))
                                             .map(|(tag, txt)| {
                                                 let (bg, fg, pre) = match tag {
-                                                    ChangeTag::Insert => (p_d.success.opacity(0.14), p_d.success, "+ "),
-                                                    ChangeTag::Delete => (p_d.destructive.opacity(0.14), p_d.destructive, "- "),
-                                                    ChangeTag::Equal => (gpui::transparent_black(), p_d.muted_foreground, "  "),
+                                                    ChangeTag::Insert => (p_u.success.opacity(0.14), p_u.success, "+ "),
+                                                    ChangeTag::Delete => (p_u.destructive.opacity(0.14), p_u.destructive, "- "),
+                                                    ChangeTag::Equal => (gpui::transparent_black(), p_u.muted_foreground, "  "),
                                                 };
                                                 div()
                                                     .h(px(20.0))
@@ -2676,6 +3664,57 @@ impl SettingsPageView {
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
                                                     .child(format!("{}{}", pre, txt))
+                                            })
+                                            .collect()
+                                    })
+                                    .size_full(),
+                                )
+                            })
+                            .when(show_diff && side_by_side, |c| {
+                                type DiffCell = Option<(ChangeTag, SharedString)>;
+                                let paired: Rc<Vec<(DiffCell, DiffCell)>> = Rc::new(
+                                    cached_diff
+                                        .iter()
+                                        .map(|(tag, txt)| match tag {
+                                            ChangeTag::Delete => (Some((*tag, txt.clone())), None),
+                                            ChangeTag::Insert => (None, Some((*tag, txt.clone()))),
+                                            ChangeTag::Equal => (Some((*tag, txt.clone())), Some((*tag, txt.clone()))),
+                                        })
+                                        .collect(),
+                                );
+                                let p_cnt = paired.len();
+                                c.child(
+                                    uniform_list("cp-diff-sbs", p_cnt, move |range, _, _| {
+                                        range
+                                            .filter_map(|i| paired.get(i))
+                                            .map(|(left, right)| {
+                                                let render_cell = |opt: &Option<(ChangeTag, SharedString)>| {
+                                                    let (bg, fg, text) = match opt {
+                                                        Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}")),
+                                                        Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}")),
+                                                        Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}")),
+                                                        None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new()),
+                                                    };
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .h(px(20.0))
+                                                        .px(px(6.0))
+                                                        .bg(bg)
+                                                        .font_family("Consolas")
+                                                        .text_size(px(11.0))
+                                                        .text_color(fg)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .child(text)
+                                                };
+                                                div()
+                                                    .w_full()
+                                                    .h(px(20.0))
+                                                    .flex()
+                                                    .gap(px(4.0))
+                                                    .child(render_cell(left))
+                                                    .child(render_cell(right))
                                             })
                                             .collect()
                                     })
@@ -2786,8 +3825,6 @@ fn setting_row<E: IntoElement>(
         .justify_between()
         .gap(px(12.0))
         .py(px(8.0))
-        .border_b_1()
-        .border_color(p.border)
         .child(
             div()
                 .flex_1()
@@ -2841,13 +3878,18 @@ fn toggle_pill(
         .child(render_switch_visual(on, p))
 }
 
+fn settings_input(input: &Entity<InputState>) -> Input {
+    // Input::h only sizes multi-line editors. Set the single-line frame through Styled.
+    Input::new(input).text_xs().py(px(4.)).min_h(px(32.)).flex_shrink_0()
+}
+
 fn field_block(p: &QzyriumPalette, label: String, input: &Entity<InputState>) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
         .gap(px(4.0))
         .child(div().text_xs().text_color(p.muted_foreground).child(label))
-        .child(Input::new(input))
+        .child(settings_input(input))
 }
 
 
@@ -2859,7 +3901,7 @@ pub(super) fn multiline_field(
         .child(div().font_medium().child(label.clone()))
         .when(!hint.is_empty(), |el| el.child(div().text_color(p.muted_foreground).child(hint)))
         .child(div().font_family("Consolas").text_xs()
-            .child(Textarea::new(input).aria_label(label).h(px(16. + 16.*f32::from(rows)))))
+            .child(Textarea::new(input).text_xs().line_height(px(18.)).aria_label(label).h(px(16. + 18.*f32::from(rows)))))
 }
 
 fn persist_capture_settings(s: &mut AppState, patch: Value, cx: &mut Context<AppState>) {
@@ -2871,7 +3913,7 @@ fn persist_capture_settings(s: &mut AppState, patch: Value, cx: &mut Context<App
 fn persist_proxy_settings(s: &mut AppState, patch: Value, cx: &mut Context<AppState>) {
     s.save_settings_patch_then(patch, cx, |saved, s, cx| {
         if saved {
-            if s.sys_proxy_enabled { s.set_connection_routing("sysproxy", cx); }
+            s.reapply_sys_proxy_if_active(cx);
             s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
         }
     });
@@ -2885,39 +3927,68 @@ fn persist_startup(s: &mut AppState, enabled: bool, as_admin: bool, silent: bool
         general["silentStart"].as_bool().unwrap_or(false),
     );
     let update_registration = previous.0 || enabled;
-    if update_registration {
-        if let Err(err) = s.services.hooks.set_auto_start(enabled, as_admin, silent) {
-            s.push_toast(err.to_string(), ToastKind::Error, cx);
-            return;
-        }
-    }
-    let patch = json!({"general": {"autoStart": enabled, "autoStartAsAdmin": as_admin, "silentStart": silent}});
-    s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
-        if !saved && update_registration {
-            if let Err(err) = s.services.hooks.set_auto_start(previous.0, previous.1, previous.2) {
-                s.push_toast(err.to_string(), ToastKind::Error, cx);
+    let services = s.services.clone();
+    cx.spawn(async move |this, cx| {
+        if update_registration {
+            let hooks = services.hooks.clone();
+            let reg_res = services
+                .tokio
+                .clone()
+                .spawn_blocking(move || hooks.set_auto_start(enabled, as_admin, silent))
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            if let Err(err) = reg_res {
+                let _ = this.update(cx, |s, cx| {
+                    s.push_toast(err.to_string(), ToastKind::Error, cx);
+                });
+                return;
             }
         }
-    });
+        let _ = this.update(cx, |s, cx| {
+            let patch = json!({"general": {"autoStart": enabled, "autoStartAsAdmin": as_admin, "silentStart": silent}});
+            s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
+                if !saved && update_registration {
+                    let hooks = s.services.hooks.clone();
+                    let tokio_rt = s.services.tokio.clone();
+                    cx.spawn(async move |this, cx| {
+                        let rb = tokio_rt
+                            .spawn_blocking(move || {
+                                hooks.set_auto_start(previous.0, previous.1, previous.2)
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+                        if let Err(err) = rb {
+                            let _ = this.update(cx, |s, cx| {
+                                s.push_toast(err.to_string(), ToastKind::Error, cx);
+                            });
+                        }
+                    })
+                    .detach();
+                }
+            });
+        });
+    })
+    .detach();
 }
 
 
-fn settings_select(
+fn settings_select<T: AsRef<str> + Clone + 'static>(
     id: &'static str,
     selected: String,
-    items: Vec<(&'static str, String)>,
-    on_change: impl Fn(&'static str, &mut App) + 'static,
+    items: Vec<(T, String)>,
+    on_change: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
-    let label = items.iter().find(|(value,_)| *value == selected)
+    let label = items.iter().find(|(value,_)| value.as_ref() == selected)
         .map(|(_, label)| label.clone()).unwrap_or_else(|| selected.clone());
     let on_change = Rc::new(on_change);
-    Button::new(id).w(px(220.)).h(px(32.)).text_xs().outline().dropdown_caret(true)
+    Button::new(id).xsmall().w(px(220.)).h(px(32.)).px(px(10.)).outline().dropdown_caret(true)
         .label(label).dropdown_menu(move |mut menu, _, _| {
             menu = menu.min_w(px(220.));
-            for &(value, ref label) in &items {
+            for (value, label) in &items {
+                let value = value.clone();
                 let on_change = on_change.clone();
-                menu = menu.item(PopupMenuItem::new(label.clone()).checked(value == selected)
-                    .on_click(move |_,_,cx| on_change(value, cx)));
+                menu = menu.item(PopupMenuItem::new(label.clone()).checked(value.as_ref() == selected)
+                    .on_click(move |_,_,cx| on_change(value.clone(), cx)));
             }
             menu
         })

@@ -26,10 +26,11 @@ use std::rc::Rc;
 pub struct LogsPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
-    last_scrolled_version: u64,
+    last_filter_key: (u64, LogSource, String, String),
+    last_scrolled_key: (u64, LogSource, String, String, bool),
     level_picker_open: bool,
     rows: ListState,
-    previous: Rc<Vec<LogMessage>>,
+    previous: Rc<Vec<std::sync::Arc<LogMessage>>>,
     _subs: Vec<Subscription>,
 }
 
@@ -44,12 +45,18 @@ impl LogsPageView {
         Self {
             state,
             search_input,
-            last_scrolled_version: 0,
+            last_filter_key: (u64::MAX, LogSource::Mihomo, String::new(), String::new()),
+            last_scrolled_key: (u64::MAX, LogSource::Mihomo, String::new(), String::new(), false),
             level_picker_open: false,
             rows: ListState::new(0, ListAlignment::Top, px(120.0)),
             previous: Rc::new(Vec::new()),
             _subs: vec![sub1, sub2],
         }
+    }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = gpui::Focusable::focus_handle(self.search_input.read(cx), cx);
+        window.focus(&handle, cx);
     }
 }
 
@@ -69,40 +76,46 @@ impl Render for LogsPageView {
         };
         let total_count = raw_logs.len();
 
-        // Chronological order (oldest top, newest bottom — terminal-style like Electron)
-        let filtered: Vec<LogMessage> = raw_logs
-            .iter()
-            .filter(|entry| {
-                if level_filter != "all" {
-                    let norm_entry = normalize_level(&entry.log_type);
-                    let norm_filter = normalize_level(&level_filter);
-                    if norm_entry != norm_filter {
+        // Memoize filtered log snapshot so unrelated repaints skip O(N) filtering & remeasuring!
+        let filter_key = (logs_version, source, level_filter.clone(), query.clone());
+        if self.last_filter_key != filter_key {
+            self.last_filter_key = filter_key;
+            let norm_filter = normalize_level(&level_filter);
+            let filtered: Vec<std::sync::Arc<LogMessage>> = raw_logs
+                .iter()
+                .filter(|entry| {
+                    if level_filter != "all" && normalize_level(&entry.log_type) != norm_filter {
                         return false;
                     }
-                }
-                query.is_empty()
-                    || entry.payload.to_ascii_lowercase().contains(&query)
-                    || entry.time.to_ascii_lowercase().contains(&query)
-            })
-            .cloned()
-            .collect();
+                    query.is_empty()
+                        || entry.payload.to_ascii_lowercase().contains(&query)
+                        || entry.time.to_ascii_lowercase().contains(&query)
+                })
+                .cloned()
+                .collect();
 
-        let visible_count = filtered.len();
-        // Keep measured heights for the unchanged prefix when a snapshot arrives.
-        let old_len = self.rows.item_count();
-        let common = old_len.min(visible_count);
-        if let Some(first) = self.previous.iter().zip(&filtered).position(|(a, b)| {
-            a.payload != b.payload
-        }) {
-            self.rows.remeasure_items(first..common);
+            let visible_count = filtered.len();
+            let old_len = self.rows.item_count();
+            let common = old_len.min(visible_count);
+            if let Some(first) = self
+                .previous
+                .iter()
+                .zip(&filtered)
+                .position(|(a, b)| !std::sync::Arc::ptr_eq(a, b))
+            {
+                self.rows.remeasure_items(first..common);
+            }
+            if old_len != visible_count {
+                self.rows.splice(common..old_len, visible_count - common);
+            }
+            self.previous = Rc::new(filtered);
         }
-        if old_len != visible_count {
-            self.rows.splice(common..old_len, visible_count - common);
-        }
-        let entries_rc = Rc::new(filtered);
-        self.previous = entries_rc.clone();
-        if auto_scroll && visible_count > 0 && self.last_scrolled_version != logs_version {
-            self.last_scrolled_version = logs_version;
+
+        let entries_rc = self.previous.clone();
+        let visible_count = entries_rc.len();
+        let scroll_key = (logs_version, source, level_filter.clone(), query, auto_scroll);
+        if auto_scroll && visible_count > 0 && self.last_scrolled_key != scroll_key {
+            self.last_scrolled_key = scroll_key;
             self.rows.scroll_to_end();
         }
         let entries_for_copy = entries_rc.clone();
@@ -224,29 +237,31 @@ impl Render for LogsPageView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
-                                    .tooltip(app_tooltip(cx.t("logs", "copyLogs")))
-                                    .hover(move |st| st.bg(p.muted))
-                                    .on_click(move |_, _, cx| {
-                                        // Lazy formatting only when user actually clicks Copy!
-                                        let copy_text: String = entries_for_copy
-                                            .iter()
-                                            .map(|e| {
-                                                format!(
-                                                    "[{}] {} {}",
-                                                    e.time,
-                                                    normalize_level(&e.log_type).to_ascii_uppercase(),
-                                                    e.payload
-                                                )
+                                    .when(visible_count == 0, |b| b.opacity(0.45))
+                                    .when(visible_count > 0, |b| {
+                                        b.cursor_pointer()
+                                            .hover(move |st| st.bg(p.muted))
+                                            .on_click(move |_, _, cx| {
+                                                // Lazy formatting only when user actually clicks Copy!
+                                                let copy_text: String = entries_for_copy
+                                                    .iter()
+                                                    .map(|e| {
+                                                        format!(
+                                                            "[{}] {} {}",
+                                                            e.time,
+                                                            normalize_level(&e.log_type).to_ascii_uppercase(),
+                                                            e.payload
+                                                        )
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                    copy_text,
+                                                ));
+                                                st_copy.update(cx, |s, cx| {
+                                                    s.push_toast(cx.t("logs", "copied"), ToastKind::Info, cx);
+                                                });
                                             })
-                                            .collect::<Vec<_>>()
-                                            .join("\n");
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            copy_text,
-                                        ));
-                                        st_copy.update(cx, |s, cx| {
-                                            s.push_toast(cx.t("logs", "copied"), ToastKind::Info, cx);
-                                        });
                                     })
                                     .child(lucide_icon("copy", px(14.0), p.muted_foreground)),
                             )
@@ -261,11 +276,14 @@ impl Render for LogsPageView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .cursor_pointer()
-                                    .tooltip(app_tooltip(cx.t("logs", "clearLogs")))
-                                    .hover(move |st| st.bg(p.destructive.opacity(0.14)))
-                                    .on_click(move |_, _, cx| {
-                                        st_clear.update(cx, |s, cx| s.clear_logs(cx));
+                                    .when(total_count == 0, |b| b.opacity(0.45))
+                                    .when(total_count > 0, |b| {
+                                        b.cursor_pointer()
+                                            .tooltip(app_tooltip(cx.t("logs", "clearLogs")))
+                                            .hover(move |st| st.bg(p.destructive.opacity(0.14)))
+                                            .on_click(move |_, _, cx| {
+                                                st_clear.update(cx, |s, cx| s.clear_logs(cx));
+                                            })
                                     })
                                     .child(lucide_icon("trash", px(14.0), p.muted_foreground)),
                             ),
@@ -280,7 +298,13 @@ impl Render for LogsPageView {
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(div().w(px(288.0)).child(Input::new(&self.search_input)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(200.0))
+                            .max_w(px(360.0))
+                            .child(Input::new(&self.search_input)),
+                    )
                     .child(
                         div()
                             .flex()

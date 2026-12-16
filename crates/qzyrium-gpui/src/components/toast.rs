@@ -40,13 +40,16 @@ pub fn render_toasts(
             let entity_close = state_entity.clone();
             let entity_details = state_entity.clone();
             let entity_admin = state_entity.clone();
+            let entity_copy = state_entity.clone();
             let tid = toast.id;
             let details_label = if toast.details_expanded {
                 cx.t("common", "hideDetails")
             } else {
                 cx.t("common", "details")
             };
+            let copy_label = cx.t("connections", "copy");
             let admin_label = cx.t("common", "restartAsAdministrator");
+            let show_copy = matches!(toast.kind, ToastKind::Error | ToastKind::Warning);
 
             let title = toast
                 .title
@@ -151,10 +154,15 @@ pub fn render_toasts(
                         card
                     }
                 })
-                .when(details.is_some() || toast.show_admin_restart, |card| {
+                .when(details.is_some() || toast.show_admin_restart || show_copy, |card| {
+                    let copy_payload = match &details {
+                        Some(det) if det != &message => format!("{}\n\n{}", message, det),
+                        _ => message.clone(),
+                    };
                     card.child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(8.0))
                             .when(details.is_some(), |row| {
@@ -192,6 +200,30 @@ pub fn render_toasts(
                                                 p.primary
                                             },
                                         )),
+                                )
+                            })
+                            .when(show_copy, |row| {
+                                row.child(
+                                    div()
+                                        .id(("toast-copy", tid as usize))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .text_size(px(11.0))
+                                        .font_medium()
+                                        .text_color(p.muted_foreground)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.text_color(p.foreground))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                copy_payload.clone(),
+                                            ));
+                                            entity_copy.update(cx, |s, cx| {
+                                                s.push_toast(cx.t("logs", "copied"), ToastKind::Info, cx);
+                                            });
+                                        })
+                                        .child(lucide_icon("copy", px(11.0), p.muted_foreground))
+                                        .child(copy_label),
                                 )
                             })
                             .when(toast.show_admin_restart, |row| {

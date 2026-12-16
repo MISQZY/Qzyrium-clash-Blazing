@@ -40,6 +40,32 @@ fn diff_fingerprint(a: &str, b: &str) -> u64 {
     h.finish()
 }
 
+#[derive(Clone)]
+struct DraggedRule {
+    index: usize,
+    label: SharedString,
+}
+
+struct DraggedRulePreview(SharedString);
+
+impl Render for DraggedRulePreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        div()
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.primary)
+            .shadow_md()
+            .font_family("Consolas")
+            .text_xs()
+            .text_color(p.foreground)
+            .child(self.0.clone())
+    }
+}
+
 pub struct ProfilesPageView {
     state: Entity<AppState>,
     open_menu_id: Option<String>,
@@ -50,6 +76,7 @@ pub struct ProfilesPageView {
     config_diff_key: u64,
     config_diff_lines: Rc<Vec<(ChangeTag, SharedString)>>,
     // AddProfileDialog state
+    add_was_open: bool,
     add_mode_local: bool,
     add_name_input: Entity<InputState>,
     add_url_input: Entity<InputState>,
@@ -73,6 +100,7 @@ pub struct ProfilesPageView {
     info_protocols_hidden: bool,
     info_advanced_open: bool,
     // ProfileEditorDialog (Rules Visual + YAML) state
+    rule_editor_loaded_id: Option<String>,
     rule_yaml_mode: bool,
     rule_yaml_input: Entity<EditorState>,
     rule_type_idx: usize,
@@ -82,6 +110,7 @@ pub struct ProfilesPageView {
     rule_src: bool,
     rule_search_input: Entity<InputState>,
     rule_type_picker_open: bool,
+    editing_rule_idx: Option<usize>,
     _sub: Subscription,
 }
 
@@ -112,6 +141,7 @@ impl ProfilesPageView {
             file_diff_lines: Rc::new(Vec::new()),
             config_diff_key: 0,
             config_diff_lines: Rc::new(Vec::new()),
+            add_was_open: false,
             add_mode_local: false,
             add_name_input,
             add_url_input,
@@ -132,6 +162,7 @@ impl ProfilesPageView {
             info_update_via_proxy: false,
             info_protocols_hidden: false,
             info_advanced_open: false,
+            rule_editor_loaded_id: None,
             rule_yaml_mode: false,
             rule_yaml_input,
             rule_type_idx: 1, // DOMAIN-SUFFIX
@@ -141,6 +172,7 @@ impl ProfilesPageView {
             rule_src: false,
             rule_search_input,
             rule_type_picker_open: false,
+            editing_rule_idx: None,
             _sub: sub,
         }
     }
@@ -166,14 +198,14 @@ impl Render for ProfilesPageView {
         let prefill_name = s.profiles_ui.add_prefill_name.clone();
         let delete_id = s.profiles_ui.delete_confirm_id.clone();
         let editor_id = s.profiles_ui.editor_dialog_id.clone();
-        let editor_content = s.profiles_ui.editor_content.clone();
         let info_id = s.profiles_ui.info_dialog_id.clone();
         let rule_editor_id = s.profiles_ui.rule_editor_profile_id.clone();
         let diff_id = s.profiles_ui.diff_dialog_id.clone();
         let tour_open = s.tour_open;
 
-        // Apply SmartClipboard prefill into AddProfileDialog
+        // Apply SmartClipboard prefill into AddProfileDialog; reset all inputs when dialog closes
         if add_open {
+            self.add_was_open = true;
             if let Some(ref u) = prefill_url {
                 if self.add_prefill_applied != *u {
                     self.add_prefill_applied = u.clone();
@@ -184,15 +216,42 @@ impl Render for ProfilesPageView {
                     }
                 }
             }
+        } else if self.add_was_open {
+            self.add_was_open = false;
+            self.add_mode_local = false;
+            self.add_advanced_open = false;
+            self.add_send_hwid = false;
+            self.add_update_via_proxy = false;
+            self.add_prefill_applied.clear();
+            self.add_name_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.add_url_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.add_yaml_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+        }
+
+        // Reset ProfileEditorDialog YAML mode when switching profiles or closing
+        if rule_editor_id != self.rule_editor_loaded_id {
+            self.rule_editor_loaded_id = rule_editor_id.clone();
+            self.rule_yaml_mode = false;
+            self.rule_type_picker_open = false;
         }
 
         // Sync file editor input once per opened profile
         if editor_id != self.file_editor_loaded_id {
             self.file_editor_loaded_id = editor_id.clone();
             if editor_id.is_some() {
-                self.file_editor_input
-                    .update(cx, |inp, cx| inp.set_value(editor_content.clone(), window, cx));
+                let content = self.state.read(cx).profiles_ui.editor_original.clone();
+                self.file_editor_input.update(cx, |inp, cx| inp.set_value(content, window, cx));
+            } else {
+                // Drop the closed document, including its undo history.
+                self.file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+                self.file_diff_key = 0;
+                self.file_diff_lines = Rc::default();
             }
+        }
+
+        if diff_id.is_none() && !self.config_diff_lines.is_empty() {
+            self.config_diff_key = 0;
+            self.config_diff_lines = Rc::default();
         }
 
         // Sync Profile Settings modal fields once per opened profile
@@ -1465,7 +1524,6 @@ impl ProfilesPageView {
                                                     .min_w(px(0.0))
                                                     .flex()
                                                     .items_start()
-                                                    .justify_end()
                                                     .gap(px(8.0))
                                                     .child(
                                                         div().mt(px(2.0)).child(lucide_icon(
@@ -1478,7 +1536,6 @@ impl ProfilesPageView {
                                                         div()
                                                             .flex()
                                                             .flex_col()
-                                                            .items_end()
                                                             .gap(px(3.0))
                                                             .child(
                                                                 div()
@@ -2157,42 +2214,44 @@ impl ProfilesPageView {
                                         .flex()
                                         .flex_wrap()
                                         .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .id("info-hwid")
-                                                .px(px(10.0))
-                                                .py(px(5.0))
-                                                .rounded(px(6.0))
-                                                .bg(if send_hwid { p.primary.opacity(0.15) } else { p.background })
-                                                .border_1()
-                                                .border_color(if send_hwid { p.primary } else { p.border })
-                                                .text_xs()
-                                                .text_color(if send_hwid { p.primary } else { p.foreground })
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.info_send_hwid = !this.info_send_hwid;
-                                                    cx.notify();
-                                                }))
-                                                .child(cx.t("profiles", "sendHwid")),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("info-via-proxy")
-                                                .px(px(10.0))
-                                                .py(px(5.0))
-                                                .rounded(px(6.0))
-                                                .bg(if via_proxy { p.primary.opacity(0.15) } else { p.background })
-                                                .border_1()
-                                                .border_color(if via_proxy { p.primary } else { p.border })
-                                                .text_xs()
-                                                .text_color(if via_proxy { p.primary } else { p.foreground })
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.info_update_via_proxy = !this.info_update_via_proxy;
-                                                    cx.notify();
-                                                }))
-                                                .child(cx.t("profiles", "updateViaProxy")),
-                                        )
+                                        .when(is_remote, |row| {
+                                            row.child(
+                                                div()
+                                                    .id("info-hwid")
+                                                    .px(px(10.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(if send_hwid { p.primary.opacity(0.15) } else { p.background })
+                                                    .border_1()
+                                                    .border_color(if send_hwid { p.primary } else { p.border })
+                                                    .text_xs()
+                                                    .text_color(if send_hwid { p.primary } else { p.foreground })
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.info_send_hwid = !this.info_send_hwid;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(cx.t("profiles", "sendHwid")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("info-via-proxy")
+                                                    .px(px(10.0))
+                                                    .py(px(5.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(if via_proxy { p.primary.opacity(0.15) } else { p.background })
+                                                    .border_1()
+                                                    .border_color(if via_proxy { p.primary } else { p.border })
+                                                    .text_xs()
+                                                    .text_color(if via_proxy { p.primary } else { p.foreground })
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.info_update_via_proxy = !this.info_update_via_proxy;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(cx.t("profiles", "updateViaProxy")),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .id("info-hide-proto")
@@ -2294,11 +2353,12 @@ impl ProfilesPageView {
         let p = cx.palette().clone();
         let s = self.state.read(cx);
         let show_diff = s.profiles_ui.editor_show_diff;
-        let orig = s.profiles_ui.editor_original.clone();
-        let current = self.file_editor_input.read(cx).value().to_string();
+        let side_by_side = s.profiles_ui.editor_side_by_side;
+        let orig = &s.profiles_ui.editor_original;
         let st_close = self.state.clone();
         let st_cancel = self.state.clone();
         let st_diff_toggle = self.state.clone();
+        let st_sbs_toggle = self.state.clone();
 
         modal_backdrop("file-editor-backdrop", self.state.read(cx).closing_dialog,
                 div()
@@ -2355,9 +2415,10 @@ impl ProfilesPageView {
                                 c.child(Editor::new(&self.file_editor_input).h_full())
                             })
                             .when(show_diff, |c| {
-                                let fp = diff_fingerprint(&orig, &current);
+                                let current = self.file_editor_input.read(cx).value().to_string();
+                                let fp = diff_fingerprint(orig, &current);
                                 if self.file_diff_key != fp {
-                                    let diff = TextDiff::from_lines(&orig, &current);
+                                    let diff = TextDiff::from_lines(orig, &current);
                                     let lines: Vec<(ChangeTag, SharedString)> = diff
                                         .iter_all_changes()
                                         .map(|ch| {
@@ -2383,31 +2444,86 @@ impl ProfilesPageView {
                                         .bg(p.background)
                                         .border_1()
                                         .border_color(p.border)
-                                        .child(
-                                            uniform_list("file-ed-diff-list", count, move |range, _, _| {
-                                                range
-                                                    .filter_map(|i| cached.get(i))
-                                                    .map(|(tag, txt)| {
-                                                        let (bg, fg, prefix) = match tag {
-                                                            ChangeTag::Insert => (p_d.success.opacity(0.14), p_d.success, "+ "),
-                                                            ChangeTag::Delete => (p_d.destructive.opacity(0.14), p_d.destructive, "- "),
-                                                            ChangeTag::Equal => (gpui::transparent_black(), p_d.muted_foreground, "  "),
-                                                        };
-                                                        div()
-                                                            .h(px(20.0))
-                                                            .px(px(6.0))
-                                                            .bg(bg)
-                                                            .font_family("Consolas")
-                                                            .text_size(px(11.5))
-                                                            .text_color(fg)
-                                                            .overflow_hidden()
-                                                            .whitespace_nowrap()
-                                                            .child(format!("{}{}", prefix, txt))
+                                        .when(!side_by_side, |box_el| {
+                                            let p_u = p_d.clone();
+                                            let c_u = cached.clone();
+                                            box_el.child(
+                                                uniform_list("file-ed-diff-list", count, move |range, _, _| {
+                                                    range
+                                                        .filter_map(|i| c_u.get(i))
+                                                        .map(|(tag, txt)| {
+                                                            let (bg, fg, prefix) = match tag {
+                                                                ChangeTag::Insert => (p_u.success.opacity(0.14), p_u.success, "+ "),
+                                                                ChangeTag::Delete => (p_u.destructive.opacity(0.14), p_u.destructive, "- "),
+                                                                ChangeTag::Equal => (gpui::transparent_black(), p_u.muted_foreground, "  "),
+                                                            };
+                                                            div()
+                                                                .h(px(20.0))
+                                                                .px(px(6.0))
+                                                                .bg(bg)
+                                                                .font_family("Consolas")
+                                                                .text_size(px(11.5))
+                                                                .text_color(fg)
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
+                                                                .child(format!("{}{}", prefix, txt))
+                                                        })
+                                                        .collect()
+                                                })
+                                                .size_full(),
+                                            )
+                                        })
+                                        .when(side_by_side, |box_el| {
+                                            type DiffCell = Option<(ChangeTag, SharedString)>;
+                                            let paired: Rc<Vec<(DiffCell, DiffCell)>> = Rc::new(
+                                                cached
+                                                    .iter()
+                                                    .map(|(tag, txt)| match tag {
+                                                        ChangeTag::Delete => (Some((*tag, txt.clone())), None),
+                                                        ChangeTag::Insert => (None, Some((*tag, txt.clone()))),
+                                                        ChangeTag::Equal => (Some((*tag, txt.clone())), Some((*tag, txt.clone()))),
                                                     })
-                                                    .collect()
-                                            })
-                                            .size_full(),
-                                        ),
+                                                    .collect(),
+                                            );
+                                            let p_cnt = paired.len();
+                                            box_el.child(
+                                                uniform_list("file-ed-diff-sbs", p_cnt, move |range, _, _| {
+                                                    range
+                                                        .filter_map(|i| paired.get(i))
+                                                        .map(|(left, right)| {
+                                                            let cell = |opt: &Option<(ChangeTag, SharedString)>| {
+                                                                let (bg, fg, txt) = match opt {
+                                                                    Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}")),
+                                                                    Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}")),
+                                                                    Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}")),
+                                                                    None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new()),
+                                                                };
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w(px(0.0))
+                                                                    .h(px(20.0))
+                                                                    .px(px(6.0))
+                                                                    .bg(bg)
+                                                                    .font_family("Consolas")
+                                                                    .text_size(px(11.0))
+                                                                    .text_color(fg)
+                                                                    .overflow_hidden()
+                                                                    .whitespace_nowrap()
+                                                                    .child(txt)
+                                                            };
+                                                            div()
+                                                                .w_full()
+                                                                .h(px(20.0))
+                                                                .flex()
+                                                                .gap(px(4.0))
+                                                                .child(cell(left))
+                                                                .child(cell(right))
+                                                        })
+                                                        .collect()
+                                                })
+                                                .size_full(),
+                                            )
+                                        }),
                                 )
                             }),
                     )
@@ -2418,21 +2534,47 @@ impl ProfilesPageView {
                             .justify_between()
                             .child(
                                 div()
-                                    .id("file-ed-show-diff")
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .rounded(px(7.0))
-                                    .bg(if show_diff { p.primary.opacity(0.15) } else { p.muted })
-                                    .text_xs()
-                                    .text_color(if show_diff { p.primary } else { p.foreground })
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, cx| {
-                                        st_diff_toggle.update(cx, |s, cx| {
-                                            s.profiles_ui.editor_show_diff = !s.profiles_ui.editor_show_diff;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(cx.t("profiles", "showChanges")),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .id("file-ed-show-diff")
+                                            .px(px(10.0))
+                                            .py(px(6.0))
+                                            .rounded(px(7.0))
+                                            .bg(if show_diff { p.primary.opacity(0.15) } else { p.muted })
+                                            .text_xs()
+                                            .text_color(if show_diff { p.primary } else { p.foreground })
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, cx| {
+                                                st_diff_toggle.update(cx, |s, cx| {
+                                                    s.profiles_ui.editor_show_diff = !s.profiles_ui.editor_show_diff;
+                                                    cx.notify();
+                                                });
+                                            })
+                                            .child(cx.t("profiles", "showChanges")),
+                                    )
+                                    .when(show_diff, |bar| {
+                                        bar.child(
+                                            div()
+                                                .id("file-ed-sbs")
+                                                .px(px(10.0))
+                                                .py(px(6.0))
+                                                .rounded(px(7.0))
+                                                .bg(if side_by_side { p.primary.opacity(0.15) } else { p.muted })
+                                                .text_xs()
+                                                .text_color(if side_by_side { p.primary } else { p.foreground })
+                                                .cursor_pointer()
+                                                .on_click(move |_, _, cx| {
+                                                    st_sbs_toggle.update(cx, |s, cx| {
+                                                        s.profiles_ui.editor_side_by_side = !s.profiles_ui.editor_side_by_side;
+                                                        cx.notify();
+                                                    });
+                                                })
+                                                .child(cx.t("profiles", "sideBySide")),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -2802,10 +2944,13 @@ impl ProfilesPageView {
                                                     )
                                                     .child(
                                                         div()
+                                                            .id("re-target-list")
                                                             .flex()
                                                             .flex_wrap()
+                                                            .max_h(px(120.0))
+                                                            .overflow_y_scroll()
                                                             .gap(px(5.0))
-                                                            .children(targets.iter().take(12).enumerate().map(|(i, t)| {
+                                                            .children(targets.iter().enumerate().map(|(i, t)| {
                                                                 let active = t == &selected_target;
                                                                 div()
                                                                     .id(("re-target", i))
@@ -2877,47 +3022,91 @@ impl ProfilesPageView {
                                                         }),
                                                 )
                                             })
-                                            // Prepend & Append buttons
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .gap(px(8.0))
-                                                    .pt(px(6.0))
-                                                    .child(
-                                                        div()
-                                                            .id("re-add-prepend")
-                                                            .flex_1()
-                                                            .py(px(7.0))
-                                                            .rounded(px(7.0))
-                                                            .bg(p.primary)
-                                                            .text_center()
-                                                            .text_xs()
-                                                            .font_medium()
-                                                            .text_color(p.primary_foreground)
-                                                            .cursor_pointer()
-                                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                                this.insert_new_visual_rule("top", window, cx);
-                                                            }))
-                                                            .child(cx.t("profiles", "addRulePrepend")),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .id("re-add-append")
-                                                            .flex_1()
-                                                            .py(px(7.0))
-                                                            .rounded(px(7.0))
-                                                            .bg(p.muted)
-                                                            .text_center()
-                                                            .text_xs()
-                                                            .font_medium()
-                                                            .text_color(p.foreground)
-                                                            .cursor_pointer()
-                                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                                this.insert_new_visual_rule("bottom", window, cx);
-                                                            }))
-                                                            .child(cx.t("profiles", "addRuleAppend")),
-                                                    ),
-                                            ),
+                                            // Prepend & Append buttons (or Save Edit / Cancel when editing an existing rule)
+                                            .when(self.editing_rule_idx.is_none(), |form| {
+                                                form.child(
+                                                    div()
+                                                        .flex()
+                                                        .gap(px(8.0))
+                                                        .pt(px(6.0))
+                                                        .child(
+                                                            div()
+                                                                .id("re-add-prepend")
+                                                                .flex_1()
+                                                                .py(px(7.0))
+                                                                .rounded(px(7.0))
+                                                                .bg(p.primary)
+                                                                .text_center()
+                                                                .text_xs()
+                                                                .font_medium()
+                                                                .text_color(p.primary_foreground)
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                                    this.insert_new_visual_rule("top", window, cx);
+                                                                }))
+                                                                .child(cx.t("profiles", "addRulePrepend")),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("re-add-append")
+                                                                .flex_1()
+                                                                .py(px(7.0))
+                                                                .rounded(px(7.0))
+                                                                .bg(p.muted)
+                                                                .text_center()
+                                                                .text_xs()
+                                                                .font_medium()
+                                                                .text_color(p.foreground)
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                                    this.insert_new_visual_rule("bottom", window, cx);
+                                                                }))
+                                                                .child(cx.t("profiles", "addRuleAppend")),
+                                                        ),
+                                                )
+                                            })
+                                            .when_some(self.editing_rule_idx, |form, edit_idx| {
+                                                form.child(
+                                                    div()
+                                                        .flex()
+                                                        .gap(px(8.0))
+                                                        .pt(px(6.0))
+                                                        .child(
+                                                            div()
+                                                                .id("re-save-edit")
+                                                                .flex_1()
+                                                                .py(px(7.0))
+                                                                .rounded(px(7.0))
+                                                                .bg(p.primary)
+                                                                .text_center()
+                                                                .text_xs()
+                                                                .font_medium()
+                                                                .text_color(p.primary_foreground)
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    this.apply_visual_rule_edit(edit_idx, window, cx);
+                                                                }))
+                                                                .child(cx.t("common", "save")),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("re-cancel-edit")
+                                                                .px(px(12.0))
+                                                                .py(px(7.0))
+                                                                .rounded(px(7.0))
+                                                                .bg(p.muted)
+                                                                .text_xs()
+                                                                .text_color(p.foreground)
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                                    this.editing_rule_idx = None;
+                                                                    this.rule_payload_input.update(cx, |i, cx| i.set_value("", window, cx));
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(cx.t("profiles", "cancel")),
+                                                        ),
+                                                )
+                                            }),
                                     )
                                     // Right Rule List Panel
                                     .child(
@@ -2949,6 +3138,8 @@ impl ProfilesPageView {
                                                 let idx_rc = Rc::new(filtered_indices);
                                                 let list_len = idx_rc.len();
                                                 let st_list = self.state.clone();
+                                                let page_weak = cx.entity().downgrade();
+                                                let invalid_tip = cx.t("profiles", "ruleValidationError");
                                                 let p_r = p.clone();
 
                                                 div().flex_1().min_h(px(0.0)).child(
@@ -2964,9 +3155,18 @@ impl ProfilesPageView {
                                                             let st_up = st_list.clone();
                                                             let st_dn = st_list.clone();
                                                             let st_del = st_list.clone();
+                                                            let st_en = st_list.clone();
+                                                            let st_drop = st_list.clone();
+                                                            let page_ed = page_weak.clone();
                                                             let is_del = r.is_deleted;
                                                             let is_cust = r.is_custom;
+                                                            let is_enabled = r.enabled;
+                                                            let val_err = r.validation_error.clone();
+                                                            let inv_tip_c = invalid_tip.clone();
                                                             let p_c = p_r.clone();
+                                                            let drag_label = SharedString::from(convert_visual_rule_to_string(r));
+                                                            let drop_border = p_c.primary;
+                                                            let drop_bg = p_c.primary.opacity(0.14);
 
                                                             items_out.push(
                                                                 div()
@@ -2974,6 +3174,35 @@ impl ProfilesPageView {
                                                                     .w_full()
                                                                     .h(px(40.0))
                                                                     .pb(px(5.0))
+                                                                    .cursor_grab()
+                                                                    .on_drag(
+                                                                        DraggedRule {
+                                                                            index: orig_idx,
+                                                                            label: drag_label,
+                                                                        },
+                                                                        |drag, _, _, cx| {
+                                                                            cx.new(|_| DraggedRulePreview(drag.label.clone()))
+                                                                        },
+                                                                    )
+                                                                    .drag_over::<DraggedRule>(move |style, _, _, _| {
+                                                                        style.border_t_2().border_color(drop_border).bg(drop_bg)
+                                                                    })
+                                                                    .on_drop::<DraggedRule>(move |drag, _, cx| {
+                                                                        let from = drag.index;
+                                                                        let to = orig_idx;
+                                                                        if from == to {
+                                                                            return;
+                                                                        }
+                                                                        st_drop.update(cx, |s, cx| {
+                                                                            if from < s.visual_rules.len() && to < s.visual_rules.len() {
+                                                                                let mut moved = s.visual_rules.remove(from);
+                                                                                moved.is_moved = true;
+                                                                                s.visual_rules.insert(to, moved);
+                                                                                s.rule_editor_dirty = true;
+                                                                                cx.notify();
+                                                                            }
+                                                                        });
+                                                                    })
                                                                     .child(
                                                                         div()
                                                                             .w_full()
@@ -3008,6 +3237,13 @@ impl ProfilesPageView {
                                                                                     .gap(px(6.0))
                                                                                     .child(
                                                                                         div()
+                                                                                            .flex_shrink_0()
+                                                                                            .text_size(px(11.0))
+                                                                                            .text_color(p_c.muted_foreground.opacity(0.6))
+                                                                                            .child("⋮⋮"),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
                                                                                             .px(px(6.0))
                                                                                             .py(px(1.0))
                                                                                             .rounded(px(4.0))
@@ -3036,6 +3272,21 @@ impl ProfilesPageView {
                                                                                                 r.payload.clone()
                                                                                             }),
                                                                                     )
+                                                                                    .when_some(val_err, |row, err_txt| {
+                                                                                        let tip = format!("{inv_tip_c} ({err_txt})");
+                                                                                        row.child(
+                                                                                            div()
+                                                                                                .id(("re-err", orig_idx))
+                                                                                                .px(px(5.0))
+                                                                                                .py(px(1.0))
+                                                                                                .rounded(px(4.0))
+                                                                                                .bg(p_c.destructive.opacity(0.18))
+                                                                                                .text_size(px(10.0))
+                                                                                                .text_color(p_c.destructive)
+                                                                                                .tooltip(app_tooltip(tip))
+                                                                                                .child("!"),
+                                                                                        )
+                                                                                    })
                                                                                     .child(
                                                                                         div()
                                                                                             .px(px(6.0))
@@ -3052,6 +3303,44 @@ impl ProfilesPageView {
                                                                                     .flex()
                                                                                     .items_center()
                                                                                     .gap(px(3.0))
+                                                                                    .child({
+                                                                                        let p_h = p_c.clone();
+                                                                                        div()
+                                                                                            .id(("re-tog", orig_idx))
+                                                                                            .p(px(4.0))
+                                                                                            .rounded(px(4.0))
+                                                                                            .cursor_pointer()
+                                                                                            .hover(move |st| st.bg(p_h.muted))
+                                                                                            .on_click(move |_, _, cx| {
+                                                                                                st_en.update(cx, |s, cx| {
+                                                                                                    if let Some(item) = s.visual_rules.get_mut(orig_idx) {
+                                                                                                        item.enabled = !item.enabled;
+                                                                                                        s.rule_editor_dirty = true;
+                                                                                                        cx.notify();
+                                                                                                    }
+                                                                                                });
+                                                                                            })
+                                                                                            .child(lucide_icon(
+                                                                                                if is_enabled { "eye" } else { "eye-off" },
+                                                                                                px(12.0),
+                                                                                                if is_enabled { p_c.muted_foreground } else { p_c.warning },
+                                                                                            ))
+                                                                                    })
+                                                                                    .child({
+                                                                                        let p_h = p_c.clone();
+                                                                                        div()
+                                                                                            .id(("re-edit", orig_idx))
+                                                                                            .p(px(4.0))
+                                                                                            .rounded(px(4.0))
+                                                                                            .cursor_pointer()
+                                                                                            .hover(move |st| st.bg(p_h.muted))
+                                                                                            .on_click(move |_, window, cx| {
+                                                                                                let _ = page_ed.update(cx, |page, cx| {
+                                                                                                    page.begin_visual_rule_edit(orig_idx, window, cx);
+                                                                                                });
+                                                                                            })
+                                                                                            .child(lucide_icon("pencil", px(12.0), p_c.muted_foreground))
+                                                                                    })
                                                                                     .when(orig_idx > 0, |row| {
                                                                                         let p_h = p_c.clone();
                                                                                         row.child(
@@ -3148,7 +3437,11 @@ impl ProfilesPageView {
                                 div()
                                     .text_xs()
                                     .text_color(p.muted_foreground)
-                                    .child(format!("{} rules", rules.iter().filter(|r| !r.is_deleted).count())),
+                                    .child(format!(
+                                        "{} {}",
+                                        rules.iter().filter(|r| !r.is_deleted).count(),
+                                        cx.t("common", "rules").to_lowercase()
+                                    )),
                             )
                             .child(
                                 div()
@@ -3263,6 +3556,67 @@ impl ProfilesPageView {
             s.rule_editor_dirty = true;
             cx.notify();
         });
+        self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+    }
+
+    fn begin_visual_rule_edit(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (rule_opt, targets) = {
+            let s = self.state.read(cx);
+            (s.visual_rules.get(idx).cloned(), s.rule_editor_targets.clone())
+        };
+        let Some(r) = rule_opt else {
+            return;
+        };
+        if let Some(ti) = RULE_DEFINITIONS.iter().position(|d| d.name.eq_ignore_ascii_case(&r.rule_type)) {
+            self.rule_type_idx = ti;
+        }
+        if let Some(pi) = targets.iter().position(|t| t == &r.proxy) {
+            self.rule_target_idx = pi;
+        }
+        self.rule_no_resolve = r.additional_params.iter().any(|p| p == "no-resolve");
+        self.rule_src = r.additional_params.iter().any(|p| p == "src");
+        self.rule_payload_input.update(cx, |inp, cx| inp.set_value(r.payload, window, cx));
+        self.editing_rule_idx = Some(idx);
+        cx.notify();
+    }
+
+    fn apply_visual_rule_edit(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let def = &RULE_DEFINITIONS[self.rule_type_idx % RULE_DEFINITIONS.len()];
+        let payload = if def.name == "MATCH" {
+            String::new()
+        } else {
+            self.rule_payload_input.read(cx).value().trim().to_string()
+        };
+        if let Err(err) = validate_rule_payload(def.name, &payload) {
+            self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+            return;
+        }
+        let targets = self.state.read(cx).rule_editor_targets.clone();
+        let proxy = targets
+            .get(self.rule_target_idx % targets.len().max(1))
+            .cloned()
+            .unwrap_or_else(|| "DIRECT".to_string());
+        let mut additional_params = Vec::new();
+        if self.rule_no_resolve && supports_no_resolve(def.name) {
+            additional_params.push("no-resolve".to_string());
+        }
+        if self.rule_src && supports_src(def.name) {
+            additional_params.push("src".to_string());
+        }
+        self.state.update(cx, |s, cx| {
+            if let Some(item) = s.visual_rules.get_mut(idx) {
+                item.rule_type = def.name.to_string();
+                item.payload = payload;
+                item.proxy = proxy;
+                item.additional_params = additional_params;
+                item.is_custom = true;
+                item.enabled = true;
+                item.validation_error = None;
+                s.rule_editor_dirty = true;
+                cx.notify();
+            }
+        });
+        self.editing_rule_idx = None;
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
     }
 

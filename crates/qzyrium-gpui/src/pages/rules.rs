@@ -56,6 +56,11 @@ impl RulesPageView {
             _subs: vec![sub1, sub2],
         }
     }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = gpui::Focusable::focus_handle(self.search_input.read(cx), cx);
+        window.focus(&handle, cx);
+    }
 }
 
 impl Render for RulesPageView {
@@ -170,6 +175,9 @@ impl Render for RulesPageView {
                                         this.split_entries = entries;
                                         this.state.update(cx, |s, cx| {
                                             s.split_tunnel_open = true;
+                                            if s.core_status == crate::state::CoreState::Running {
+                                                s.fetch_connections(cx);
+                                            }
                                             cx.notify();
                                         });
                                     }))
@@ -383,6 +391,7 @@ impl Render for RulesPageView {
                             .flex()
                             .flex_col()
                             .when(filtered_count == 0, |col| {
+                                let st_start = self.state.clone();
                                 col.items_center()
                                     .justify_center()
                                     .py(px(40.0))
@@ -392,7 +401,7 @@ impl Render for RulesPageView {
                                         div()
                                             .text_xs()
                                             .text_color(p.muted_foreground)
-                                            .child(if !running && !has_profile {
+                                            .child(if !running {
                                                 cx.t("rules", "startMihomoToLoadTheActiveRules")
                                             } else if searching || type_filter != "all" {
                                                 cx.t("rules", "noRulesMatchYourFilters")
@@ -400,6 +409,29 @@ impl Render for RulesPageView {
                                                 cx.t("rules", "noRoutingRulesReturnedByTheCore")
                                             }),
                                     )
+                                    .when(!running && has_profile, |col| {
+                                        col.child(
+                                            div()
+                                                .id("rules-empty-start-core")
+                                                .h(px(32.0))
+                                                .px(px(14.0))
+                                                .rounded(px(8.0))
+                                                .bg(p.primary)
+                                                .text_color(p.primary_foreground)
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .text_xs()
+                                                .font_medium()
+                                                .cursor_pointer()
+                                                .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                                                .on_click(move |_, _, cx| {
+                                                    st_start.update(cx, |s, cx| s.toggle_kernel(cx));
+                                                })
+                                                .child(lucide_icon("power", px(13.0), p.primary_foreground))
+                                                .child(cx.t("dashboard", "startCore")),
+                                        )
+                                    })
                             })
                             .when(filtered_count > 0, |col| {
                                 col.child(
@@ -641,10 +673,13 @@ impl RulesPageView {
                             )
                             .child(
                                 div()
+                                    .id("split-route-list")
                                     .flex()
                                     .flex_wrap()
+                                    .max_h(px(120.0))
+                                    .overflow_y_scroll()
                                     .gap(px(5.0))
-                                    .children(route_options.iter().take(8).enumerate().map(|(i, r)| {
+                                    .children(route_options.iter().enumerate().map(|(i, r)| {
                                         let active = i == (self.split_route_idx % route_options.len().max(1));
                                         div()
                                             .id(("split-route", i))

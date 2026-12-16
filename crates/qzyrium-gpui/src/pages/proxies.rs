@@ -80,6 +80,11 @@ impl ProxiesPageView {
             _subs: vec![sub1, sub2],
         }
     }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = gpui::Focusable::focus_handle(self.search_input.read(cx), cx);
+        window.focus(&handle, cx);
+    }
 }
 
 impl Render for ProxiesPageView {
@@ -170,10 +175,13 @@ impl Render for ProxiesPageView {
                     filtered_nodes.sort_by_key(|name| name.to_lowercase());
                 }
                 ProxySortMode::Latency => {
-                    filtered_nodes.sort_by_key(|name| match s.proxies_ui.delays.get(name).copied() {
-                        Some(d) if d > 0 => d,
-                        None => 999_998,
-                        Some(_) => 999_999,
+                    filtered_nodes.sort_by_key(|name| {
+                        let d = match s.proxies_ui.delays.get(name).copied() {
+                            Some(d) if d > 0 => d,
+                            None => 999_998,
+                            Some(_) => 999_999,
+                        };
+                        (d, name.to_lowercase())
                     });
                 }
                 ProxySortMode::Default => {}
@@ -585,6 +593,8 @@ impl Render for ProxiesPageView {
                     .flex()
                     .flex_col()
                     .when(!has_groups, |el| {
+                        let st_go_profiles = self.state.clone();
+                        let has_any_profile = !self.state.read(cx).profiles_ui.items.is_empty();
                         el.items_center()
                             .justify_center()
                             .p(px(32.0))
@@ -618,6 +628,42 @@ impl Render for ProxiesPageView {
                                         "proxies",
                                         "importASubscriptionInTheProfilesTabToPopulateProxyNodes",
                                     )),
+                            )
+                            .child(
+                                div()
+                                    .id("proxies-empty-go-profiles")
+                                    .mt(px(4.0))
+                                    .h(px(34.0))
+                                    .px(px(14.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.primary)
+                                    .text_color(p.primary_foreground)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_xs()
+                                    .font_medium()
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                                    .on_click(move |_, _, cx| {
+                                        st_go_profiles.update(cx, |s, cx| {
+                                            if !has_any_profile {
+                                                s.profiles_ui.add_dialog_open = true;
+                                            }
+                                            s.set_tab(crate::state::NavTab::Profiles, cx);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        if has_any_profile { "tabler/files" } else { "plus" },
+                                        px(14.0),
+                                        p.primary_foreground,
+                                    ))
+                                    .child(if has_any_profile {
+                                        cx.t("common", "profiles")
+                                    } else {
+                                        cx.t("profiles", "addSubscription")
+                                    }),
                             )
                     })
                     .when(no_matches, |el| {
@@ -1155,11 +1201,11 @@ fn render_proxy_node_card(
                                 "svc-check-{}:{}",
                                 group_name, nname_svc
                             )))
-                            .w(px(0.0))
+                            .w(px(28.0))
                             .h(px(28.0))
                             .opacity(0.0)
                             .overflow_hidden()
-                            .group_hover("proxy-node", |st| st.w(px(28.0)).opacity(1.0))
+                            .group_hover("proxy-node", |st| st.opacity(1.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1793,10 +1839,47 @@ fn render_service_check_dialog(
                                 )
                         })),
                 )
-                .child(
+                .child({
+                    let st_recheck = state_entity.clone();
+                    let node_recheck = node.clone();
+                    let recheck_lbl = cx.t("rules", "refresh");
                     div()
                         .flex()
-                        .justify_end()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("svc-recheck-btn")
+                                .px(px(12.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(p.border)
+                                .bg(p.background)
+                                .text_xs()
+                                .text_color(p.foreground)
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(running, |b| b.opacity(0.5))
+                                .when(!running, |b| {
+                                    b.cursor_pointer()
+                                        .hover(move |st| st.bg(p.muted))
+                                        .on_click(move |_, _, cx| {
+                                            st_recheck.update(cx, |s, cx| {
+                                                s.run_service_check_opts(
+                                                    node_recheck.clone(),
+                                                    tab,
+                                                    true,
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                })
+                                .child(lucide_icon("refresh-cw", px(13.0), p.muted_foreground))
+                                .child(recheck_lbl),
+                        )
                         .child(
                             div()
                                 .id("svc-done-btn")
@@ -1813,8 +1896,8 @@ fn render_service_check_dialog(
                                     });
                                 })
                                 .child(close_lbl),
-                        ),
-                ),
+                        )
+                }),
         )
 }
 
