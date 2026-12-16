@@ -88,6 +88,8 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev libfontconfig1-dev libvulkan-dev libssl-dev libzstd-dev libasound2-dev libclang-dev libdbus-1-dev pkg-config
       - &resources
         name: Prepare and verify Mihomo and geodata
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python scripts/release.py prepare
       - name: Test HTTP proxy and shutdown on loopback
         run: python scripts/test-proxy.py

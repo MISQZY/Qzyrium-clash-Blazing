@@ -45,11 +45,17 @@ def fetch(url, expected):
 
 
 def latest_core():
-    release = json.loads(subprocess.check_output([
+    cmd = [
         "curl.exe" if OS == "windows" else "curl", "-fsSL", "--proto", "=https",
         "--retry", "3", "--max-time", "60",
-        "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
-    ]))
+        "-H", "User-Agent: Qzyrium-Release/1.0",
+        "-H", "Accept: application/vnd.github+json",
+    ]
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        cmd.extend(["-H", f"Authorization: Bearer {token}"])
+    cmd.append("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")
+    release = json.loads(subprocess.check_output(cmd))
     tag = release["tag_name"]
     filename = f"mihomo-{OS}-amd64-v1-{tag}" + (".zip" if OS == "windows" else ".gz")
     asset = next((a for a in release["assets"] if a["name"] == filename), None)
