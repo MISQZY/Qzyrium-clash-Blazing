@@ -28,11 +28,36 @@ fn parse(input: &str) -> Option<(u32,u32)> {
             _ => {
                 if key.is_some() {return None;}
                 key = Some(match w.as_str() {
-                    "space"=>32, "enter"|"return"=>13, "tab"=>9, "backspace"=>8, "delete"=>46,
-                    "home"=>36, "end"=>35, "pageup"=>33, "pagedown"=>34, "insert"=>45,
-                    "left"=>37,"up"=>38,"right"=>39,"down"=>40,
-                    x if x.len()==1 && x.as_bytes()[0].is_ascii_alphanumeric()=>x.as_bytes()[0].to_ascii_uppercase() as u32,
-                    x => 111 + x.strip_prefix('f')?.parse::<u32>().ok().filter(|n|(1..=24).contains(n))?,
+                    "space" => 32,
+                    "enter" | "return" => 13,
+                    "tab" => 9,
+                    "backspace" => 8,
+                    "delete" => 46,
+                    "esc" | "escape" => 27,
+                    "home" => 36,
+                    "end" => 35,
+                    "pageup" => 33,
+                    "pagedown" => 34,
+                    "insert" => 45,
+                    "left" => 37,
+                    "up" => 38,
+                    "right" => 39,
+                    "down" => 40,
+                    "-" | "minus" => 0xBD,
+                    "=" | "equal" | "plus" => 0xBB,
+                    "[" | "bracketleft" => 0xDB,
+                    "]" | "bracketright" => 0xDD,
+                    "\\" | "backslash" => 0xDC,
+                    ";" | "semicolon" => 0xBA,
+                    "'" | "quote" => 0xDE,
+                    "," | "comma" => 0xBC,
+                    "." | "period" => 0xBE,
+                    "/" | "slash" => 0xBF,
+                    "`" | "backquote" => 0xC0,
+                    x if x.len() == 1 && x.as_bytes()[0].is_ascii_alphanumeric() => {
+                        x.as_bytes()[0].to_ascii_uppercase() as u32
+                    }
+                    x => 111 + x.strip_prefix('f')?.parse::<u32>().ok().filter(|n| (1..=24).contains(n))?,
                 });
                 continue;
             }
@@ -111,7 +136,11 @@ pub fn install(state:Entity<AppState>,window:&mut Window,cx:&mut App){
                         release(&current);
                         if let Err(failed)=register(&next){
                             if register(&current).is_err(){current.clear();}
-                            return Err(value[ACTIONS[(failed-1) as usize]].to_string());
+                            let label = value[ACTIONS[(failed-1) as usize]]
+                                .as_str()
+                                .unwrap_or("")
+                                .to_string();
+                            return Err(label);
                         }
                         current=next;
                         Ok(())
@@ -138,36 +167,57 @@ pub fn install(state:Entity<AppState>,window:&mut Window,cx:&mut App){
         let mut applied=None;
         let mut rollback=false;
         while let Some(event)=incoming.recv().await {
-            if cx.update(|window,cx| {
-                state.update(cx,|s,cx| match event {
-                    Event::Trigger(1)=>window.activate_window(),
-                    Event::Trigger(2)=>s.set_connection_routing(if s.sys_proxy_enabled {"off"} else {"sysproxy"},cx),
-                    Event::Trigger(3)=>s.set_connection_routing(if s.tun_enabled {"off"} else {"tun"},cx),
-                    Event::Trigger(4)=>s.update_mode(TunnelMode::Rule,cx),
-                    Event::Trigger(5)=>s.update_mode(TunnelMode::Global,cx),
-                    Event::Trigger(6)=>s.update_mode(TunnelMode::Direct,cx),
-                    Event::Trigger(_)=>{},
-                    Event::Applied(value,result)=>{
-                        if value!=s.settings["general"]["shortcuts"]{return;}
+            if cx.update(|window, cx| match event {
+                Event::Trigger(1) => crate::restore_window(&state, window, cx),
+                _ => state.update(cx, |s, cx| match event {
+                    Event::Trigger(2) => {
+                        let enable_proxy = !s.sys_proxy_enabled;
+                        s.set_connection_routing(if enable_proxy { "sysproxy" } else { "off" }, cx);
+                        if enable_proxy && s.core_status != qzyrium_gpui::CoreState::Running {
+                            s.start_kernel(cx);
+                        }
+                    }
+                    Event::Trigger(3) => {
+                        let enable_tun = !s.tun_enabled;
+                        s.set_connection_routing(if enable_tun { "tun" } else { "off" }, cx);
+                        if enable_tun && s.core_status != qzyrium_gpui::CoreState::Running {
+                            s.start_kernel(cx);
+                        }
+                    }
+                    Event::Trigger(4) => s.update_mode(TunnelMode::Rule, cx),
+                    Event::Trigger(5) => s.update_mode(TunnelMode::Global, cx),
+                    Event::Trigger(6) => s.update_mode(TunnelMode::Direct, cx),
+                    Event::Trigger(_) => {}
+                    Event::Applied(value, result) => {
+                        if value != s.settings["general"]["shortcuts"] {
+                            return;
+                        }
                         match result {
-                            Ok(())=>{
-                                if applied.is_some() && !rollback {s.push_toast(cx.t("networksettings","changesSaved"),ToastKind::Success,cx);}
-                                applied=Some(value);
-                                rollback=false;
+                            Ok(()) => {
+                                applied = Some(value);
+                                rollback = false;
                             }
-                            Err(key)=>{
+                            Err(key) => {
                                 if !rollback {
-                                    if let Some(old)=&applied {
-                                        rollback=true;
-                                        s.save_settings_patch(json!({"general":{"shortcuts":old}}),cx);
+                                    if let Some(old) = &applied {
+                                        rollback = true;
+                                        s.save_settings_patch(json!({"general":{"shortcuts":old}}), cx);
                                     }
                                 }
-                                s.push_toast(format!("{} — {}",cx.t("networksettings","shortcutsGroup"),key),ToastKind::Error,cx);
+                                s.push_toast(
+                                    format!("{} — {}", cx.t("networksettings", "shortcutsGroup"), key),
+                                    ToastKind::Error,
+                                    cx,
+                                );
                             }
                         }
                     }
-                });
-            }).is_err(){break;}
+                }),
+            })
+            .is_err()
+            {
+                break;
+            }
         }
     }).detach();
 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::{broadcast, watch, Mutex};
 use tracing::{info, warn};
 
 pub fn resolve_resource_file(subpath: &str) -> Option<PathBuf> {
@@ -31,23 +31,49 @@ pub fn resolve_resource_file(subpath: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-/// Ensure required GeoIP/GeoSite databases are copied into `run_dir` before Mihomo starts.
+/// Ensure required GeoIP/GeoSite databases are copied into `run_dir` before Mihomo starts,
+/// refreshing existing copies when bundled resources are newer (e.g., after an app upgrade).
 pub fn install_geo_resources(run_dir: &Path) {
     let _ = std::fs::create_dir_all(run_dir);
-    for (src_name, dst_name) in [
-        ("files/country.mmdb", "Country.mmdb"),
-        ("files/country.mmdb", "country.mmdb"),
-        ("files/geoip.dat", "geoip.dat"),
-        ("files/geosite.dat", "geosite.dat"),
-    ] {
+    let pairs: &[(&str, &str)] = if cfg!(windows) {
+        &[
+            ("files/country.mmdb", "Country.mmdb"),
+            ("files/geoip.dat", "geoip.dat"),
+            ("files/geosite.dat", "geosite.dat"),
+        ]
+    } else {
+        &[
+            ("files/country.mmdb", "Country.mmdb"),
+            ("files/country.mmdb", "country.mmdb"),
+            ("files/geoip.dat", "geoip.dat"),
+            ("files/geosite.dat", "geosite.dat"),
+        ]
+    };
+    for (src_name, dst_name) in pairs {
         let dst = run_dir.join(dst_name);
-        if !dst.exists() {
-            if let Some(src) = resolve_resource_file(src_name) {
-                if let Err(e) = std::fs::copy(&src, &dst) {
-                    warn!("Failed to copy {:?} -> {:?}: {}", src, dst, e);
-                } else {
-                    info!("Installed geo resource {:?}", dst_name);
-                }
+        let Some(src) = resolve_resource_file(src_name) else {
+            continue;
+        };
+        let needs_copy = match (std::fs::metadata(&src), std::fs::metadata(&dst)) {
+            (_, Err(_)) => true,
+            (Ok(sm), Ok(dm)) => {
+                dm.len() == 0
+                    || sm
+                        .modified()
+                        .ok()
+                        .zip(dm.modified().ok())
+                        .is_some_and(|(s_mt, d_mt)| s_mt > d_mt)
+            }
+            _ => false,
+        };
+        if needs_copy {
+            if dst_name.eq_ignore_ascii_case("Country.mmdb") {
+                qzyrium_core::geo::LocalGeoIp::clear_cache();
+            }
+            if let Err(e) = std::fs::copy(&src, &dst) {
+                warn!("Failed to copy {:?} -> {:?}: {}", src, dst, e);
+            } else {
+                info!("Installed/refreshed geo resource {:?}", dst_name);
             }
         }
     }
@@ -56,7 +82,10 @@ pub fn install_geo_resources(run_dir: &Path) {
 pub fn classify_kernel_failure(stderr_text: &str) -> KernelFailure {
     let lower = stderr_text.to_ascii_lowercase();
     if lower.contains("access is denied")
+        || lower.contains("отказано в доступе")
         || lower.contains("operation not permitted")
+        || lower.contains("eacces")
+        || lower.contains("eperm")
         || lower.contains("requires elevation")
         || (lower.contains("tun") && (lower.contains("privilege") || lower.contains("permission")))
     {
@@ -66,7 +95,7 @@ pub fn classify_kernel_failure(stderr_text: &str) -> KernelFailure {
             details: Some(stderr_text.trim().to_string()),
         };
     }
-    if lower.contains("wintun") || lower.contains("tun") && lower.contains("error") {
+    if lower.contains("wintun") || (lower.contains("tun") && lower.contains("error")) {
         return KernelFailure {
             kind: KernelFailureKind::TunDriverError,
             message: "Failed to initialize TUN network interface".into(),
@@ -75,7 +104,10 @@ pub fn classify_kernel_failure(stderr_text: &str) -> KernelFailure {
     }
     if lower.contains("bind:")
         || lower.contains("address already in use")
+        || lower.contains("eaddrinuse")
+        || lower.contains("10048")
         || lower.contains("only one usage of each socket")
+        || lower.contains("разрешается только одно использование")
     {
         return KernelFailure {
             kind: KernelFailureKind::PortInUse,
@@ -106,6 +138,9 @@ pub struct MihomoSupervisor {
     lifecycle_lock: Arc<Mutex<()>>,
     binary_path: Arc<Mutex<PathBuf>>,
     log_tx: broadcast::Sender<LogMessage>,
+    running_tx: watch::Sender<bool>,
+    recent_stderr: Arc<std::sync::Mutex<Vec<String>>>,
+    low_memory_mode: std::sync::atomic::AtomicBool,
 }
 
 impl Default for MihomoSupervisor {
@@ -128,12 +163,32 @@ impl MihomoSupervisor {
 
     pub fn with_binary(binary_path: PathBuf) -> Self {
         let (log_tx, _) = broadcast::channel(512);
+        let (running_tx, _) = watch::channel(false);
         Self {
             child: Arc::new(Mutex::new(None)),
             lifecycle_lock: Arc::new(Mutex::new(())),
             binary_path: Arc::new(Mutex::new(binary_path)),
             log_tx,
+            running_tx,
+            recent_stderr: Arc::new(std::sync::Mutex::new(Vec::new())),
+            low_memory_mode: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn set_low_memory_mode(&self, enabled: bool) {
+        self.low_memory_mode
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn subscribe_running(&self) -> watch::Receiver<bool> {
+        self.running_tx.subscribe()
+    }
+
+    pub fn recent_stderr_summary(&self) -> String {
+        self.recent_stderr
+            .lock()
+            .map(|buf| buf.join("\n"))
+            .unwrap_or_default()
     }
 
     pub fn subscribe_logs(&self) -> broadcast::Receiver<LogMessage> {
@@ -177,7 +232,8 @@ impl MihomoSupervisor {
         if !bin.exists() {
             bail!("Mihomo binary not found at {:?}", bin);
         }
-        install_geo_resources(work_dir);
+        let wd = work_dir.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || install_geo_resources(&wd)).await;
         let mut cmd = Command::new(&bin);
         cmd.kill_on_drop(true);
         cmd.arg("-t")
@@ -232,7 +288,11 @@ impl MihomoSupervisor {
             bail!("Mihomo binary not found at {:?}", bin);
         }
 
-        install_geo_resources(work_dir);
+        let wd = work_dir.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || install_geo_resources(&wd)).await;
+        if let Ok(mut buf) = self.recent_stderr.lock() {
+            buf.clear();
+        }
 
         info!(
             "Starting Mihomo core: {:?} with config {:?}",
@@ -244,6 +304,18 @@ impl MihomoSupervisor {
         if let Some(cp) = controller_port {
             cmd.arg("-ext-ctl").arg(format!("127.0.0.1:{}", cp));
         }
+        let low_mem = self
+            .low_memory_mode
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mem_limit = std::env::var("QZYRIUM_MIHOMO_MEMLIMIT").unwrap_or_else(|_| {
+            if low_mem {
+                "32MiB".to_string()
+            } else {
+                "48MiB".to_string()
+            }
+        });
+        cmd.env("GOGC", if low_mem { "20" } else { "35" });
+        cmd.env("GOMEMLIMIT", mem_limit);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
         #[cfg(windows)]
@@ -255,12 +327,18 @@ impl MihomoSupervisor {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("Failed to spawn {:?}", bin))?;
+        #[cfg(windows)]
+        if let Err(error) = crate::process_job::protect_core(&child) {
+            tracing::warn!("{error}");
+        }
         let pid = child.id().unwrap_or(0);
         info!("Mihomo core spawned with PID: {}", pid);
 
         // Drain stdout & stderr asynchronously so OS pipe buffers NEVER fill and deadlock Mihomo!
+        // Tag Mihomo stdout/stderr as LogSource::Mihomo (not LogSource::App).
         if let Some(stdout) = child.stdout.take() {
             let tx = self.log_tx.clone();
+            let err_buf = self.recent_stderr.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
@@ -269,11 +347,19 @@ impl MihomoSupervisor {
                         continue;
                     }
                     let level = detect_log_level(trimmed);
+                    if level == "error" {
+                        if let Ok(mut buf) = err_buf.lock() {
+                            if buf.len() >= 16 {
+                                buf.remove(0);
+                            }
+                            buf.push(trimmed.to_string());
+                        }
+                    }
                     let _ = tx.send(LogMessage {
                         log_type: level,
                         payload: trimmed.to_string(),
                         time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                        source: LogSource::App,
+                        source: LogSource::Mihomo,
                         timestamp_ms: chrono::Utc::now().timestamp_millis(),
                     });
                 }
@@ -282,6 +368,7 @@ impl MihomoSupervisor {
 
         if let Some(stderr) = child.stderr.take() {
             let tx = self.log_tx.clone();
+            let err_buf = self.recent_stderr.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
@@ -289,12 +376,18 @@ impl MihomoSupervisor {
                     if trimmed.is_empty() {
                         continue;
                     }
+                    if let Ok(mut buf) = err_buf.lock() {
+                        if buf.len() >= 16 {
+                            buf.remove(0);
+                        }
+                        buf.push(trimmed.to_string());
+                    }
                     let level = detect_log_level(trimmed);
                     let _ = tx.send(LogMessage {
                         log_type: level,
                         payload: trimmed.to_string(),
                         time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                        source: LogSource::App,
+                        source: LogSource::Mihomo,
                         timestamp_ms: chrono::Utc::now().timestamp_millis(),
                     });
                 }
@@ -302,10 +395,11 @@ impl MihomoSupervisor {
         }
 
         *self.child.lock().await = Some(child);
+        let _ = self.running_tx.send(true);
         Ok(pid)
     }
 
-    /// Wait until Mihomo REST controller responds to `/version` (up to `timeout`).
+    /// Wait until Mihomo REST controller responds to `/version` and `/proxies` (up to `timeout`).
     pub async fn wait_controller_ready(
         &self,
         api: &MihomoApiClient,
@@ -314,10 +408,17 @@ impl MihomoSupervisor {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             if !self.is_running().await {
-                bail!("Mihomo process exited unexpectedly during startup");
+                let stderr = self.recent_stderr_summary();
+                if stderr.is_empty() {
+                    bail!("Mihomo process exited unexpectedly during startup");
+                }
+                let fail = classify_kernel_failure(&stderr);
+                bail!("{}: {}", fail.message, fail.details.unwrap_or_default());
             }
             if let Ok(ver) = api.get_version().await {
-                return Ok(ver);
+                if api.get_proxies().await.is_ok() {
+                    return Ok(ver);
+                }
             }
             if tokio::time::Instant::now() >= deadline {
                 bail!("Timed out waiting for Mihomo controller API");
@@ -337,54 +438,93 @@ impl MihomoSupervisor {
     }
 
     async fn stop_inner(&self, api: Option<&MihomoApiClient>) -> Result<()> {
+        let is_alive = {
+            let mut lock = self.child.lock().await;
+            match lock.as_mut() {
+                Some(child) => {
+                    if child.try_wait()?.is_some() {
+                        *lock = None;
+                        false
+                    } else {
+                        true
+                    }
+                }
+                None => false,
+            }
+        };
+
+        if !is_alive {
+            let _ = self.running_tx.send(false);
+            return Ok(());
+        }
+
+        // Perform HTTP graceful shutdown OUTSIDE `self.child` mutex so `is_running()` never stalls!
+        if let Some(client) = api {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(600),
+                client.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
+            )
+            .await;
+            let _ = tokio::time::timeout(
+                Duration::from_millis(400),
+                client.close_all_connections(),
+            )
+            .await;
+        }
+
         let mut lock = self.child.lock().await;
         if let Some(child) = lock.as_mut() {
-            if child.try_wait()?.is_some() {
-                *lock = None;
-                return Ok(());
-            }
-            if let Some(client) = api {
-                // Gracefully tear down TUN interface and close connections before killing
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(600),
-                    client.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
-                )
-                .await;
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(400),
-                    client.close_all_connections(),
-                )
-                .await;
-            }
             if child.try_wait()?.is_none() {
-                child.kill().await?;
+                #[cfg(unix)]
+                if let Some(pid) = child.id() {
+                    unsafe {
+                        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                    }
+                    let _ = tokio::time::timeout(Duration::from_millis(800), child.wait()).await;
+                }
+                if child.try_wait()?.is_none() {
+                    child.kill().await?;
+                }
             }
             *lock = None;
             info!("Mihomo core process stopped");
         }
+        let _ = self.running_tx.send(false);
         Ok(())
     }
 
     pub async fn is_running(&self) -> bool {
         let mut lock = self.child.lock().await;
-        if let Some(ref mut child) = *lock {
+        let running = if let Some(ref mut child) = *lock {
             matches!(child.try_wait(), Ok(None))
         } else {
             false
+        };
+        if !running && *self.running_tx.borrow() {
+            let _ = self.running_tx.send(false);
         }
+        running
     }
 }
 
 fn detect_log_level(line: &str) -> String {
     let lower = line.to_ascii_lowercase();
-    if lower.contains("level=error") || lower.contains("level=fatal") || lower.contains("error") {
+    if lower.contains("level=error")
+        || lower.contains("level=fatal")
+        || lower.starts_with("erro[")
+        || lower.starts_with("fata[")
+        || lower.contains(" [error] ")
+        || lower.contains(" fatal ")
+    {
         "error".to_string()
     } else if lower.contains("level=warning")
         || lower.contains("level=warn")
-        || lower.contains("warn")
+        || lower.starts_with("warn[")
+        || lower.contains(" [warn] ")
+        || lower.contains(" [warning] ")
     {
         "warning".to_string()
-    } else if lower.contains("level=debug") {
+    } else if lower.contains("level=debug") || lower.starts_with("debu[") {
         "debug".to_string()
     } else {
         "info".to_string()

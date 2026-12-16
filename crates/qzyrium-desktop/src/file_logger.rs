@@ -3,17 +3,20 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
 
 struct StreamWriter {
     dir: PathBuf,
     filename: &'static str,
+    prefix: &'static str,
     writer: Option<BufWriter<File>>,
     bytes_written: u64,
     lines_since_flush: u32,
+    rotation_seq: u32,
 }
 
 impl StreamWriter {
-    fn new(dir: PathBuf, filename: &'static str) -> Self {
+    fn new(dir: PathBuf, filename: &'static str, prefix: &'static str) -> Self {
         let _ = fs::create_dir_all(&dir);
         let bytes_written = fs::metadata(dir.join(filename))
             .map(|m| m.len())
@@ -21,28 +24,44 @@ impl StreamWriter {
         Self {
             dir,
             filename,
+            prefix,
             writer: None,
             bytes_written,
             lines_since_flush: 0,
+            rotation_seq: 0,
         }
     }
 
-    fn write_entry(&mut self, msg: &LogMessage, max_size_mb: u64, max_archives: usize) {
+    fn flush(&mut self) {
+        if let Some(ref mut w) = self.writer {
+            let _ = w.flush();
+            self.lines_since_flush = 0;
+        }
+    }
+
+    fn write_entry(
+        &mut self,
+        msg: &LogMessage,
+        max_size_mb: u64,
+        max_archives: usize,
+        retention_days: u64,
+    ) {
         let max_bytes = max_size_mb.max(1) * 1024 * 1024;
         if self.bytes_written >= max_bytes {
             if let Some(mut w) = self.writer.take() {
                 let _ = w.flush();
             }
             let path = self.dir.join(self.filename);
-            let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+            let ts = chrono::Local::now().format("%Y%m%d-%H%M%S-%3f");
+            self.rotation_seq = self.rotation_seq.wrapping_add(1);
             let archived = self.dir.join(format!(
-                "{}.{}.log",
-                self.filename.trim_end_matches(".log"),
-                ts
+                "{}.{}-{}.log",
+                self.prefix, ts, self.rotation_seq
             ));
-            let _ = fs::rename(&path, archived);
-            prune_archives(&self.dir, max_archives.max(1));
-            self.bytes_written = 0;
+            if fs::rename(&path, archived).is_ok() {
+                self.bytes_written = 0;
+                prune_archives(&self.dir, self.prefix, max_archives.max(1), retention_days);
+            }
         }
 
         if self.writer.is_none() {
@@ -82,35 +101,69 @@ impl FileLogger {
             app: Mutex::new(StreamWriter::new(
                 data_dir.join("logs").join("app"),
                 "app.log",
+                "app",
             )),
             conn: Mutex::new(StreamWriter::new(
                 data_dir.join("logs").join("connections"),
                 "connections.log",
+                "connections",
             )),
         }
     }
 
     pub fn write_log(&self, msg: &LogMessage, max_size_mb: u64, max_archives: usize) {
+        self.write_log_with_retention(msg, max_size_mb, max_archives, 30);
+    }
+
+    pub fn write_log_with_retention(
+        &self,
+        msg: &LogMessage,
+        max_size_mb: u64,
+        max_archives: usize,
+        retention_days: u64,
+    ) {
         let target = match msg.source {
             LogSource::App => &self.app,
             LogSource::Mihomo => &self.conn,
         };
         if let Ok(mut guard) = target.lock() {
-            guard.write_entry(msg, max_size_mb, max_archives);
+            guard.write_entry(msg, max_size_mb, max_archives, retention_days);
+        }
+    }
+
+    pub fn flush(&self) {
+        if let Ok(mut guard) = self.app.lock() {
+            guard.flush();
+        }
+        if let Ok(mut guard) = self.conn.lock() {
+            guard.flush();
         }
     }
 }
 
-fn prune_archives(dir: &Path, keep: usize) {
+impl Drop for FileLogger {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+fn prune_archives(dir: &Path, prefix: &str, keep: usize, retention_days: u64) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<(PathBuf, std::time::SystemTime)> = entries
+    let archive_prefix = format!("{prefix}.");
+    let cutoff = if retention_days > 0 {
+        SystemTime::now().checked_sub(Duration::from_secs(retention_days.saturating_mul(86_400)))
+    } else {
+        None
+    };
+    let mut files: Vec<(PathBuf, SystemTime)> = entries
         .flatten()
         .filter_map(|e| {
             let p = e.path();
             let name = p.file_name()?.to_str()?;
-            if name == "app.log" || name == "connections.log" {
+            // Only prune rotated archives matching `<prefix>.*.log`; never touch `panic.log` or active logs
+            if !name.starts_with(&archive_prefix) || !name.ends_with(".log") {
                 return None;
             }
             let modified = e.metadata().ok()?.modified().ok()?;
@@ -118,7 +171,10 @@ fn prune_archives(dir: &Path, keep: usize) {
         })
         .collect();
     files.sort_by_key(|item| std::cmp::Reverse(item.1));
-    for (old, _) in files.into_iter().skip(keep) {
-        let _ = fs::remove_file(old);
+    for (idx, (path, modified)) in files.into_iter().enumerate() {
+        let expired = cutoff.is_some_and(|c| modified < c);
+        if idx >= keep || expired {
+            let _ = fs::remove_file(path);
+        }
     }
 }

@@ -1,10 +1,31 @@
-use anyhow::Result;
-use tracing::{info, warn};
+use anyhow::{bail, Result};
+use tracing::info;
 
-/// Configure Windows autostart via HKCU Run registry key or elevated Scheduled Task.
+#[cfg(windows)]
+fn system32_binary(name: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(name)
+}
+
+#[cfg(windows)]
+fn xml_escape(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Configure Windows autostart via HKCU Run registry key or elevated Scheduled Task
+/// (using XML so battery & 72h execution time limits never kill the VPN).
 pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()> {
     #[cfg(windows)]
     {
+        use std::io::Write;
         use std::os::windows::process::CommandExt;
         use std::process::Command;
         use winreg::enums::*;
@@ -13,8 +34,13 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         let exe = std::env::current_exe()?;
         let exe_str = exe.to_string_lossy().to_string();
-        let args = if silent { " --silent" } else { "" };
-        let cmd_val = format!("\"{}\"{}", exe_str, args);
+        let args = if silent { "--silent" } else { "" };
+        let cmd_val = if silent {
+            format!("\"{}\" --silent", exe_str)
+        } else {
+            format!("\"{}\"", exe_str)
+        };
+        let schtasks = system32_binary("schtasks.exe");
 
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let run_key = hkcu.open_subkey_with_flags(
@@ -22,50 +48,171 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
             KEY_SET_VALUE,
         )?;
 
-        // Always clean existing scheduled task first
-        let _ = Command::new("schtasks")
-            .args(["/Delete", "/TN", "QzyriumVPN", "/F"])
+        // Clean existing scheduled task first
+        let _ = Command::new(&schtasks)
+            .args(["/Delete", "/TN", crate::PRODUCT_NAME, "/F"])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
 
         if !enabled {
-            let _ = run_key.delete_value("QzyriumVPN");
+            let _ = run_key.delete_value(crate::PRODUCT_NAME);
             info!("Windows autostart disabled");
             return Ok(());
         }
 
         if as_admin {
-            let _ = run_key.delete_value("QzyriumVPN");
-            let out = Command::new("schtasks")
+            if !crate::elevation::is_elevated() {
+                bail!("Administrator privileges are required to register an elevated startup task");
+            }
+            let _ = run_key.delete_value(crate::PRODUCT_NAME);
+            let args_xml = if args.is_empty() {
+                String::new()
+            } else {
+                format!("<Arguments>{}</Arguments>", xml_escape(args))
+            };
+            let task_xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT3S</Delay>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{}</Command>
+      {}
+    </Exec>
+  </Actions>
+</Task>"#,
+                xml_escape(&exe_str),
+                args_xml
+            );
+            let mut tmp = tempfile::Builder::new().suffix(".xml").tempfile()?;
+            // UTF-16LE with BOM for schtasks /XML
+            let mut utf16 = Vec::with_capacity(2 + task_xml.len() * 2);
+            utf16.extend_from_slice(&[0xFF, 0xFE]);
+            for unit in task_xml.encode_utf16() {
+                utf16.extend_from_slice(&unit.to_le_bytes());
+            }
+            tmp.write_all(&utf16)?;
+            tmp.flush()?;
+            let out = Command::new(&schtasks)
                 .args([
                     "/Create",
-                    "/RL",
-                    "HIGHEST",
-                    "/SC",
-                    "ONLOGON",
                     "/TN",
-                    "QzyriumVPN",
-                    "/TR",
-                    &cmd_val,
+                    crate::PRODUCT_NAME,
+                    "/XML",
+                    &tmp.path().to_string_lossy(),
                     "/F",
                 ])
                 .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {
-                    info!("Windows elevated autostart task registered");
-                }
-                _ => {
-                    warn!("Failed to create elevated startup task; falling back to HKCU Run");
-                    run_key.set_value("QzyriumVPN", &cmd_val)?;
-                }
+                .output()?;
+            if out.status.success() {
+                info!("Windows elevated autostart task registered (XML)");
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr);
+                bail!("Failed to create elevated startup task: {}", err.trim());
             }
         } else {
-            run_key.set_value("QzyriumVPN", &cmd_val)?;
+            run_key.set_value(crate::PRODUCT_NAME, &cmd_val)?;
             info!("Windows HKCU Run autostart enabled");
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = as_admin;
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| anyhow::anyhow!("HOME environment variable not set"))?;
+        let agents_dir = home.join("Library").join("LaunchAgents");
+        let plist_path = agents_dir.join("com.misqzy.qzyrium.clash.blaze.plist");
+        if !enabled {
+            let _ = std::fs::remove_file(&plist_path);
+            info!("macOS LaunchAgent autostart disabled");
+            return Ok(());
+        }
+        std::fs::create_dir_all(&agents_dir)?;
+        let exe = std::env::current_exe()?;
+        let exe_str = exe.to_string_lossy();
+        let silent_arg = if silent {
+            "\n    <string>--silent</string>"
+        } else {
+            ""
+        };
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.misqzy.qzyrium.clash.blaze</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe_str}</string>{silent_arg}
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#
+        );
+        std::fs::write(&plist_path, plist)?;
+        info!("macOS LaunchAgent autostart enabled");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = as_admin;
+        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+            })
+            .ok_or_else(|| anyhow::anyhow!("HOME environment variable not set"))?;
+        let autostart_dir = config_dir.join("autostart");
+        let desktop_path = autostart_dir.join("qzyrium-clash-blaze.desktop");
+        if !enabled {
+            let _ = std::fs::remove_file(&desktop_path);
+            info!("Linux XDG autostart disabled");
+            return Ok(());
+        }
+        std::fs::create_dir_all(&autostart_dir)?;
+        let exe = std::env::current_exe()?;
+        let exec_line = if silent {
+            format!("\"{}\" --silent", exe.to_string_lossy())
+        } else {
+            format!("\"{}\"", exe.to_string_lossy())
+        };
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName={}\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+            crate::PRODUCT_NAME,
+            exec_line
+        );
+        std::fs::write(&desktop_path, entry)?;
+        info!("Linux XDG autostart enabled");
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (enabled, as_admin, silent);
     }

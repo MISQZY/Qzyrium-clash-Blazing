@@ -125,11 +125,17 @@ impl DesktopSysProxy {
         bypass: &[String],
         recovery_dir: Option<&Path>,
     ) -> Result<()> {
+        let host_trimmed = host.trim();
+        let proxy_endpoint = if host_trimmed.contains(':') && !host_trimmed.starts_with('[') {
+            format!("[{host_trimmed}]:{port}")
+        } else {
+            format!("{host_trimmed}:{port}")
+        };
         Self::apply(enable, recovery_dir, |target| {
             target.proxy_enable = Some(1);
-            target.proxy_server = Some(format!("{host}:{port}"));
+            target.proxy_server = Some(proxy_endpoint);
             target.proxy_override = Some(if bypass.is_empty() {
-                "localhost;127.*;10.*;172.16.*;192.168.*;<local>".to_owned()
+                "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>".to_owned()
             } else {
                 bypass.join(";")
             });
@@ -144,7 +150,139 @@ impl DesktopSysProxy {
         })
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    fn apply(
+        enable: bool,
+        _: Option<&Path>,
+        configure: impl FnOnce(&mut ProxyRecoverySnapshot),
+    ) -> Result<()> {
+        let mut target = ProxyRecoverySnapshot::default();
+        configure(&mut target);
+
+        let list = std::process::Command::new("networksetup")
+            .arg("-listallnetworkservices")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&list.stdout);
+        let services: Vec<&str> = stdout
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with('*'))
+            .collect();
+
+        for svc in services {
+            if !enable {
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setwebproxystate", svc, "off"])
+                    .output();
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setsecurewebproxystate", svc, "off"])
+                    .output();
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setsocksfirewallproxystate", svc, "off"])
+                    .output();
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setautoproxystate", svc, "off"])
+                    .output();
+            } else if let Some(ref pac) = target.auto_config_url {
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setautoproxyurl", svc, pac])
+                    .output();
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setautoproxystate", svc, "on"])
+                    .output();
+            } else if let Some(ref server) = target.proxy_server {
+                let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", "7895"));
+                let host_clean = host.trim_matches(|c| c == '[' || c == ']');
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setwebproxy", svc, host_clean, port])
+                    .output();
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setsecurewebproxy", svc, host_clean, port])
+                    .output();
+                let _ = std::process::Command::new("networksetup")
+                    .args(["-setsocksfirewallproxy", svc, host_clean, port])
+                    .output();
+                if let Some(ref ovr) = target.proxy_override {
+                    let mut args = vec!["-setproxybypassdomains".to_string(), svc.to_string()];
+                    args.extend(
+                        ovr.split(';')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && *s != "<local>")
+                            .map(String::from),
+                    );
+                    if args.len() > 2 {
+                        let _ = std::process::Command::new("networksetup")
+                            .args(&args)
+                            .output();
+                    }
+                }
+            }
+        }
+        info!("Updated macOS system proxy (enable={enable})");
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn apply(
+        enable: bool,
+        _: Option<&Path>,
+        configure: impl FnOnce(&mut ProxyRecoverySnapshot),
+    ) -> Result<()> {
+        let mut target = ProxyRecoverySnapshot::default();
+        configure(&mut target);
+
+        let run_gsettings = |args: &[&str]| -> Result<()> {
+            let status = std::process::Command::new("gsettings").args(args).status();
+            match status {
+                Ok(s) if s.success() => Ok(()),
+                Ok(_) if !enable => Ok(()),
+                Ok(s) => anyhow::bail!("gsettings failed with status {s}"),
+                Err(e) if !enable => {
+                    warn!("gsettings unavailable during proxy disable: {e}");
+                    Ok(())
+                }
+                Err(e) => anyhow::bail!("gsettings unavailable on this Linux session: {e}"),
+            }
+        };
+
+        if !enable {
+            return run_gsettings(&["set", "org.gnome.system.proxy", "mode", "none"]);
+        }
+
+        if let Some(ref pac) = target.auto_config_url {
+            run_gsettings(&["set", "org.gnome.system.proxy", "autoconfig-url", pac])?;
+            run_gsettings(&["set", "org.gnome.system.proxy", "mode", "auto"])?;
+        } else if let Some(ref server) = target.proxy_server {
+            let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", "7895"));
+            let host_clean = host.trim_matches(|c| c == '[' || c == ']');
+            for schema in [
+                "org.gnome.system.proxy.http",
+                "org.gnome.system.proxy.https",
+                "org.gnome.system.proxy.socks",
+            ] {
+                run_gsettings(&["set", schema, "host", host_clean])?;
+                run_gsettings(&["set", schema, "port", port])?;
+            }
+            if let Some(ref ovr) = target.proxy_override {
+                let items: Vec<String> = ovr
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "<local>")
+                    .map(|s| format!("'{}'", s.replace('\'', "")))
+                    .collect();
+                if !items.is_empty() {
+                    let list = format!("[{}]", items.join(", "));
+                    let _ = run_gsettings(&["set", "org.gnome.system.proxy", "ignore-hosts", &list]);
+                }
+            }
+            run_gsettings(&["set", "org.gnome.system.proxy", "mode", "manual"])?;
+        }
+        info!("Updated Linux GNOME system proxy (enable={enable})");
+        Ok(())
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     fn apply(
         enable: bool,
         _: Option<&Path>,
@@ -167,7 +305,7 @@ impl DesktopSysProxy {
         let dir = match recovery_dir {
             Some(dir) => dir,
             None => {
-                default_dir = PathBuf::from(std::env::var("APPDATA")?).join("Qzyrium-clash");
+                default_dir = PathBuf::from(std::env::var("APPDATA")?).join(crate::PRODUCT_NAME);
                 &default_dir
             }
         };
@@ -191,11 +329,11 @@ impl DesktopSysProxy {
             let record = Recovery { original, applied };
             save_journal(dir, &record)?;
             if let Err(e) = record.applied.write(&settings) {
-                current.write(&settings)?;
+                let _ = current.write(&settings);
                 if let Some(old) = previous {
-                    save_journal(dir, &old)?;
+                    let _ = save_journal(dir, &old);
                 } else {
-                    std::fs::remove_file(journal_path(dir))?;
+                    let _ = std::fs::remove_file(journal_path(dir));
                 }
                 return Err(e);
             }
@@ -232,7 +370,12 @@ impl DesktopSysProxy {
         std::thread::spawn(|| {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            if let Err(e) = std::process::Command::new("ipconfig")
+            let root = std::env::var_os("SystemRoot")
+                .or_else(|| std::env::var_os("WINDIR"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+            let ipconfig = root.join("System32").join("ipconfig.exe");
+            if let Err(e) = std::process::Command::new(&ipconfig)
                 .arg("/flushdns")
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()

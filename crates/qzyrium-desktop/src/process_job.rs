@@ -1,4 +1,6 @@
 #[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
+#[cfg(windows)]
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 #[cfg(windows)]
 use std::sync::OnceLock;
@@ -10,8 +12,6 @@ use windows::Win32::System::JobObjects::{
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
-#[cfg(windows)]
-use windows::Win32::System::Threading::GetCurrentProcess;
 
 #[cfg(windows)]
 static CHILD_JOB: OnceLock<Result<OwnedHandle, String>> = OnceLock::new();
@@ -46,8 +46,19 @@ fn create_child_job() -> Result<OwnedHandle, String> {
             std::mem::size_of_val(&limits) as u32,
         )
         .map_err(|error| format!("Cannot configure process job: {error}"))?;
-        AssignProcessToJobObject(handle, GetCurrentProcess())
-            .map_err(|error| format!("Cannot protect child processes with a job: {error}"))?;
         Ok(job)
     }
+}
+
+// Keep the UI and any UAC replacement outside the kill-on-close job.
+#[cfg(windows)]
+pub fn protect_core(child: &tokio::process::Child) -> Result<(), String> {
+    use windows::Win32::Foundation::HANDLE;
+    let job = CHILD_JOB
+        .get_or_init(create_child_job)
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let process = child.raw_handle().ok_or("Missing core process handle")?;
+    unsafe { AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(process)) }
+        .map_err(|error| format!("Cannot assign Mihomo to job: {error}"))
 }
