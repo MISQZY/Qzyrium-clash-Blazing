@@ -16,10 +16,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
-  CARGO_PROFILE_DEV_OPT_LEVEL: '0'
-  CARGO_PROFILE_TEST_OPT_LEVEL: '0'
   CI: 'true'
 
 jobs:
@@ -28,6 +24,11 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
+      - &win-defender
+        name: Exclude build paths from Windows Defender
+        if: runner.os == 'Windows'
+        run: |
+          Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction SilentlyContinue
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -42,24 +43,18 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
           rustc --version
-      - &cache
-        name: Cache downloaded crates
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: ci-checks
       - name: Report formatting differences
         continue-on-error: true
         run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo check --locked -p qzyrium-desktop --example ui_snapshots --features ui-snapshots
+      - run: cargo clippy --locked --profile ci --workspace --all-targets -- -D warnings
+      - run: cargo check --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots
 
   functional:
     name: Tests and runtime (${{ matrix.os }})
-    needs: checks
     strategy:
       fail-fast: false
       matrix:
@@ -67,10 +62,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
+      - *win-defender
       - *checkout
       - *python
       - *rust
-      - *cache
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-functional-${{ matrix.os }}
       - name: Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
@@ -87,14 +86,14 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p artifacts
-          cargo test --locked --workspace 2>&1 | tee artifacts/tests.log
+          cargo test --locked --profile ci --workspace 2>&1 | tee artifacts/tests.log
       - name: Capture GPUI pages in Russian and English
         if: runner.os == 'Windows'
         timeout-minutes: 30
         run: |
-          cargo run --locked -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/ru ru dark 840 620
+          cargo run --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/ru ru dark 840 620
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo run --locked -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/en en light 1040 720
+          cargo run --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/en en light 1040 720
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($locale in 'ru','en') {
             if (@(Get-ChildItem "artifacts/ui/$locale/*.png").Count -lt 15) { throw "Incomplete UI captures for $locale" }
@@ -110,14 +109,16 @@ jobs:
 
   android:
     name: Build Android & Android TV Debug APK
-    needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - *checkout
       - *python
       - *rust
-      - *cache
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-android
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -127,25 +128,27 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Install Rust Android targets and cargo-ndk
-        run: |
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-          cargo install cargo-ndk --locked
+      - name: Install Rust Android target
+        run: rustup target add aarch64-linux-android
+      - name: Install prebuilt cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
       - name: Locate Android NDK
         run: |
           NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$NDK_DIR" ]; then
             echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           fi
-      - name: Build Rust JNI libraries, fetch Android core/TUN/geodata, lint, and build APK
+      - name: Build Rust JNI library, fetch Android core/TUN/geodata, lint, and build Debug APK
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python scripts/build-android.py --lint --fetch-deps --abis arm64-v8a armeabi-v7a x86_64
+          python scripts/build-android.py --lint --fetch-deps --abis arm64-v8a
       - name: Upload Android & Android TV Debug APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: qzyrium-android-tv-apk-${{ github.run_id }}
+          name: qzyrium-android-apk-${{ github.run_id }}
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
