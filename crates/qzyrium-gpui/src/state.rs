@@ -233,11 +233,29 @@ pub trait DesktopHooks: Send + Sync {
     }
     fn enter_core_only(&self) {}
     fn open_path(&self, path: PathBuf) -> Result<()> {
-        open::that(path)?;
+        if !path.exists() {
+            anyhow::bail!("Path does not exist: {}", path.display());
+        }
+        // Never invoke ShellExecuteW synchronously on the GPUI UI thread: Win32 shell calls
+        // can pump nested window messages and re-enter GPUI while App RefCell is mutably borrowed.
+        std::thread::spawn(move || {
+            if let Err(e) = open::that(&path) {
+                tracing::warn!("Failed to open path {:?}: {}", path, e);
+            }
+        });
         Ok(())
     }
     fn open_external_url(&self, url: String) -> Result<()> {
-        open::that(url)?;
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("Empty URL");
+        }
+        let target = trimmed.to_string();
+        std::thread::spawn(move || {
+            if let Err(e) = open::that(&target) {
+                tracing::warn!("Failed to open external URL {}: {}", target, e);
+            }
+        });
         Ok(())
     }
 }
@@ -464,6 +482,7 @@ pub struct AppState {
     pub tun_enabled: bool,
     pub sys_proxy_enabled: bool,
     pub is_elevated: bool,
+    pub restarting_as_admin: bool,
     pub core_version: String,
     pub core_update_info: Option<CoreVersionInfo>,
     pub core_checking: bool,
@@ -578,6 +597,7 @@ impl AppState {
             tun_enabled: false,
             sys_proxy_enabled: false,
             is_elevated,
+            restarting_as_admin: false,
             core_version: String::new(),
             core_update_info: None,
             core_checking: false,
@@ -1323,6 +1343,11 @@ impl AppState {
     }
 
     pub fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
+        if self.restarting_as_admin || self.is_elevated {
+            return;
+        }
+        self.restarting_as_admin = true;
+        cx.notify();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let res = services
@@ -1331,9 +1356,15 @@ impl AppState {
                 .spawn_blocking(move || services.hooks.restart_as_admin())
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
-            let _ = this.update(cx, |s, cx| match res {
-                Ok(()) => cx.quit(),
-                Err(e) => s.push_toast(format!("UAC: {}", e), ToastKind::Error, cx),
+            let _ = this.update(cx, |s, cx| {
+                s.restarting_as_admin = false;
+                match res {
+                    Ok(()) => cx.quit(),
+                    Err(e) => {
+                        s.push_toast(format!("UAC: {}", e), ToastKind::Error, cx);
+                        cx.notify();
+                    }
+                }
             });
         })
         .detach();
