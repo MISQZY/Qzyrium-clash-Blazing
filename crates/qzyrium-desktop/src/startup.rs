@@ -219,9 +219,53 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
     Ok(())
 }
 
-/// If an existing Windows HKCU `Run` autostart entry still points to the legacy `qzyrium-vpn.exe`
-/// in the same installation directory, seamlessly update it to the current executable path
-/// (`Qzyrium - Clash (Blaze).exe`) while preserving `--silent`.
+#[cfg(windows)]
+fn xml_unescape(input: &str) -> String {
+    input
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+#[cfg(windows)]
+fn decode_schtasks_xml(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+#[cfg(windows)]
+fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let rest = &xml[start..];
+    let end = rest.find(&close)?;
+    Some(xml_unescape(rest[..end].trim()))
+}
+
+#[cfg(windows)]
+fn normalized_win_path(path: &str) -> String {
+    path.trim()
+        .trim_matches('"')
+        .trim_start_matches(r"\\?\")
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+/// If an existing Windows autostart entry (HKCU `Run` or elevated Scheduled Task) still points
+/// to the legacy `qzyrium-vpn.exe` in the same installation directory, seamlessly update it to
+/// the current executable path (`Qzyrium - Clash (Blaze).exe`) while preserving `--silent`.
 pub fn refresh_auto_start_exe_path() {
     #[cfg(windows)]
     {
@@ -230,6 +274,8 @@ pub fn refresh_auto_start_exe_path() {
         {
             return;
         }
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
         use winreg::enums::*;
         use winreg::RegKey;
 
@@ -239,30 +285,84 @@ pub fn refresh_auto_start_exe_path() {
         let Some(install_dir) = exe.parent() else {
             return;
         };
-        let legacy_exe = install_dir
-            .join("qzyrium-vpn.exe")
-            .to_string_lossy()
-            .to_ascii_lowercase();
+        let legacy_norm = normalized_win_path(&install_dir.join("qzyrium-vpn.exe").to_string_lossy());
+        let current_norm = normalized_win_path(&exe.to_string_lossy());
+        if legacy_norm == current_norm {
+            return;
+        }
+
+        // 1. Migrate HKCU Run autostart entry if present.
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let Ok(run_key) = hkcu.open_subkey_with_flags(
+        if let Ok(run_key) = hkcu.open_subkey_with_flags(
             r"Software\Microsoft\Windows\CurrentVersion\Run",
             KEY_READ | KEY_SET_VALUE,
-        ) else {
-            return;
-        };
-        let Ok(existing): Result<String, _> = run_key.get_value(crate::PRODUCT_NAME) else {
-            return;
-        };
-        if existing.to_ascii_lowercase().contains(&legacy_exe) {
-            let silent = existing.contains("--silent");
-            let exe_str = exe.to_string_lossy();
-            let updated = if silent {
-                format!("\"{exe_str}\" --silent")
-            } else {
-                format!("\"{exe_str}\"")
-            };
-            let _ = run_key.set_value(crate::PRODUCT_NAME, &updated);
-            info!("Migrated Windows autostart entry to {}", exe_str);
+        ) {
+            if let Ok(existing) = run_key.get_value::<String, _>(crate::PRODUCT_NAME) {
+                if existing.to_ascii_lowercase().contains(&legacy_norm) {
+                    let silent = existing.contains("--silent");
+                    let exe_str = exe.to_string_lossy();
+                    let updated = if silent {
+                        format!("\"{exe_str}\" --silent")
+                    } else {
+                        format!("\"{exe_str}\"")
+                    };
+                    let _ = run_key.set_value(crate::PRODUCT_NAME, &updated);
+                    info!("Migrated Windows HKCU Run autostart entry to {}", exe_str);
+                }
+            }
         }
+
+        // 2. Migrate elevated Scheduled Task autostart entry when running as Administrator.
+        if crate::elevation::is_elevated() {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let schtasks = system32_binary("schtasks.exe");
+            if let Ok(out) = Command::new(&schtasks)
+                .args(["/Query", "/TN", crate::PRODUCT_NAME, "/XML"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                if out.status.success() {
+                    let xml = decode_schtasks_xml(&out.stdout);
+                    if let Some(cmd) = extract_xml_tag(&xml, "Command") {
+                        if normalized_win_path(&cmd) == legacy_norm {
+                            let silent = extract_xml_tag(&xml, "Arguments")
+                                .is_some_and(|a| a.contains("--silent"));
+                            if set_auto_start(true, true, silent).is_ok() {
+                                info!(
+                                    "Migrated Windows elevated autostart task to {}",
+                                    exe.display()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_legacy_autostart_task_xml() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task><Actions><Exec>
+  <Command>C:\Users\Test\AppData\Local\Programs\Qzyrium - Clash (Blaze)\qzyrium-vpn.exe</Command>
+  <Arguments>--silent</Arguments>
+</Exec></Actions></Task>"#;
+        let mut utf16 = vec![0xFF, 0xFE];
+        for u in xml.encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        let decoded = decode_schtasks_xml(&utf16);
+        let cmd = extract_xml_tag(&decoded, "Command").unwrap();
+        let args = extract_xml_tag(&decoded, "Arguments").unwrap();
+        assert_eq!(
+            normalized_win_path(&cmd),
+            r"c:\users\test\appdata\local\programs\qzyrium - clash (blaze)\qzyrium-vpn.exe"
+        );
+        assert!(args.contains("--silent"));
     }
 }
