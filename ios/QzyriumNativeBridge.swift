@@ -70,4 +70,12 @@ public enum QzyriumNativeBridge {
             }
         }
     }
+
+    public static func checkAppUpdate(currentVersion: String, target: String = "ios") -> String {
+        target.withCString { cTarget in
+            currentVersion.withCString { cVersion in
+                takeCString(qzyrium_check_app_update(cTarget, cVersion)) ?? #"{"ok":false}"#
+            }
+        }
+    }
 }

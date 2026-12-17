@@ -26,6 +26,7 @@ char *qzyrium_resolve_effective_rules(
     const char *custom_rules_json
 );
 char *qzyrium_core_version(void);
+char *qzyrium_check_app_update(const char *target, const char *current_version);
 void qzyrium_free_string(char *s);
 
 #ifdef __cplusplus

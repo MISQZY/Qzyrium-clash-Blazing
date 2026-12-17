@@ -1,9 +1,9 @@
 //! C-ABI FFI surface for iOS (`XCFramework` / Swift `NEPacketTunnelProvider`) and macOS.
 
 use crate::android::{
-    bridge_build_config, bridge_build_config_with_settings, bridge_convert_subscription,
-    bridge_core_version, bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
-    bridge_resolve_effective_rules, bridge_validate_rule,
+    bridge_build_config, bridge_build_config_with_settings, bridge_check_app_update,
+    bridge_convert_subscription, bridge_core_version, bridge_parse_clash_deep_link,
+    bridge_parse_offline_proxies, bridge_resolve_effective_rules, bridge_validate_rule,
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -125,4 +125,16 @@ pub unsafe extern "C" fn qzyrium_free_string(s: *mut c_char) {
 #[no_mangle]
 pub extern "C" fn qzyrium_core_version() -> *mut c_char {
     into_c_ptr(bridge_core_version().to_string())
+}
+
+/// # Safety
+/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn qzyrium_check_app_update(
+    target: *const c_char,
+    current_version: *const c_char,
+) -> *mut c_char {
+    let tgt = ptr_to_str(target).unwrap_or("ios");
+    let cur = ptr_to_str(current_version).unwrap_or("0.0.0");
+    into_c_ptr(bridge_check_app_update(tgt, cur))
 }

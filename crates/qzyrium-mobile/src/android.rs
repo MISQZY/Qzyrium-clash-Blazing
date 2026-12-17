@@ -5,6 +5,7 @@
 
 use qzyrium_core::converter::{parse_clash_deep_link, parse_offline_proxies};
 use qzyrium_core::rule_editor::{resolve_effective_rules, validate_rule_payload};
+use qzyrium_core::updater::{check_app_update, AppReleaseTarget};
 use qzyrium_core::{convert_subscription, ActiveConfigBuilder, CustomRuleItem};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -106,6 +107,52 @@ pub fn bridge_resolve_effective_rules(base_rules_json: &str, custom_rules_json: 
 
 pub fn bridge_core_version() -> &'static str {
     qzyrium_core::core_version()
+}
+
+pub fn bridge_check_app_update(target: &str, current_version: &str) -> String {
+    let release_target = match target.trim().to_ascii_lowercase().as_str() {
+        "desktop" => AppReleaseTarget::Desktop,
+        "android" => AppReleaseTarget::Android,
+        "ios" => AppReleaseTarget::Ios,
+        other => {
+            return serde_json::to_string(&json!({
+                "ok": false,
+                "error": format!("Unsupported update target: {other}"),
+            }))
+            .unwrap_or_else(|_| r#"{"ok":false,"error":"Unsupported update target"}"#.to_string());
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            return serde_json::to_string(&json!({
+                "ok": false,
+                "error": e.to_string(),
+            }))
+            .unwrap_or_else(|_| r#"{"ok":false,"error":"Runtime init failed"}"#.to_string());
+        }
+    };
+    match rt.block_on(check_app_update(release_target, current_version)) {
+        Ok(status) => serde_json::to_string(&json!({
+            "ok": true,
+            "currentVersion": status.current_version,
+            "latestVersion": status.latest_version,
+            "updateAvailable": status.update_available,
+            "releaseUrl": status.release_url,
+            "installerUrl": status.installer_url,
+            "installerSha256": status.installer_sha256,
+            "notes": status.notes,
+        }))
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"Serialization failed"}"#.to_string()),
+        Err(e) => serde_json::to_string(&json!({
+            "ok": false,
+            "error": e.to_string(),
+        }))
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"Update check failed"}"#.to_string()),
+    }
 }
 
 #[cfg(target_os = "android")]
