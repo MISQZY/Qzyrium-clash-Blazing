@@ -76,10 +76,102 @@ mod handoff {
             .replace('\'', "&apos;")
     }
 
-    /// When running elevated (non-portable), register an on-demand elevated Task Scheduler
-    /// helper so subsequent admin restarts can elevate without a UAC prompt.
+    fn is_sandbox_or_portable() -> bool {
+        std::env::args_os().skip(1).any(|a| a == "--portable")
+            || std::env::var_os("QZYRIUM_USER_DATA")
+                .is_some_and(|v| !v.is_empty())
+    }
+
+    /// Normalize a Windows executable path for case-insensitive comparison.
+    fn normalized_exe_path(path: &str) -> String {
+        path.trim()
+            .trim_matches('"')
+            .trim_start_matches(r"\\?\")
+            .replace('/', "\\")
+            .to_ascii_lowercase()
+    }
+
+    fn xml_unescape(input: &str) -> String {
+        input
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+    }
+
+    /// Verify that the registered elevation scheduled task points to the exact `current_exe()`.
+    fn elevation_task_matches_exe(exe: &std::path::Path) -> bool {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let Ok(out) = std::process::Command::new(system32_schtasks())
+            .args(["/Query", "/TN", ELEVATE_TASK_NAME, "/XML"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        // schtasks /XML outputs UTF-16LE (with BOM) or UTF-8 depending on locale/codepage.
+        let xml = if out.stdout.starts_with(&[0xFF, 0xFE]) && out.stdout.len() >= 2 {
+            let units: Vec<u16> = out.stdout[2..]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16_lossy(&units)
+        } else {
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let Some(start) = xml.find("<Command>") else {
+            return false;
+        };
+        let rest = &xml[start + "<Command>".len()..];
+        let Some(end) = rest.find("</Command>") else {
+            return false;
+        };
+        let task_cmd = xml_unescape(&rest[..end]);
+        normalized_exe_path(&task_cmd) == normalized_exe_path(&exe.to_string_lossy())
+    }
+
+    struct ComStaGuard(bool);
+    impl ComStaGuard {
+        fn init() -> Self {
+            #[link(name = "ole32")]
+            extern "system" {
+                fn CoInitializeEx(pv_reserved: *mut core::ffi::c_void, dw_coinit: u32) -> i32;
+            }
+            const COINIT_APARTMENTTHREADED: u32 = 0x2;
+            const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+            let hr = unsafe {
+                CoInitializeEx(
+                    core::ptr::null_mut(),
+                    COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+                )
+            };
+            // S_OK (0) or S_FALSE (1) both require a matching CoUninitialize.
+            Self(hr == 0 || hr == 1)
+        }
+    }
+    impl Drop for ComStaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                #[link(name = "ole32")]
+                extern "system" {
+                    fn CoUninitialize();
+                }
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    /// When running elevated (non-portable, non-sandbox), register an on-demand elevated
+    /// Task Scheduler helper so subsequent admin restarts can elevate without a UAC prompt.
     pub fn ensure_elevation_task() {
-        if !is_elevated() || std::env::args_os().skip(1).any(|a| a == "--portable") {
+        if !is_elevated() || is_sandbox_or_portable() {
             return;
         }
         let Ok(exe) = std::env::current_exe() else {
@@ -143,8 +235,15 @@ mod handoff {
             .output();
     }
 
-    fn try_launch_via_task() -> bool {
-        if std::env::args_os().skip(1).any(|a| a == "--portable") {
+    fn try_launch_via_task(exe: &std::path::Path) -> bool {
+        if is_sandbox_or_portable()
+            || std::env::args_os()
+                .skip(1)
+                .any(|a| a == "--silent" || a == "-s")
+        {
+            return false;
+        }
+        if !elevation_task_matches_exe(exe) {
             return false;
         }
         unsafe {
@@ -152,6 +251,7 @@ mod handoff {
                 return false;
             };
             let ready = OwnedHandle::from_raw_handle(ev.0);
+            let _ = ResetEvent(HANDLE(ready.as_raw_handle()));
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             let Ok(out) = std::process::Command::new(system32_schtasks())
@@ -164,15 +264,16 @@ mod handoff {
             if !out.status.success() {
                 return false;
             }
-            WaitForSingleObject(HANDLE(ready.as_raw_handle()), 5000) == WAIT_OBJECT_0
+            WaitForSingleObject(HANDLE(ready.as_raw_handle()), 8000) == WAIT_OBJECT_0
         }
     }
 
     pub fn launch() -> Result<()> {
-        if try_launch_via_task() {
+        let exe = std::env::current_exe()?;
+        if try_launch_via_task(&exe) {
             return Ok(());
         }
-        let exe = std::env::current_exe()?;
+        let _com = ComStaGuard::init();
         let file = HSTRING::from(exe.as_os_str());
         let pid = std::process::id();
         let mut param_parts = vec![format!("--elevated-restart {pid}")];
@@ -199,6 +300,7 @@ mod handoff {
         unsafe {
             let ready =
                 OwnedHandle::from_raw_handle(CreateEventW(None, true, false, &event_name(pid))?.0);
+            let _ = ResetEvent(HANDLE(ready.as_raw_handle()));
             ShellExecuteExW(&mut info)?;
             if info.hProcess.is_invalid() {
                 bail!("Windows did not return a replacement process");
@@ -210,17 +312,24 @@ mod handoff {
                 false,
                 15000,
             );
-            if status != WAIT_OBJECT_0 {
+            if status == WAIT_OBJECT_0 {
+                if is_portable {
+                    *PORTABLE_CHILD.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+                }
+                return Ok(());
+            }
+            if status.0 == WAIT_OBJECT_0.0 + 1 {
+                let mut exit_code = 0u32;
+                let _ = GetExitCodeProcess(info.hProcess, &mut exit_code);
                 bail!(
-                    "Elevated application did not confirm startup ({})",
-                    status.0
+                    "Elevated application exited unexpectedly before confirming startup (code 0x{exit_code:X})"
                 );
             }
-            if is_portable {
-                *PORTABLE_CHILD.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-            }
+            bail!(
+                "Elevated application did not confirm startup within 15s (status {})",
+                status.0
+            );
         }
-        Ok(())
     }
 
     pub fn signal(pid: u32) -> Result<()> {
@@ -287,10 +396,15 @@ pub fn restart_as_admin() -> Result<()> {
 }
 
 /// Register per-user URI schemes (`clash://`, `clash-meta://`, `clashmeta://`, `qzyrium://`, `mihomo://`)
-/// so browser deep links open Qzyrium directly.
+/// so browser deep links open Qzyrium directly. Skipped for portable and sandboxed runs.
 pub fn register_uri_schemes() {
     #[cfg(windows)]
     {
+        if std::env::args_os().skip(1).any(|a| a == "--portable")
+            || std::env::var_os("QZYRIUM_USER_DATA").is_some_and(|v| !v.is_empty())
+        {
+            return;
+        }
         use winreg::enums::*;
         use winreg::RegKey;
 
@@ -322,6 +436,7 @@ mod ipc {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
+    #[cfg(not(test))]
     const PIPE_NAME: &str = r"\\.\pipe\QzyriumVPNRustIPC";
     const PIPE_ACCESS_INBOUND: u32 = 0x0000_0001;
     const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
@@ -372,10 +487,121 @@ mod ipc {
         ) -> i32;
         fn CloseHandle(h_object: isize) -> i32;
         fn GetLastError() -> u32;
+        fn LocalFree(h_mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ConvertSidToStringSidW(
+            sid: *mut core::ffi::c_void,
+            string_sid: *mut *mut u16,
+        ) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_sd: *const u16,
+            string_sd_revision: u32,
+            security_descriptor: *mut *mut core::ffi::c_void,
+            security_descriptor_size: *mut u32,
+        ) -> i32;
+    }
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        n_length: u32,
+        lp_security_descriptor: *mut core::ffi::c_void,
+        b_inherit_handle: i32,
+    }
+
+    /// Returns the current process token user SID string (e.g. `S-1-5-21-...`).
+    fn current_user_sid_string() -> Option<String> {
+        use windows::Win32::Foundation::{CloseHandle as WinCloseHandle, HANDLE};
+        use windows::Win32::Security::{
+            GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return None;
+            }
+            let mut len = 0u32;
+            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
+            if len == 0 {
+                let _ = WinCloseHandle(token);
+                return None;
+            }
+            let mut buf = vec![0u8; len as usize];
+            let ok = GetTokenInformation(
+                token,
+                TokenUser,
+                Some(buf.as_mut_ptr() as *mut _),
+                len,
+                &mut len,
+            )
+            .is_ok();
+            let _ = WinCloseHandle(token);
+            if !ok {
+                return None;
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut wide_ptr: *mut u16 = core::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid.0, &mut wide_ptr) == 0 || wide_ptr.is_null() {
+                return None;
+            }
+            let mut n = 0usize;
+            while *wide_ptr.add(n) != 0 {
+                n += 1;
+            }
+            let sid = String::from_utf16_lossy(core::slice::from_raw_parts(wide_ptr, n));
+            LocalFree(wide_ptr as *mut core::ffi::c_void);
+            Some(sid)
+        }
+    }
+
+    struct PipeSecurityDescriptor(*mut core::ffi::c_void);
+    impl PipeSecurityDescriptor {
+        /// Build a security descriptor granting the current user's medium-integrity processes
+        /// write access to an elevated instance's IPC pipe (so shortcuts & `clash://` links
+        /// still reach the app while running as Administrator for TUN mode).
+        fn for_current_user() -> Option<Self> {
+            let sid = current_user_sid_string()?;
+            // SYSTEM + Built-in Admins full access; current user read/write; Medium integrity label
+            let sddl = format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)");
+            let wide: Vec<u16> = OsStr::new(&sddl).encode_wide().chain(Some(0)).collect();
+            let mut sd: *mut core::ffi::c_void = core::ptr::null_mut();
+            const SDDL_REVISION_1: u32 = 1;
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wide.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    core::ptr::null_mut(),
+                ) != 0
+            };
+            if ok && !sd.is_null() {
+                Some(Self(sd))
+            } else {
+                None
+            }
+        }
+    }
+    impl Drop for PipeSecurityDescriptor {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
     }
 
     fn wide_pipe_name() -> Vec<u16> {
-        OsStr::new(PIPE_NAME).encode_wide().chain(Some(0)).collect()
+        #[cfg(not(test))]
+        let name = PIPE_NAME;
+        #[cfg(test)]
+        let test_name = format!(r"\\.\pipe\QzyriumVPNRustIPCTest{}", std::process::id());
+        #[cfg(test)]
+        let name = test_name.as_str();
+        OsStr::new(name).encode_wide().chain(Some(0)).collect()
     }
 
     pub fn notify(deep_link: Option<&str>) -> bool {
@@ -415,7 +641,17 @@ mod ipc {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         std::thread::spawn(move || {
             let name = wide_pipe_name();
+            let sd = PipeSecurityDescriptor::for_current_user();
+            let mut sa = sd.as_ref().map(|d| SecurityAttributes {
+                n_length: core::mem::size_of::<SecurityAttributes>() as u32,
+                lp_security_descriptor: d.0,
+                b_inherit_handle: 0,
+            });
             loop {
+                let sa_ptr = sa
+                    .as_mut()
+                    .map(|s| s as *mut SecurityAttributes as *mut core::ffi::c_void)
+                    .unwrap_or(core::ptr::null_mut());
                 let h = unsafe {
                     CreateNamedPipeW(
                         name.as_ptr(),
@@ -425,7 +661,7 @@ mod ipc {
                         0,
                         4096,
                         0,
-                        core::ptr::null_mut(),
+                        sa_ptr,
                     )
                 };
                 if h == INVALID_HANDLE_VALUE || h == 0 {
@@ -639,4 +875,15 @@ fn restart_waits_for_shutdown_but_regular_launch_exits() {
     shutdown.join().unwrap();
     assert!(wait_for_lock(false).is_none());
     drop(second);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn ipc_pipe_security_descriptor_builds_and_roundtrips() {
+    let mut rx = spawn_single_instance_ipc_server();
+    // Give listener thread a moment to call CreateNamedPipeW
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(notify_running_instance(Some("clash://install-config?url=https://example.com")));
+    let msg = rx.blocking_recv().expect("IPC server must receive message");
+    assert_eq!(msg.as_deref(), Some("clash://install-config?url=https://example.com"));
 }
