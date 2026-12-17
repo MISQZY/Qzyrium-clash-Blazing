@@ -126,6 +126,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     private var logsCollectJob: Job? = null
     private var offlineProxiesJob: Job? = null
     private var loadingAppsJob: Job? = null
+    @Volatile
+    private var initialUpdateCheckSucceeded: Boolean = false
 
     init {
         loadInitialData()
@@ -154,6 +156,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
                 refreshOfflineProxies()
             }
+            checkAppUpdate(silent = true)
         }
     }
 
@@ -173,6 +176,14 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 if (snap.state == VpnConnectionState.CONNECTED && !wasConnected) {
                     refreshLiveProxiesWithRetry()
                     refreshMihomoVersion()
+                    if (!initialUpdateCheckSucceeded) {
+                        viewModelScope.launch(Dispatchers.IO) {
+                            delay(3000L)
+                            if (!initialUpdateCheckSucceeded) {
+                                checkAppUpdate(silent = true)
+                            }
+                        }
+                    }
                     if (appInForeground && _uiState.value.activeDestination == NavDestination.RULES) {
                         refreshLiveRules()
                     }
@@ -956,85 +967,42 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun checkAppUpdate() {
+    fun checkAppUpdate() = checkAppUpdate(silent = false)
+
+    fun checkAppUpdate(silent: Boolean) {
         if (_uiState.value.checkingAppUpdate) return
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(checkingAppUpdate = true) }
             try {
                 val result = runCatching {
-                    val req = Request.Builder()
-                        .url("https://api.github.com/repos/MISQZY/Qzyrium-clash-Blazing/releases?per_page=30")
-                        .header("Accept", "application/vnd.github+json")
-                        .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
-                        .build()
-                    updateHttpClient.newCall(req).execute().use { resp ->
-                        require(resp.isSuccessful) { "HTTP ${resp.code}" }
-                        val body = resp.body?.string() ?: error("Empty response")
-                        val releases = json.decodeFromString<JsonArray>(body)
-                            .mapNotNull { it as? JsonObject }
-                            .filter { rel ->
-                                val isDraft = (rel["draft"] as? JsonPrimitive)?.booleanOrNull == true
-                                val isPre = (rel["prerelease"] as? JsonPrimitive)?.booleanOrNull == true
-                                val tagName = (rel["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                                !isDraft && !isPre && parseAndroidReleaseVersion(tagName) != null
-                            }
-                        val latest = releases.maxWithOrNull(Comparator { a, b ->
-                            val va = parseAndroidReleaseVersion((a["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
-                            val vb = parseAndroidReleaseVersion((b["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
-                            compareSemver(va, vb)
-                        })
-                        if (latest == null) {
-                            Triple("", null, null)
-                        } else {
-                            val tag = parseAndroidReleaseVersion((latest["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
-                            val htmlUrl = (latest["html_url"] as? JsonPrimitive)?.contentOrNull
-                            val notes = (latest["body"] as? JsonPrimitive)?.contentOrNull
-                            val apkAssets = (latest["assets"] as? JsonArray)
-                                ?.mapNotNull { it as? JsonObject }
-                                ?.filter { a ->
-                                    (a["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase().endsWith(".apk")
-                                }
-                                .orEmpty()
-                            val preferredAbi = Build.SUPPORTED_ABIS.firstOrNull { abi ->
-                                apkAssets.any { a ->
-                                    (a["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase().contains(abi.lowercase())
-                                }
-                            }
-                            val pickedApk = (
-                                preferredAbi?.let { abi ->
-                                    apkAssets.firstOrNull { a ->
-                                        (a["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase().contains(abi.lowercase())
-                                    }
-                                }
-                                    ?: apkAssets.firstOrNull { a ->
-                                        (a["name"] as? JsonPrimitive)?.contentOrNull.orEmpty().lowercase().contains("universal")
-                                    }
-                                    ?: apkAssets.firstOrNull()
-                                )
-                            val apkUrl = pickedApk
-                                ?.get("browser_download_url")
-                                ?.let { (it as? JsonPrimitive)?.contentOrNull }
-                            Triple(tag, apkUrl ?: htmlUrl, notes)
-                        }
-                    }
+                    fetchLatestAndroidReleaseViaApi()
+                        .recoverCatching { fetchLatestAndroidReleaseViaAtom() }
+                        .getOrThrow()
                 }
                 result.onSuccess { (latestTag, downloadUrl, notes) ->
-                    val current = BuildConfig.VERSION_NAME.trimStart('v', 'V')
+                    initialUpdateCheckSucceeded = true
+                    val current = BuildConfig.VERSION_NAME.trim().trimStart('v', 'V')
                     val hasNewer = latestTag.isNotBlank() && compareSemver(latestTag, current) > 0
+                    val isNewNotice = _uiState.value.appUpdateVersion != latestTag
                     _uiState.update {
                         it.copy(
                             appUpdateVersion = if (hasNewer) latestTag else null,
                             appUpdateUrl = if (hasNewer) downloadUrl else null,
                             appUpdateNotes = if (hasNewer) notes?.takeIf { n -> n.isNotBlank() } else null,
-                            toastMessage = if (hasNewer) {
-                                msg("Доступно обновление v$latestTag", "Update v$latestTag available")
-                            } else {
-                                msg("Установлена последняя версия (v$current)", "You are on the latest version (v$current)")
+                            toastMessage = when {
+                                hasNewer && (!silent || isNewNotice) ->
+                                    msg("Доступно обновление v$latestTag", "Update v$latestTag available")
+                                !hasNewer && !silent ->
+                                    msg("Установлена последняя версия (v$current)", "You are on the latest version (v$current)")
+                                else -> it.toastMessage
                             },
                         )
                     }
                 }.onFailure { err ->
-                    showToast(msg("Не удалось проверить обновления: ${err.message}", "Update check failed: ${err.message}"))
+                    android.util.Log.w("QzyriumUpdater", "Android app update check failed: ${err.message}")
+                    if (!silent) {
+                        showToast(msg("Не удалось проверить обновления: ${err.message}", "Update check failed: ${err.message}"))
+                    }
                 }
             } finally {
                 _uiState.update { it.copy(checkingAppUpdate = false) }
@@ -1042,9 +1010,115 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun pickAndroidApkUrl(assets: List<Pair<String, String>>): String? {
+        val apks = assets.filter { (name, _) -> name.lowercase().endsWith(".apk") }
+        if (apks.isEmpty()) return null
+        val preferredAbi = Build.SUPPORTED_ABIS.firstOrNull { abi ->
+            apks.any { (name, _) -> name.lowercase().contains(abi.lowercase()) }
+        }
+        val picked = preferredAbi?.let { abi ->
+            apks.firstOrNull { (name, _) -> name.lowercase().contains(abi.lowercase()) }
+        }
+            ?: apks.firstOrNull { (name, _) -> name.lowercase().contains("universal") }
+            ?: apks.firstOrNull()
+        return picked?.second
+    }
+
+    private fun fetchLatestAndroidReleaseViaApi(): Result<Triple<String, String?, String?>> = runCatching {
+        val matching = mutableListOf<JsonObject>()
+        for (page in 1..5) {
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/MISQZY/Qzyrium-clash-Blazing/releases?per_page=100&page=$page")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
+                .build()
+            val batch = updateHttpClient.newCall(req).execute().use { resp ->
+                require(resp.isSuccessful) { "HTTP ${resp.code}" }
+                val body = resp.body?.string() ?: error("Empty response")
+                json.decodeFromString<JsonArray>(body).mapNotNull { it as? JsonObject }
+            }
+            matching += batch.filter { rel ->
+                val isDraft = (rel["draft"] as? JsonPrimitive)?.booleanOrNull == true
+                val isPre = (rel["prerelease"] as? JsonPrimitive)?.booleanOrNull == true
+                val tagName = (rel["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                !isDraft && !isPre && parseAndroidReleaseVersion(tagName) != null
+            }
+            if (batch.size < 100 || matching.isNotEmpty()) break
+        }
+        val latest = matching.maxWithOrNull(Comparator { a, b ->
+            val va = parseAndroidReleaseVersion((a["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
+            val vb = parseAndroidReleaseVersion((b["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
+            compareSemver(va, vb)
+        }) ?: return@runCatching Triple("", null, null)
+
+        val ver = parseAndroidReleaseVersion((latest["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
+        val htmlUrl = (latest["html_url"] as? JsonPrimitive)?.contentOrNull
+        val notes = (latest["body"] as? JsonPrimitive)?.contentOrNull
+        val assetPairs = (latest["assets"] as? JsonArray)
+            ?.mapNotNull { it as? JsonObject }
+            ?.mapNotNull { a ->
+                val name = (a["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                val url = (a["browser_download_url"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                name to url
+            }
+            .orEmpty()
+        val apkUrl = pickAndroidApkUrl(assetPairs)
+        Triple(ver, apkUrl ?: htmlUrl, notes)
+    }
+
+    private fun fetchLatestAndroidReleaseViaAtom(): Triple<String, String?, String?> {
+        val repo = "MISQZY/Qzyrium-clash-Blazing"
+        val atomReq = Request.Builder()
+            .url("https://github.com/$repo/releases.atom")
+            .header("Accept", "application/atom+xml, application/xml, text/xml")
+            .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
+            .build()
+        val xml = updateHttpClient.newCall(atomReq).execute().use { resp ->
+            require(resp.isSuccessful) { "Atom HTTP ${resp.code}" }
+            resp.body?.string() ?: error("Empty Atom feed")
+        }
+        val tagRegex = Regex("""href="https://github\.com/[^"/]+/[^"/]+/releases/tag/([^"/?#]+)"""")
+        val tags = tagRegex.findAll(xml)
+            .map { java.net.URLDecoder.decode(it.groupValues[1].trim(), "UTF-8") }
+            .distinct()
+            .mapNotNull { tag -> parseAndroidReleaseVersion(tag)?.let { ver -> tag to ver } }
+            .toList()
+        val (bestTag, bestVer) = tags.maxWithOrNull(Comparator { a, b -> compareSemver(a.second, b.second) })
+            ?: return Triple("", null, null)
+
+        val htmlUrl = "https://github.com/$repo/releases/tag/$bestTag"
+        var apkUrl: String? = null
+        runCatching {
+            val encodedTag = java.net.URLEncoder.encode(bestTag, "UTF-8")
+            val expReq = Request.Builder()
+                .url("https://github.com/$repo/releases/expanded_assets/$encodedTag")
+                .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
+                .build()
+            val html = updateHttpClient.newCall(expReq).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                resp.body?.string().orEmpty()
+            }
+            val assetRegex = Regex("""href="(/[^"]+/releases/download/[^"]+)"""")
+            val expectedPrefix = "/$repo/releases/download/$bestTag/".lowercase()
+            val assetPairs = assetRegex.findAll(html)
+                .map { it.groupValues[1] }
+                .filter { it.lowercase().startsWith(expectedPrefix) }
+                .mapNotNull { path ->
+                    val rawName = path.substringAfterLast('/')
+                    if (rawName.isBlank()) return@mapNotNull null
+                    val decodedName = java.net.URLDecoder.decode(rawName, "UTF-8")
+                    decodedName to "https://github.com$path"
+                }
+                .toList()
+            apkUrl = pickAndroidApkUrl(assetPairs)
+        }
+        return Triple(bestVer, apkUrl ?: htmlUrl, null)
+    }
+
     private fun parseAndroidReleaseVersion(tagName: String): String? {
-        if (!tagName.startsWith("android-v")) return null
-        val version = tagName.removePrefix("android-v")
+        val trimmed = tagName.trim()
+        if (!trimmed.startsWith("android-v", ignoreCase = true)) return null
+        val version = trimmed.substring("android-v".length)
         val parts = version.split('.')
         if (parts.size != 3 || parts.any { it.isEmpty() || it.toIntOrNull() == null }) {
             return null

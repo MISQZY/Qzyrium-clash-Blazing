@@ -36,8 +36,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -382,7 +385,9 @@ private fun AdaptiveQzyriumShell(
                     vpnState = state.vpn.state,
                     enableTun = state.settings.enableTun,
                     mode = state.settings.mode,
+                    updateVersion = state.appUpdateVersion,
                     onSelectMode = viewModel::setRoutingMode,
+                    onOpenUpdate = { viewModel.selectDestination(NavDestination.SETTINGS) },
                 )
             }
         },
@@ -390,6 +395,7 @@ private fun AdaptiveQzyriumShell(
             if (!isWide) {
                 PhoneDesktopBottomBar(
                     active = state.activeDestination,
+                    hasAppUpdate = !state.appUpdateVersion.isNullOrBlank(),
                     onSelect = viewModel::selectDestination,
                 )
             }
@@ -606,6 +612,7 @@ private fun AdaptiveQzyriumShell(
                             vpnState = state.vpn.state,
                             enableTun = state.settings.enableTun,
                             mode = state.settings.mode,
+                            updateVersion = state.appUpdateVersion,
                             collapsibleTvRail = true,
                             sidebarHasFocus = sidebarHasFocus,
                             extraStartPadding = overscanH,
@@ -631,6 +638,7 @@ private fun AdaptiveQzyriumShell(
                         vpnState = state.vpn.state,
                         enableTun = state.settings.enableTun,
                         mode = state.settings.mode,
+                        updateVersion = state.appUpdateVersion,
                         collapsibleTvRail = false,
                         sidebarHasFocus = false,
                         extraStartPadding = 0.dp,
@@ -662,6 +670,7 @@ private fun DesktopSidebar(
     vpnState: VpnConnectionState,
     enableTun: Boolean,
     mode: RoutingMode,
+    updateVersion: String?,
     collapsibleTvRail: Boolean,
     sidebarHasFocus: Boolean,
     extraStartPadding: androidx.compose.ui.unit.Dp,
@@ -746,6 +755,50 @@ private fun DesktopSidebar(
         }
 
         Spacer(Modifier.height(8.dp))
+
+        if (!updateVersion.isNullOrBlank()) {
+            var updFocused by remember { mutableStateOf(false) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (updFocused) c.primary.copy(alpha = 0.24f) else c.primary.copy(alpha = 0.14f),
+                    )
+                    .border(
+                        width = if (updFocused) 2.dp else 1.dp,
+                        color = if (updFocused) c.primary else c.primary.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(8.dp),
+                    )
+                    .dpadClickable(
+                        onFocusChange = { updFocused = it },
+                        onClick = { onSelect(NavDestination.SETTINGS) },
+                    )
+                    .padding(horizontal = if (showLabels) 10.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (showLabels) Arrangement.spacedBy(10.dp) else Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = tr("Доступно обновление v$updateVersion", "Update v$updateVersion available"),
+                    tint = c.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                if (showLabels) {
+                    Text(
+                        text = "v$updateVersion",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
 
         DesktopSidebarNavRow(
             item = SETTINGS_ITEM,
@@ -867,7 +920,9 @@ private fun PhoneDesktopTopBar(
     vpnState: VpnConnectionState,
     enableTun: Boolean,
     mode: RoutingMode,
+    updateVersion: String?,
     onSelectMode: (RoutingMode) -> Unit,
+    onOpenUpdate: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     val statusText = when (vpnState) {
@@ -920,11 +975,42 @@ private fun PhoneDesktopTopBar(
                 )
             }
 
-            // Only the Desktop Rule/Global mode toggle — zero duplicate navigation icons
-            DesktopRoutingToggle(
-                selected = mode,
-                onSelect = onSelectMode,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!updateVersion.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(c.primary.copy(alpha = 0.14f))
+                            .border(1.dp, c.primary.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
+                            .clickable(onClick = onOpenUpdate)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = tr("Доступно обновление", "Update available"),
+                            tint = c.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "v$updateVersion",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.primary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                // Only the Desktop Rule/Global mode toggle — zero duplicate navigation icons
+                DesktopRoutingToggle(
+                    selected = mode,
+                    onSelect = onSelectMode,
+                )
+            }
         }
         HorizontalDivider(thickness = 0.5.dp, color = c.foreground.copy(alpha = 0.06f))
     }
@@ -933,6 +1019,7 @@ private fun PhoneDesktopTopBar(
 @Composable
 private fun PhoneDesktopBottomBar(
     active: NavDestination,
+    hasAppUpdate: Boolean,
     onSelect: (NavDestination) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
@@ -967,12 +1054,23 @@ private fun PhoneDesktopBottomBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
-                        painter = painterResource(id = item.iconRes),
-                        contentDescription = tr(item.labelRu, item.labelEn),
-                        tint = if (selected) c.primary else c.mutedForeground,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box {
+                        Icon(
+                            painter = painterResource(id = item.iconRes),
+                            contentDescription = tr(item.labelRu, item.labelEn),
+                            tint = if (selected) c.primary else c.mutedForeground,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        if (hasAppUpdate && item.dest == NavDestination.SETTINGS) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(c.primary),
+                            )
+                        }
+                    }
                     Text(
                         text = tr(item.labelRu, item.labelEn),
                         fontSize = 11.sp,
