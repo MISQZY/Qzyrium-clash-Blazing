@@ -22,6 +22,7 @@ hmac = { workspace = true }
 hex = { workspace = true }
 uuid = { workspace = true }
 zip = { workspace = true }
+flate2 = { workspace = true }
 maxminddb = { workspace = true }
 async-trait = "0.1"
 url = "2.5"

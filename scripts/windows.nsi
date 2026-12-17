@@ -64,9 +64,21 @@ Section
     ; Wait briefly for a graceful in-app shutdown during self-update so running binaries unlock cleanly.
     StrCpy $R1 0
     wait_unlock_loop:
-      IfFileExists "$INSTDIR\${APP_EXE}" 0 check_legacy_lock
+      IfFileExists "$INSTDIR\${APP_EXE}" 0 check_mihomo_lock
       ClearErrors
       FileOpen $1 "$INSTDIR\${APP_EXE}" a
+      IfErrors wait_unlock_sleep
+      FileClose $1
+    check_mihomo_lock:
+      IfFileExists "$INSTDIR\resources\sidecar\mihomo.exe" 0 check_service_lock
+      ClearErrors
+      FileOpen $1 "$INSTDIR\resources\sidecar\mihomo.exe" a
+      IfErrors wait_unlock_sleep
+      FileClose $1
+    check_service_lock:
+      IfFileExists "$INSTDIR\qzyrium-service.exe" 0 check_legacy_lock
+      ClearErrors
+      FileOpen $1 "$INSTDIR\qzyrium-service.exe" a
       IfErrors wait_unlock_sleep
       FileClose $1
     check_legacy_lock:
@@ -78,9 +90,12 @@ Section
       Goto extract_payload
     wait_unlock_sleep:
       IntOp $R1 $R1 + 1
-      IntCmp $R1 16 extract_payload 0 extract_payload
+      IntCmp $R1 16 lock_abort 0 lock_abort
       Sleep 500
       Goto wait_unlock_loop
+    lock_abort:
+      MessageBox MB_OK|MB_ICONSTOP "Qzyrium VPN is currently running. Please close it completely and retry installation."
+      Abort
     extract_payload:
   !endif
   File /r "${PAYLOAD}\*"
@@ -101,7 +116,7 @@ Section
     WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${PRODUCT}"
     WriteRegStr HKCU "${UNINSTALL}" "Publisher" "MISQZY"
     WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
-    WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
+    WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" '"$INSTDIR\${APP_EXE}"'
     WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   !else
@@ -118,25 +133,33 @@ SectionEnd
 
 !ifdef SETUP
 Section "Uninstall"
+  ; Stop running application & core cleanly before removing files
+  nsExec::ExecToStack 'taskkill /F /IM "${APP_EXE}"'
+  nsExec::ExecToStack 'taskkill /F /IM "qzyrium-vpn.exe"'
+  nsExec::ExecToStack 'taskkill /F /IM "mihomo.exe"'
+  Sleep 500
+  ; Remove TUN helper service if installed
+  IfFileExists "$INSTDIR\qzyrium-service.exe" 0 +2
+    nsExec::ExecToStack '"$INSTDIR\qzyrium-service.exe" --uninstall'
+  ; Remove autostart Run entry, legacy scheduled tasks, and registered URI schemes
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCT}"
+  nsExec::ExecToStack 'schtasks.exe /Delete /TN "${PRODUCT}" /F'
+  nsExec::ExecToStack 'schtasks.exe /Delete /TN "${PRODUCT} Elevate" /F'
+  nsExec::ExecToStack 'schtasks.exe /Delete /TN "Qzyrium-clash-blazing-elevate" /F'
+  DeleteRegKey HKCU "Software\Classes\clash"
+  DeleteRegKey HKCU "Software\Classes\clash-meta"
+  DeleteRegKey HKCU "Software\Classes\clashmeta"
+  DeleteRegKey HKCU "Software\Classes\qzyrium"
+  DeleteRegKey HKCU "Software\Classes\mihomo"
+  DeleteRegKey HKCU "Software\Classes\Applications\${APP_EXE}"
   Delete "$DESKTOP\${PRODUCT}.lnk"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\qzyrium-service.exe"
   Delete "$INSTDIR\qzyrium-vpn.exe"
-  Delete "$INSTDIR\resources\sidecar\mihomo.exe"
-  Delete "$INSTDIR\resources\files\country.mmdb"
-  Delete "$INSTDIR\resources\files\geoip.dat"
-  Delete "$INSTDIR\resources\files\geosite.dat"
-  Delete "$INSTDIR\licenses\GPL-3.0"
-  Delete "$INSTDIR\licenses\Twemoji-NOTICE.txt"
-  Delete "$INSTDIR\licenses\Twemoji-LICENSE-GRAPHICS"
-  Delete "$INSTDIR\licenses\Country-Centers-NOTICE"
-  Delete "$INSTDIR\licenses\ScienceGothic-OFL"
-  Delete "$INSTDIR\licenses\globe-land.LICENSE"
+  RMDir /r "$INSTDIR\licenses"
+  RMDir /r "$INSTDIR\resources"
   Delete "$INSTDIR\Uninstall.exe"
-  RMDir "$INSTDIR\licenses"
-  RMDir "$INSTDIR\resources\sidecar"
-  RMDir "$INSTDIR\resources\files"
-  RMDir "$INSTDIR\resources"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL}"
 SectionEnd

@@ -47,11 +47,34 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-            val hasReleaseKey = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
-            signingConfig = if (hasReleaseKey) {
-                signingConfigs.getByName("release")
+            val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            val keyAliasEnv = System.getenv("ANDROID_KEY_ALIAS")
+            val keyPasswordEnv = System.getenv("ANDROID_KEY_PASSWORD")
+            val hasReleaseKey = !keystorePath.isNullOrBlank() &&
+                file(keystorePath).exists() &&
+                !keystorePassword.isNullOrBlank() &&
+                !keyAliasEnv.isNullOrBlank() &&
+                !keyPasswordEnv.isNullOrBlank()
+            val isCi = System.getenv("CI").equals("true", ignoreCase = true)
+            if (hasReleaseKey) {
+                signingConfig = signingConfigs.getByName("release")
+            } else if (isCi) {
+                val requestedRelease = gradle.startParameter.taskNames.any {
+                    it.contains("release", ignoreCase = true)
+                }
+                if (requestedRelease) {
+                    throw org.gradle.api.GradleException(
+                        "Release build in CI requires valid ANDROID_KEYSTORE_PATH and signing credentials. " +
+                            "Refusing to fall back to debug signing.",
+                    )
+                }
+                signingConfig = null
             } else {
-                signingConfigs.getByName("debug")
+                logger.warn(
+                    "WARNING: ANDROID_KEYSTORE_PATH or signing credentials missing/invalid; " +
+                        "falling back to debug signing for local release build.",
+                )
+                signingConfig = signingConfigs.getByName("debug")
             }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -117,4 +140,29 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+tasks.configureEach {
+    val isReleasePackagingTask = name.contains("Release", ignoreCase = true) && (
+        name.startsWith("assemble") ||
+            name.startsWith("bundle") ||
+            name.startsWith("package")
+        )
+    if (isReleasePackagingTask) {
+        doFirst {
+            val isCi = System.getenv("CI").equals("true", ignoreCase = true)
+            val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+            val hasReleaseKey = !keystorePath.isNullOrBlank() &&
+                file(keystorePath).exists() &&
+                !System.getenv("ANDROID_KEYSTORE_PASSWORD").isNullOrBlank() &&
+                !System.getenv("ANDROID_KEY_ALIAS").isNullOrBlank() &&
+                !System.getenv("ANDROID_KEY_PASSWORD").isNullOrBlank()
+            if (isCi && !hasReleaseKey) {
+                throw org.gradle.api.GradleException(
+                    "Release build in CI requires valid ANDROID_KEYSTORE_PATH and signing credentials. " +
+                        "Refusing to produce unsigned or debug-signed release artifacts.",
+                )
+            }
+        }
+    }
 }

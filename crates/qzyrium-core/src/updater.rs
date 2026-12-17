@@ -18,19 +18,27 @@ const MAX_GEO_FILE_BYTES: usize = 80 * 1024 * 1024;
 const MIN_GEO_FILE_BYTES: usize = 16 * 1024;
 
 fn build_http_client(proxy_url: Option<&str>) -> Result<Client> {
+    build_http_client_with_pool(proxy_url, true)
+}
+
+fn build_http_client_with_pool(proxy_url: Option<&str>, allow_idle_pool: bool) -> Result<Client> {
     let mut builder = Client::builder()
         .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")));
+    if !allow_idle_pool {
+        builder = builder.pool_max_idle_per_host(0);
+    }
     if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         builder = builder.proxy(reqwest::Proxy::all(proxy)?);
     }
     Ok(builder.build()?)
 }
 
-fn shared_http_client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        build_http_client(None).expect("Failed to create shared updater HTTP client")
-    })
+fn shared_http_client() -> Result<&'static Client> {
+    static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
+    match CLIENT.get_or_init(|| build_http_client(None).map_err(|e| e.to_string())) {
+        Ok(c) => Ok(c),
+        Err(msg) => bail!("Failed to create shared updater HTTP client: {}", msg),
+    }
 }
 
 async fn read_response_capped(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
@@ -182,7 +190,10 @@ impl AppReleaseTarget {
 }
 
 fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    if s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    {
         Some(&s[prefix.len()..])
     } else {
         None
@@ -242,15 +253,15 @@ async fn github_json<T: serde::de::DeserializeOwned>(
     url: String,
     timeout: Duration,
 ) -> Result<T> {
-    Ok(client
+    let resp = client
         .get(url)
         .timeout(timeout)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await?
-        .error_for_status()?
-        .json()
-        .await?)
+        .error_for_status()?;
+    let bytes = read_response_capped(resp, 4 * 1024 * 1024).await?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 async fn release_commits(
@@ -306,11 +317,11 @@ pub async fn fetch_whats_new_releases_since(
     let Some(repo) = APP_REPO else {
         return Ok(Vec::new());
     };
-    let client = shared_http_client();
+    let client = shared_http_client()?;
     let base = format!("https://api.github.com/repos/{repo}");
-    let current = current_version.trim().trim_start_matches('v');
+    let current = current_version.trim().trim_start_matches(['v', 'V']);
     let floor = last_seen_version
-        .map(|s| s.trim().trim_start_matches('v'))
+        .map(|s| s.trim().trim_start_matches(['v', 'V']))
         .filter(|s| !s.is_empty());
     let mut releases = Vec::new();
     for page in 1..=5 {
@@ -525,15 +536,15 @@ async fn fetch_release_via_atom(
     target: AppReleaseTarget,
 ) -> Result<Option<GithubRelease>> {
     let atom_url = format!("https://github.com/{repo}/releases.atom");
-    let xml = client
+    let atom_resp = client
         .get(&atom_url)
         .timeout(Duration::from_secs(12))
         .header("Accept", "application/atom+xml, application/xml, text/xml")
         .send()
         .await?
-        .error_for_status()?
-        .text()
-        .await?;
+        .error_for_status()?;
+    let atom_bytes = read_response_capped(atom_resp, 2 * 1024 * 1024).await?;
+    let xml = String::from_utf8_lossy(&atom_bytes);
     let candidates = parse_atom_releases(&xml, repo);
     let Some((best, _)) = select_latest_release_for_target(&candidates, target) else {
         return Ok(None);
@@ -557,7 +568,8 @@ async fn fetch_release_via_atom(
         .await
     {
         if let Ok(resp) = resp.error_for_status() {
-            if let Ok(html) = resp.text().await {
+            if let Ok(html_bytes) = read_response_capped(resp, 2 * 1024 * 1024).await {
+                let html = String::from_utf8_lossy(&html_bytes);
                 release.assets = parse_expanded_assets(&html, repo, &release.tag_name);
             }
         }
@@ -685,6 +697,31 @@ pub async fn check_app_update(
     check_app_update_with_proxy(target, current_version, None).await
 }
 
+/// Check latest GitHub release using a non-pooled ephemeral HTTP client (safe for
+/// short-lived per-call runtimes such as mobile FFI bridges).
+pub async fn check_app_update_isolated(
+    target: AppReleaseTarget,
+    current_version: &str,
+) -> Result<AppUpdateStatus> {
+    let current = current_version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let Some(repo) = APP_REPO else {
+        return Ok(AppUpdateStatus {
+            current_version: current.clone(),
+            latest_version: current,
+            update_available: false,
+            release_url: None,
+            installer_url: None,
+            installer_sha256: None,
+            notes: String::new(),
+        });
+    };
+    let client = build_http_client_with_pool(None, false)?;
+    check_app_update_with_client(&client, repo, target, &current).await
+}
+
 /// Check latest GitHub release for a specific platform target, retrying through
 /// `fallback_proxy` (e.g. local Mihomo HTTP proxy) if direct GitHub access fails.
 pub async fn check_app_update_with_proxy(
@@ -707,9 +744,8 @@ pub async fn check_app_update_with_proxy(
             notes: String::new(),
         });
     };
-    let direct_err = match check_app_update_with_client(shared_http_client(), repo, target, &current)
-        .await
-    {
+    let client = shared_http_client()?;
+    let direct_err = match check_app_update_with_client(client, repo, target, &current).await {
         Ok(status) => return Ok(status),
         Err(err) => err,
     };
@@ -735,6 +771,17 @@ pub async fn download_app_installer(
     download_app_installer_with_proxy(target, download_url, expected_sha256, dest_dir, None).await
 }
 
+fn is_trusted_app_release_host(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        h.as_str(),
+        "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    )
+}
+
 /// Download the platform installer, retrying through `fallback_proxy` if direct access fails.
 pub async fn download_app_installer_with_proxy(
     target: AppReleaseTarget,
@@ -747,6 +794,16 @@ pub async fn download_app_installer_with_proxy(
     if parsed.scheme() != "https" {
         bail!("App installer download must use HTTPS");
     }
+    let Some(host) = parsed.host_str() else {
+        bail!("App installer URL is missing host");
+    };
+    if !is_trusted_app_release_host(host) {
+        bail!("Untrusted app installer host: {}", host);
+    }
+    let expected = expected_sha256
+        .map(str::trim)
+        .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .context("Refusing to download app installer without a verified SHA-256 checksum")?;
     let filename = parsed
         .path_segments()
         .and_then(|mut s| s.next_back())
@@ -761,10 +818,16 @@ pub async fn download_app_installer_with_proxy(
             .send()
             .await?
             .error_for_status()?;
+        if let Some(final_host) = resp.url().host_str() {
+            if !is_trusted_app_release_host(final_host) {
+                bail!("App installer redirected to untrusted host: {}", final_host);
+            }
+        }
         read_response_capped(resp, 250 * 1024 * 1024).await
     };
 
-    let bytes = match fetch_bytes(shared_http_client().clone(), download_url.to_string()).await {
+    let shared = shared_http_client()?.clone();
+    let bytes = match fetch_bytes(shared, download_url.to_string()).await {
         Ok(b) => b,
         Err(direct_err) => {
             if let Some(proxy) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
@@ -779,15 +842,13 @@ pub async fn download_app_installer_with_proxy(
         }
     };
 
-    if let Some(expected) = expected_sha256 {
-        let actual = hex::encode(Sha256::digest(&bytes));
-        if actual != expected.to_ascii_lowercase() {
-            bail!(
-                "Installer SHA-256 mismatch (expected {}, got {})",
-                expected,
-                actual
-            );
-        }
+    let actual = hex::encode(Sha256::digest(&bytes));
+    if actual != expected.to_ascii_lowercase() {
+        bail!(
+            "Installer SHA-256 mismatch (expected {}, got {})",
+            expected,
+            actual
+        );
     }
 
     let dest = dest_dir.join(filename);
@@ -898,7 +959,7 @@ pub async fn check_core_release(
     channel: &str,
     mirror: &str,
 ) -> Result<CoreVersionInfo> {
-    let client = shared_http_client();
+    let client = shared_http_client()?;
     let api_url = if channel == "alpha" {
         format!(
             "https://api.github.com/repos/{}/releases/tags/Prerelease-Alpha",
@@ -1066,7 +1127,7 @@ pub async fn download_and_install_core(download_url: &str, dest_binary: &Path) -
         .context("Core download URL does not point to a recognized Mihomo archive")?
         .to_string();
 
-    let client = shared_http_client();
+    let client = shared_http_client()?;
     let expected_sha256 = fetch_official_mihomo_sha256(client, &asset_name).await?;
 
     let resp = client
@@ -1117,36 +1178,27 @@ pub async fn download_and_install_core(download_url: &str, dest_binary: &Path) -
             }
             bail!("No executable found inside Mihomo zip archive")
         } else {
+            let cursor = std::io::Cursor::new(bytes);
+            let mut decoder = flate2::read::GzDecoder::new(cursor);
+            let mut bin_bytes = Vec::with_capacity(32 * 1024 * 1024);
+            decoder
+                .by_ref()
+                .take((MAX_CORE_BINARY_BYTES + 1) as u64)
+                .read_to_end(&mut bin_bytes)
+                .context("Failed to decompress Mihomo .gz archive")?;
+            if bin_bytes.is_empty() {
+                bail!("Decompressed Mihomo .gz archive is empty");
+            }
+            if bin_bytes.len() > MAX_CORE_BINARY_BYTES {
+                bail!("Decompressed Mihomo binary exceeds size limit");
+            }
+            write_atomic(&dest, &bin_bytes, true)?;
             #[cfg(unix)]
             {
-                use std::io::Write;
                 use std::os::unix::fs::PermissionsExt;
-                use std::process::{Command, Stdio};
-                let mut child = Command::new("gzip")
-                    .arg("-dc")
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .context("Failed to run gzip to unpack Mihomo .gz archive")?;
-                if let Some(mut stdin) = child.stdin.take() {
-                    stdin.write_all(&bytes)?;
-                }
-                let output = child.wait_with_output()?;
-                if !output.status.success() || output.stdout.is_empty() {
-                    bail!("Failed to decompress Mihomo .gz archive");
-                }
-                if output.stdout.len() > MAX_CORE_BINARY_BYTES {
-                    bail!("Decompressed Mihomo binary exceeds size limit");
-                }
-                write_atomic(&dest, &output.stdout, true)?;
                 let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
-                Ok(())
             }
-            #[cfg(not(unix))]
-            {
-                bail!("Unsupported .gz core archive on this platform")
-            }
+            Ok(())
         }
     })
     .await
@@ -1156,13 +1208,16 @@ pub async fn download_and_install_core(download_url: &str, dest_binary: &Path) -
 /// Download a GeoIP/GeoSite resource file atomically.
 pub async fn download_geo_file(url: &str, mirror: &str, dest_path: &Path) -> Result<usize> {
     let final_url = apply_mirror(url, mirror);
-    let client = shared_http_client();
+    let parsed = reqwest::Url::parse(&final_url).context("Invalid geodata URL")?;
+    crate::profile_manager::validate_external_url(&parsed, false)?;
+    let client = shared_http_client()?;
     let resp = client
-        .get(&final_url)
+        .get(parsed)
         .timeout(Duration::from_secs(90))
         .send()
         .await?
         .error_for_status()?;
+    crate::profile_manager::validate_external_url(resp.url(), false)?;
     let bytes = read_response_capped(resp, MAX_GEO_FILE_BYTES).await?;
     if bytes.len() < MIN_GEO_FILE_BYTES {
         bail!(
@@ -1175,6 +1230,13 @@ pub async fn download_geo_file(url: &str, mirror: &str, dest_path: &Path) -> Res
     tokio::task::spawn_blocking(move || write_atomic(&dest, &bytes, false))
         .await
         .context("Geo file save task panicked")??;
+    if dest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("country.mmdb"))
+    {
+        crate::geo::LocalGeoIp::clear_cache();
+    }
     Ok(len)
 }
 

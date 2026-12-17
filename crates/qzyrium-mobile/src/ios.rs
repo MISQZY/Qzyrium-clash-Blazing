@@ -8,11 +8,15 @@ use crate::android::{
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 
-unsafe fn ptr_to_str<'a>(ptr: *const c_char) -> Option<&'a str> {
+/// Decodes a C string pointer into UTF-8:
+/// - `Ok(None)` if `ptr` is null.
+/// - `Ok(Some(s))` if `ptr` points to valid NUL-terminated UTF-8.
+/// - `Err(())` if `ptr` is non-null but contains invalid UTF-8.
+unsafe fn ptr_to_str<'a>(ptr: *const c_char) -> Result<Option<&'a str>, ()> {
     if ptr.is_null() {
-        return None;
+        return Ok(None);
     }
-    CStr::from_ptr(ptr).to_str().ok()
+    CStr::from_ptr(ptr).to_str().map(Some).map_err(|_| ())
 }
 
 fn into_c_ptr(value: String) -> *mut c_char {
@@ -25,12 +29,15 @@ fn into_c_ptr(value: String) -> *mut c_char {
 /// The input must be null or point to a readable NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn qzyrium_convert_subscription(raw: *const c_char) -> *mut c_char {
-    let Some(s) = ptr_to_str(raw) else {
-        return std::ptr::null_mut();
-    };
-    bridge_convert_subscription(s)
-        .map(into_c_ptr)
-        .unwrap_or(std::ptr::null_mut())
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(Some(s)) = (unsafe { ptr_to_str(raw) }) else {
+            return std::ptr::null_mut();
+        };
+        bridge_convert_subscription(s)
+            .map(into_c_ptr)
+            .unwrap_or(std::ptr::null_mut())
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
@@ -41,12 +48,15 @@ pub unsafe extern "C" fn qzyrium_build_config(
     mixed_port: u16,
     controller_port: u16,
 ) -> *mut c_char {
-    let Some(yaml) = ptr_to_str(profile_yaml) else {
-        return std::ptr::null_mut();
-    };
-    bridge_build_config(yaml, i32::from(mixed_port), i32::from(controller_port))
-        .map(into_c_ptr)
-        .unwrap_or(std::ptr::null_mut())
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(Some(yaml)) = (unsafe { ptr_to_str(profile_yaml) }) else {
+            return std::ptr::null_mut();
+        };
+        bridge_build_config(yaml, i32::from(mixed_port), i32::from(controller_port))
+            .map(into_c_ptr)
+            .unwrap_or(std::ptr::null_mut())
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
@@ -57,14 +67,23 @@ pub unsafe extern "C" fn qzyrium_build_config_with_settings(
     settings_json: *const c_char,
     custom_rules_json: *const c_char,
 ) -> *mut c_char {
-    let Some(yaml) = ptr_to_str(profile_yaml) else {
-        return std::ptr::null_mut();
-    };
-    let settings = ptr_to_str(settings_json).unwrap_or("");
-    let rules = ptr_to_str(custom_rules_json).unwrap_or("[]");
-    bridge_build_config_with_settings(yaml, settings, rules)
-        .map(into_c_ptr)
-        .unwrap_or(std::ptr::null_mut())
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(Some(yaml)) = (unsafe { ptr_to_str(profile_yaml) }) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(settings_opt) = (unsafe { ptr_to_str(settings_json) }) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(rules_opt) = (unsafe { ptr_to_str(custom_rules_json) }) else {
+            return std::ptr::null_mut();
+        };
+        let settings = settings_opt.unwrap_or("");
+        let rules = rules_opt.unwrap_or("[]");
+        bridge_build_config_with_settings(yaml, settings, rules)
+            .map(into_c_ptr)
+            .unwrap_or(std::ptr::null_mut())
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
@@ -75,18 +94,36 @@ pub unsafe extern "C" fn qzyrium_parse_offline_proxies(
     run_dir: *const c_char,
     selected_json: *const c_char,
 ) -> *mut c_char {
-    let yaml = ptr_to_str(profile_yaml).unwrap_or("");
-    let dir = ptr_to_str(run_dir).unwrap_or("");
-    let selected = ptr_to_str(selected_json).unwrap_or("{}");
-    into_c_ptr(bridge_parse_offline_proxies(yaml, dir, selected))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(yaml_opt) = (unsafe { ptr_to_str(profile_yaml) }) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(dir_opt) = (unsafe { ptr_to_str(run_dir) }) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(selected_opt) = (unsafe { ptr_to_str(selected_json) }) else {
+            return std::ptr::null_mut();
+        };
+        into_c_ptr(bridge_parse_offline_proxies(
+            yaml_opt.unwrap_or(""),
+            dir_opt.unwrap_or(""),
+            selected_opt.unwrap_or("{}"),
+        ))
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
 /// The input must be null or point to a readable NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn qzyrium_parse_clash_deep_link(uri: *const c_char) -> *mut c_char {
-    let uri_str = ptr_to_str(uri).unwrap_or("");
-    into_c_ptr(bridge_parse_clash_deep_link(uri_str))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(uri_opt) = (unsafe { ptr_to_str(uri) }) else {
+            return std::ptr::null_mut();
+        };
+        into_c_ptr(bridge_parse_clash_deep_link(uri_opt.unwrap_or("")))
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
@@ -96,9 +133,19 @@ pub unsafe extern "C" fn qzyrium_validate_rule(
     rule_type: *const c_char,
     payload: *const c_char,
 ) -> *mut c_char {
-    let rt = ptr_to_str(rule_type).unwrap_or("");
-    let pl = ptr_to_str(payload).unwrap_or("");
-    into_c_ptr(bridge_validate_rule(rt, pl))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(rt_opt) = (unsafe { ptr_to_str(rule_type) }) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(pl_opt) = (unsafe { ptr_to_str(payload) }) else {
+            return std::ptr::null_mut();
+        };
+        into_c_ptr(bridge_validate_rule(
+            rt_opt.unwrap_or(""),
+            pl_opt.unwrap_or(""),
+        ))
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
@@ -108,23 +155,38 @@ pub unsafe extern "C" fn qzyrium_resolve_effective_rules(
     base_rules_json: *const c_char,
     custom_rules_json: *const c_char,
 ) -> *mut c_char {
-    let base = ptr_to_str(base_rules_json).unwrap_or("[]");
-    let custom = ptr_to_str(custom_rules_json).unwrap_or("[]");
-    into_c_ptr(bridge_resolve_effective_rules(base, custom))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(base_opt) = (unsafe { ptr_to_str(base_rules_json) }) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(custom_opt) = (unsafe { ptr_to_str(custom_rules_json) }) else {
+            return std::ptr::null_mut();
+        };
+        into_c_ptr(bridge_resolve_effective_rules(
+            base_opt.unwrap_or("[]"),
+            custom_opt.unwrap_or("[]"),
+        ))
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
 /// Pass null or an unchanged pointer returned by this library exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn qzyrium_free_string(s: *mut c_char) {
-    if !s.is_null() {
-        let _ = CString::from_raw(s);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if !s.is_null() {
+            let _ = unsafe { CString::from_raw(s) };
+        }
+    }));
 }
 
 #[no_mangle]
 pub extern "C" fn qzyrium_core_version() -> *mut c_char {
-    into_c_ptr(bridge_core_version().to_string())
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        into_c_ptr(bridge_core_version().to_string())
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
@@ -134,7 +196,17 @@ pub unsafe extern "C" fn qzyrium_check_app_update(
     target: *const c_char,
     current_version: *const c_char,
 ) -> *mut c_char {
-    let tgt = ptr_to_str(target).unwrap_or("ios");
-    let cur = ptr_to_str(current_version).unwrap_or("0.0.0");
-    into_c_ptr(bridge_check_app_update(tgt, cur))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(tgt_opt) = (unsafe { ptr_to_str(target) }) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(cur_opt) = (unsafe { ptr_to_str(current_version) }) else {
+            return std::ptr::null_mut();
+        };
+        into_c_ptr(bridge_check_app_update(
+            tgt_opt.unwrap_or("ios"),
+            cur_opt.unwrap_or("0.0.0"),
+        ))
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }

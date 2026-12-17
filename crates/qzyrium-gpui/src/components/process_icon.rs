@@ -175,11 +175,13 @@ mod native {
                     let image = drawn.ok().and_then(|_| {
                         image::RgbaImage::from_raw(SIZE as u32, SIZE as u32, pixels.to_vec())
                     });
-                    SelectObject(dc, old);
                     image.map(image::Frame::new)
                 } else {
                     None
                 };
+                if !old.is_invalid() {
+                    SelectObject(dc, old);
+                }
                 let _ = DeleteObject(bitmap);
                 frame
             });

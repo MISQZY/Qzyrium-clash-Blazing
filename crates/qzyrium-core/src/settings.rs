@@ -7,9 +7,18 @@ use tokio::sync::Mutex;
 
 pub const DEFAULT_SUBSCRIPTION_USER_AGENT: &str = "clash.meta/qzyrium";
 pub const DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS: u64 = 60;
+const LEGACY_STATIC_CONTROLLER_SECRET: &str = "qzyrium_secret_token";
+
+pub fn generate_controller_secret() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
 
 pub fn default_app_config_json() -> Value {
-    serde_json::from_str(r#"{
+    let mut cfg: Value = serde_json::from_str(r#"{
         "general": {
             "autoStart": false,
             "autoStartAsAdmin": false,
@@ -79,7 +88,7 @@ pub fn default_app_config_json() -> Value {
             "inheritMixedPort": false,
             "mixedPort": 7895,
             "controllerPort": 9095,
-            "controllerSecret": "qzyrium_secret_token",
+            "controllerSecret": "",
             "allowLan": false,
             "ipv6": false,
             "coreDownloadMirror": "",
@@ -133,7 +142,9 @@ pub fn default_app_config_json() -> Value {
         },
         "activeProfileId": null,
         "selectedGroupProxies": {}
-    }"#).expect("invalid default_app_config_json")
+    }"#).expect("invalid default_app_config_json");
+    cfg["kernel"]["controllerSecret"] = Value::String(generate_controller_secret());
+    cfg
 }
 
 /// Keys whose object value should be replaced wholesale when patched (e.g. null to inherit or new map).
@@ -242,8 +253,8 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
         if let Some(mirror_val) = kernel.get("coreDownloadMirror") {
             if let Some(mirror) = mirror_val.as_str() {
                 let m = mirror.trim();
-                if !m.is_empty() && !m.starts_with("http://") && !m.starts_with("https://") {
-                    bail!("coreDownloadMirror must start with http:// or https://");
+                if !m.is_empty() && !m.starts_with("https://") {
+                    bail!("coreDownloadMirror must start with https://");
                 }
             } else if !mirror_val.is_null() {
                 bail!("coreDownloadMirror must be a string");
@@ -273,6 +284,14 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
                 }
             } else if !url_val.is_null() {
                 bail!("delayTestUrl must be a string");
+            }
+        }
+        if let Some(targets_val) = general.get("serviceCheckTargets") {
+            if !targets_val.is_null() {
+                let targets: Vec<crate::models::ServiceCheckTarget> =
+                    serde_json::from_value(targets_val.clone())
+                        .context("Invalid serviceCheckTargets format")?;
+                crate::service_check::validate_service_check_targets(&targets)?;
             }
         }
     }
@@ -366,18 +385,35 @@ pub struct SettingService {
 impl SettingService {
     pub fn new(data_dir: &Path) -> Self {
         let settings_json = data_dir.join("settings.json");
+        let settings_bak = data_dir.join("settings.json.bak");
         let app_config_json = data_dir.join("app-config.json");
-        let config_path = if settings_json.exists() || !app_config_json.exists() {
-            settings_json
-        } else {
-            app_config_json
-        };
+        let config_path =
+            if settings_json.exists() || settings_bak.exists() || !app_config_json.exists() {
+                settings_json
+            } else {
+                app_config_json
+            };
 
-        let initial_value = read_checked(&config_path, |data| {
+        let mut rotated_legacy_secret = false;
+        let mut initial_value = read_checked(&config_path, |data| {
             let loaded = serde_json::from_str::<Value>(data).ok()?;
             Self::normalize(&loaded).ok()
         })
         .unwrap_or_else(default_app_config_json);
+
+        if initial_value["kernel"]["controllerSecret"]
+            .as_str()
+            .is_some_and(|s| s == LEGACY_STATIC_CONTROLLER_SECRET || s.trim().is_empty())
+        {
+            initial_value["kernel"]["controllerSecret"] =
+                Value::String(generate_controller_secret());
+            rotated_legacy_secret = true;
+        }
+        if rotated_legacy_secret && config_path.exists() {
+            if let Ok(serialized) = serde_json::to_string_pretty(&initial_value) {
+                let _ = write_atomic(&config_path, serialized.as_bytes(), true);
+            }
+        }
 
         Self {
             config_path,

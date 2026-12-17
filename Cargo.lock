@@ -4266,7 +4266,6 @@ dependencies = [
  "ipnetwork",
  "log",
  "memchr",
- "memmap2",
  "serde",
 ]
 
@@ -5761,6 +5760,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "flate2",
  "futures-util",
  "hex",
  "hmac",
@@ -5796,6 +5796,7 @@ dependencies = [
  "open",
  "qzyrium-core",
  "qzyrium-gpui",
+ "qzyrium-service",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -5849,6 +5850,22 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "qzyrium-service"
+version = "0.2.2"
+dependencies = [
+ "anyhow",
+ "hex",
+ "qzyrium-core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windows 0.58.0",
 ]
 
 [[package]]

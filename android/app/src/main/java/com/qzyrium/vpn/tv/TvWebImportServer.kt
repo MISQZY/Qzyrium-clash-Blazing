@@ -7,10 +7,13 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -30,10 +33,15 @@ class TvWebImportServer(
         private const val MAX_HEADERS = 64
         private const val MAX_HEADER_LINE_BYTES = 4096
         private const val MAX_BODY_BYTES = 2_000_000
+        private const val REQUEST_DEADLINE_MS = 10_000L
+        private const val SOCKET_READ_SLICE_MS = 5_000L
         private val IGNORED_IFACE_PREFIXES = listOf(
             "rmnet", "ccmni", "tun", "tap", "ppp", "p2p", "dummy", "veth", "docker", "lo",
         )
     }
+
+    private class HeaderLineTooLongException : Exception("Header line exceeds $MAX_HEADER_LINE_BYTES bytes")
+    private class RequestDeadlineExceededException : Exception("Request deadline exceeded")
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -51,7 +59,8 @@ class TvWebImportServer(
     fun start(): String? {
         stop()
         val lanIp = findLanIpv4() ?: "127.0.0.1"
-        val socket = runCatching { ServerSocket(0) }.getOrNull() ?: return null
+        val bindAddress = runCatching { InetAddress.getByName(lanIp) }.getOrNull() ?: return null
+        val socket = runCatching { ServerSocket(0, 16, bindAddress) }.getOrNull() ?: return null
         val token = generateToken()
         val pool = Executors.newFixedThreadPool(4) { r ->
             Thread(r, "qzyrium-tv-import-worker").apply { isDaemon = true }
@@ -93,9 +102,15 @@ class TvWebImportServer(
     private fun handleClient(socket: Socket) {
         runCatching {
             socket.use { sock ->
-                sock.soTimeout = 5000
+                val deadlineNanos = System.nanoTime() + REQUEST_DEADLINE_MS * 1_000_000L
+                applyRemainingTimeout(sock, deadlineNanos)
                 val input = sock.getInputStream()
-                val requestLine = readAsciiLine(input) ?: return
+                val requestLine = try {
+                    readAsciiLine(sock, input, deadlineNanos) ?: return
+                } catch (_: HeaderLineTooLongException) {
+                    writeHtmlResponse(sock, 431, renderFormHtml(null, "Request header is too large."))
+                    return
+                }
                 val parts = requestLine.split(" ")
                 val method = parts.getOrNull(0).orEmpty()
                 val target = parts.getOrNull(1).orEmpty()
@@ -103,27 +118,48 @@ class TvWebImportServer(
 
                 var contentLength = 0
                 var headerCount = 0
+                var sawHeadersEnd = false
                 while (headerCount < MAX_HEADERS) {
-                    val header = readAsciiLine(input) ?: break
-                    if (header.isEmpty()) break
+                    val header = try {
+                        readAsciiLine(sock, input, deadlineNanos) ?: break
+                    } catch (_: HeaderLineTooLongException) {
+                        writeHtmlResponse(sock, 431, renderFormHtml(null, "Request header is too large."))
+                        return
+                    }
+                    if (header.isEmpty()) {
+                        sawHeadersEnd = true
+                        break
+                    }
                     headerCount++
                     if (header.startsWith("Content-Length:", ignoreCase = true)) {
-                        contentLength = header.substringAfter(":").trim().toIntOrNull() ?: 0
+                        contentLength = header.substringAfter(":").trim().toIntOrNull() ?: -1
                     }
+                }
+                if (!sawHeadersEnd) {
+                    writeHtmlResponse(sock, 431, renderFormHtml(null, "Too many request headers."))
+                    return
                 }
 
                 val expectedToken = sessionToken
                 if (expectedToken.isBlank()) return
 
                 if (method.equals("POST", ignoreCase = true)) {
-                    if (contentLength !in 1..MAX_BODY_BYTES) {
-                        writeHtmlResponse(sock, 413, renderFormHtml(expectedToken, "Payload is empty or exceeds 2 MB limit"))
+                    if (queryToken != null && !constantTimeEquals(queryToken, expectedToken)) {
+                        writeHtmlResponse(sock, 403, renderFormHtml(null, "Invalid or expired import session. Re-scan the QR code on your TV."))
                         return
                     }
-                    val bodyBytes = readExactBytes(input, contentLength)
+                    if (contentLength !in 1..MAX_BODY_BYTES) {
+                        writeHtmlResponse(sock, 413, renderFormHtml(null, "Payload is empty or exceeds 2 MB limit"))
+                        return
+                    }
+                    val bodyBytes = readExactBytes(sock, input, contentLength, deadlineNanos)
+                    if (bodyBytes == null) {
+                        writeHtmlResponse(sock, 400, renderFormHtml(null, "Incomplete request payload."))
+                        return
+                    }
                     val form = parseForm(String(bodyBytes, Charsets.UTF_8))
                     val suppliedToken = form["token"] ?: queryToken
-                    if (suppliedToken != expectedToken) {
+                    if (!constantTimeEquals(suppliedToken, expectedToken)) {
                         writeHtmlResponse(sock, 403, renderFormHtml(null, "Invalid or expired import session. Re-scan the QR code on your TV."))
                         return
                     }
@@ -148,7 +184,7 @@ class TvWebImportServer(
                         if (ok) renderSuccessHtml() else renderFormHtml(expectedToken, "Enter a subscription URL or YAML"),
                     )
                 } else {
-                    if (queryToken != expectedToken) {
+                    if (!constantTimeEquals(queryToken, expectedToken)) {
                         writeHtmlResponse(sock, 403, renderFormHtml(null, "Please open this page by scanning the QR code on your TV."))
                     } else {
                         writeHtmlResponse(sock, 200, renderFormHtml(expectedToken, null))
@@ -158,28 +194,64 @@ class TvWebImportServer(
         }
     }
 
-    private fun readAsciiLine(input: InputStream): String? {
+    private fun constantTimeEquals(supplied: String?, expected: String): Boolean {
+        if (supplied.isNullOrEmpty() || expected.isEmpty()) return false
+        return MessageDigest.isEqual(
+            supplied.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8),
+        )
+    }
+
+    private fun applyRemainingTimeout(socket: Socket, deadlineNanos: Long) {
+        val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L
+        if (remainingMs <= 0L) throw RequestDeadlineExceededException()
+        socket.soTimeout = remainingMs.coerceAtMost(SOCKET_READ_SLICE_MS).toInt()
+    }
+
+    private fun readAsciiLine(socket: Socket, input: InputStream, deadlineNanos: Long): String? {
         val out = ByteArrayOutputStream(128)
-        while (out.size() < MAX_HEADER_LINE_BYTES) {
-            val b = input.read()
+        var bytesRead = 0
+        while (true) {
+            if (bytesRead % 256 == 0) {
+                applyRemainingTimeout(socket, deadlineNanos)
+            }
+            val b = try {
+                input.read()
+            } catch (_: SocketTimeoutException) {
+                throw RequestDeadlineExceededException()
+            }
             if (b == -1) {
-                return if (out.size() == 0) null else out.toString(Charsets.ISO_8859_1.name())
+                return if (bytesRead == 0) null else out.toString(Charsets.ISO_8859_1.name())
             }
             if (b == '\n'.code) break
+            bytesRead++
+            if (bytesRead > MAX_HEADER_LINE_BYTES) {
+                throw HeaderLineTooLongException()
+            }
             if (b != '\r'.code) out.write(b)
         }
         return out.toString(Charsets.ISO_8859_1.name())
     }
 
-    private fun readExactBytes(input: InputStream, length: Int): ByteArray {
+    private fun readExactBytes(
+        socket: Socket,
+        input: InputStream,
+        length: Int,
+        deadlineNanos: Long,
+    ): ByteArray? {
         val buf = ByteArray(length)
         var offset = 0
         while (offset < length) {
-            val read = input.read(buf, offset, length - offset)
-            if (read <= 0) break
+            applyRemainingTimeout(socket, deadlineNanos)
+            val read = try {
+                input.read(buf, offset, length - offset)
+            } catch (_: SocketTimeoutException) {
+                return null
+            }
+            if (read <= 0) return null
             offset += read
         }
-        return if (offset == length) buf else buf.copyOf(offset)
+        return buf
     }
 
     private fun extractQueryParam(target: String, key: String): String? {
@@ -211,8 +283,11 @@ class TvWebImportServer(
     private fun writeHtmlResponse(socket: Socket, statusCode: Int, html: String) {
         val reason = when (statusCode) {
             200 -> "OK"
+            400 -> "Bad Request"
             403 -> "Forbidden"
+            408 -> "Request Timeout"
             413 -> "Payload Too Large"
+            431 -> "Request Header Fields Too Large"
             else -> "Error"
         }
         val bytes = html.toByteArray(Charsets.UTF_8)
@@ -220,6 +295,9 @@ class TvWebImportServer(
             append("HTTP/1.1 $statusCode $reason\r\n")
             append("Content-Type: text/html; charset=utf-8\r\n")
             append("Content-Length: ${bytes.size}\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("Referrer-Policy: no-referrer\r\n")
+            append("X-Frame-Options: DENY\r\n")
             append("Connection: close\r\n\r\n")
         }
         val out = socket.getOutputStream()

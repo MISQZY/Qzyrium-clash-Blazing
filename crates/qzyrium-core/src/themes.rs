@@ -90,8 +90,12 @@ impl ThemeStore {
             let val_lower = val.to_ascii_lowercase();
             if val.is_empty()
                 || val.len() > 256
-                || val.chars().any(|c| c.is_control() || matches!(c, ';' | '{' | '}'))
+                || val
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '\\' | '<' | '>'))
                 || val_lower.contains("url(")
+                || val_lower.contains("image-set")
+                || val_lower.contains("/*")
                 || val_lower.contains("@import")
                 || val_lower.contains("!important")
                 || val_lower.contains("expression(")
@@ -160,6 +164,8 @@ pub struct CustomLocalizationStore {
     dir: PathBuf,
 }
 
+const MAX_LOCALIZATION_BYTES: usize = 2 * 1024 * 1024;
+
 impl CustomLocalizationStore {
     pub fn new(data_dir: &Path) -> Self {
         Self {
@@ -174,7 +180,12 @@ impl CustomLocalizationStore {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            if path.extension().and_then(|e| e.to_str()) == Some("json")
+                && entry
+                    .metadata()
+                    .map(|m| m.len() as usize <= MAX_LOCALIZATION_BYTES)
+                    .unwrap_or(false)
+            {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if let Ok(pack) = serde_json::from_str::<CustomLocalizationPack>(&raw) {
                         if Self::validate(&pack).is_ok() {
@@ -211,6 +222,9 @@ impl CustomLocalizationStore {
     }
 
     pub fn import_from_json(&self, raw_json: &str) -> Result<CustomLocalizationPack> {
+        if raw_json.len() > MAX_LOCALIZATION_BYTES {
+            bail!("Localization JSON exceeds 2 MiB size limit");
+        }
         let pack: CustomLocalizationPack =
             serde_json::from_str(raw_json).context("Invalid localization JSON")?;
         Self::validate(&pack)?;

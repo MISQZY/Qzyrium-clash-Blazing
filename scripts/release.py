@@ -53,10 +53,13 @@ def latest_core():
         "-H", "Accept: application/vnd.github+json",
     ]
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    stdin_cfg = None
     if token:
-        cmd.extend(["-H", f"Authorization: Bearer {token}"])
+        # Pass Authorization header via stdin config so token never appears in process argv
+        cmd.extend(["-K", "-"])
+        stdin_cfg = f'header = "Authorization: Bearer {token}"\n'.encode("utf-8")
     cmd.append("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")
-    release = json.loads(subprocess.check_output(cmd))
+    release = json.loads(subprocess.check_output(cmd, input=stdin_cfg))
     tag = release["tag_name"]
     filename = f"mihomo-{OS}-amd64-v1-{tag}" + (".zip" if OS == "windows" else ".gz")
     asset = next((a for a in release["assets"] if a["name"] == filename), None)
@@ -115,6 +118,13 @@ def bundle(dest, source):
     binary = Path(meta["target_directory"]) / "release" / CARGO_BIN
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(binary, dest / APP)
+    if OS == "windows":
+        svc_bin = Path(meta["target_directory"]) / "release" / "qzyrium-service.exe"
+        if not svc_bin.is_file():
+            raise FileNotFoundError(
+                f"Missing {svc_bin}. Build with `cargo build --locked --release -p qzyrium-service --bin qzyrium-service`."
+            )
+        shutil.copy2(svc_bin, dest / "qzyrium-service.exe")
     prepare(dest / "resources", source)
     notices = dest / "licenses"
     shutil.copytree(ROOT / "resources/licenses", notices)
@@ -239,7 +249,12 @@ def main():
         work = Path(tmp)
         stage = work / "assets"
         stage.mkdir()
-        (windows if OS == "windows" else linux)(work, stage, args.mihomo)
+        if OS == "windows":
+            windows(work, stage, args.mihomo)
+        elif OS == "linux":
+            linux(work, stage, args.mihomo)
+        else:
+            raise ValueError(f"Unsupported desktop packaging host OS: {OS}")
         files = sorted(stage.iterdir())
         if not files or any(f.stat().st_size < 1_000_000 for f in files):
             raise ValueError("Missing or incomplete release assets")

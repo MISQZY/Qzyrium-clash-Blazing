@@ -1,0 +1,62 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use anyhow::{bail, Result};
+use qzyrium_service::{installer, runner, security};
+use std::path::PathBuf;
+
+fn arg_value(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].clone())
+}
+
+fn run() -> Result<()> {
+    security::harden_dll_search_order();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("qzyrium_service=info,qzyrium_core=info")
+        .try_init();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--run-service") {
+        return runner::run_windows_service();
+    }
+    if args.iter().any(|a| a == "--run-console") {
+        return runner::run_console();
+    }
+    if args.iter().any(|a| a == "--install") {
+        let Some(mihomo) = arg_value(&args, "--source-mihomo") else {
+            bail!("Missing --source-mihomo <path>");
+        };
+        let geo_dir = arg_value(&args, "--geo-dir").map(PathBuf::from);
+        let owner_sid = arg_value(&args, "--owner-sid");
+        return installer::install_service(
+            &PathBuf::from(mihomo),
+            geo_dir.as_deref(),
+            owner_sid.as_deref(),
+        );
+    }
+    if args.iter().any(|a| a == "--update-mihomo") {
+        let Some(mihomo) = arg_value(&args, "--update-mihomo") else {
+            bail!("Missing --update-mihomo <path>");
+        };
+        return installer::update_mihomo(&PathBuf::from(mihomo));
+    }
+    if args.iter().any(|a| a == "--uninstall") {
+        return installer::uninstall_service();
+    }
+    if args.iter().any(|a| a == "--status") {
+        let installed = installer::is_service_installed();
+        let running = installer::is_service_running();
+        println!("installed={} running={}", installed, running);
+        return Ok(());
+    }
+
+    bail!("Usage: qzyrium-service [--run-service | --run-console | --install --source-mihomo <path> [--geo-dir <path>] [--owner-sid <sid>] | --update-mihomo <path> | --uninstall | --status]")
+}
+
+fn main() {
+    if let Err(err) = run() {
+        eprintln!("qzyrium-service error: {:#}", err);
+        std::process::exit(1);
+    }
+}

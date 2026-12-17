@@ -6,12 +6,41 @@ use tempfile::NamedTempFile;
 
 /// Validate that an ID (profile ID, theme ID, localization ID) is safe for filesystem filenames.
 pub fn is_safe_identifier(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
+    if id.is_empty()
+        || id.len() > 128
+        || !id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        && !id.contains("..")
+        || id.contains("..")
+    {
+        return false;
+    }
+    let upper = id.to_ascii_uppercase();
+    !matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 /// Ensure identifier is safe or return error.

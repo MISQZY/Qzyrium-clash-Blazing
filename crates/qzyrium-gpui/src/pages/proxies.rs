@@ -201,7 +201,10 @@ impl Render for ProxiesPageView {
                     now.duration_since(*start).as_secs_f32()
                 }
                 None => {
-                    self.expansion.insert(group.name.clone(), (is_expanded, now - std::time::Duration::from_secs(1)));
+                    let settled = now
+                        .checked_sub(std::time::Duration::from_secs(1))
+                        .unwrap_or(now);
+                    self.expansion.insert(group.name.clone(), (is_expanded, settled));
                     1.0
                 }
             };

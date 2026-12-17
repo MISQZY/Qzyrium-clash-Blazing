@@ -30,6 +30,8 @@ class MihomoProcessManager(private val context: Context) {
 
     companion object {
         private const val TAG = "MihomoProcessManager"
+        private const val PID_FILE_NAME = "mihomo.pid"
+        private val PID_TO_STRING_REGEX = Regex("""pid=(\d+)""")
     }
 
     private val json = Json { encodeDefaults = true }
@@ -37,6 +39,12 @@ class MihomoProcessManager(private val context: Context) {
 
     @Volatile
     private var process: Process? = null
+
+    @Volatile
+    private var processPid: Int? = null
+
+    @Volatile
+    private var pidFileRef: File? = null
 
     fun resolveCoreBinary(): File {
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
@@ -101,6 +109,9 @@ class MihomoProcessManager(private val context: Context) {
                 )
             }
 
+            val pidFile = File(runDir, PID_FILE_NAME)
+            reapStaleProcess(pidFile, binary)
+
             val pb = ProcessBuilder(
                 binary.absolutePath,
                 "-d",
@@ -122,7 +133,15 @@ class MihomoProcessManager(private val context: Context) {
             val spawned = synchronized(lock) {
                 val p = pb.start()
                 runCatching { p.outputStream.close() }
+                val pid = extractPid(p)
                 process = p
+                processPid = pid
+                pidFileRef = pidFile
+                if (pid != null && pid > 1) {
+                    runCatching { pidFile.writeText(pid.toString(), Charsets.UTF_8) }
+                } else {
+                    runCatching { pidFile.delete() }
+                }
                 p
             }
 
@@ -149,6 +168,8 @@ class MihomoProcessManager(private val context: Context) {
                 val wasStillActive = synchronized(lock) {
                     if (process === spawned) {
                         process = null
+                        processPid = null
+                        runCatching { pidFile.delete() }
                         true
                     } else {
                         false
@@ -164,45 +185,124 @@ class MihomoProcessManager(private val context: Context) {
 
     /** Blocking stop intended for IO/background threads. */
     fun stop() {
-        val current = synchronized(lock) {
+        val (current, pid, pidFile) = synchronized(lock) {
             val p = process
+            val pPid = processPid
+            val pf = pidFileRef
             process = null
-            p
-        } ?: return
-        runCatching {
-            current.destroy()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (!current.waitFor(250, TimeUnit.MILLISECONDS) && isProcessAlive(current)) {
-                    current.destroyForcibly()
-                }
-            } else {
-                val deadline = System.currentTimeMillis() + 250L
-                while (isProcessAlive(current) && System.currentTimeMillis() < deadline) {
-                    Thread.sleep(25)
-                }
-                if (isProcessAlive(current)) {
-                    current.destroy()
-                }
-            }
-        }.onFailure {
-            Log.w(TAG, "Error stopping Mihomo process: ${it.message}")
+            processPid = null
+            Triple(p, pPid, pf)
         }
+        if (current != null) {
+            runCatching {
+                current.destroy()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (!current.waitFor(250, TimeUnit.MILLISECONDS) && isProcessAlive(current)) {
+                        forceKillProcess(current, pid)
+                    }
+                } else {
+                    val deadline = System.currentTimeMillis() + 250L
+                    while (isProcessAlive(current) && System.currentTimeMillis() < deadline) {
+                        Thread.sleep(25)
+                    }
+                    if (isProcessAlive(current)) {
+                        forceKillProcess(current, pid)
+                    }
+                }
+            }.onFailure {
+                Log.w(TAG, "Error stopping Mihomo process: ${it.message}")
+            }
+        }
+        runCatching { pidFile?.delete() }
     }
 
     /** Non-blocking stop safe for Main Thread teardown (e.g. Service.onDestroy). */
     fun stopImmediate() {
-        val current = synchronized(lock) {
+        val (current, pid, pidFile) = synchronized(lock) {
             val p = process
+            val pPid = processPid
+            val pf = pidFileRef
             process = null
-            p
-        } ?: return
-        runCatching {
-            current.destroy()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isProcessAlive(current)) {
-                current.destroyForcibly()
+            processPid = null
+            Triple(p, pPid, pf)
+        }
+        if (current != null) {
+            runCatching {
+                current.destroy()
+                forceKillProcess(current, pid)
+            }.onFailure {
+                Log.w(TAG, "Error force-stopping Mihomo process: ${it.message}")
             }
-        }.onFailure {
-            Log.w(TAG, "Error force-stopping Mihomo process: ${it.message}")
+        }
+        runCatching { pidFile?.delete() }
+    }
+
+    private fun forceKillProcess(proc: Process, pid: Int?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { proc.destroyForcibly() }
+        } else {
+            runCatching { proc.destroy() }
+        }
+        if (pid != null && pid > 1 && isProcessAlive(proc)) {
+            runCatching { android.os.Process.sendSignal(pid, 9) } // SIGKILL fallback for API 24-25
+        }
+    }
+
+    private fun extractPid(proc: Process): Int? {
+        runCatching {
+            val pidMethod = Process::class.java.getMethod("pid")
+            val v = (pidMethod.invoke(proc) as? Number)?.toInt()
+            if (v != null && v > 1) return v
+        }
+        runCatching {
+            var cls: Class<*>? = proc.javaClass
+            while (cls != null) {
+                val field = cls.declaredFields.firstOrNull { it.name == "pid" }
+                if (field != null) {
+                    field.isAccessible = true
+                    val v = (field.get(proc) as? Number)?.toInt()
+                    if (v != null && v > 1) return v
+                }
+                cls = cls.superclass
+            }
+        }
+        return PID_TO_STRING_REGEX.find(proc.toString())?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?.takeIf { it > 1 }
+    }
+
+    private fun reapStaleProcess(pidFile: File, binary: File) {
+        if (!pidFile.exists()) return
+        val stalePid = runCatching { pidFile.readText(Charsets.UTF_8).trim().toIntOrNull() }.getOrNull()
+        runCatching { pidFile.delete() }
+        if (stalePid == null || stalePid <= 1 || stalePid == android.os.Process.myPid()) return
+
+        val procDir = File("/proc/$stalePid")
+        if (!procDir.exists()) return
+
+        // Verify UID and binary name in /proc/<pid> before signaling so we never signal an unrelated PID.
+        val myUid = android.os.Process.myUid()
+        val uidMatches = runCatching {
+            val statusText = File(procDir, "status").readText(Charsets.UTF_8)
+            val uidLine = statusText.lineSequence().firstOrNull { it.startsWith("Uid:") } ?: return@runCatching false
+            val realUid = uidLine.removePrefix("Uid:").trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull()
+            realUid == myUid
+        }.getOrDefault(false)
+        if (!uidMatches) return
+
+        val cmdlineMatches = runCatching {
+            val cmdline = File(procDir, "cmdline").readBytes().toString(Charsets.UTF_8)
+            cmdline.contains("libmihomo.so") || cmdline.contains(binary.name)
+        }.getOrDefault(false)
+        if (!cmdlineMatches) return
+
+        Log.w(TAG, "Reaping stale Mihomo process pid=$stalePid")
+        runCatching { android.os.Process.sendSignal(stalePid, 15) } // SIGTERM
+        val deadline = System.currentTimeMillis() + 200L
+        while (procDir.exists() && System.currentTimeMillis() < deadline) {
+            runCatching { Thread.sleep(25) }
+        }
+        if (procDir.exists()) {
+            runCatching { android.os.Process.sendSignal(stalePid, 9) } // SIGKILL
         }
     }
 

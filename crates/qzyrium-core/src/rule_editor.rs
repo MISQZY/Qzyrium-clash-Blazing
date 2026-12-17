@@ -290,6 +290,9 @@ pub fn validate_rule_payload(rule_type: &str, payload: &str) -> Result<(), Strin
     if trimmed.is_empty() {
         return Err("Payload is required".to_string());
     }
+    if trimmed.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+        return Err("Payload cannot contain newlines or control characters".to_string());
+    }
 
     match rt.as_str() {
         "IP-CIDR" | "SRC-IP-CIDR" => validate_cidr(trimmed, false),
@@ -365,7 +368,23 @@ pub fn validate_rule_payload(rule_type: &str, payload: &str) -> Result<(), Strin
                 Ok(())
             }
         }
-        _ => Ok(()),
+        "DOMAIN-REGEX" | "PROCESS-NAME-REGEX" | "PROCESS-PATH-REGEX" => {
+            if trimmed.contains(',') {
+                return Err("Regex payload cannot contain commas".to_string());
+            }
+            regex::RegexBuilder::new(trimmed)
+                .size_limit(256 * 1024)
+                .build()
+                .map(|_| ())
+                .map_err(|e| format!("Invalid regular expression: {}", e))
+        }
+        _ => {
+            if trimmed.contains(',') {
+                Err("Rule payload cannot contain commas".to_string())
+            } else {
+                Ok(())
+            }
+        }
     }
 }
 
@@ -655,7 +674,20 @@ pub fn resolve_effective_rules(base_rules: &[String], overrides: &[CustomRuleIte
 
     merge_rule_overrides(&base_visual, overrides)
         .into_iter()
-        .filter(|r| !r.is_deleted && r.enabled && r.validation_error.is_none())
+        .filter(|r| {
+            if r.is_deleted || !r.enabled || r.validation_error.is_some() {
+                return false;
+            }
+            if r.is_custom {
+                if validate_rule_payload(&r.rule_type, &r.payload).is_err() {
+                    return false;
+                }
+                if r.proxy.chars().any(|c| matches!(c, ',' | '\r' | '\n' | '\0')) {
+                    return false;
+                }
+            }
+            true
+        })
         .map(|mut r| {
             if !r.is_custom && !r.is_moved {
                 r.source_rule

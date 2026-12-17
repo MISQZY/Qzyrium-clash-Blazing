@@ -3,6 +3,51 @@ use crate::rule_editor::resolve_effective_rules;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value as Json};
 
+const UNTRUSTED_PROFILE_STRIP_KEYS: &[&str] = &[
+    "external-controller",
+    "external-controller-tls",
+    "external-controller-unix",
+    "external-controller-pipe",
+    "external-controller-cors",
+    "external-ui",
+    "external-ui-url",
+    "external-ui-name",
+    "secret",
+    "bind-address",
+    "listeners",
+    "tunnels",
+    "authentication",
+    "port",
+    "socks-port",
+    "redir-port",
+    "tproxy-port",
+];
+
+const BLOCKED_KERNEL_OPTION_KEYS: &[&str] = &[
+    "external-controller",
+    "external-controller-tls",
+    "external-controller-unix",
+    "external-controller-pipe",
+    "external-controller-cors",
+    "external-ui",
+    "external-ui-url",
+    "external-ui-name",
+    "secret",
+    "bind-address",
+    "listeners",
+    "tunnels",
+];
+
+const ALLOWED_KERNEL_RESOURCE_KEYS: &[&str] = &[
+    "geodata-mode",
+    "geodata-loader",
+    "geo-auto-update",
+    "geo-update-interval",
+    "geox-url",
+    "proxy-providers",
+    "rule-providers",
+];
+
 pub struct ActiveConfigBuilder {
     settings: Json,
 }
@@ -66,10 +111,14 @@ impl ActiveConfigBuilder {
         let kernel = &self.settings["kernel"];
 
         let inherit_mixed = kernel["inheritMixedPort"].as_bool().unwrap_or(false);
-        let configured_mixed = kernel["mixedPort"].as_u64().unwrap_or(7895) as u16;
+        let configured_mixed = kernel["mixedPort"]
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0)
+            .unwrap_or(7895);
 
         let (mixed_port, mixed_port_source) = if inherit_mixed {
-            if let Some(p) = profile_mixed {
+            if let Some(p) = profile_mixed.filter(|&p| p > 0) {
                 (p, "profile".to_string())
             } else {
                 (configured_mixed, "default".to_string())
@@ -94,7 +143,11 @@ impl ActiveConfigBuilder {
         EffectiveCoreSummary {
             mixed_port,
             mixed_port_source,
-            controller_port: kernel["controllerPort"].as_u64().unwrap_or(9095) as u16,
+            controller_port: kernel["controllerPort"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p > 0)
+                .unwrap_or(9095),
             log_level,
             log_level_source,
             mode: kernel["mode"].as_str().unwrap_or("rule").to_string(),
@@ -113,9 +166,26 @@ impl ActiveConfigBuilder {
         let profile_mixed = doc
             .get("mixed-port")
             .and_then(|v| v.as_u64())
-            .and_then(|p| u16::try_from(p).ok());
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0);
         let profile_log = doc.get("log-level").and_then(|v| v.as_str());
         let effective = self.resolve_effective_core_from_header(profile_mixed, profile_log);
+        if effective.mixed_port == 0 || effective.controller_port == 0 {
+            bail!("Invalid mixed-port or controller-port (must be 1..=65535)");
+        }
+        if effective.mixed_port == effective.controller_port {
+            bail!(
+                "Port collision: mixed-port and controller-port cannot both be {}",
+                effective.mixed_port
+            );
+        }
+
+        // Strip untrusted control, UI, listener, and conflicting port directives from remote profile YAML
+        if let Some(doc_map) = doc.as_object_mut() {
+            for key in UNTRUSTED_PROFILE_STRIP_KEYS {
+                doc_map.remove(*key);
+            }
+        }
 
         // Apply extra kernel.options first so explicit managed fields take precedence
         let options_ipv6 = kernel
@@ -125,7 +195,7 @@ impl ActiveConfigBuilder {
         if let Some(opts) = kernel.get("options").and_then(|v| v.as_object()) {
             if let Some(doc_map) = doc.as_object_mut() {
                 for (k, v) in opts {
-                    if !v.is_null() {
+                    if !v.is_null() && !BLOCKED_KERNEL_OPTION_KEYS.contains(&k.as_str()) {
                         doc_map.insert(k.clone(), v.clone());
                     }
                 }
@@ -184,11 +254,11 @@ impl ActiveConfigBuilder {
             doc["rules"] = json!(merged);
         }
 
-        // Apply Resources section override if present
+        // Apply Resources section override if present (strict allowlist so security fields cannot be overridden)
         if let Some(res_obj) = kernel.get("resources").and_then(|v| v.as_object()) {
             if let Some(doc_map) = doc.as_object_mut() {
                 for (k, v) in res_obj {
-                    if !v.is_null() {
+                    if !v.is_null() && ALLOWED_KERNEL_RESOURCE_KEYS.contains(&k.as_str()) {
                         doc_map.insert(k.clone(), v.clone());
                     }
                 }
@@ -292,6 +362,8 @@ impl ActiveConfigBuilder {
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
+            // Never allow an untrusted remote profile to silently bypass TUN with route-exclude-address
+            tun_map.remove("route-exclude-address");
             // Merge advanced tun.options first
             if let Some(opts) = tun.get("options").and_then(|v| v.as_object()) {
                 for (k, v) in opts {
@@ -338,6 +410,17 @@ impl ActiveConfigBuilder {
                     .and_then(|d| d.as_object())
                     .cloned()
                     .unwrap_or_default();
+                // Prevent untrusted profile DNS from opening wildcard listener or bypassing fake-ip
+                if dns_map
+                    .get("listen")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|l| l.starts_with("0.0.0.0:") || l.starts_with("[::]:") || l.starts_with(":"))
+                {
+                    dns_map.remove("listen");
+                }
+                if !tun_ipv6 {
+                    dns_map.insert("ipv6".to_string(), json!(false));
+                }
                 dns_map.insert("enable".to_string(), json!(true));
                 dns_map.insert("enhanced-mode".to_string(), json!("fake-ip"));
                 dns_map
@@ -376,6 +459,8 @@ impl ActiveConfigBuilder {
                     .entry("fake-ip-filter".to_string())
                     .or_insert_with(|| json!([]));
                 if let Some(arr) = filter_arr.as_array_mut() {
+                    // Strip catch-all wildcards injected by untrusted profiles
+                    arr.retain(|x| !matches!(x.as_str().map(str::trim), Some("*" | "+" | "+.*")));
                     for pat in essential_filters {
                         if !arr.iter().any(|x| x.as_str() == Some(pat)) {
                             arr.push(json!(pat));

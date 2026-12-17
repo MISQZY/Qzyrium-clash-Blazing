@@ -86,13 +86,15 @@ impl ProfileManager {
     pub(crate) fn read_profile(&self, id: &str) -> Result<String> {
         ensure_safe_identifier(id)?;
         let path = self.profile_yaml_path(id);
-        let raw = fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read profile YAML at {}", path.display()))?;
-        let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw).to_string();
-        if text.trim().is_empty() {
-            bail!("Profile YAML is empty");
-        }
-        Ok(text)
+        read_checked(&path, |text| {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            validate_yaml(text).ok()?;
+            Some(text.to_string())
+        })
+        .with_context(|| format!("Failed to read valid profile YAML at {}", path.display()))
     }
 
     pub async fn save_profile_content(&self, id: &str, content: &str) -> Result<()> {
@@ -522,6 +524,23 @@ impl ProfileManager {
         );
 
         for hop in 0..=8 {
+            let req_client = if opts.update_via_proxy {
+                client.clone()
+            } else {
+                let addrs = resolve_and_validate_external_url(&current_url, true).await?;
+                let mut hop_builder = Client::builder()
+                    .timeout(timeout)
+                    .redirect(reqwest::redirect::Policy::none())
+                    .no_proxy();
+                if let Some(host) = current_url.host_str() {
+                    if host.trim_matches(['[', ']']).parse::<IpAddr>().is_err() {
+                        hop_builder = hop_builder.resolve_to_addrs(host, &addrs);
+                    }
+                }
+                hop_builder
+                    .build()
+                    .context("Failed to create validated HTTP client")?
+            };
             let mut headers = HeaderMap::new();
             headers.insert(
                 USER_AGENT,
@@ -537,7 +556,11 @@ impl ProfileManager {
                 headers.insert("x-device-os", HeaderValue::from_static(device_os));
             }
 
-            let response = client.get(current_url.clone()).headers(headers).send().await?;
+            let response = req_client
+                .get(current_url.clone())
+                .headers(headers)
+                .send()
+                .await?;
             if response.status().is_redirection() {
                 if hop == 8 {
                     bail!("Too many redirects while fetching subscription");
@@ -636,37 +659,110 @@ fn load_or_create_device_seed(data_dir: &Path) -> String {
     generated
 }
 
-fn is_blocked_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_link_local() || v4.is_unspecified(),
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            let is_cgnat = a == 100 && (64..=127).contains(&b);
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || is_cgnat
+        }
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
-                return mapped.is_loopback() || mapped.is_link_local() || mapped.is_unspecified();
+                return is_blocked_ip(IpAddr::V4(mapped));
             }
-            let seg0 = v6.segments()[0];
+            let segs = v6.segments();
+            // IPv4-compatible IPv6 (::a.b.c.d)
+            if segs[0..6] == [0, 0, 0, 0, 0, 0] && (segs[6] != 0 || segs[7] > 1) {
+                let v4 = std::net::Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
+            let seg0 = segs[0];
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            v6.is_loopback() || v6.is_unspecified() || is_link_local
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_link_local || is_ula
         }
     }
 }
 
-fn validate_subscription_url(url: &Url) -> Result<()> {
-    if !matches!(url.scheme(), "http" | "https") {
-        bail!("Subscription URL must use http or https");
+pub(crate) fn validate_external_url(url: &Url, allow_http: bool) -> Result<()> {
+    let scheme_ok = if allow_http {
+        matches!(url.scheme(), "http" | "https")
+    } else {
+        url.scheme() == "https"
+    };
+    if !scheme_ok {
+        bail!(
+            "URL must use {}",
+            if allow_http { "http or https" } else { "https" }
+        );
     }
     let Some(host) = url.host_str() else {
-        bail!("Subscription URL is missing hostname");
+        bail!("URL is missing hostname");
     };
-    let h = host.to_ascii_lowercase();
-    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") {
-        bail!("Localhost subscription URLs are blocked");
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h == "ip6-localhost"
+        || h == "ip6-loopback"
+    {
+        bail!("Localhost URLs are blocked");
     }
-    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+    if let Ok(ip) = h.trim_matches(['[', ']']).parse::<IpAddr>() {
         if is_blocked_ip(ip) {
-            bail!("Loopback/link-local IP subscription URLs are blocked");
+            bail!("Loopback, private, or link-local IP URLs are blocked");
         }
     }
     Ok(())
+}
+
+pub(crate) async fn resolve_and_validate_external_url(
+    url: &Url,
+    allow_http: bool,
+) -> Result<Vec<std::net::SocketAddr>> {
+    validate_external_url(url, allow_http)?;
+    let host = url.host_str().context("URL is missing hostname")?;
+    let port = url.port_or_known_default().unwrap_or(443);
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        if is_blocked_ip(ip) {
+            bail!("Loopback, private, or link-local IP URLs are blocked");
+        }
+        return Ok(vec![std::net::SocketAddr::new(ip, port)]);
+    }
+    let clean_host = host.trim_end_matches('.');
+    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((clean_host, port))
+        .await
+        .with_context(|| format!("DNS lookup failed for {}", clean_host))?
+        .collect();
+    if resolved.is_empty() {
+        bail!("DNS lookup returned no addresses for {}", clean_host);
+    }
+    for addr in &resolved {
+        if is_blocked_ip(addr.ip()) {
+            bail!(
+                "Resolved IP {} for {} is blocked (loopback/private/link-local)",
+                addr.ip(),
+                clean_host
+            );
+        }
+    }
+    Ok(resolved)
+}
+
+fn validate_subscription_url(url: &Url) -> Result<()> {
+    validate_external_url(url, true)
 }
 
 struct ScopeGuard<F: FnOnce()>(Option<F>);
@@ -700,7 +796,8 @@ fn validate_profile_ids(list: &[ProfileItem]) -> Result<()> {
 }
 
 pub(crate) fn validate_yaml(text: &str) -> Result<()> {
-    let doc: serde_yaml::Value = serde_yaml::from_str(text).context("Invalid profile YAML")?;
+    let cleaned = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let doc: serde_yaml::Value = serde_yaml::from_str(cleaned).context("Invalid profile YAML")?;
     if !doc.is_mapping() {
         bail!("Profile YAML must be a non-empty document with a mapping");
     }

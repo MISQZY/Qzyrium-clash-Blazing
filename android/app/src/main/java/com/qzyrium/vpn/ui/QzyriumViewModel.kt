@@ -45,7 +45,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -56,11 +58,15 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class QzyriumUiState(
+    val initialDataLoaded: Boolean = false,
     val activeDestination: NavDestination = NavDestination.DASHBOARD,
     val settings: AppSettings = AppSettings(),
     val customThemes: List<CustomThemePack> = emptyList(),
@@ -108,6 +114,16 @@ data class QzyriumUiState(
 
 class QzyriumViewModel(application: Application) : AndroidViewModel(application) {
 
+    companion object {
+        private const val GITHUB_RELEASES_URL = "https://github.com/MISQZY/Qzyrium-clash-Blazing/releases"
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+        private val ALLOWED_UPDATE_HOSTS = setOf(
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        )
+    }
+
     private val repository = AppRepository(application.applicationContext)
     private val apiClient = MihomoApiClient()
     private val json = Json { ignoreUnknownKeys = true }
@@ -124,6 +140,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var appInForeground: Boolean = true
 
+    private val tvServerMutex = Mutex()
+    private val settingsPersistMutex = Mutex()
+    private val settingsVersion = AtomicLong(0L)
+    private var lastPersistedSettingsVersion = 0L
+
+    @Volatile
     private var tvServer: TvWebImportServer? = null
     private var connectionsPollJob: Job? = null
     private var logsCollectJob: Job? = null
@@ -142,24 +164,31 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
 
     private fun loadInitialData() {
         viewModelScope.launch(Dispatchers.IO) {
-            val settings = repository.loadSettings()
-            val customThemes = repository.loadCustomThemes()
-            val (activeId, profiles) = repository.loadProfiles()
-            val coreVer = NativeCore.safeCoreVersion()
-            apiClient.port = settings.controllerPort
-            _uiState.update {
-                it.copy(
-                    settings = settings,
-                    customThemes = customThemes,
-                    profiles = profiles,
-                    activeProfileId = activeId,
-                    coreVersion = coreVer,
-                )
+            try {
+                val settings = repository.loadSettings()
+                val customThemes = repository.loadCustomThemes()
+                val (activeId, profiles) = repository.loadProfiles()
+                val coreVer = NativeCore.safeCoreVersion()
+                apiClient.port = settings.controllerPort
+                _uiState.update {
+                    it.copy(
+                        initialDataLoaded = true,
+                        settings = settings,
+                        customThemes = customThemes,
+                        profiles = profiles,
+                        activeProfileId = activeId,
+                        coreVersion = coreVer,
+                    )
+                }
+                if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                    refreshOfflineProxies()
+                }
+                checkAppUpdate(silent = true)
+            } finally {
+                if (!_uiState.value.initialDataLoaded) {
+                    _uiState.update { it.copy(initialDataLoaded = true) }
+                }
             }
-            if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
-                refreshOfflineProxies()
-            }
-            checkAppUpdate(silent = true)
         }
     }
 
@@ -239,6 +268,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 refreshLiveRules()
             }
         } else {
+            stopTvWebImport()
             connectionsPollJob?.cancel()
             connectionsPollJob = null
             stopLogsCollection()
@@ -847,12 +877,38 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             showToast(msg("Mixed и Controller порты не должны совпадать", "Mixed and Controller ports must differ"))
             return false
         }
+        val trimmedDelayUrl = delayUrl.trim()
+        if (trimmedDelayUrl.isNotEmpty()) {
+            val parsed = trimmedDelayUrl.toHttpUrlOrNull()
+            if (parsed == null || (parsed.scheme != "http" && parsed.scheme != "https")) {
+                showToast(
+                    msg(
+                        "URL теста задержки должен начинаться с http:// или https://",
+                        "Delay test URL must be a valid http:// or https:// URL",
+                    ),
+                )
+                return false
+            }
+        }
+        val trimmedUa = userAgent.trim()
+        if (trimmedUa.isNotEmpty()) {
+            val validAscii = trimmedUa.length <= 256 && trimmedUa.all { ch -> ch.code in 0x20..0x7E }
+            if (!validAscii) {
+                showToast(
+                    msg(
+                        "User-Agent должен содержать только печатные ASCII-символы без переносов строк",
+                        "User-Agent must contain only printable US-ASCII characters without line breaks",
+                    ),
+                )
+                return false
+            }
+        }
         updateSettings(reloadVpn = true) {
             it.copy(
                 mixedPort = mixedPort,
                 controllerPort = controllerPort,
-                delayTestUrl = delayUrl.trim().ifBlank { it.delayTestUrl },
-                userAgent = userAgent.trim().ifBlank { it.userAgent },
+                delayTestUrl = trimmedDelayUrl.ifBlank { it.delayTestUrl },
+                userAgent = trimmedUa.ifBlank { it.userAgent },
             )
         }
         showToast(msg("Сетевые настройки сохранены", "Network settings saved"))
@@ -936,28 +992,40 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startTvWebImport() {
-        if (tvServer != null && _uiState.value.tvImportUrl != null) return
         viewModelScope.launch(Dispatchers.IO) {
-            val server = TvWebImportServer(
-                onImportUrl = { url, name ->
-                    importSubscription(url, name, sendHwid = false)
-                },
-                onImportYaml = { name, yaml ->
-                    importLocalYaml(name, yaml)
-                },
-            )
-            val url = server.start()
-            tvServer = server
-            _uiState.update { it.copy(tvImportUrl = url) }
+            tvServerMutex.withLock {
+                if (!appInForeground) return@withLock
+                if (tvServer != null && _uiState.value.tvImportUrl != null) return@withLock
+                tvServer?.stop()
+                tvServer = null
+                val server = TvWebImportServer(
+                    onImportUrl = { url, name ->
+                        importSubscription(url, name, sendHwid = false)
+                    },
+                    onImportYaml = { name, yaml ->
+                        importLocalYaml(name, yaml)
+                    },
+                )
+                val url = server.start()
+                if (url != null) {
+                    tvServer = server
+                    _uiState.update { it.copy(tvImportUrl = url) }
+                } else {
+                    server.stop()
+                    _uiState.update { it.copy(tvImportUrl = null) }
+                }
+            }
         }
     }
 
     fun stopTvWebImport() {
-        val srv = tvServer
-        tvServer = null
         _uiState.update { it.copy(tvImportUrl = null) }
-        if (srv != null) {
-            viewModelScope.launch(Dispatchers.IO) { srv.stop() }
+        viewModelScope.launch(Dispatchers.IO) {
+            tvServerMutex.withLock {
+                val srv = tvServer
+                tvServer = null
+                srv?.stop()
+            }
         }
     }
 
@@ -1039,7 +1107,18 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             onFallbackOpenUrl(downloadUrl)
             return
         }
-        val expectedSha = state.appUpdateSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+        val expectedSha = state.appUpdateSha256?.trim()?.lowercase()
+            ?.takeIf { SHA256_HEX_REGEX.matches(it) }
+        if (expectedSha == null) {
+            showToast(
+                msg(
+                    "Контрольная сумма SHA-256 отсутствует — скачайте обновление со страницы релизов GitHub",
+                    "SHA-256 checksum is missing — please download the update from GitHub Releases",
+                ),
+            )
+            onFallbackOpenUrl(GITHUB_RELEASES_URL)
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update {
                 it.copy(
@@ -1071,8 +1150,15 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun downloadVerifiedApk(downloadUrl: String, expectedSha256: String?): java.io.File {
-        require(downloadUrl.startsWith("https://")) { "Installer URL must use HTTPS" }
+    private fun isAllowedUpdateUrl(url: String): Boolean {
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        return parsed.scheme.equals("https", ignoreCase = true) &&
+            parsed.host.lowercase() in ALLOWED_UPDATE_HOSTS
+    }
+
+    private fun downloadVerifiedApk(downloadUrl: String, expectedSha256: String): java.io.File {
+        require(SHA256_HEX_REGEX.matches(expectedSha256)) { "Missing or invalid SHA-256 checksum" }
+        require(isAllowedUpdateUrl(downloadUrl)) { "Untrusted installer download host" }
         val rawName = downloadUrl.substringAfterLast('/').substringBefore('?').ifBlank { "qzyrium-update.apk" }
         val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
             .let { if (it.lowercase().endsWith(".apk")) it else "$it.apk" }
@@ -1090,6 +1176,15 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(180, TimeUnit.SECONDS)
             .callTimeout(240, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val reqUrl = chain.request().url
+                if (!reqUrl.scheme.equals("https", ignoreCase = true) ||
+                    reqUrl.host.lowercase() !in ALLOWED_UPDATE_HOSTS
+                ) {
+                    throw IOException("Blocked update redirect to untrusted host: ${reqUrl.host}")
+                }
+                chain.proceed(chain.request())
+            }
             .build()
         val req = Request.Builder()
             .url(downloadUrl)
@@ -1128,11 +1223,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
-            if (expectedSha256 != null) {
-                val actual = digest.digest().joinToString("") { "%02x".format(java.util.Locale.US, it) }
-                if (!actual.equals(expectedSha256, ignoreCase = true)) {
-                    error("SHA-256 mismatch")
-                }
+            val actual = digest.digest().joinToString("") { "%02x".format(java.util.Locale.US, it) }
+            if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                error("SHA-256 mismatch")
             }
             if (finalFile.exists()) finalFile.delete()
             if (!partFile.renameTo(finalFile)) {
@@ -1165,6 +1258,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             val lower = a.name.lowercase()
             lower.startsWith("sha256sums") && (lower.contains("android") || lower == "sha256sums")
         } ?: return null
+        if (!isAllowedUpdateUrl(sumsAsset.url)) return null
         return runCatching {
             val req = Request.Builder()
                 .url(sumsAsset.url)
@@ -1444,10 +1538,21 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
         val toPersist = nextSettings ?: return
         apiClient.port = toPersist.controllerPort
+        val version = settingsVersion.incrementAndGet()
         viewModelScope.launch(Dispatchers.IO) {
-            repository.saveSettings(toPersist)
-            if (reloadVpn && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
-                QzyriumVpnService.reloadVpn(getApplication())
+            settingsPersistMutex.withLock {
+                if (version > lastPersistedSettingsVersion) {
+                    val latestVersion = settingsVersion.get()
+                    val latestSettings = _uiState.value.settings
+                    repository.saveSettings(latestSettings)
+                    lastPersistedSettingsVersion = latestVersion
+                }
+            }
+            if (reloadVpn) {
+                val vpnState = _uiState.value.vpn.state
+                if (vpnState == VpnConnectionState.CONNECTED || vpnState == VpnConnectionState.CONNECTING) {
+                    QzyriumVpnService.reloadVpn(getApplication())
+                }
             }
         }
     }

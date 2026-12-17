@@ -55,6 +55,65 @@ fn save_journal(dir: &Path, recovery: &Recovery) -> Result<()> {
     qzyrium_core::atomic::write_atomic(&journal_path(dir), &serde_json::to_vec(recovery)?, false)
 }
 
+fn norm_opt(val: &Option<String>) -> Option<&str> {
+    val.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Semantic ownership match: tolerates Windows normalizing empty `AutoConfigURL` or `ProxyOverride`
+/// while never overwriting a proxy owned by another application.
+fn is_owned_by_journal(applied: &ProxyRecoverySnapshot, current: &ProxyRecoverySnapshot) -> bool {
+    if applied == current {
+        return true;
+    }
+    if applied.proxy_enable == Some(1)
+        && current.proxy_enable == Some(1)
+        && norm_opt(&applied.proxy_server).is_some()
+        && norm_opt(&applied.proxy_server) == norm_opt(&current.proxy_server)
+    {
+        return true;
+    }
+    if let Some(applied_pac) = norm_opt(&applied.auto_config_url) {
+        if norm_opt(&current.auto_config_url) == Some(applied_pac) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+struct SysProxyMutexGuard(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl SysProxyMutexGuard {
+    fn acquire() -> Option<Self> {
+        use windows::core::w;
+        use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+        unsafe {
+            let Ok(h) = CreateMutexW(None, false, w!("Local\\QzyriumSysProxyLock")) else {
+                return None;
+            };
+            let wait = WaitForSingleObject(h, 5000);
+            if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+                Some(Self(h))
+            } else {
+                let _ = windows::Win32::Foundation::CloseHandle(h);
+                None
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SysProxyMutexGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Threading::ReleaseMutex(self.0);
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
 fn restore(
     dir: &Path,
     current: &ProxyRecoverySnapshot,
@@ -70,7 +129,7 @@ fn restore(
             return Ok(false);
         }
     }
-    let owned = recovery.applied == *current;
+    let owned = is_owned_by_journal(&recovery.applied, current);
     if owned {
         write(&recovery.original)?;
     }
@@ -165,6 +224,7 @@ impl DesktopSysProxy {
     pub fn restore_if_owned_by(owner_pid: u32, recovery_dir: Option<&Path>) -> Result<bool> {
         #[cfg(windows)]
         {
+            let _ipc_lock = SysProxyMutexGuard::acquire();
             let default_dir;
             let dir = match recovery_dir {
                 Some(dir) => dir,
@@ -357,6 +417,7 @@ impl DesktopSysProxy {
         recovery_dir: Option<&Path>,
         configure: impl FnOnce(&mut ProxyRecoverySnapshot),
     ) -> Result<()> {
+        let _ipc_lock = SysProxyMutexGuard::acquire();
         let default_dir;
         let dir = match recovery_dir {
             Some(dir) => dir,
@@ -377,7 +438,7 @@ impl DesktopSysProxy {
             let previous = read_journal(dir)?;
             let original = previous
                 .as_ref()
-                .filter(|r| r.applied == current)
+                .filter(|r| is_owned_by_journal(&r.applied, &current))
                 .map(|r| r.original.clone())
                 .unwrap_or_else(|| current.clone());
             let mut applied = current.clone();

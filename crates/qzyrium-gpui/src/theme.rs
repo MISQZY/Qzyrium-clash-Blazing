@@ -209,34 +209,70 @@ pub fn ensure_readable_contrast(fg: Hsla, bg: Hsla, min_ratio: f32) -> Hsla {
     target
 }
 
-pub fn hex_color(hex: &str) -> Hsla {
+fn parse_hex_color(hex: &str) -> Option<Hsla> {
     let hex = hex.trim().trim_start_matches('#');
     if !hex.is_ascii() {
-        return gpui::black();
+        return None;
     }
-    let parse_byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0) as f32 / 255.0;
+    let parse_nibble = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|v| v as f32 / 15.0);
+    let parse_byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok().map(|v| v as f32 / 255.0);
     match hex.len() {
-        3 => {
-            let r = u8::from_str_radix(&hex[0..1], 16).unwrap_or(0) as f32 / 15.0;
-            let g = u8::from_str_radix(&hex[1..2], 16).unwrap_or(0) as f32 / 15.0;
-            let b = u8::from_str_radix(&hex[2..3], 16).unwrap_or(0) as f32 / 15.0;
-            Rgba { r, g, b, a: 1.0 }.into()
-        }
-        6 => Rgba {
-            r: parse_byte(0),
-            g: parse_byte(2),
-            b: parse_byte(4),
-            a: 1.0,
-        }
-        .into(),
-        8 => Rgba {
-            r: parse_byte(0),
-            g: parse_byte(2),
-            b: parse_byte(4),
-            a: parse_byte(6),
-        }
-        .into(),
-        _ => Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }.into(),
+        3 => Some(
+            Rgba {
+                r: parse_nibble(0)?,
+                g: parse_nibble(1)?,
+                b: parse_nibble(2)?,
+                a: 1.0,
+            }
+            .into(),
+        ),
+        4 => Some(
+            Rgba {
+                r: parse_nibble(0)?,
+                g: parse_nibble(1)?,
+                b: parse_nibble(2)?,
+                a: parse_nibble(3)?,
+            }
+            .into(),
+        ),
+        6 => Some(
+            Rgba {
+                r: parse_byte(0)?,
+                g: parse_byte(2)?,
+                b: parse_byte(4)?,
+                a: 1.0,
+            }
+            .into(),
+        ),
+        8 => Some(
+            Rgba {
+                r: parse_byte(0)?,
+                g: parse_byte(2)?,
+                b: parse_byte(4)?,
+                a: parse_byte(6)?,
+            }
+            .into(),
+        ),
+        _ => None,
+    }
+}
+
+pub fn hex_color(hex: &str) -> Hsla {
+    parse_hex_color(hex).unwrap_or_else(|| Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }.into())
+}
+
+fn parse_finite_f32(raw: &str) -> Option<f32> {
+    let v = raw.parse::<f32>().ok()?;
+    v.is_finite().then_some(v)
+}
+
+fn parse_finite_unit_or_pct(raw: &str) -> Option<f32> {
+    if let Some(pct) = raw.strip_suffix('%') {
+        let v = parse_finite_f32(pct)?;
+        let scaled = v / 100.0;
+        scaled.is_finite().then_some(scaled)
+    } else {
+        parse_finite_f32(raw)
     }
 }
 
@@ -254,78 +290,95 @@ pub fn hsla_to_hex(c: Hsla) -> String {
 pub fn parse_css_color(raw: &str, fallback: Hsla) -> Hsla {
     let s = raw.trim();
     if s.starts_with('#') {
-        return hex_color(s);
+        return parse_hex_color(s).unwrap_or(fallback);
     }
     if let Some(inner) = s.strip_prefix("oklch(").and_then(|v| v.strip_suffix(')')) {
         let (coords_part, alpha_part) = match inner.split_once('/') {
             Some((left, right)) => (left.trim(), Some(right.trim())),
             None => (inner.trim(), None),
         };
-        let nums: Vec<f32> = coords_part
-            .split_whitespace()
-            .filter_map(|t| {
-                if let Some(pct) = t.strip_suffix('%') {
-                    pct.parse::<f32>().ok().map(|v| v / 100.0)
-                } else {
-                    t.parse::<f32>().ok()
-                }
-            })
-            .collect();
-        if nums.len() >= 3 {
-            let alpha = alpha_part
-                .and_then(|a| {
-                    if let Some(pct) = a.strip_suffix('%') {
-                        pct.parse::<f32>().ok().map(|v| v / 100.0)
-                    } else {
-                        a.parse::<f32>().ok()
-                    }
-                })
-                .unwrap_or(1.0);
-            return oklch(nums[0], nums[1], nums[2], alpha);
+        let tokens: Vec<&str> = coords_part.split_whitespace().collect();
+        if tokens.len() == 3 {
+            let parsed = (
+                parse_finite_unit_or_pct(tokens[0]),
+                parse_finite_unit_or_pct(tokens[1]),
+                parse_finite_f32(tokens[2].trim_end_matches("deg")),
+            );
+            let alpha = match alpha_part {
+                Some(a) => parse_finite_unit_or_pct(a),
+                None => Some(1.0),
+            };
+            if let ((Some(l), Some(c), Some(h)), Some(a)) = (parsed, alpha) {
+                return oklch(l.clamp(0.0, 1.0), c.max(0.0), h, a.clamp(0.0, 1.0));
+            }
         }
+        return fallback;
     }
     if let Some(inner) = s
         .strip_prefix("rgba(")
         .or_else(|| s.strip_prefix("rgb("))
         .and_then(|v| v.strip_suffix(')'))
     {
-        let nums: Vec<f32> = inner
-            .replace('/', ",")
+        let cleaned = inner.replace('/', ",");
+        let tokens: Vec<&str> = cleaned
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter(|t| !t.is_empty())
-            .filter_map(|t| t.trim_end_matches('%').parse::<f32>().ok())
             .collect();
-        if nums.len() >= 3 {
-            let r = (nums[0] / 255.0).clamp(0.0, 1.0);
-            let g = (nums[1] / 255.0).clamp(0.0, 1.0);
-            let b = (nums[2] / 255.0).clamp(0.0, 1.0);
-            let a = nums.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
-            return Rgba { r, g, b, a }.into();
+        if tokens.len() == 3 || tokens.len() == 4 {
+            let parsed: Option<Vec<f32>> = tokens
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    if i == 3 {
+                        parse_finite_unit_or_pct(t)
+                    } else if let Some(pct) = t.strip_suffix('%') {
+                        parse_finite_f32(pct).map(|v| (v / 100.0) * 255.0)
+                    } else {
+                        parse_finite_f32(t)
+                    }
+                })
+                .collect();
+            if let Some(nums) = parsed {
+                let r = (nums[0] / 255.0).clamp(0.0, 1.0);
+                let g = (nums[1] / 255.0).clamp(0.0, 1.0);
+                let b = (nums[2] / 255.0).clamp(0.0, 1.0);
+                let a = nums.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+                return Rgba { r, g, b, a }.into();
+            }
         }
+        return fallback;
     }
     if let Some(inner) = s
         .strip_prefix("hsla(")
         .or_else(|| s.strip_prefix("hsl("))
         .and_then(|v| v.strip_suffix(')'))
     {
-        let nums: Vec<f32> = inner
-            .replace('/', ",")
+        let cleaned = inner.replace('/', ",");
+        let tokens: Vec<&str> = cleaned
             .split(|c: char| c == ',' || c.is_whitespace())
             .filter(|t| !t.is_empty())
-            .filter_map(|t| {
-                t.trim_end_matches("deg")
-                    .trim_end_matches('%')
-                    .parse::<f32>()
-                    .ok()
-            })
             .collect();
-        if nums.len() >= 3 {
-            let h = (nums[0] % 360.0) / 360.0;
-            let sat = (nums[1] / 100.0).clamp(0.0, 1.0);
-            let l = (nums[2] / 100.0).clamp(0.0, 1.0);
-            let a = nums.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
-            return Hsla { h, s: sat, l, a };
+        if tokens.len() == 3 || tokens.len() == 4 {
+            let parsed: Option<Vec<f32>> = tokens
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    if i == 3 {
+                        parse_finite_unit_or_pct(t)
+                    } else {
+                        parse_finite_f32(t.trim_end_matches("deg").trim_end_matches('%'))
+                    }
+                })
+                .collect();
+            if let Some(nums) = parsed {
+                let h = nums[0].rem_euclid(360.0) / 360.0;
+                let sat = (nums[1] / 100.0).clamp(0.0, 1.0);
+                let l = (nums[2] / 100.0).clamp(0.0, 1.0);
+                let a = nums.get(3).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+                return Hsla { h, s: sat, l, a };
+            }
         }
+        return fallback;
     }
     fallback
 }
@@ -527,8 +580,10 @@ impl QzyriumPalette {
         base.log_proxy = base.primary;
 
         if let Some(r_str) = pack.colors.get("--radius") {
-            if let Ok(r) = r_str.trim_end_matches("px").trim().parse::<f32>() {
-                base.radius = r.clamp(0.0, 20.0);
+            if let Ok(r) = r_str.trim().trim_end_matches("px").trim().parse::<f32>() {
+                if r.is_finite() {
+                    base.radius = r.clamp(0.0, 20.0);
+                }
             }
         }
 

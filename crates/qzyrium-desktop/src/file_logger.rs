@@ -3,7 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 struct StreamWriter {
     dir: PathBuf,
@@ -13,6 +13,7 @@ struct StreamWriter {
     bytes_written: u64,
     lines_since_flush: u32,
     rotation_seq: u32,
+    next_rotation_retry: Option<Instant>,
 }
 
 impl StreamWriter {
@@ -29,6 +30,7 @@ impl StreamWriter {
             bytes_written,
             lines_since_flush: 0,
             rotation_seq: 0,
+            next_rotation_retry: None,
         }
     }
 
@@ -47,7 +49,10 @@ impl StreamWriter {
         retention_days: u64,
     ) {
         let max_bytes = max_size_mb.max(1) * 1024 * 1024;
-        if self.bytes_written >= max_bytes {
+        let can_try_rotate = self
+            .next_rotation_retry
+            .is_none_or(|until| Instant::now() >= until);
+        if self.bytes_written >= max_bytes && can_try_rotate {
             if let Some(mut w) = self.writer.take() {
                 let _ = w.flush();
             }
@@ -60,7 +65,11 @@ impl StreamWriter {
             ));
             if fs::rename(&path, archived).is_ok() {
                 self.bytes_written = 0;
+                self.next_rotation_retry = None;
                 prune_archives(&self.dir, self.prefix, max_archives.max(1), retention_days);
+            } else {
+                // Avoid per-line close/reopen thrashing when a viewer locks the active log on Windows
+                self.next_rotation_retry = Some(Instant::now() + Duration::from_secs(30));
             }
         }
 

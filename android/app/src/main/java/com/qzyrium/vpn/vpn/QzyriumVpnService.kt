@@ -37,6 +37,7 @@ import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.VpnTrafficSnapshot
 import com.qzyrium.vpn.data.formatSpeed
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -378,7 +379,8 @@ class QzyriumVpnService : VpnService() {
                 activeTransitionJob?.cancel()
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
-                        if (_snapshot.value.state == VpnConnectionState.CONNECTED) {
+                        val curState = _snapshot.value.state
+                        if (curState == VpnConnectionState.CONNECTED || curState == VpnConnectionState.CONNECTING) {
                             stopTunnelLocked(stopSelfService = false)
                             startTunnelLocked()
                         }
@@ -386,8 +388,24 @@ class QzyriumVpnService : VpnService() {
                 }
                 return START_NOT_STICKY
             }
-            ACTION_START -> {
-                enterForeground(buildNotification(getString(R.string.vpn_status_connecting), ""))
+            ACTION_START, VpnService.SERVICE_INTERFACE -> {
+                val entered = enterForeground(buildNotification(getString(R.string.vpn_status_connecting), ""))
+                if (!entered) {
+                    val msg = "Failed to enter foreground service state; aborting VPN startup"
+                    appendLog("error", msg, "app")
+                    val cur = _snapshot.value
+                    publishSnapshot(
+                        VpnServiceSnapshot(
+                            state = VpnConnectionState.ERROR,
+                            activeProfileName = cur.activeProfileName,
+                            mode = cur.mode,
+                            errorMessage = msg,
+                        ),
+                    )
+                    QzyriumTileService.requestTileSync(applicationContext)
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 activeTransitionJob?.cancel()
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
@@ -430,20 +448,30 @@ class QzyriumVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun enterForeground(notification: Notification) {
+    private fun enterForeground(notification: Notification): Boolean {
         val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         } else {
             0
         }
-        runCatching {
+        return runCatching {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+            true
         }.onFailure {
             Log.e(TAG, "startForeground failed: ${it.message}")
-        }
+        }.getOrDefault(false)
     }
 
     private suspend fun startTunnelLocked() {
+        try {
+            startTunnelBodyLocked()
+        } catch (e: CancellationException) {
+            teardownMediaLocked()
+            throw e
+        }
+    }
+
+    private suspend fun startTunnelBodyLocked() {
         val settings = repository.loadSettings()
         val activePair = repository.getActiveProfileWithYaml()
         if (activePair == null) {
@@ -605,6 +633,13 @@ class QzyriumVpnService : VpnService() {
             if (settings.ipv6) {
                 builder.addAddress("fdfe:dcba:9876::1", 126)
                 builder.addRoute("::", 0)
+            } else {
+                // Sinkhole IPv6 into TUN while HevTunBridge keeps IPv6 disabled/dropped so
+                // IPv6 traffic cannot leak outside the VPN on dual-stack Wi-Fi / 5G networks.
+                runCatching {
+                    builder.addAddress("fd00:1::1", 128)
+                    builder.addRoute("::", 0)
+                }
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -615,12 +650,14 @@ class QzyriumVpnService : VpnService() {
             when (settings.splitTunnelMode) {
                 SplitTunnelMode.PROXY_ONLY_SELECTED -> {
                     val targets = settings.splitTunnelPackages.filter { it != packageName }
-                    if (targets.isNotEmpty()) {
-                        for (pkg in targets) {
-                            runCatching { builder.addAllowedApplication(pkg) }
+                    var addedCount = 0
+                    for (pkg in targets) {
+                        if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
+                            addedCount++
                         }
-                    } else {
-                        // No apps chosen -> fallback to excluding self only.
+                    }
+                    if (addedCount == 0) {
+                        // No valid installed apps added -> fallback to excluding self so VPN never loops.
                         runCatching { builder.addDisallowedApplication(packageName) }
                     }
                 }
@@ -650,8 +687,9 @@ class QzyriumVpnService : VpnService() {
     private fun closeTrafficSocket(reason: String) {
         trafficReconnectJob?.cancel()
         trafficReconnectJob = null
-        trafficSocket?.close(1000, reason)
+        val prev = trafficSocket
         trafficSocket = null
+        prev?.close(1000, reason)
     }
 
     private fun syncTotalsAndOpenTrafficSocket() {
@@ -699,7 +737,9 @@ class QzyriumVpnService : VpnService() {
                     )
                 }
             },
-            onClosed = {
+            onClosed = { ws ->
+                // Ignore callbacks from superseded/closed sockets so reopening never causes a reconnect storm.
+                if (ws !== trafficSocket) return@openTrafficStream
                 if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
                     trafficReconnectJob?.cancel()
                     trafficReconnectJob = scope.launch {

@@ -23,10 +23,13 @@ pub fn resolve_resource_file(subpath: &str) -> Option<PathBuf> {
             }
         }
     }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("resources").join(subpath));
-        candidates.push(cwd.join("extra").join(subpath));
-        candidates.push(cwd.join("..").join("resources").join(subpath));
+    // Never fall back to current working directory when running with elevated privileges
+    if !crate::elevation::is_elevated() {
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("resources").join(subpath));
+            candidates.push(cwd.join("extra").join(subpath));
+            candidates.push(cwd.join("..").join("resources").join(subpath));
+        }
     }
     candidates.into_iter().find(|p| p.exists())
 }
@@ -70,8 +73,11 @@ pub fn install_geo_resources(run_dir: &Path) {
             if dst_name.eq_ignore_ascii_case("Country.mmdb") {
                 qzyrium_core::geo::LocalGeoIp::clear_cache();
             }
-            if let Err(e) = std::fs::copy(&src, &dst) {
-                warn!("Failed to copy {:?} -> {:?}: {}", src, dst, e);
+            let copy_res = std::fs::read(&src)
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| qzyrium_core::atomic::write_atomic(&dst, &bytes, false));
+            if let Err(e) = copy_res {
+                warn!("Failed to install {:?} -> {:?}: {}", src, dst, e);
             } else {
                 info!("Installed/refreshed geo resource {:?}", dst_name);
             }
@@ -217,7 +223,12 @@ impl MihomoSupervisor {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        match tokio::time::timeout(Duration::from_secs(8), cmd.output()).await {
+        let Ok(child) = cmd.spawn() else {
+            return "unknown".to_string();
+        };
+        #[cfg(windows)]
+        let _ = crate::process_job::protect_core(&child);
+        match tokio::time::timeout(Duration::from_secs(8), child.wait_with_output()).await {
             Ok(Ok(out)) if out.status.success() => {
                 let text = String::from_utf8_lossy(&out.stdout);
                 text.lines().next().unwrap_or("unknown").trim().to_string()
@@ -248,7 +259,10 @@ impl MihomoSupervisor {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let out = tokio::time::timeout(Duration::from_secs(20), cmd.output())
+        let child = cmd.spawn().context("Failed to spawn mihomo -t")?;
+        #[cfg(windows)]
+        let _ = crate::process_job::protect_core(&child);
+        let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
             .await
             .context("Timed out validating config")?
             .context("Failed to run mihomo -t")?;
@@ -329,7 +343,9 @@ impl MihomoSupervisor {
             .with_context(|| format!("Failed to spawn {:?}", bin))?;
         #[cfg(windows)]
         if let Err(error) = crate::process_job::protect_core(&child) {
-            tracing::warn!("{error}");
+            tracing::warn!("Job Object assignment failed ({error}); killing child");
+            let _ = child.kill().await;
+            return Err(anyhow::anyhow!("{error}"));
         }
         let pid = child.id().unwrap_or(0);
         info!("Mihomo core spawned with PID: {}", pid);
@@ -408,6 +424,8 @@ impl MihomoSupervisor {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             if !self.is_running().await {
+                // Allow async stdout/stderr reader tasks a brief moment to flush final lines
+                tokio::time::sleep(Duration::from_millis(120)).await;
                 let stderr = self.recent_stderr_summary();
                 if stderr.is_empty() {
                     bail!("Mihomo process exited unexpectedly during startup");
@@ -462,12 +480,14 @@ impl MihomoSupervisor {
         // Give Windows enough time to tear down Wintun, restore IP routes, and release DNS settings
         // so hard termination never leaves stale routes or adapters behind.
         if let Some(client) = api {
-            let tun_disabled = tokio::time::timeout(
-                Duration::from_millis(2000),
-                client.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
-            )
-            .await
-            .is_ok();
+            let tun_disabled = matches!(
+                tokio::time::timeout(
+                    Duration::from_millis(2000),
+                    client.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
+                )
+                .await,
+                Ok(Ok(()))
+            );
             let _ = tokio::time::timeout(
                 Duration::from_millis(600),
                 client.close_all_connections(),
@@ -475,7 +495,7 @@ impl MihomoSupervisor {
             .await;
             #[cfg(windows)]
             if tun_disabled {
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                tokio::time::sleep(Duration::from_millis(350)).await;
             }
             #[cfg(not(windows))]
             let _ = tun_disabled;

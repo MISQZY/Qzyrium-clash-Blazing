@@ -57,87 +57,6 @@ mod handoff {
         HSTRING::from("Local\\QzyriumElevatedReady-Task")
     }
 
-    const ELEVATE_TASK_NAME: &str = "Qzyrium - Clash (Blaze) Elevate";
-    const LEGACY_ELEVATE_TASK_NAME: &str = "Qzyrium-clash-blazing-elevate";
-
-    fn system32_schtasks() -> std::path::PathBuf {
-        let root = std::env::var_os("SystemRoot")
-            .or_else(|| std::env::var_os("WINDIR"))
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-        root.join("System32").join("schtasks.exe")
-    }
-
-    fn xml_escape(input: &str) -> String {
-        input
-            .replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-            .replace('\'', "&apos;")
-    }
-
-    fn is_sandbox_or_portable() -> bool {
-        std::env::args_os().skip(1).any(|a| a == "--portable")
-            || std::env::var_os("QZYRIUM_USER_DATA")
-                .is_some_and(|v| !v.is_empty())
-    }
-
-    /// Normalize a Windows executable path for case-insensitive comparison.
-    fn normalized_exe_path(path: &str) -> String {
-        path.trim()
-            .trim_matches('"')
-            .trim_start_matches(r"\\?\")
-            .replace('/', "\\")
-            .to_ascii_lowercase()
-    }
-
-    fn xml_unescape(input: &str) -> String {
-        input
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&amp;", "&")
-    }
-
-    /// Verify that the registered elevation scheduled task points to the exact `current_exe()`.
-    fn elevation_task_matches_exe(exe: &std::path::Path) -> bool {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let Ok(out) = std::process::Command::new(system32_schtasks())
-            .args(["/Query", "/TN", ELEVATE_TASK_NAME, "/XML"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        else {
-            return false;
-        };
-        if !out.status.success() {
-            return false;
-        }
-        // schtasks /XML outputs UTF-16LE (with BOM) or UTF-8 depending on locale/codepage.
-        let xml = if out.stdout.starts_with(&[0xFF, 0xFE]) && out.stdout.len() >= 2 {
-            let units: Vec<u16> = out.stdout[2..]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes(*c))
-                .collect();
-            String::from_utf16_lossy(&units)
-        } else {
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
-        let Some(start) = xml.find("<Command>") else {
-            return false;
-        };
-        let rest = &xml[start + "<Command>".len()..];
-        let Some(end) = rest.find("</Command>") else {
-            return false;
-        };
-        let task_cmd = xml_unescape(&rest[..end]);
-        normalized_exe_path(&task_cmd) == normalized_exe_path(&exe.to_string_lossy())
-    }
-
     struct ComStaGuard(bool);
     impl ComStaGuard {
         fn init() -> Self {
@@ -171,116 +90,18 @@ mod handoff {
         }
     }
 
-    /// When running elevated (non-portable, non-sandbox), register an on-demand elevated
-    /// Task Scheduler helper so subsequent admin restarts can elevate without a UAC prompt.
+    /// Clean up any legacy unsafe on-demand elevation scheduled tasks.
+    /// Silent TUN elevation is now handled safely by the admin-only `QzyriumTunService`
+    /// (`qzyrium-service.exe`), so no `HighestAvailable` task ever points at a user-writable path.
     pub fn ensure_elevation_task() {
-        if !is_elevated() || is_sandbox_or_portable() {
+        if !is_elevated() {
             return;
         }
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let exe_str = exe.to_string_lossy().to_string();
-        let task_xml = format!(
-            r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Principals>
-    <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>HighestAvailable</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>false</StartWhenAvailable>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>true</Hidden>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>{}</Command>
-      <Arguments>--elevated-restart 0</Arguments>
-    </Exec>
-  </Actions>
-</Task>"#,
-            xml_escape(&exe_str)
-        );
-        let Ok(mut tmp) = tempfile::Builder::new().suffix(".xml").tempfile() else {
-            return;
-        };
-        use std::io::Write;
-        let mut utf16 = Vec::with_capacity(2 + task_xml.len() * 2);
-        utf16.extend_from_slice(&[0xFF, 0xFE]);
-        for unit in task_xml.encode_utf16() {
-            utf16.extend_from_slice(&unit.to_le_bytes());
-        }
-        if tmp.write_all(&utf16).is_err() || tmp.flush().is_err() {
-            return;
-        }
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let schtasks = system32_schtasks();
-        let _ = std::process::Command::new(&schtasks)
-            .args(["/Delete", "/TN", LEGACY_ELEVATE_TASK_NAME, "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        let _ = std::process::Command::new(schtasks)
-            .args([
-                "/Create",
-                "/TN",
-                ELEVATE_TASK_NAME,
-                "/XML",
-                &tmp.path().to_string_lossy(),
-                "/F",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-    }
-
-    fn try_launch_via_task(exe: &std::path::Path) -> bool {
-        if is_sandbox_or_portable()
-            || std::env::args_os()
-                .skip(1)
-                .any(|a| a == "--silent" || a == "-s")
-        {
-            return false;
-        }
-        if !elevation_task_matches_exe(exe) {
-            return false;
-        }
-        unsafe {
-            let Ok(ev) = CreateEventW(None, true, false, &task_event_name()) else {
-                return false;
-            };
-            let ready = OwnedHandle::from_raw_handle(ev.0);
-            let _ = ResetEvent(HANDLE(ready.as_raw_handle()));
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let Ok(out) = std::process::Command::new(system32_schtasks())
-                .args(["/Run", "/TN", ELEVATE_TASK_NAME])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-            else {
-                return false;
-            };
-            if !out.status.success() {
-                return false;
-            }
-            WaitForSingleObject(HANDLE(ready.as_raw_handle()), 8000) == WAIT_OBJECT_0
-        }
+        qzyrium_service::installer::cleanup_legacy_elevation_tasks();
     }
 
     pub fn launch() -> Result<()> {
         let exe = std::env::current_exe()?;
-        if try_launch_via_task(&exe) {
-            return Ok(());
-        }
         let _com = ComStaGuard::init();
         let file = HSTRING::from(exe.as_os_str());
         let pid = std::process::id();
@@ -463,7 +284,6 @@ mod ipc {
     const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
     const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
     const PIPE_WAIT: u32 = 0x0000_0000;
-    const PIPE_UNLIMITED_INSTANCES: u32 = 255;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const OPEN_EXISTING: u32 = 3;
     const INVALID_HANDLE_VALUE: isize = -1;
@@ -550,12 +370,13 @@ mod ipc {
                 let _ = WinCloseHandle(token);
                 return None;
             }
-            let mut buf = vec![0u8; len as usize];
+            let words = (len as usize).div_ceil(core::mem::size_of::<usize>());
+            let mut buf = vec![0usize; words];
             let ok = GetTokenInformation(
                 token,
                 TokenUser,
                 Some(buf.as_mut_ptr() as *mut _),
-                len,
+                (words * core::mem::size_of::<usize>()) as u32,
                 &mut len,
             )
             .is_ok();
@@ -617,12 +438,13 @@ mod ipc {
 
     fn wide_pipe_name() -> Vec<u16> {
         #[cfg(not(test))]
-        let name = PIPE_NAME;
+        let scoped = match current_user_sid_string() {
+            Some(sid) => format!(r"{}-{}", PIPE_NAME, sid),
+            None => PIPE_NAME.to_string(),
+        };
         #[cfg(test)]
-        let test_name = format!(r"\\.\pipe\QzyriumVPNRustIPCTest{}", std::process::id());
-        #[cfg(test)]
-        let name = test_name.as_str();
-        OsStr::new(name).encode_wide().chain(Some(0)).collect()
+        let scoped = format!(r"\\.\pipe\QzyriumVPNRustIPCTest{}", std::process::id());
+        OsStr::new(&scoped).encode_wide().chain(Some(0)).collect()
     }
 
     pub fn notify(deep_link: Option<&str>) -> bool {
@@ -658,6 +480,9 @@ mod ipc {
         }
     }
 
+    const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+    const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
+
     pub fn spawn_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         std::thread::spawn(move || {
@@ -668,27 +493,38 @@ mod ipc {
                 lp_security_descriptor: d.0,
                 b_inherit_handle: 0,
             });
+            let mut first = true;
             loop {
+                if tx.is_closed() {
+                    break;
+                }
                 let sa_ptr = sa
                     .as_mut()
                     .map(|s| s as *mut SecurityAttributes as *mut core::ffi::c_void)
                     .unwrap_or(core::ptr::null_mut());
+                let open_mode = if first {
+                    PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE
+                } else {
+                    PIPE_ACCESS_INBOUND
+                };
                 let h = unsafe {
                     CreateNamedPipeW(
                         name.as_ptr(),
-                        PIPE_ACCESS_INBOUND,
-                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                        PIPE_UNLIMITED_INSTANCES,
+                        open_mode,
+                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                        1,
                         0,
                         4096,
-                        0,
+                        2000,
                         sa_ptr,
                     )
                 };
                 if h == INVALID_HANDLE_VALUE || h == 0 {
+                    first = false;
                     std::thread::sleep(std::time::Duration::from_millis(250));
                     continue;
                 }
+                first = false;
                 let connected = unsafe {
                     ConnectNamedPipe(h, core::ptr::null_mut()) != 0
                         || GetLastError() == ERROR_PIPE_CONNECTED
@@ -738,7 +574,21 @@ mod ipc {
     use std::os::unix::net::{UnixListener, UnixStream};
 
     fn sock_path() -> std::path::PathBuf {
-        std::env::temp_dir().join("qzyrium-clash-blazing.ipc.sock")
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache"))
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join("qzyrium-clash-blazing");
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+        dir.join("ipc.sock")
     }
 
     pub fn notify(deep_link: Option<&str>) -> bool {
@@ -762,8 +612,9 @@ mod ipc {
             };
             for stream in listener.incoming().flatten() {
                 let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                 let mut buf = String::new();
-                if stream.read_to_string(&mut buf).is_ok() {
+                if stream.by_ref().take(16 * 1024).read_to_string(&mut buf).is_ok() {
                     let msg = buf.trim();
                     let event = msg
                         .strip_prefix("URL:")

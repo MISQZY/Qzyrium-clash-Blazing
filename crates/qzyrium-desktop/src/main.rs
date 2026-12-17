@@ -145,17 +145,27 @@ mod win_sys {
         fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
         fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
         fn CloseHandle(h_object: isize) -> i32;
+        fn GetLastError() -> u32;
     }
 
     pub fn run_proxy_watchdog(parent_pid: u32, data_dir: std::path::PathBuf) {
         const SYNCHRONIZE: u32 = 0x0010_0000;
         const INFINITE: u32 = 0xFFFF_FFFF;
-        unsafe {
+        const ERROR_INVALID_PARAMETER: u32 = 87;
+        let should_restore = unsafe {
             let handle = OpenProcess(SYNCHRONIZE, 0, parent_pid);
             if handle != 0 {
                 let _ = WaitForSingleObject(handle, INFINITE);
                 let _ = CloseHandle(handle);
+                true
+            } else {
+                // Only restore if the parent PID is already gone (ERROR_INVALID_PARAMETER).
+                // Never kill a live VPN's proxy if EDR/AV denied OpenProcess (ERROR_ACCESS_DENIED).
+                GetLastError() == ERROR_INVALID_PARAMETER
             }
+        };
+        if !should_restore {
+            return;
         }
         // Parent exited (possibly killed via Task Manager / crash) — restore proxy cleanly
         // ONLY if the recovery journal still belongs to `parent_pid`.
@@ -231,17 +241,43 @@ mod win_sys {
 
     static CLEANUP_DATA_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-    unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> i32 {
+    fn perform_emergency_proxy_cleanup() {
         if let Some(dir) = CLEANUP_DATA_DIR.get() {
-            let _ = qzyrium_desktop::DesktopSysProxy::apply_manual(
-                false,
-                "127.0.0.1",
-                0,
-                &[],
+            let _ = qzyrium_desktop::DesktopSysProxy::restore_if_owned_by(
+                std::process::id(),
                 Some(dir),
             );
         }
+    }
+
+    unsafe extern "system" fn ctrl_handler(_ctrl_type: u32) -> i32 {
+        perform_emergency_proxy_cleanup();
         0
+    }
+
+    unsafe extern "system" fn session_end_wndproc(
+        hwnd: windows::Win32::Foundation::HWND,
+        msg: u32,
+        wparam: windows::Win32::Foundation::WPARAM,
+        lparam: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        use windows::Win32::Foundation::LRESULT;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DefWindowProcW, WM_ENDSESSION, WM_QUERYENDSESSION,
+        };
+        match msg {
+            WM_QUERYENDSESSION => {
+                perform_emergency_proxy_cleanup();
+                LRESULT(1)
+            }
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    perform_emergency_proxy_cleanup();
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
     }
 
     pub fn install_termination_proxy_cleanup(data_dir: std::path::PathBuf) {
@@ -249,15 +285,58 @@ mod win_sys {
         unsafe {
             let _ = SetConsoleCtrlHandler(Some(ctrl_handler), 1);
         }
+        // Release GUI apps (`windows_subsystem = "windows"`) never receive SetConsoleCtrlHandler
+        // events on Windows logoff/shutdown. Spawn a hidden top-level Win32 window to receive
+        // WM_QUERYENDSESSION / WM_ENDSESSION and restore the system proxy reliably.
+        std::thread::spawn(|| unsafe {
+            use windows::core::w;
+            use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+            use windows::Win32::UI::WindowsAndMessaging::*;
+            let Ok(hinstance) = GetModuleHandleW(None) else {
+                return;
+            };
+            let class_name = w!("QzyriumSessionEndCleanupClass");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(session_end_wndproc),
+                hInstance: hinstance.into(),
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            let Ok(_hwnd) = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class_name,
+                w!("QzyriumSessionCleanup"),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                hinstance,
+                None,
+            ) else {
+                return;
+            };
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
     }
 }
 
 fn get_app_data_dir() -> PathBuf {
-    if let Some(override_dir) = std::env::var_os("QZYRIUM_USER_DATA")
-        .map(PathBuf::from)
-        .filter(|p| !p.as_os_str().is_empty())
-    {
-        return override_dir;
+    // Ignore user-controlled QZYRIUM_USER_DATA when running elevated to prevent LPE redirection
+    if !is_elevated() {
+        if let Some(override_dir) = std::env::var_os("QZYRIUM_USER_DATA")
+            .map(PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            return override_dir;
+        }
     }
     #[cfg(target_os = "macos")]
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
@@ -313,9 +392,37 @@ fn locate_sidecar_for_channel(data_dir: &std::path::Path, channel: &str) -> Path
     ch_core
 }
 
+fn locate_service_exe() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let direct = dir.join("qzyrium-service.exe");
+                if direct.is_file() {
+                    return Some(direct);
+                }
+                let sidecar = dir.join("resources").join("sidecar").join("qzyrium-service.exe");
+                if sidecar.is_file() {
+                    return Some(sidecar);
+                }
+            }
+        }
+        if let Some(res) = resolve_resource_file("sidecar/qzyrium-service.exe") {
+            return Some(res);
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 #[derive(Clone)]
 struct DesktopBridgeHooks {
     operation: Arc<Mutex<()>>,
+    shutting_down: Arc<std::sync::atomic::AtomicBool>,
+    using_service: Arc<std::sync::atomic::AtomicBool>,
     data_dir: PathBuf,
     settings: Arc<SettingService>,
     profiles: Arc<ProfileManager>,
@@ -432,6 +539,9 @@ impl DesktopHooks for DesktopBridgeHooks {
         let this = self.clone();
         Box::pin(async move {
             let _guard = this.operation.lock().await;
+            if this.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("Application is shutting down");
+            }
             this.start_core_impl().await
         })
     }
@@ -448,6 +558,9 @@ impl DesktopHooks for DesktopBridgeHooks {
         let this = self.clone();
         Box::pin(async move {
             let _guard = this.operation.lock().await;
+            if this.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("Application is shutting down");
+            }
             this.stop_core_impl().await?;
             this.start_core_impl().await
         })
@@ -457,6 +570,9 @@ impl DesktopHooks for DesktopBridgeHooks {
         let this = self.clone();
         Box::pin(async move {
             let _guard = this.operation.lock().await;
+            if this.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("Application is shutting down");
+            }
             this.reload_core_impl().await
         })
     }
@@ -465,10 +581,13 @@ impl DesktopHooks for DesktopBridgeHooks {
         let this = self.clone();
         Box::pin(async move {
             let _guard = this.operation.lock().await;
+            if this.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(());
+            }
             if !enabled {
                 return this.clear_proxy().await;
             }
-            anyhow::ensure!(this.supervisor.is_running().await, "Mihomo is not running");
+            anyhow::ensure!(this.is_any_core_running().await, "Mihomo is not running");
             let (s, _, mixed_port, _, _) = this.render_active_config().await?;
             this.apply_sys_proxy_from_settings(true, &s, mixed_port)
                 .await
@@ -476,12 +595,21 @@ impl DesktopHooks for DesktopBridgeHooks {
     }
 
     fn is_core_running(&self) -> BoxFuture<bool> {
-        let supervisor = self.supervisor.clone();
-        Box::pin(async move { supervisor.is_running().await })
+        let this = self.clone();
+        Box::pin(async move { this.is_any_core_running().await })
     }
 
     fn is_elevated(&self) -> bool {
-        is_elevated()
+        #[cfg(windows)]
+        {
+            is_elevated()
+                || qzyrium_service::installer::is_service_running()
+                || locate_service_exe().is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            is_elevated()
+        }
     }
 
     fn restart_as_admin(&self) -> Result<()> {
@@ -531,6 +659,9 @@ impl DesktopHooks for DesktopBridgeHooks {
                 "Invalid Mihomo version"
             );
             let _guard = this.operation.lock().await;
+            if this.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("Application is shutting down");
+            }
             let previous = this.supervisor.binary_path().await;
             let dest = dir.join(name);
             let backup = dir.join(format!("{name}.previous"));
@@ -538,11 +669,17 @@ impl DesktopHooks for DesktopBridgeHooks {
             if had_user_binary {
                 std::fs::copy(&dest, &backup)?;
             }
-            let running = this.supervisor.is_running().await;
+            let running = this.is_any_core_running().await;
             if this.config_path.exists() {
-                check
+                if let Err(e) = check
                     .validate_config(&this.run_dir, &this.config_path)
-                    .await?;
+                    .await
+                {
+                    if had_user_binary {
+                        let _ = std::fs::remove_file(&backup);
+                    }
+                    return Err(e);
+                }
             }
             if running {
                 this.stop_core_impl().await?;
@@ -550,6 +687,19 @@ impl DesktopHooks for DesktopBridgeHooks {
             let result: Result<()> = async {
                 std::fs::rename(&candidate, &dest)?;
                 this.supervisor.set_binary_path(dest.clone()).await;
+                #[cfg(windows)]
+                if qzyrium_service::installer::is_service_installed() {
+                    if let Some(svc_exe) = locate_service_exe() {
+                        let dest_for_svc = dest.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            qzyrium_service::installer::request_update_mihomo_via_uac(
+                                &svc_exe,
+                                &dest_for_svc,
+                            )
+                        })
+                        .await;
+                    }
+                }
                 if running {
                     this.start_core_impl().await?;
                 }
@@ -633,6 +783,63 @@ impl DesktopHooks for DesktopBridgeHooks {
 }
 
 impl DesktopBridgeHooks {
+    async fn is_any_core_running(&self) -> bool {
+        if self.using_service.load(std::sync::atomic::Ordering::SeqCst) {
+            #[cfg(windows)]
+            {
+                if qzyrium_service::client::status()
+                    .await
+                    .is_ok_and(|s| s.core_running)
+                {
+                    return true;
+                }
+                self.using_service
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                return false;
+            }
+        }
+        self.supervisor.is_running().await
+    }
+
+    #[cfg(windows)]
+    async fn ensure_tun_service_ready(&self) -> Result<()> {
+        if let Ok(st) = qzyrium_service::client::ping().await {
+            if st.protocol_version == qzyrium_service::protocol::PROTOCOL_VERSION {
+                return Ok(());
+            }
+        }
+        let Some(svc_exe) = locate_service_exe() else {
+            anyhow::bail!(
+                "TUN mode requires Qzyrium TUN Service (qzyrium-service.exe) or Administrator privileges on Windows"
+            );
+        };
+        let mihomo_exe = self.supervisor.binary_path().await;
+        let geo_dir = self.run_dir.clone();
+        // Ensure geo resources are populated before syncing them into the service's run directory
+        let gd = geo_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            qzyrium_desktop::process_manager::install_geo_resources(&gd);
+        })
+        .await;
+        tokio::task::spawn_blocking(move || {
+            qzyrium_service::installer::request_install_via_uac(
+                &svc_exe,
+                &mihomo_exe,
+                Some(&geo_dir),
+            )
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("TUN service installation task panicked: {e}"))??;
+
+        for _ in 0..25 {
+            if qzyrium_service::client::ping().await.is_ok() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        anyhow::bail!("Qzyrium TUN Service installed but did not respond on IPC pipe")
+    }
+
     async fn clear_proxy(&self) -> Result<()> {
         self.apply_sys_proxy_from_settings(false, &serde_json::Value::Null, 0)
             .await
@@ -640,19 +847,53 @@ impl DesktopBridgeHooks {
 
     async fn stop_core_impl(&self) -> Result<()> {
         let proxy_result = self.clear_proxy().await;
+        #[cfg(windows)]
+        if self.using_service.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = qzyrium_service::client::stop_core().await;
+        }
         self.supervisor.stop_graceful(&self.api_client).await?;
         proxy_result
     }
 
     async fn start_core_impl(&self) -> Result<()> {
-        let (s, rendered, mixed_port, controller_port, secret) =
-            self.render_active_config().await?;
+        let s = self.settings.get_value().await;
+        let (profile, profile_yaml) = self.profiles.get_active_profile_with_content().await?;
+        let custom_rules = profile.custom_rules;
         let tun_enable = s["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
         let sys_proxy_enable = s["sysProxy"]["enable"].as_bool().unwrap_or(false);
 
         #[cfg(windows)]
         if tun_enable && !is_elevated() {
-            anyhow::bail!("TUN mode requires Administrator privileges on Windows");
+            // Split-Privilege TUN Service Mode: UI remains unprivileged in ANY folder while
+            // the admin-only QzyriumTunService safely runs pinned Mihomo for TUN.
+            self.ensure_tun_service_ready().await?;
+            let _ = self.clear_proxy().await;
+            self.supervisor.stop_graceful(&self.api_client).await?;
+            let handle =
+                qzyrium_service::client::start_core(profile_yaml, s.clone(), custom_rules).await?;
+            self.api_client
+                .reconfigure(handle.controller_port, Some(handle.secret));
+            self.using_service
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.restore_saved_proxy_selections(&s).await;
+            return Ok(());
+        }
+
+        // Switching to local unprivileged core: make sure any prior service core is stopped
+        #[cfg(windows)]
+        if self.using_service.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = qzyrium_service::client::stop_core().await;
+        }
+
+        let builder = ActiveConfigBuilder::from_settings(s.clone());
+        let effective = builder.resolve_effective_core(&profile_yaml);
+        let secret = s["kernel"]["controllerSecret"].as_str().map(String::from);
+        let rendered = builder.render_with_rules(&profile_yaml, &custom_rules)?;
+        let mixed_port = effective.mixed_port;
+        let controller_port = effective.controller_port;
+
+        if tun_enable {
+            let _ = self.clear_proxy().await;
         }
 
         tokio::fs::create_dir_all(&self.run_dir).await?;
@@ -696,7 +937,7 @@ impl DesktopBridgeHooks {
             .wait_controller_ready(&self.api_client, Duration::from_secs(10))
             .await
         {
-            self.supervisor.stop().await?;
+            let _ = self.supervisor.stop_graceful(&self.api_client).await;
             return Err(e);
         }
 
@@ -713,15 +954,51 @@ impl DesktopBridgeHooks {
     }
 
     async fn reload_core_impl(&self) -> Result<()> {
-        let (s, rendered, mixed_port, controller_port, secret) =
-            self.render_active_config().await?;
+        let s = self.settings.get_value().await;
+        let (profile, profile_yaml) = self.profiles.get_active_profile_with_content().await?;
+        let custom_rules = profile.custom_rules;
         let tun_enable = s["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
         let sys_proxy_enable = s["sysProxy"]["enable"].as_bool().unwrap_or(false);
 
+        // Always clear System Proxy BEFORE activating TUN to prevent transient routing loops
+        if tun_enable {
+            let _ = self.clear_proxy().await;
+        }
+
         #[cfg(windows)]
         if tun_enable && !is_elevated() {
-            anyhow::bail!("TUN mode requires Administrator privileges on Windows");
+            self.ensure_tun_service_ready().await?;
+            self.supervisor.stop_graceful(&self.api_client).await?;
+            let handle =
+                qzyrium_service::client::reload_core(profile_yaml, s.clone(), custom_rules)
+                    .await?;
+            self.api_client
+                .reconfigure(handle.controller_port, Some(handle.secret));
+            self.using_service
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            if s["general"]["autoCloseConnection"]
+                .as_bool()
+                .unwrap_or(false)
+            {
+                let _ = self.api_client.close_all_connections().await;
+            }
+            self.restore_saved_proxy_selections(&s).await;
+            return Ok(());
         }
+
+        #[cfg(windows)]
+        if self.using_service.load(std::sync::atomic::Ordering::SeqCst) {
+            // Leaving service TUN mode -> switch cleanly back to local core
+            self.stop_core_impl().await?;
+            return self.start_core_impl().await;
+        }
+
+        let builder = ActiveConfigBuilder::from_settings(s.clone());
+        let effective = builder.resolve_effective_core(&profile_yaml);
+        let secret = s["kernel"]["controllerSecret"].as_str().map(String::from);
+        let rendered = builder.render_with_rules(&profile_yaml, &custom_rules)?;
+        let mixed_port = effective.mixed_port;
+        let controller_port = effective.controller_port;
 
         tokio::fs::create_dir_all(&self.run_dir).await?;
         let candidate_path = self.run_dir.join("config.candidate.yaml");
@@ -742,6 +1019,27 @@ impl DesktopBridgeHooks {
             return Err(e);
         }
 
+        let endpoint_changed = self.api_client.ws_url()
+            != format!("ws://127.0.0.1:{controller_port}")
+            || self.api_client.secret() != secret;
+        if endpoint_changed || !self.supervisor.is_running().await {
+            let _ = tokio::fs::remove_file(&candidate_path).await;
+            self.stop_core_impl().await?;
+            return self.start_core_impl().await;
+        }
+
+        // Hot-reload from candidate path first; only overwrite live config.yaml on success!
+        let cand_str = candidate_path.to_string_lossy().to_string();
+        if let Err(reload_err) = self.api_client.reload_config(&cand_str).await {
+            let _ = tokio::fs::remove_file(&candidate_path).await;
+            // If core is still alive and rejected hot-reload, keep the healthy core running!
+            if self.supervisor.is_running().await {
+                return Err(reload_err);
+            }
+            self.stop_core_impl().await?;
+            return self.start_core_impl().await;
+        }
+
         let cfg_path = self.config_path.clone();
         let cand_move = candidate_path.clone();
         tokio::task::spawn_blocking(move || {
@@ -752,22 +1050,6 @@ impl DesktopBridgeHooks {
         })
         .await??;
 
-        let config_str = self.config_path.to_string_lossy().to_string();
-        let endpoint_changed = self.api_client.ws_url()
-            != format!("ws://127.0.0.1:{controller_port}")
-            || self.api_client.secret() != secret;
-        if endpoint_changed || !self.supervisor.is_running().await {
-            self.stop_core_impl().await?;
-            return self.start_core_impl().await;
-        }
-        if let Err(reload_err) = self.api_client.reload_config(&config_str).await {
-            // If core is still alive and rejected hot-reload, keep the healthy core running!
-            if self.supervisor.is_running().await {
-                return Err(reload_err);
-            }
-            self.stop_core_impl().await?;
-            return self.start_core_impl().await;
-        }
         if s["general"]["autoCloseConnection"].as_bool().unwrap_or(false) {
             let _ = self.api_client.close_all_connections().await;
         }
@@ -778,6 +1060,7 @@ impl DesktopBridgeHooks {
 }
 
 fn main() {
+    qzyrium_service::security::harden_dll_search_order();
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--proxy-watchdog")) {
         let pid = std::env::args()
@@ -887,7 +1170,7 @@ fn schedule_memory_trim(cx: &mut gpui::AsyncApp, delay_ms: u64) {
     let _ = (cx, delay_ms);
 }
 
-enum UiWindowCmd {
+pub(crate) enum UiWindowCmd {
     OpenMain(Option<String>),
     EnterHeadless,
     HoverEnter {
@@ -931,8 +1214,6 @@ fn open_main_window(
             .detach();
             QzyriumRootView::from_state(state_clone.clone(), window, cx)
         });
-        #[cfg(windows)]
-        shortcuts::install(state_clone.clone(), window, cx);
 
         // Respect user's `closeAction` setting ("tray" | "quit" | "core-only")
         {
@@ -1048,11 +1329,11 @@ fn run_app() -> Result<()> {
         error!("Windows Job Object initialization warning: {}", e);
     }
 
-    // Keep Tokio thread pool lean: 2 async workers + capped blocking pool saves ~15-25 MB on 12-16 core CPUs.
+    // Use 2 MiB stacks so COM/ShellExecuteExW and recursive YAML parsing never risk stack overflow.
     let tokio_rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(8)
-        .thread_stack_size(512 * 1024)
+        .thread_stack_size(2 * 1024 * 1024)
         .enable_all()
         .build()?;
     let tokio_handle = tokio_rt.handle().clone();
@@ -1106,6 +1387,8 @@ fn run_app() -> Result<()> {
 
     let hooks = Arc::new(DesktopBridgeHooks {
         operation: Arc::new(Mutex::new(())),
+        shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        using_service: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         data_dir: data_dir.clone(),
         settings: settings.clone(),
         profiles: profiles.clone(),
@@ -1305,6 +1588,8 @@ fn run_app() -> Result<()> {
         }
 
         let (ui_cmd_tx, mut ui_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<UiWindowCmd>();
+        #[cfg(windows)]
+        shortcuts::install(state_entity.clone(), ui_cmd_tx.clone(), cx);
         let main_window_alive = Arc::new(std::sync::atomic::AtomicBool::new(!hidden));
         let initial_main_window = if hidden {
             None
@@ -1706,7 +1991,7 @@ fn run_app() -> Result<()> {
                             let Ok(_guard) = hooks.operation.try_lock() else {
                                 return false;
                             };
-                            if hooks.supervisor.is_running().await {
+                            if hooks.is_any_core_running().await {
                                 return false;
                             }
                             if let Err(e) = hooks.clear_proxy().await {
@@ -2114,10 +2399,18 @@ fn run_app() -> Result<()> {
         }
     });
 
-    // Final safety cleanup if window loop exits cleanly
+    // Final safety cleanup if window loop exits cleanly: mark shutting_down first so no queued
+    // background task can re-enable Windows System Proxy after stop_core() completes.
+    hooks
+        .shutting_down
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let stop_res = tokio_rt.block_on(hooks.stop_core());
+    tokio_rt.shutdown_timeout(Duration::from_secs(2));
     #[cfg(windows)]
-    win_sys::stop_proxy_watchdog();
+    {
+        let _ = DesktopSysProxy::restore_if_owned_by(std::process::id(), Some(&data_dir));
+        win_sys::stop_proxy_watchdog();
+    }
     file_logger.flush();
     stop_res?;
 

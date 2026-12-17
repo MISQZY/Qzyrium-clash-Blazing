@@ -9,11 +9,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.URI
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -21,13 +23,15 @@ import kotlin.math.roundToInt
 
 /**
  * Lightweight disk + LRU memory cache for subscription provider logos parsed from
- * `profile-logo` / `x-profile-logo` HTTP headers (supports `https://`, `http://`,
- * and `data:image/...;base64,...`).
+ * `profile-logo` / `x-profile-logo` HTTP headers (supports `https://` and
+ * `data:image/...;base64,...`).
  *
  * All bitmaps are downscaled to at most 96x96 px (~36 KiB each) so memory stays minimal.
  */
 object ProfileLogoCache {
     private const val MAX_DIM_PX = 96
+    private const val MAX_IMAGE_DIM_PX = 4096
+    private const val MAX_IMAGE_PIXELS = 16_000_000L
     private const val MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 // 2 MiB
     private const val MAX_MEMORY_ITEMS = 12
 
@@ -35,12 +39,28 @@ object ProfileLogoCache {
     private val failedKeys = mutableSetOf<String>()
     private val cacheLock = Any()
 
+    private val safeDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val lower = hostname.lowercase()
+            if (lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) {
+                throw UnknownHostException("Blocked host: $hostname")
+            }
+            val addresses = InetAddress.getAllByName(hostname).toList()
+            if (addresses.isEmpty() || addresses.any { isBlockedAddress(it) }) {
+                throw UnknownHostException("Blocked resolved address for $hostname")
+            }
+            return addresses
+        }
+    }
+
     private val logoHttpClient by lazy {
         NetworkClients.sharedHttpClient.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)
-            .followRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .dns(safeDns)
             .build()
     }
 
@@ -130,7 +150,7 @@ object ProfileLogoCache {
             if (b64.length > MAX_DOWNLOAD_BYTES * 2) return null
             return runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
         }
-        if (!src.startsWith("https://", ignoreCase = true) && !src.startsWith("http://", ignoreCase = true)) {
+        if (!src.startsWith("https://", ignoreCase = true)) {
             return null
         }
         val uri = runCatching { URI(src) }.getOrNull() ?: return null
@@ -165,38 +185,99 @@ object ProfileLogoCache {
     private fun isBlockedHost(host: String): Boolean {
         if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true
         val cleaned = host.trim('[', ']')
-        val addr = runCatching { InetAddress.getByName(cleaned) }.getOrNull()
-        return addr != null && (addr.isLoopbackAddress || addr.isAnyLocalAddress)
+        val addrs = runCatching { InetAddress.getAllByName(cleaned) }.getOrNull() ?: return true
+        return addrs.isEmpty() || addrs.any { isBlockedAddress(it) }
     }
 
-    private fun decodeScaledBitmap(raw: ByteArray): Bitmap? {
-        if (raw.isEmpty()) return null
+    private fun isBlockedAddress(addr: InetAddress): Boolean {
+        if (addr.isLoopbackAddress ||
+            addr.isAnyLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val raw = addr.address
+        if (raw.size == 4) {
+            return isBlockedIpv4Bytes(raw, 0)
+        }
+        if (raw.size == 16) {
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            // IPv6 ULA: fc00::/7
+            if ((b0 and 0xFE) == 0xFC) return true
+            // IPv6 link-local: fe80::/10
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+            // IPv4-mapped IPv6 (::ffff:0:0/96) or IPv4-compatible IPv6 (::/96)
+            val allZeroPrefix = (0 until 10).all { raw[it].toInt() == 0 }
+            if (allZeroPrefix) {
+                val isV4Mapped = (raw[10].toInt() and 0xFF) == 0xFF && (raw[11].toInt() and 0xFF) == 0xFF
+                val isV4Compat = raw[10].toInt() == 0 && raw[11].toInt() == 0
+                if (isV4Mapped || isV4Compat) {
+                    return isBlockedIpv4Bytes(raw, 12)
+                }
+            }
+        }
+        return false
+    }
+
+    private fun isBlockedIpv4Bytes(bytes: ByteArray, offset: Int): Boolean {
+        val b0 = bytes[offset].toInt() and 0xFF
+        val b1 = bytes[offset + 1].toInt() and 0xFF
+        return when {
+            b0 == 0 -> true // 0.0.0.0/8
+            b0 == 10 -> true // 10.0.0.0/8 (RFC1918)
+            b0 == 100 && b1 in 64..127 -> true // 100.64.0.0/10 (CGNAT)
+            b0 == 127 -> true // 127.0.0.0/8 (loopback)
+            b0 == 169 && b1 == 254 -> true // 169.254.0.0/16 (link-local)
+            b0 == 172 && b1 in 16..31 -> true // 172.16.0.0/12 (RFC1918)
+            b0 == 192 && b1 == 168 -> true // 192.168.0.0/16 (RFC1918)
+            b0 >= 224 -> true // multicast & reserved
+            else -> false
+        }
+    }
+
+    private fun decodeScaledBitmap(raw: ByteArray): Bitmap? = runCatching {
+        if (raw.isEmpty()) return@runCatching null
         // Extract embedded PNG if the provider returned a Windows .ico favicon container.
         val bytes = extractEmbeddedPngFromIco(raw) ?: raw
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val outW = bounds.outWidth
+        val outH = bounds.outHeight
+        if (outW <= 0 || outH <= 0 ||
+            outW > MAX_IMAGE_DIM_PX || outH > MAX_IMAGE_DIM_PX ||
+            outW.toLong() * outH.toLong() > MAX_IMAGE_PIXELS
+        ) {
+            return@runCatching null
+        }
 
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= MAX_DIM_PX && bounds.outHeight / (sample * 2) >= MAX_DIM_PX) {
+        while (outW / (sample * 2) >= MAX_DIM_PX || outH / (sample * 2) >= MAX_DIM_PX) {
             sample *= 2
         }
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
         val maxSide = max(decoded.width, decoded.height)
-        if (maxSide <= MAX_DIM_PX) return decoded
+        if (maxSide <= MAX_DIM_PX) return@runCatching decoded
 
         val scale = MAX_DIM_PX.toFloat() / maxSide.toFloat()
         val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
         val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+        val scaled = try {
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+        } catch (t: Throwable) {
+            decoded.recycle()
+            throw t
+        }
         if (scaled !== decoded) decoded.recycle()
-        return scaled
-    }
+        scaled
+    }.getOrNull()
 
     private fun extractEmbeddedPngFromIco(raw: ByteArray): ByteArray? {
         if (raw.size < 22) return null

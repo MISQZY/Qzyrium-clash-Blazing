@@ -15,12 +15,19 @@ fn format_host_port(host: &str, port: u16) -> String {
 }
 
 pub fn generate_default_pac_script(host: &str, port: u16, bypass: &[String]) -> String {
+    let safe_host = host
+        .trim()
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+        .then(|| host.trim())
+        .filter(|h| !h.is_empty())
+        .unwrap_or("127.0.0.1");
     let conditions: Vec<String> = bypass
         .iter()
         .filter(|b| !b.is_empty() && b.as_str() != "<local>")
         .map(|pattern| {
-            let escaped = pattern.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("shExpMatch(host, \"{}\")", escaped)
+            let escaped = serde_json::to_string(pattern).unwrap_or_else(|_| "\"\"".to_string());
+            format!("shExpMatch(host, {})", escaped)
         })
         .collect();
     let bypass_expr = if conditions.is_empty() {
@@ -28,7 +35,7 @@ pub fn generate_default_pac_script(host: &str, port: u16, bypass: &[String]) -> 
     } else {
         format!("isPlainHostName(host) || {}", conditions.join(" || "))
     };
-    let endpoint = format_host_port(host, port);
+    let endpoint = format_host_port(safe_host, port);
     format!(
         "function FindProxyForURL(url, host) {{\n  if ({}) {{\n    return \"DIRECT\";\n  }}\n  return \"PROXY {}; SOCKS5 {}\";\n}}\n",
         bypass_expr, endpoint, endpoint
@@ -63,6 +70,7 @@ impl PacServer {
         let script_ref = script.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
 
+        let sem = Arc::new(tokio::sync::Semaphore::new(32));
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -76,19 +84,34 @@ impl PacServer {
                                 continue;
                             }
                         };
+                        let Ok(permit) = sem.clone().try_acquire_owned() else {
+                            let _ = stream.shutdown().await;
+                            continue;
+                        };
                         let body = script_ref.read().map(|s| s.clone()).unwrap_or_default();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             let mut buf = [0u8; 2048];
-                            let n = match tokio::time::timeout(
-                                Duration::from_secs(3),
-                                stream.read(&mut buf),
-                            )
+                            let mut total = 0usize;
+                            let read_ok = tokio::time::timeout(Duration::from_secs(3), async {
+                                while total < buf.len() {
+                                    let n = stream.read(&mut buf[total..]).await.unwrap_or(0);
+                                    if n == 0 {
+                                        break;
+                                    }
+                                    total += n;
+                                    if buf[..total].windows(2).any(|w| w == b"\r\n") {
+                                        break;
+                                    }
+                                }
+                                total > 0
+                            })
                             .await
-                            {
-                                Ok(Ok(n)) if n > 0 => n,
-                                _ => return,
-                            };
-                            let req_line = std::str::from_utf8(&buf[..n])
+                            .unwrap_or(false);
+                            if !read_ok {
+                                return;
+                            }
+                            let req_line = std::str::from_utf8(&buf[..total])
                                 .unwrap_or("")
                                 .lines()
                                 .next()

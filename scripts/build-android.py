@@ -46,9 +46,13 @@ def run(cmd: list[str], cwd: Path = ROOT) -> None:
 
 
 def http_get_bytes(url: str, max_bytes: int = 120 * 1024 * 1024) -> bytes:
+    import urllib.parse
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https":
+        raise RuntimeError(f"Refusing non-HTTPS URL: {url}")
     headers = {"User-Agent": USER_AGENT}
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token and "api.github.com" in url:
+    if token and parsed.hostname == "api.github.com":
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=60) as resp:
@@ -60,8 +64,10 @@ def http_get_bytes(url: str, max_bytes: int = 120 * 1024 * 1024) -> bytes:
 
 def verify_sha256(data: bytes, expected_hex: str | None, label: str) -> None:
     if not expected_hex:
-        return
+        raise RuntimeError(f"Missing expected SHA-256 digest for {label}; refusing unverified download")
     clean = expected_hex.lower().removeprefix("sha256:").strip()
+    if len(clean) != 64 or any(c not in "0123456789abcdef" for c in clean):
+        raise RuntimeError(f"Invalid SHA-256 digest format for {label}: {expected_hex!r}")
     actual = hashlib.sha256(data).hexdigest().lower()
     if actual != clean:
         raise RuntimeError(f"SHA-256 mismatch for {label}: expected {clean}, got {actual}")
@@ -129,7 +135,7 @@ def fetch_mihomo_android(abis: list[str]) -> None:
         dest_file.chmod(0o755)
 
 
-def fetch_hev_socks5_tunnel(abis: list[str]) -> None:
+def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
     print("Fetching latest heiher/hev-socks5-tunnel Android native libraries...")
     try:
         rel = json.loads(
@@ -149,8 +155,7 @@ def fetch_hev_socks5_tunnel(abis: list[str]) -> None:
             None,
         )
         if not aar:
-            print("Warning: No prebuilt Android AAR found in heiher/hev-socks5-tunnel release; skipping.")
-            return
+            raise RuntimeError("No prebuilt Android AAR found in heiher/hev-socks5-tunnel release")
         raw = http_get_bytes(aar["browser_download_url"])
         verify_sha256(raw, aar.get("digest"), aar["name"])
         extracted = 0
@@ -165,9 +170,13 @@ def fetch_hev_socks5_tunnel(abis: list[str]) -> None:
                         (dest_dir / "libhev-socks5-tunnel.so").write_bytes(zf.read(member))
                         print(f"Extracted jniLibs/{abi}/libhev-socks5-tunnel.so")
                         extracted += 1
-        if extracted == 0:
-            print("Warning: Archive contained no matching libhev-socks5-tunnel.so entries.")
+        if extracted < len(abis):
+            raise RuntimeError(
+                f"Expected libhev-socks5-tunnel.so for {len(abis)} ABIs, extracted {extracted}"
+            )
     except Exception as exc:
+        if strict:
+            raise
         print(f"Warning: Could not fetch hev-socks5-tunnel automatically ({exc}); continuing without it.")
 
 
@@ -193,7 +202,7 @@ def build_rust_jni(abis: list[str], release: bool) -> None:
     cmd = ["cargo", "ndk"]
     for abi in abis:
         cmd.extend(["-t", abi])
-    cmd.extend(["-o", str(JNI_LIBS), "build", "-p", "qzyrium-mobile"])
+    cmd.extend(["-o", str(JNI_LIBS), "build", "--locked", "-p", "qzyrium-mobile"])
     if release:
         cmd.append("--release")
     run(cmd, cwd=ROOT)
@@ -322,11 +331,11 @@ def main() -> int:
     if not args.skip_rust:
         build_rust_jni(args.abis, args.release)
     copy_geo_assets()
-    copy_mihomo_binaries(args.mihomo_dir, args.abis)
-    copy_hev_tunnel_libs(args.hev_dir, args.abis)
     if args.fetch_deps:
         fetch_mihomo_android(args.abis)
-        fetch_hev_socks5_tunnel(args.abis)
+        fetch_hev_socks5_tunnel(args.abis, strict=args.release)
+    copy_mihomo_binaries(args.mihomo_dir, args.abis)
+    copy_hev_tunnel_libs(args.hev_dir, args.abis)
         fetch_geodata_assets()
     if not args.skip_gradle:
         run_gradle(args.release, lint=args.lint)

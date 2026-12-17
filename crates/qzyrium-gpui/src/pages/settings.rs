@@ -1398,11 +1398,27 @@ impl SettingsPageView {
                                         .font_medium()
                                         .text_color(p.primary_foreground)
                                         .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(|this, _, window, cx| {
                                             let ua = this.ua_input.read(cx).value().trim().to_string();
                                             let url = this.delay_url_input.read(cx).value().trim().to_string();
-                                            let to = this.delay_timeout_input.read(cx).value().trim().parse::<u64>().unwrap_or(5000);
-                                            let conc = this.delay_conc_input.read(cx).value().trim().parse::<u64>().unwrap_or(6);
+                                            let to_raw = this.delay_timeout_input.read(cx).value().trim().to_string();
+                                            let Ok(to_parsed) = to_raw.parse::<u64>() else {
+                                                this.state.update(cx, |s, cx| {
+                                                    s.push_toast("Delay test timeout must be an integer between 500 and 30000 ms", ToastKind::Error, cx);
+                                                });
+                                                return;
+                                            };
+                                            let conc_raw = this.delay_conc_input.read(cx).value().trim().to_string();
+                                            let Ok(conc_parsed) = conc_raw.parse::<u64>() else {
+                                                this.state.update(cx, |s, cx| {
+                                                    s.push_toast("Delay test concurrency must be an integer between 1 and 32", ToastKind::Error, cx);
+                                                });
+                                                return;
+                                            };
+                                            let to = to_parsed.clamp(500, 30000);
+                                            let conc = conc_parsed.clamp(1, 32);
+                                            this.delay_timeout_input.update(cx, |i, cx| i.set_value(to.to_string(), window, cx));
+                                            this.delay_conc_input.update(cx, |i, cx| i.set_value(conc.to_string(), window, cx));
                                             this.state.update(cx, |s, cx| {
                                                 s.save_settings_patch_then(json!({
                                                     "general": {
@@ -1631,11 +1647,18 @@ impl SettingsPageView {
                 |this, cx| {
                     let rec_active = this.recording_shortcut;
                     div()
+                        .when(rec_active.is_some(), |el| {
+                            let mut key_ctx = gpui::KeyContext::default();
+                            key_ctx.add("Input");
+                            key_ctx.add("ShortcutRecorder");
+                            el.key_context(key_ctx)
+                        })
                         .track_focus(&this.shortcut_focus)
                         .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                             let Some(target_key) = this.recording_shortcut else {
                                 return;
                             };
+                            cx.stop_propagation();
                             let k = ev.keystroke.key.as_str();
                             if k.eq_ignore_ascii_case("escape") {
                                 this.recording_shortcut = None;
@@ -2273,6 +2296,7 @@ impl SettingsPageView {
 
     fn render_sysproxy_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
+        let appearance = window.appearance();
         let s = self.state.read(cx);
         let sp_en = s.sys_proxy_enabled;
         let tun_en = s.tun_enabled;
@@ -2369,13 +2393,25 @@ impl SettingsPageView {
                             .text_color(p.muted_foreground)
                             .cursor_pointer()
                             .hover(move |st| st.text_color(p.foreground))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 let page_e = cx.entity().downgrade();
                                 let def_sp = qzyrium_core::settings::default_app_config_json()["sysProxy"].clone();
                                 this.state.update(cx, |s, cx| {
+                                    let was_sp = s.sys_proxy_enabled;
                                     s.save_settings_patch_then(json!({ "sysProxy": def_sp }), cx, move |saved, s, cx| {
                                         if saved {
-                                            s.reapply_sys_proxy_if_active(cx);
+                                            let snapshot = s.settings.clone();
+                                            s.apply_settings_snapshot(&snapshot, appearance, cx);
+                                            if was_sp && !s.sys_proxy_enabled && s.core_status == crate::state::CoreState::Running {
+                                                let services = s.services.clone();
+                                                cx.spawn(async move |_, _| {
+                                                    let _ = services.tokio.clone().spawn(async move {
+                                                        services.hooks.set_sys_proxy(false).await
+                                                    }).await;
+                                                }).detach();
+                                            } else {
+                                                s.reapply_sys_proxy_if_active(cx);
+                                            }
                                             let _ = page_e.update(cx, |page, cx| { page.loaded_tab = None; cx.notify(); });
                                             s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
                                         }
@@ -2420,6 +2456,7 @@ impl SettingsPageView {
 
     fn render_tun_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
+        let appearance = window.appearance();
         let s = self.state.read(cx);
         let sp_en = s.sys_proxy_enabled;
         let tun_en = s.tun_enabled;
@@ -2659,12 +2696,14 @@ impl SettingsPageView {
                             .text_color(p.muted_foreground)
                             .cursor_pointer()
                             .hover(move |st| st.text_color(p.foreground))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 let page_e = cx.entity().downgrade();
                                 let def_tun = qzyrium_core::settings::default_app_config_json()["kernel"]["tun"].clone();
                                 this.state.update(cx, |s, cx| {
                                     s.save_settings_patch_then(json!({ "kernel": { "tun": def_tun } }), cx, move |saved, s, cx| {
                                         if saved {
+                                            let snapshot = s.settings.clone();
+                                            s.apply_settings_snapshot(&snapshot, appearance, cx);
                                             s.reload_core_if_running(cx);
                                             let _ = page_e.update(cx, |page, cx| { page.loaded_tab = None; cx.notify(); });
                                             s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
@@ -2712,6 +2751,7 @@ impl SettingsPageView {
 
     fn render_mihomo_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
+        let appearance = window.appearance();
         let s = self.state.read(cx);
         let channel = s.settings["kernel"]["channel"].as_str().unwrap_or("stable").to_string();
         let log_level = s.settings["kernel"]["logLevel"].as_str().unwrap_or("info").to_string();
@@ -3143,12 +3183,14 @@ impl SettingsPageView {
                                     .text_color(p.muted_foreground)
                                     .cursor_pointer()
                                     .hover(move |st| st.text_color(p.foreground))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, _, cx| {
                                         let page_e = cx.entity().downgrade();
                                         let def_k = qzyrium_core::settings::default_app_config_json()["kernel"].clone();
                                         this.state.update(cx, |s, cx| {
                                             s.save_settings_patch_then(json!({ "kernel": def_k }), cx, move |saved, s, cx| {
                                                 if saved {
+                                                    let snapshot = s.settings.clone();
+                                                    s.apply_settings_snapshot(&snapshot, appearance, cx);
                                                     s.reload_core_if_running(cx);
                                                     let _ = page_e.update(cx, |page, cx| { page.loaded_tab = None; cx.notify(); });
                                                     s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
@@ -3173,8 +3215,20 @@ impl SettingsPageView {
                                     .cursor_pointer()
                                     .hover(move |st| st.bg(p.primary.opacity(0.9)))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let mp = this.mixed_port_input.read(cx).value().trim().parse::<u16>().unwrap_or(7895);
-                                        let cp = this.ctrl_port_input.read(cx).value().trim().parse::<u16>().unwrap_or(9095);
+                                        let mp_raw = this.mixed_port_input.read(cx).value().trim().to_string();
+                                        let Some(mp) = mp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
+                                            this.state.update(cx, |s, cx| {
+                                                s.push_toast("Mixed port must be between 1 and 65535", ToastKind::Error, cx);
+                                            });
+                                            return;
+                                        };
+                                        let cp_raw = this.ctrl_port_input.read(cx).value().trim().to_string();
+                                        let Some(cp) = cp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
+                                            this.state.update(cx, |s, cx| {
+                                                s.push_toast("Controller port must be between 1 and 65535", ToastKind::Error, cx);
+                                            });
+                                            return;
+                                        };
                                         if mp == cp {
                                             this.state.update(cx, |s, cx| {
                                                 s.push_toast(cx.t("networksettings", "mixedAndControllerPortsMustBeDifferent"), ToastKind::Error, cx);
@@ -3183,7 +3237,17 @@ impl SettingsPageView {
                                         }
                                         let sec = this.ctrl_secret_input.read(cx).value().to_string();
                                         let mir = this.mirror_input.read(cx).value().trim().to_string();
-                                        let to = this.sub_timeout_input.read(cx).value().trim().parse::<u64>().unwrap_or(60).clamp(5, 300);
+                                        let to_raw = this.sub_timeout_input.read(cx).value().trim().to_string();
+                                        let to = if to_raw.is_empty() {
+                                            60
+                                        } else if let Ok(v) = to_raw.parse::<u64>() {
+                                            v.clamp(5, 300)
+                                        } else {
+                                            this.state.update(cx, |s, cx| {
+                                                s.push_toast("Subscription timeout must be an integer between 5 and 300 seconds", ToastKind::Error, cx);
+                                            });
+                                            return;
+                                        };
                                         let mut opts = this.state.read(cx).settings["kernel"]["options"]
                                             .as_object()
                                             .cloned()
@@ -3191,16 +3255,48 @@ impl SettingsPageView {
                                         let set_opt_str = |map: &mut serde_json::Map<String, Value>, k: &str, v: String| {
                                             if v.is_empty() { map.remove(k); } else { map.insert(k.into(), json!(v)); }
                                         };
-                                        let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &str, raw: String| {
-                                            if let Ok(n) = raw.parse::<u64>() { map.insert(k.into(), json!(n)); } else if raw.is_empty() { map.remove(k); }
+                                        let http_port_raw = this.core_http_port_input.read(cx).value().trim().to_string();
+                                        if http_port_raw.is_empty() {
+                                            opts.remove("port");
+                                        } else if let Ok(p) = http_port_raw.parse::<u16>() {
+                                            opts.insert("port".into(), json!(p));
+                                        } else {
+                                            this.state.update(cx, |s, cx| {
+                                                s.push_toast("HTTP port must be between 0 and 65535", ToastKind::Error, cx);
+                                            });
+                                            return;
+                                        }
+                                        let socks_port_raw = this.core_socks_port_input.read(cx).value().trim().to_string();
+                                        if socks_port_raw.is_empty() {
+                                            opts.remove("socks-port");
+                                        } else if let Ok(p) = socks_port_raw.parse::<u16>() {
+                                            opts.insert("socks-port".into(), json!(p));
+                                        } else {
+                                            this.state.update(cx, |s, cx| {
+                                                s.push_toast("SOCKS port must be between 0 and 65535", ToastKind::Error, cx);
+                                            });
+                                            return;
+                                        }
+                                        let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &str, raw: String| -> Result<(), String> {
+                                            if raw.is_empty() {
+                                                map.remove(k);
+                                                Ok(())
+                                            } else if let Ok(n) = raw.parse::<u64>() {
+                                                map.insert(k.into(), json!(n));
+                                                Ok(())
+                                            } else {
+                                                Err(format!("Invalid numeric value for {k}"))
+                                            }
                                         };
+                                        if let Err(err) = set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string())
+                                            .and_then(|_| set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string()))
+                                        {
+                                            this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+                                            return;
+                                        }
                                         set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
                                         set_opt_str(&mut opts, "global-client-fingerprint", this.core_fp_input.read(cx).value().trim().to_string());
                                         set_opt_str(&mut opts, "bind-address", this.core_bind_addr_input.read(cx).value().trim().to_string());
-                                        set_opt_u64(&mut opts, "port", this.core_http_port_input.read(cx).value().trim().to_string());
-                                        set_opt_u64(&mut opts, "socks-port", this.core_socks_port_input.read(cx).value().trim().to_string());
-                                        set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string());
-                                        set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string());
                                         this.state.update(cx, |s, cx| {
                                             s.save_and_reload(json!({
                                                 "kernel": {

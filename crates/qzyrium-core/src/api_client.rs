@@ -341,8 +341,16 @@ impl MihomoApiClient {
         Ok((groups, nodes))
     }
 
+    fn encode_path_segment(segment: &str) -> Result<String> {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            anyhow::bail!("Invalid Mihomo API path segment: {:?}", segment);
+        }
+        Ok(urlencoding::encode(segment).into_owned())
+    }
+
     pub async fn select_proxy(&self, group: &str, proxy: &str) -> Result<()> {
-        let url = format!("{}/proxies/{}", self.base_url(), urlencoding::encode(group));
+        let encoded_group = Self::encode_path_segment(group)?;
+        let url = format!("{}/proxies/{}", self.base_url(), encoded_group);
         let body = serde_json::json!({ "name": proxy });
         self.request(self.client.put(&url).json(&body))
             .send()
@@ -391,12 +399,13 @@ impl MihomoApiClient {
         url: Option<&str>,
         timeout: Option<u64>,
     ) -> Result<u32> {
+        let encoded_name = Self::encode_path_segment(name)?;
         let test_url = url.unwrap_or("https://www.gstatic.com/generate_204");
         let timeout_ms = timeout.unwrap_or(5000);
         let endpoint = format!(
             "{}/proxies/{}/delay?url={}&timeout={}",
             self.base_url(),
-            urlencoding::encode(name),
+            encoded_name,
             urlencoding::encode(test_url),
             timeout_ms
         );
@@ -409,22 +418,24 @@ impl MihomoApiClient {
         if resp.status().as_u16() == 404 {
             // Fallback: check cached provider index if node lives inside a proxy provider
             if let Some(prov_name) = self.lookup_provider_for_proxy(name).await {
-                let hc = format!(
-                    "{}/providers/proxies/{}/{}/healthcheck?url={}&timeout={}",
-                    self.base_url(),
-                    urlencoding::encode(&prov_name),
-                    urlencoding::encode(name),
-                    urlencoding::encode(test_url),
-                    timeout_ms
-                );
-                let hc_resp = self
-                    .request(self.client.get(&hc).timeout(req_timeout))
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json::<Value>()
-                    .await?;
-                return Ok(hc_resp["delay"].as_u64().unwrap_or(0) as u32);
+                if let Ok(encoded_prov) = Self::encode_path_segment(&prov_name) {
+                    let hc = format!(
+                        "{}/providers/proxies/{}/{}/healthcheck?url={}&timeout={}",
+                        self.base_url(),
+                        encoded_prov,
+                        encoded_name,
+                        urlencoding::encode(test_url),
+                        timeout_ms
+                    );
+                    let hc_resp = self
+                        .request(self.client.get(&hc).timeout(req_timeout))
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .json::<Value>()
+                        .await?;
+                    return Ok(hc_resp["delay"].as_u64().unwrap_or(0) as u32);
+                }
             }
         }
 
@@ -512,11 +523,8 @@ impl MihomoApiClient {
     }
 
     pub async fn close_connection(&self, id: &str) -> Result<()> {
-        let url = format!(
-            "{}/connections/{}",
-            self.base_url(),
-            urlencoding::encode(id)
-        );
+        let encoded_id = Self::encode_path_segment(id)?;
+        let url = format!("{}/connections/{}", self.base_url(), encoded_id);
         self.request(self.client.delete(&url))
             .send()
             .await?
@@ -579,11 +587,8 @@ impl MihomoApiClient {
     }
 
     pub async fn update_proxy_provider(&self, name: &str) -> Result<()> {
-        let url = format!(
-            "{}/providers/proxies/{}",
-            self.base_url(),
-            urlencoding::encode(name)
-        );
+        let encoded_name = Self::encode_path_segment(name)?;
+        let url = format!("{}/providers/proxies/{}", self.base_url(), encoded_name);
         self.request(self.client.put(&url).timeout(Duration::from_secs(60)))
             .send()
             .await?
@@ -605,11 +610,8 @@ impl MihomoApiClient {
     }
 
     pub async fn update_rule_provider(&self, name: &str) -> Result<()> {
-        let url = format!(
-            "{}/providers/rules/{}",
-            self.base_url(),
-            urlencoding::encode(name)
-        );
+        let encoded_name = Self::encode_path_segment(name)?;
+        let url = format!("{}/providers/rules/{}", self.base_url(), encoded_name);
         self.request(self.client.put(&url).timeout(Duration::from_secs(60)))
             .send()
             .await?

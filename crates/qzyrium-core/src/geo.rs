@@ -162,12 +162,12 @@ pub fn guess_country_from_name(name: &str) -> Option<String> {
 }
 
 pub struct LocalGeoIp {
-    reader: Option<maxminddb::Reader<maxminddb::Mmap>>,
+    reader: Option<maxminddb::Reader<Vec<u8>>>,
 }
 
 impl LocalGeoIp {
     pub fn open(mmdb_path: &Path) -> Self {
-        let reader = maxminddb::Reader::open_mmap(mmdb_path).ok();
+        let reader = maxminddb::Reader::open_readfile(mmdb_path).ok();
         Self { reader }
     }
 
@@ -334,10 +334,11 @@ struct MinimalProfileDoc {
 }
 
 pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
-    if profile_yaml.trim().is_empty() {
+    let cleaned = profile_yaml.strip_prefix('\u{feff}').unwrap_or(profile_yaml);
+    if cleaned.trim().is_empty() {
         return CachedProfileHeader::default();
     }
-    let Ok(doc) = serde_yaml::from_str::<MinimalProfileDoc>(profile_yaml) else {
+    let Ok(doc) = serde_yaml::from_str::<MinimalProfileDoc>(cleaned) else {
         return CachedProfileHeader::default();
     };
     let mut server_map = HashMap::with_capacity(doc.proxies.len());
@@ -377,14 +378,16 @@ pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
 
 /// Resolve user's real direct origin geolocation (using ipwho.is / ipapi.co without proxy).
 pub async fn fetch_direct_origin() -> Option<GlobePoint> {
-    static DIRECT_CLIENT: OnceLock<Client> = OnceLock::new();
-    let client = DIRECT_CLIENT.get_or_init(|| {
-        Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(6))
-            .build()
-            .expect("Failed to initialize direct GeoIP HTTP client")
-    });
+    static DIRECT_CLIENT: OnceLock<Option<Client>> = OnceLock::new();
+    let client = DIRECT_CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(6))
+                .build()
+                .ok()
+        })
+        .as_ref()?;
 
     if let Ok(resp) = client.get("https://ipwho.is/").send().await {
         if let Ok(val) = resp.json::<Value>().await {

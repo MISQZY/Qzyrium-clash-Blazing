@@ -231,17 +231,34 @@ fn route_tooltip_localizes_and_collapses_duplicate_endpoints() {
     assert_eq!(route_path(&route, "ru"), "Vidnoye, Россия → Германия");
 }
 
+#[inline(always)]
+fn valid_lonlat(lon: f32, lat: f32) -> bool {
+    lon.is_finite() && lat.is_finite()
+}
+
 impl CachedGlobeGeometry {
     fn from_locations(loc: &GlobeLocations, locale: &str) -> Self {
-        let origin_vec = loc.origin.as_ref().map(|o| lonlat_to_vec(o.lon, o.lat));
+        let origin_vec = loc
+            .origin
+            .as_ref()
+            .filter(|o| valid_lonlat(o.lon, o.lat))
+            .map(|o| lonlat_to_vec(o.lon, o.lat));
         let mut routes = Vec::with_capacity(loc.routes.len());
         const ARC_SEGS: usize = 24;
 
         for route in &loc.routes {
+            if !valid_lonlat(route.from.lon, route.from.lat)
+                || !valid_lonlat(route.to.lon, route.to.lat)
+            {
+                continue;
+            }
             let mut waypoints = Vec::with_capacity(2 + route.hops.len());
             waypoints.push(lonlat_to_vec(route.from.lon, route.from.lat));
             let mut hop_vecs = Vec::with_capacity(route.hops.len());
             for hop in &route.hops {
+                if !valid_lonlat(hop.lon, hop.lat) {
+                    continue;
+                }
                 let hv = lonlat_to_vec(hop.lon, hop.lat);
                 hop_vecs.push(hv);
                 waypoints.push(hv);
@@ -257,7 +274,7 @@ impl CachedGlobeGeometry {
                 let sy = a[1] + b[1];
                 let sz = a[2] + b[2];
                 let len = (sx * sx + sy * sy + sz * sz).sqrt();
-                let (mx, my, mz) = if len > 0.001 {
+                let (mx, my, mz) = if len.is_finite() && len > 0.001 {
                     let r_mid = (2.0725 - 0.5 * len).max(1.03);
                     let m = r_mid / len;
                     (sx * m, sy * m, sz * m)
@@ -730,20 +747,27 @@ impl Render for GlobeView {
                                         arc.line_to(start + delta);
                                         // Dash lengths in projected pixels stay constant while the globe rotates.
                                         let len = f32::from(delta.x).hypot(delta.y.into());
-                                        let mut offset = 0.;
-                                        while fade > 0. && offset < len {
-                                            let phase = (distance + offset - shift).rem_euclid(20.);
-                                            let on = if is_active { 12. } else { 10. };
-                                            let boundary = if phase < on { on } else { 20. };
-                                            let next =
-                                                (offset + (boundary - phase).max(0.001)).min(len);
-                                            if phase < on {
-                                                dash.move_to(start + delta * (offset / len));
-                                                dash.line_to(start + delta * (next / len));
+                                        if len.is_finite() && len > 0.0 {
+                                            let mut offset = 0.0f32;
+                                            let mut iters = 0usize;
+                                            while fade > 0. && offset < len && iters < 2000 {
+                                                iters += 1;
+                                                let phase = (distance + offset - shift).rem_euclid(20.);
+                                                if !phase.is_finite() {
+                                                    break;
+                                                }
+                                                let on = if is_active { 12. } else { 10. };
+                                                let boundary = if phase < on { on } else { 20. };
+                                                let next =
+                                                    (offset + (boundary - phase).max(0.001)).min(len);
+                                                if phase < on {
+                                                    dash.move_to(start + delta * (offset / len));
+                                                    dash.line_to(start + delta * (next / len));
+                                                }
+                                                offset = next;
                                             }
-                                            offset = next;
+                                            distance += len;
                                         }
-                                        distance += len;
                                     } else {
                                         arc.move_to(end);
                                     }

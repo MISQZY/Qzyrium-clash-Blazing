@@ -70,10 +70,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import java.io.ByteArrayOutputStream
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.RoutingMode
@@ -103,9 +106,12 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_AUTO_CONNECT = "com.qzyrium.vpn.AUTO_CONNECT"
+        private const val MAX_BACKUP_IMPORT_BYTES = 20 * 1024 * 1024
+        private const val MAX_THEME_IMPORT_BYTES = 256 * 1024
     }
 
     private val viewModel: QzyriumViewModel by viewModels()
+    private var pendingAutoConnectJob: Job? = null
 
     private fun localizedMsg(ru: String, en: String): String {
         val isRu = viewModel.uiState.value.settings.language.equals("ru", ignoreCase = true)
@@ -171,9 +177,7 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                    it.readText()
-                } ?: return@launch
+                val raw = readUriUtf8Bounded(uri, MAX_BACKUP_IMPORT_BYTES, "20 MiB") ?: return@launch
                 viewModel.importBackupJson(raw)
             }.onFailure { err ->
                 viewModel.showToast(err.message ?: localizedMsg("Ошибка импорта", "Import failed"))
@@ -187,13 +191,34 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                    it.readText()
-                } ?: return@launch
+                val raw = readUriUtf8Bounded(uri, MAX_THEME_IMPORT_BYTES, "256 KiB") ?: return@launch
                 viewModel.importCustomThemeJson(raw)
             }.onFailure { err ->
                 viewModel.showToast(err.message ?: localizedMsg("Ошибка импорта темы", "Theme import failed"))
             }
+        }
+    }
+
+    private fun readUriUtf8Bounded(uri: Uri, maxBytes: Int, limitLabel: String): String? {
+        return contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw IllegalArgumentException(
+                        localizedMsg(
+                            "Файл превышает лимит $limitLabel",
+                            "File exceeds $limitLabel limit",
+                        ),
+                    )
+                }
+                out.write(buf, 0, n)
+            }
+            out.toByteArray().toString(Charsets.UTF_8)
         }
     }
 
@@ -286,7 +311,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -348,7 +375,12 @@ class MainActivity : ComponentActivity() {
             viewModel.handleDeepLink(uri)
         }
         if (intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) == true) {
-            startVpnWithPermissionCheck()
+            intent.removeExtra(EXTRA_AUTO_CONNECT)
+            pendingAutoConnectJob?.cancel()
+            pendingAutoConnectJob = lifecycleScope.launch {
+                viewModel.uiState.first { it.initialDataLoaded }
+                startVpnWithPermissionCheck()
+            }
         }
     }
 
@@ -643,6 +675,7 @@ private fun AdaptiveQzyriumShell(
                             onSetTvOverscan = viewModel::setTvOverscan,
                             onSetSplitMode = viewModel::setSplitTunnelMode,
                             onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
+                            onLoadInstalledApps = viewModel::loadInstalledApps,
                             onSetDnsOverride = viewModel::setDnsOverride,
                             onSetDnsFakeIp = viewModel::setDnsFakeIp,
                             onSetSnifferOverride = viewModel::setSnifferOverride,

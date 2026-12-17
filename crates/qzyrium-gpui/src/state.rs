@@ -616,6 +616,12 @@ pub struct AppState {
     pub custom_themes: Vec<CustomThemePack>,
     pub custom_localizations: Vec<CustomLocalizationPack>,
     pub emoji_paths: HashMap<String, PathBuf>,
+    // Async safety / generation / re-entry guards
+    modal_open_gen: u64,
+    settings_save_gen: u64,
+    session_gen: u64,
+    file_dialog_open: bool,
+    geodata_downloading: HashSet<String>,
 }
 
 impl EventEmitter<StateChanged> for AppState {}
@@ -728,6 +734,11 @@ impl AppState {
             custom_themes,
             custom_localizations,
             emoji_paths: HashMap::new(),
+            modal_open_gen: 0,
+            settings_save_gen: 0,
+            session_gen: 0,
+            file_dialog_open: false,
+            geodata_downloading: HashSet::new(),
         }
     }
 
@@ -1199,10 +1210,10 @@ impl AppState {
         let name = self.clipboard_name.take();
         if let Some(u) = url {
             self.clipboard_dismissed.insert(u.clone());
+            self.set_tab(NavTab::Profiles, cx);
             self.profiles_ui.add_prefill_url = Some(u);
             self.profiles_ui.add_prefill_name = name;
             self.profiles_ui.add_dialog_open = true;
-            self.set_tab(NavTab::Profiles, cx);
             cx.notify();
         }
     }
@@ -1213,6 +1224,7 @@ impl AppState {
         appearance: gpui::WindowAppearance,
         cx: &mut Context<Self>,
     ) {
+        self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
         self.settings = settings.clone();
         self.mode = TunnelMode::from_setting(settings["kernel"]["mode"].as_str().unwrap_or("rule"));
         self.tun_enabled = settings["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
@@ -1289,8 +1301,51 @@ impl AppState {
         }
     }
 
+    fn clear_page_modals_for_tab(&mut self, target_tab: NavTab) {
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+        self.config_preview_open = false;
+        self.config_preview_raw = Default::default();
+        self.config_preview_yaml = Default::default();
+        self.split_tunnel_open = false;
+        self.proxies_ui.providers_open = false;
+        self.proxies_ui.providers_list = Default::default();
+        if self.proxies_ui.service_check_node.is_some() || self.proxies_ui.service_check_running {
+            self.proxies_ui.service_check_node = None;
+            self.proxies_ui.service_check_running = false;
+            self.proxies_ui.service_check_gen = self.proxies_ui.service_check_gen.wrapping_add(1);
+        }
+        self.connections_ui.quick_rule_target = None;
+        self.connections_ui.selected_id = None;
+        self.connections_ui.selected_snapshot = None;
+        self.profiles_ui.rule_editor_profile_id = None;
+        self.visual_base_rules = Default::default();
+        self.visual_rules = Default::default();
+        self.rule_editor_targets = Default::default();
+        self.rule_editor_dirty = false;
+        self.rule_editor_error = None;
+        self.profiles_ui.editor_dialog_id = None;
+        self.profiles_ui.editor_original = Default::default();
+        self.profiles_ui.info_dialog_id = None;
+        self.profiles_ui.diff_dialog_id = None;
+        self.profiles_ui.diff_raw = Default::default();
+        self.profiles_ui.diff_rendered = Default::default();
+        self.profiles_ui.delete_confirm_id = None;
+        let preserve_deep_link_add =
+            target_tab == NavTab::Profiles && self.profiles_ui.add_prefill_url.is_some();
+        if !preserve_deep_link_add {
+            self.profiles_ui.add_dialog_open = false;
+            self.profiles_ui.add_prefill_url = None;
+            self.profiles_ui.add_prefill_name = None;
+            self.profiles_ui.add_error = None;
+        }
+        if !self.whats_new_open {
+            self.closing_dialog = None;
+        }
+    }
+
     pub fn set_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
         if self.active_tab != tab {
+            self.clear_page_modals_for_tab(tab);
             if self.active_tab == NavTab::Rules {
                 self.release_rules();
             }
@@ -1420,10 +1475,15 @@ impl AppState {
     }
 
     fn clear_session(&mut self) {
+        self.session_gen = self.session_gen.wrapping_add(1);
         self.globe_chains = HashMap::new();
         self.globe_hovered_route = None;
         self.globe_pinned_route = None;
         self.proxies_ui.delays.clear();
+        self.proxies_ui.testing_nodes.clear();
+        self.proxies_ui.testing_groups.clear();
+        self.proxies_ui.testing_all = false;
+        self.proxies_ui.updating_providers.clear();
         self.release_rules();
         self.connections_ui.paused = false;
         self.connections_ui.selected_id = None;
@@ -1541,7 +1601,14 @@ impl AppState {
                             .await;
                     }
                     if starting {
-                        services.hooks.start_core().await
+                        let start_res = services.hooks.start_core().await;
+                        if start_res.is_err() && auto_enable_proxy {
+                            let _ = services
+                                .settings
+                                .update_value(json!({ "sysProxy": { "enable": false } }))
+                                .await;
+                        }
+                        start_res
                     } else {
                         services.hooks.stop_core().await
                     }
@@ -1672,12 +1739,19 @@ impl AppState {
             if confirm { self.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
             return;
         }
+        if self.busy || self.core_installing {
+            if confirm { self.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
+            return;
+        }
+        self.busy = true;
+        cx.notify();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let res = services.tokio.clone().spawn(async move { services.hooks.reload_core().await })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.busy = false;
                 match res {
                     Ok(()) => {
                         if confirm { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
@@ -1766,6 +1840,7 @@ impl AppState {
                 s.busy = false;
                 match res {
                     Ok(v) => {
+                        s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
                         s.settings = v;
                         s.tun_enabled = tun;
                         s.sys_proxy_enabled = proxy;
@@ -1817,6 +1892,7 @@ impl AppState {
                 s.busy = false;
                 match res {
                     Ok(v) => {
+                        s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
                         s.settings = v;
                         s.mode = mode;
                         s.recompute_globe_locations();
@@ -1869,6 +1945,13 @@ impl AppState {
     }
 
     pub fn select_proxy(&mut self, group: String, proxy: String, cx: &mut Context<Self>) {
+        let prev_now = self
+            .proxies_ui
+            .groups
+            .iter()
+            .find(|g| g.name == group)
+            .map(|g| g.now.clone());
+        let prev_setting = self.settings["selectedGroupProxies"].get(&group).cloned();
         if let Some(g) = self.proxies_ui.groups.iter_mut().find(|g| g.name == group) {
             g.now = proxy.clone();
         }
@@ -1886,6 +1969,8 @@ impl AppState {
         let running = self.core_status == CoreState::Running;
         let group_c = group.clone();
         let proxy_c = proxy.clone();
+        let group_rb = group.clone();
+        let proxy_rb = proxy.clone();
         cx.spawn(async move |this, cx| {
             let res = services.tokio.clone().spawn(async move {
                     if running {
@@ -1911,6 +1996,28 @@ impl AppState {
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 if let Err(e) = res {
+                    if let Some(prev) = prev_now {
+                        if let Some(g) = s
+                            .proxies_ui
+                            .groups
+                            .iter_mut()
+                            .find(|g| g.name == group_rb && g.now == proxy_rb)
+                        {
+                            g.now = prev;
+                        }
+                    }
+                    if let Some(map) = s.settings["selectedGroupProxies"].as_object_mut() {
+                        if map.get(&group_rb).and_then(|v| v.as_str()) == Some(proxy_rb.as_str()) {
+                            match prev_setting {
+                                Some(v) => {
+                                    map.insert(group_rb.clone(), v);
+                                }
+                                None => {
+                                    map.remove(&group_rb);
+                                }
+                            }
+                        }
+                    }
                     s.push_toast(e.to_string(), ToastKind::Error, cx);
                 }
                 s.recompute_globe_locations();
@@ -1921,6 +2028,7 @@ impl AppState {
     }
 
     pub fn test_node_delay(&mut self, node: String, cx: &mut Context<Self>) {
+        let session_gen = self.session_gen;
         self.proxies_ui.testing_nodes.insert(node.clone());
         cx.notify();
 
@@ -1945,6 +2053,9 @@ impl AppState {
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
 
             let _ = this.update(cx, |s, cx| {
+                if s.session_gen != session_gen {
+                    return;
+                }
                 s.proxies_ui.testing_nodes.remove(&node);
                 let val = match res {
                     Ok(ms) if ms > 0 => ms as i64,
@@ -1962,7 +2073,9 @@ impl AppState {
         let Some(group) = self.proxies_ui.groups.iter().find(|g| g.name == group_name) else {
             return;
         };
+        let session_gen = self.session_gen;
         let nodes: Vec<String> = group.all.clone();
+        let requested_nodes = nodes.clone();
         self.proxies_ui.testing_groups.insert(group_name.clone());
         for n in &nodes {
             self.proxies_ui.testing_nodes.insert(n.clone());
@@ -1992,9 +2105,14 @@ impl AppState {
                 .unwrap_or_default();
 
             let _ = this.update(cx, |s, cx| {
+                if s.session_gen != session_gen {
+                    return;
+                }
                 s.proxies_ui.testing_groups.remove(&group_name);
+                for n in &requested_nodes {
+                    s.proxies_ui.testing_nodes.remove(n);
+                }
                 for (name, delay) in results {
-                    s.proxies_ui.testing_nodes.remove(&name);
                     s.proxies_ui
                         .delays
                         .insert(name, if delay > 0 { delay as i64 } else { -1 });
@@ -2031,6 +2149,8 @@ impl AppState {
         if nodes.is_empty() {
             return;
         }
+        let session_gen = self.session_gen;
+        let requested_nodes = nodes.clone();
         self.proxies_ui.testing_all = true;
         for n in &nodes {
             self.proxies_ui.testing_nodes.insert(n.clone());
@@ -2060,9 +2180,14 @@ impl AppState {
                 .unwrap_or_default();
 
             let _ = this.update(cx, |s, cx| {
+                if s.session_gen != session_gen {
+                    return;
+                }
                 s.proxies_ui.testing_all = false;
+                for n in &requested_nodes {
+                    s.proxies_ui.testing_nodes.remove(n);
+                }
                 for (name, delay) in results {
-                    s.proxies_ui.testing_nodes.remove(&name);
                     s.proxies_ui
                         .delays
                         .insert(name, if delay > 0 { delay as i64 } else { -1 });
@@ -2138,6 +2263,7 @@ impl AppState {
     }
 
     pub fn update_provider(&mut self, name: String, is_proxy: bool, cx: &mut Context<Self>) {
+        let session_gen = self.session_gen;
         self.proxies_ui.updating_providers.insert(name.clone());
         cx.notify();
         let services = self.services.clone();
@@ -2154,6 +2280,10 @@ impl AppState {
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 s.proxies_ui.updating_providers.remove(&name);
+                if s.session_gen != session_gen {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(()) => {
                         let msg = cx.t_args("profiles", "profileUpdated", &[("name", &name)]);
@@ -2486,6 +2616,8 @@ impl AppState {
     }
 
     pub fn open_profile_rule_editor(&mut self, profile_id: String, cx: &mut Context<Self>) {
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+        let gen = self.modal_open_gen;
         let services = self.services.clone();
         let pid = profile_id.clone();
         cx.spawn(async move |this, cx| {
@@ -2496,6 +2628,12 @@ impl AppState {
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
+                if s.modal_open_gen != gen
+                    || s.active_tab != NavTab::Profiles
+                    || !s.profiles_ui.items.iter().any(|p| p.id == profile_id)
+                {
+                    return;
+                }
                 if let Ok((Some(profile), yaml)) = res {
                     let base = parse_base_rules_from_yaml(&yaml);
                     let merged = merge_rule_overrides(&base, &profile.custom_rules);
@@ -2636,6 +2774,12 @@ impl AppState {
             self.push_toast(msg, ToastKind::Warning, cx);
             return;
         };
+        for (rt, payload, _) in &entries {
+            if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload(rt, payload) {
+                self.push_toast(err, ToastKind::Error, cx);
+                return;
+            }
+        }
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let res = services.tokio.clone().spawn(async move {
@@ -2812,6 +2956,9 @@ impl AppState {
     }
 
     pub fn add_profile(&mut self, dto: AddProfileDto, cx: &mut Context<Self>) {
+        if self.profiles_ui.add_submitting {
+            return;
+        }
         self.profiles_ui.add_submitting = true;
         self.profiles_ui.add_error = None;
         cx.notify();
@@ -2910,7 +3057,7 @@ impl AppState {
                         s.proxies_ui.expanded_groups.clear();
                         s.load_offline_proxies_from_yaml(&yaml);
                         s.ensure_proxy_icons_and_emojis_cached(cx);
-                        if running {
+                        if s.core_status == CoreState::Running {
                             s.fetch_proxies(cx);
                             s.fetch_rules(cx);
                             s.recompute_globe_locations();
@@ -3006,6 +3153,19 @@ impl AppState {
                     Ok((active, active_yaml)) => {
                         s.profiles_ui.items.retain(|p| p.id != id);
                         s.profiles_ui.active_id = active;
+                        s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
+                        if s.profiles_ui.info_dialog_id.as_deref() == Some(id.as_str()) {
+                            s.profiles_ui.info_dialog_id = None;
+                        }
+                        if s.profiles_ui.editor_dialog_id.as_deref() == Some(id.as_str()) {
+                            s.finish_close("file-editor-backdrop");
+                        }
+                        if s.profiles_ui.rule_editor_profile_id.as_deref() == Some(id.as_str()) {
+                            s.finish_close("prof-rule-ed-backdrop");
+                        }
+                        if s.profiles_ui.diff_dialog_id.as_deref() == Some(id.as_str()) {
+                            s.finish_close("diff-backdrop");
+                        }
                         if was_active {
                             s.set_active_profile_yaml(&active_yaml);
                             if s.core_status == CoreState::Running {
@@ -3054,6 +3214,8 @@ impl AppState {
     }
 
     pub fn open_profile_editor(&mut self, id: String, cx: &mut Context<Self>) {
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+        let gen = self.modal_open_gen;
         let services = self.services.clone();
         let id_c = id.clone();
         cx.spawn(async move |this, cx| {
@@ -3067,6 +3229,12 @@ impl AppState {
                 .await
                 .unwrap_or_default();
             let _ = this.update(cx, |s, cx| {
+                if s.modal_open_gen != gen
+                    || s.active_tab != NavTab::Profiles
+                    || !s.profiles_ui.items.iter().any(|p| p.id == id)
+                {
+                    return;
+                }
                 s.profiles_ui.editor_original = content;
                 s.profiles_ui.editor_show_diff = false;
                 s.profiles_ui.editor_side_by_side = false;
@@ -3105,6 +3273,8 @@ impl AppState {
     }
 
     pub fn open_profile_diff(&mut self, id: String, cx: &mut Context<Self>) {
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+        let gen = self.modal_open_gen;
         let services = self.services.clone();
         let id_c = id.clone();
         cx.spawn(async move |this, cx| {
@@ -3130,6 +3300,12 @@ impl AppState {
                 .await
                 .unwrap_or_default();
             let _ = this.update(cx, |s, cx| {
+                if s.modal_open_gen != gen
+                    || s.active_tab != NavTab::Profiles
+                    || !s.profiles_ui.items.iter().any(|p| p.id == id)
+                {
+                    return;
+                }
                 s.profiles_ui.diff_raw = raw;
                 s.profiles_ui.diff_rendered = rendered;
                 s.profiles_ui.diff_dialog_id = Some(id);
@@ -3151,6 +3327,8 @@ impl AppState {
         cx: &mut Context<Self>,
         done: impl FnOnce(bool, &mut Self, &mut Context<Self>) + 'static,
     ) {
+        self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
+        let gen = self.settings_save_gen;
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let res = services.tokio.clone().spawn(async move { services.settings.update_value(patch).await })
@@ -3160,13 +3338,15 @@ impl AppState {
                 let saved = res.is_ok();
                 match res {
                     Ok(v) => {
-                        s.settings = v.clone();
-                        s.effective_core = ActiveConfigBuilder::from_settings(v)
-                            .resolve_effective_core_from_header(
-                                s.cached_profile_header.mixed_port,
-                                s.cached_profile_header.log_level.as_deref(),
-                            );
-                        s.refresh_service_check_targets();
+                        if s.settings_save_gen == gen {
+                            s.settings = v.clone();
+                            s.effective_core = ActiveConfigBuilder::from_settings(v)
+                                .resolve_effective_core_from_header(
+                                    s.cached_profile_header.mixed_port,
+                                    s.cached_profile_header.log_level.as_deref(),
+                                );
+                            s.refresh_service_check_targets();
+                        }
                     }
                     Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
                 }
@@ -3178,6 +3358,8 @@ impl AppState {
     }
 
     pub fn open_config_preview(&mut self, cx: &mut Context<Self>) {
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+        let gen = self.modal_open_gen;
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let (raw, rendered) = services.tokio.clone().spawn(async move {
@@ -3197,6 +3379,14 @@ impl AppState {
                 .await
                 .unwrap_or_default();
             let _ = this.update(cx, |s, cx| {
+                if s.modal_open_gen != gen
+                    || !matches!(
+                        s.active_tab,
+                        NavTab::Settings | NavTab::SysProxy | NavTab::Tun | NavTab::Mihomo
+                    )
+                {
+                    return;
+                }
                 s.config_preview_raw = raw;
                 s.config_preview_yaml = rendered.into();
                 s.config_preview_diff = false;
@@ -3208,6 +3398,9 @@ impl AppState {
     }
 
     pub fn download_geodata(&mut self, kind: &'static str, cx: &mut Context<Self>) {
+        if !self.geodata_downloading.insert(kind.to_string()) {
+            return;
+        }
         let (url, filename) = match kind {
             "geoip" => (
                 "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
@@ -3237,8 +3430,11 @@ impl AppState {
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.geodata_downloading.remove(kind);
                 match res {
                     Ok(bytes) => {
+                        LocalGeoIp::clear_cache();
+                        s.recompute_globe_locations();
                         let msg = cx.t_args(
                             "networksettings",
                             "geoUpdatedFile",
@@ -3258,6 +3454,10 @@ impl AppState {
     }
 
     pub fn export_backup(&mut self, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let res = services
@@ -3288,6 +3488,7 @@ impl AppState {
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.file_dialog_open = false;
                 match res {
                     Ok(Some(_p)) => {
                         let msg = cx.t("networksettings", "backupSaved");
@@ -3303,6 +3504,10 @@ impl AppState {
     }
 
     pub fn import_backup(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let res = services
@@ -3310,12 +3515,17 @@ impl AppState {
                 .clone()
                 .spawn(async move {
                     let picked = tokio::task::spawn_blocking(|| {
+                        const MAX_BACKUP_BYTES: u64 = 100 * 1024 * 1024;
                         let Some(path) = rfd::FileDialog::new()
                             .add_filter("Qzyrium Backup", &["json"])
                             .pick_file()
                         else {
                             return Ok::<Option<String>, anyhow::Error>(None);
                         };
+                        let len = std::fs::metadata(&path)?.len();
+                        if len > MAX_BACKUP_BYTES {
+                            anyhow::bail!("Backup file exceeds maximum allowed size (100 MiB)");
+                        }
                         Ok(Some(std::fs::read_to_string(&path)?))
                     })
                     .await??;
@@ -3342,8 +3552,18 @@ impl AppState {
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.file_dialog_open = false;
                 match res {
                     Ok(Some((settings, profs, active, active_yaml))) => {
+                        s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
+                        s.profiles_ui.info_dialog_id = None;
+                        s.finish_close("file-editor-backdrop");
+                        s.finish_close("prof-rule-ed-backdrop");
+                        s.finish_close("diff-backdrop");
+                        s.profiles_ui.delete_confirm_id = None;
+                        s.connections_ui.selected_id = None;
+                        s.connections_ui.selected_snapshot = None;
+                        s.connections_ui.quick_rule_target = None;
                         s.reload_custom_themes();
                         s.reload_custom_localizations();
                         s.apply_settings_snapshot(&settings, appearance, cx);
@@ -3369,6 +3589,10 @@ impl AppState {
     }
 
     pub fn export_diagnostics(&mut self, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
         let settings = self.settings.clone();
         let core_ver = self.core_version.clone();
         let elevated = self.is_elevated;
@@ -3402,6 +3626,7 @@ impl AppState {
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.file_dialog_open = false;
                 match res {
                     Ok(Some(_p)) => {
                         let msg = cx.t("networksettings", "diagnosticsSaved");
@@ -3512,9 +3737,15 @@ impl AppState {
     }
 
     pub fn switch_core_channel(&mut self, channel: String, cx: &mut Context<Self>) {
+        if self.busy || self.core_installing {
+            return;
+        }
         let normalized = if channel == "alpha" { "alpha" } else { "stable" }.to_string();
+        self.busy = true;
+        self.core_installing = true;
         self.save_settings_patch(json!({ "kernel": { "channel": normalized } }), cx);
         self.core_update_info = None;
+        cx.notify();
         let services = self.services.clone();
         let ch = normalized.clone();
         cx.spawn(async move |this, cx| {
@@ -3525,6 +3756,8 @@ impl AppState {
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.busy = false;
+                s.core_installing = false;
                 match res {
                     Ok(ver) if !ver.is_empty() => {
                         s.core_version = ver;
@@ -3723,6 +3956,10 @@ impl AppState {
     }
 
     pub fn import_custom_theme(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
         let data_dir = self.services.data_dir.clone();
         let title = cx.t("networksettings", "themeImportConflictTitle");
         let description = cx.t("networksettings", "themeImportConflictDescription");
@@ -3736,12 +3973,17 @@ impl AppState {
                 .tokio
                 .clone()
                 .spawn_blocking(move || {
+                    const MAX_THEME_BYTES: u64 = 256 * 1024;
                     let Some(path) = rfd::FileDialog::new()
                         .add_filter("Theme JSON", &["json"])
                         .pick_file()
                     else {
                         return Ok(None);
                     };
+                    let len = std::fs::metadata(&path)?.len();
+                    if len > MAX_THEME_BYTES {
+                        anyhow::bail!("Theme file exceeds maximum allowed size (256 KiB)");
+                    }
                     let raw = std::fs::read_to_string(&path)?;
                     let store = ThemeStore::new(&data_dir);
                     let mut pack: qzyrium_core::CustomThemePack = serde_json::from_str(&raw)?;
@@ -3768,6 +4010,7 @@ impl AppState {
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.file_dialog_open = false;
                 match res {
                     Ok(Some(pack)) => {
                         s.reload_custom_themes();
@@ -3803,6 +4046,10 @@ impl AppState {
     }
 
     pub fn download_theme_example(&mut self, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
             let res = services
@@ -3823,6 +4070,7 @@ impl AppState {
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.file_dialog_open = false;
                 match res {
                     Ok(Some(p)) => {
                         let path_s = p.display().to_string();
@@ -3839,6 +4087,10 @@ impl AppState {
     }
 
     pub fn import_custom_localization(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
         let data_dir = self.services.data_dir.clone();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
@@ -3846,12 +4098,17 @@ impl AppState {
                 .tokio
                 .clone()
                 .spawn_blocking(move || {
+                    const MAX_LOCALIZATION_BYTES: u64 = 2 * 1024 * 1024;
                     let Some(path) = rfd::FileDialog::new()
                         .add_filter("Localization JSON", &["json"])
                         .pick_file()
                     else {
                         return Ok(None);
                     };
+                    let len = std::fs::metadata(&path)?.len();
+                    if len > MAX_LOCALIZATION_BYTES {
+                        anyhow::bail!("Localization file exceeds maximum allowed size (2 MiB)");
+                    }
                     let raw = std::fs::read_to_string(&path)?;
                     let pack = CustomLocalizationStore::new(&data_dir).import_from_json(&raw)?;
                     Ok::<Option<CustomLocalizationPack>, anyhow::Error>(Some(pack))
@@ -3859,6 +4116,7 @@ impl AppState {
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.file_dialog_open = false;
                 match res {
                     Ok(Some(pack)) => {
                         s.reload_custom_localizations();
@@ -3898,6 +4156,10 @@ impl AppState {
     }
 
     pub fn download_localization_example(&mut self, cx: &mut Context<Self>) {
+        if self.file_dialog_open {
+            return;
+        }
+        self.file_dialog_open = true;
         let language = self.settings["general"]["language"].as_str().unwrap_or("en").to_owned();
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
@@ -3919,6 +4181,7 @@ impl AppState {
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
+                s.file_dialog_open = false;
                 match res {
                     Ok(Some(p)) => {
                         let path_s = p.display().to_string();
@@ -3999,6 +4262,7 @@ impl AppState {
     }
 
     pub fn close_active_modal(&mut self, cx: &mut Context<Self>) {
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
         if self.tour_open {
             self.tour_open = false;
             self.save_settings_patch(json!({ "general": { "tourCompleted": true } }), cx);

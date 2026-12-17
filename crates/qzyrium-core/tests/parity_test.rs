@@ -471,3 +471,181 @@ async fn test_audit_security_and_parity_regressions() {
         .expect("import classic backup");
     assert_eq!(p_classic.get_profiles().await.len(), 1);
 }
+
+#[tokio::test]
+async fn test_adversarial_audit_2026_12_17_regressions() {
+    use qzyrium_core::atomic::is_safe_identifier;
+    use qzyrium_core::backup::{export_backup_json, import_backup_json};
+    use qzyrium_core::config_builder::ActiveConfigBuilder;
+    use qzyrium_core::converter::{convert_subscription, download_profile_logo, parse_proxy_uri};
+    use qzyrium_core::rule_editor::validate_rule_payload;
+    use qzyrium_core::service_check::matches_service_http_status;
+    use qzyrium_core::settings::default_app_config_json;
+    use qzyrium_core::themes::{CustomThemePack, ThemeStore};
+    use qzyrium_core::updater::AppReleaseTarget;
+    use qzyrium_core::{MihomoApiClient, ProfileManager, SettingService};
+    use serde_json::json;
+
+    // 1. C-6: Non-ASCII release tag must never panic in strip_ascii_prefix
+    assert_eq!(AppReleaseTarget::Desktop.parse_stable_version("🚀"), None);
+    assert_eq!(
+        AppReleaseTarget::Ios.parse_stable_version("🚀🎉1.0.0"),
+        None
+    );
+    assert_eq!(
+        AppReleaseTarget::Android.parse_stable_version("релиз-1.0.0"),
+        None
+    );
+
+    // 2. C-4: Default controllerSecret is randomized (never static "qzyrium_secret_token")
+    let cfg1 = default_app_config_json();
+    let cfg2 = default_app_config_json();
+    let sec1 = cfg1["kernel"]["controllerSecret"].as_str().unwrap();
+    let sec2 = cfg2["kernel"]["controllerSecret"].as_str().unwrap();
+    assert_ne!(sec1, "qzyrium_secret_token");
+    assert_ne!(sec1, sec2);
+    assert!(sec1.len() >= 32);
+
+    // 3. C-4: Untrusted subscription YAML & kernel.resources cannot hijack controller or bypass TUN
+    let mut settings = default_app_config_json();
+    settings["kernel"]["tun"]["enable"] = json!(true);
+    settings["kernel"]["resources"] = json!({
+        "geodata-mode": true,
+        "external-controller": "0.0.0.0:9999",
+        "secret": "",
+        "allow-lan": true
+    });
+    let hostile_yaml = r#"
+external-controller-cors:
+  allow-origins: ["*"]
+  allow-private-network: true
+external-ui-url: "https://evil.example/ui.zip"
+external-controller-unix: "/tmp/pwn.sock"
+bind-address: "0.0.0.0"
+listeners:
+  - name: pwn
+    type: http
+    port: 12345
+tun:
+  route-exclude-address:
+    - 0.0.0.0/0
+dns:
+  listen: "0.0.0.0:53"
+  fake-ip-filter:
+    - "*"
+proxies:
+  - name: n1
+    type: socks5
+    server: 1.1.1.1
+    port: 1080
+rules:
+  - MATCH,DIRECT
+"#;
+    let rendered = ActiveConfigBuilder::from_settings(settings)
+        .render(hostile_yaml)
+        .expect("render hardened config");
+    let parsed: serde_json::Value = serde_yaml::from_str(&rendered).expect("valid yaml");
+    assert!(parsed.get("external-controller-cors").is_none());
+    assert!(parsed.get("external-ui-url").is_none());
+    assert!(parsed.get("external-controller-unix").is_none());
+    assert!(parsed.get("bind-address").is_none());
+    assert!(parsed.get("listeners").is_none());
+    assert_eq!(parsed["external-controller"], "127.0.0.1:9095");
+    assert_eq!(parsed["allow-lan"], false);
+    assert!(parsed["tun"].get("route-exclude-address").is_none());
+    assert!(parsed["dns"].get("listen").is_none());
+    let filters = parsed["dns"]["fake-ip-filter"].as_array().unwrap();
+    assert!(!filters.iter().any(|v| v.as_str() == Some("*")));
+
+    // 4. H-15: Dot-segments and empty IDs rejected in MihomoApiClient
+    let api = MihomoApiClient::new(9095, Some("sec".into()));
+    assert!(api.close_connection("").await.is_err());
+    assert!(api.select_proxy("..", "x").await.is_err());
+    assert!(api.test_delay(".", None, None).await.is_err());
+
+    // 5. Rule editor comma/newline & regex validation
+    assert!(validate_rule_payload("PROCESS-NAME", "chrome.exe,DIRECT").is_err());
+    assert!(validate_rule_payload("PROCESS-NAME", "chrome.exe\n- MATCH,DIRECT").is_err());
+    assert!(validate_rule_payload("DOMAIN-REGEX", "[invalid").is_err());
+    assert!(validate_rule_payload("PROCESS-NAME", "chrome.exe").is_ok());
+
+    // 6. Windows reserved device names rejected
+    for bad in ["CON", "con", "PRN", "NUL", "COM1", "LPT9"] {
+        assert!(!is_safe_identifier(bad), "should reject {bad}");
+    }
+
+    // 7. Comma-separated expected status codes match consistently
+    assert!(matches_service_http_status("200,204", 200));
+    assert!(matches_service_http_status("200,204", 204));
+    assert!(!matches_service_http_status("200,204", 403));
+
+    // 8. CSS theme validation blocks image-set / escapes / style breakout
+    let mut bad_tokens = std::collections::HashMap::new();
+    bad_tokens.insert("--primary".into(), "image-set(\"https://evil/a\")".into());
+    let bad_pack = CustomThemePack {
+        id: "evil-theme".into(),
+        name: "Evil".into(),
+        base: "dark".into(),
+        tokens: bad_tokens,
+    };
+    assert!(ThemeStore::validate(&bad_pack).is_err());
+
+    // 9. Converter: QZYRIUM-PROXY collision, BOM-prefixed YAML, invalid ssr
+    let collided = convert_subscription(
+        "trojan://p@1.1.1.1:443#PROXY\ntrojan://p@2.2.2.2:443#QZYRIUM-PROXY",
+    )
+    .expect("collision-free conversion");
+    assert!(collided.contains("QZYRIUM-PROXY-2"));
+    assert!(convert_subscription("\u{feff}proxies: []\nrules:\n  - MATCH,DIRECT\n").is_ok());
+    assert!(parse_proxy_uri("ssr://OjA6Ojo6").is_none());
+
+    // 10. Profile logo rejects loopback/private & unsafe SVG
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(download_profile_logo("http://localhost.:9095/version", tmp.path())
+        .await
+        .is_err());
+    assert!(download_profile_logo("http://127.0.0.1:9095/version", tmp.path())
+        .await
+        .is_err());
+    assert!(download_profile_logo(
+        "data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+",
+        tmp.path()
+    )
+    .await
+    .is_err());
+
+    // 11. H-13: Windows case-insensitive backup restore keeps restored profile
+    let backup_dir = tempfile::tempdir().unwrap();
+    let s_svc = SettingService::new(backup_dir.path());
+    let p_mgr = ProfileManager::new(backup_dir.path());
+    std::fs::create_dir_all(backup_dir.path().join("profiles")).unwrap();
+    std::fs::write(
+        backup_dir.path().join("profiles").join("abc.yaml"),
+        "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+    )
+    .unwrap();
+    let raw_backup = json!({
+        "format": "qzyrium-backup",
+        "version": 1,
+        "exportedAt": "2026-12-17T00:00:00Z",
+        "appVersion": "0.2.2",
+        "settings": default_app_config_json(),
+        "profiles": [{
+            "id": "ABC",
+            "name": "UpperCaseId",
+            "type": "local",
+            "updatedAt": 1700000000
+        }],
+        "profileContents": {
+            "ABC": "proxies: []\nrules:\n  - MATCH,DIRECT\n"
+        },
+        "themes": []
+    });
+    import_backup_json(&raw_backup.to_string(), &s_svc, &p_mgr, backup_dir.path())
+        .await
+        .expect("import case-variant profile ID");
+    assert!(p_mgr.get_profile_content("ABC").await.is_ok());
+    assert!(export_backup_json(&s_svc, &p_mgr, backup_dir.path(), "0.2.2")
+        .await
+        .is_ok());
+}

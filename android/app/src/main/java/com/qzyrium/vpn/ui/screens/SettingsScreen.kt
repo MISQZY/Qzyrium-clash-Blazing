@@ -93,6 +93,7 @@ fun SettingsScreen(
     onSetTvOverscan: (Boolean) -> Unit,
     onSetSplitMode: (SplitTunnelMode) -> Unit,
     onToggleSplitPackage: (String) -> Unit,
+    onLoadInstalledApps: () -> Unit,
     onSetDnsOverride: (Boolean) -> Unit,
     onSetDnsFakeIp: (Boolean) -> Unit,
     onSetSnifferOverride: (Boolean) -> Unit,
@@ -764,7 +765,12 @@ fun SettingsScreen(
                     QzyriumFocusableChip(
                         label = "${tr("Выбрать приложения", "Choose Apps")} (${s.splitTunnelPackages.size})",
                         active = true,
-                        onClick = { showAppPicker = true },
+                        onClick = {
+                            if (state.installedApps.isEmpty()) {
+                                onLoadInstalledApps()
+                            }
+                            showAppPicker = true
+                        },
                     )
                 }
             }

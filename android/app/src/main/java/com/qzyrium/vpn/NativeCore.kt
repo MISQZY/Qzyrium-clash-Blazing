@@ -21,12 +21,27 @@ class NativeCore {
 
         private val TOP_LEVEL_OVERRIDE_KEYS = setOf(
             "mixed-port",
+            "port",
+            "socks-port",
+            "redir-port",
+            "tproxy-port",
             "allow-lan",
+            "bind-address",
             "mode",
             "log-level",
             "external-controller",
+            "external-controller-tls",
+            "external-controller-unix",
+            "external-controller-pipe",
+            "external-controller-cors",
+            "external-ui",
+            "external-ui-name",
+            "external-ui-url",
             "secret",
             "ipv6",
+            "tun",
+            "listeners",
+            "tunnels",
         )
 
         @Volatile
@@ -99,16 +114,20 @@ class NativeCore {
             customRulesJson: String = "[]",
         ): String {
             if (isLoaded) {
-                if (settingsJson.isNotBlank() || customRulesJson != "[]") {
-                    runCatching { buildConfigWithSettings(profileYaml, settingsJson, customRulesJson) }
-                        .getOrNull()
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { return it }
+                // Never fall back to secret-less buildConfig() (which strips secret/rules and enables root TUN).
+                val result = runCatching {
+                    buildConfigWithSettings(profileYaml, settingsJson, customRulesJson)
                 }
-                runCatching { buildConfig(profileYaml, mixedPort, controllerPort) }
-                    .getOrNull()
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { return it }
+                val rendered = result.getOrNull()?.takeIf { it.isNotBlank() }
+                if (rendered != null) {
+                    return rendered
+                }
+                val cause = result.exceptionOrNull()
+                Log.e(TAG, "buildConfigWithSettings failed; failing closed", cause)
+                throw IllegalStateException(
+                    "Failed to build Mihomo configuration from profile YAML. Check profile syntax and custom rules.",
+                    cause,
+                )
             }
             return buildFallbackConfig(profileYaml, mixedPort, controllerPort)
         }
@@ -173,31 +192,55 @@ class NativeCore {
             return "fallback"
         }
 
+        private fun shouldStripTopLevelKey(key: String): Boolean {
+            return key in TOP_LEVEL_OVERRIDE_KEYS ||
+                key.startsWith("external-controller") ||
+                key.startsWith("external-ui")
+        }
+
         private fun buildFallbackConfig(
             profileYaml: String,
             mixedPort: Int,
             controllerPort: Int,
         ): String {
-            // Strip conflicting top-level keys from the source YAML so our port/controller settings take precedence.
-            val cleanedBody = profileYaml.lineSequence()
-                .filterNot { line ->
-                    val colonIdx = line.indexOf(':')
-                    if (colonIdx <= 0 || line[0].isWhitespace()) {
-                        false
-                    } else {
-                        line.substring(0, colonIdx).trim().lowercase() in TOP_LEVEL_OVERRIDE_KEYS
+            // Strip conflicting and security-sensitive top-level keys (including their indented child blocks)
+            // from the source YAML so our port/controller/secret/TUN settings always take precedence.
+            val cleanedLines = mutableListOf<String>()
+            var skippingBlock = false
+            for (line in profileYaml.lineSequence()) {
+                if (line.isBlank() || line.trimStart().startsWith("#")) {
+                    if (!skippingBlock) cleanedLines.add(line)
+                    continue
+                }
+                if (line[0].isWhitespace()) {
+                    if (!skippingBlock) cleanedLines.add(line)
+                    continue
+                }
+                val colonIdx = line.indexOf(':')
+                if (colonIdx > 0) {
+                    val key = line.substring(0, colonIdx).trim().trim('"', '\'').lowercase()
+                    if (shouldStripTopLevelKey(key)) {
+                        skippingBlock = true
+                        continue
                     }
                 }
-                .joinToString("\n")
+                skippingBlock = false
+                cleanedLines.add(line)
+            }
+            val cleanedBody = cleanedLines.joinToString("\n")
             val secret = NetworkClients.sessionControllerSecret
+            require(secret.isNotBlank()) { "Session controller secret is empty" }
             return buildString {
                 appendLine("mixed-port: $mixedPort")
                 appendLine("allow-lan: false")
+                appendLine("bind-address: 127.0.0.1")
                 appendLine("mode: rule")
-                appendLine("log-level: info")
+                appendLine("log-level: warning")
                 appendLine("external-controller: 127.0.0.1:$controllerPort")
                 appendLine("secret: \"$secret\"")
                 appendLine("ipv6: false")
+                appendLine("tun:")
+                appendLine("  enable: false")
                 appendLine()
                 append(cleanedBody)
             }

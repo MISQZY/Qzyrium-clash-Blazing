@@ -172,7 +172,7 @@ pub fn default_service_check_targets() -> Vec<ServiceCheckTarget> {
 }
 
 pub fn matches_service_http_status(expected: &str, status: u16) -> bool {
-    expected.split('/').any(|part| {
+    expected.split(['/', ',']).any(|part| {
         let p = part.trim();
         if let Some((a, b)) = p.split_once('-') {
             if let (Ok(min), Ok(max)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
@@ -407,6 +407,12 @@ pub async fn run_service_checks_for_node(
         .as_ref()
         .and_then(|c| c["mode"].as_str())
         .map(String::from);
+    if prev_mode.is_none() {
+        return (
+            None,
+            unreachable_results(targets, "Unable to read active core mode before service check"),
+        );
+    }
 
     let prev_global_now = api
         .get_proxies()
@@ -483,7 +489,8 @@ pub async fn run_service_checks_isolated(
     if !mihomo_binary.exists() {
         bail!("Mihomo binary not found for isolated service check");
     }
-    let mut doc: Value = serde_yaml::from_str(profile_yaml)
+    let cleaned_yaml = profile_yaml.strip_prefix('\u{feff}').unwrap_or(profile_yaml);
+    let mut doc: Value = serde_yaml::from_str(cleaned_yaml)
         .context("Invalid active profile YAML for isolated service check")?;
     let Some(map) = doc.as_object_mut() else {
         bail!("Profile YAML must be a mapping");
@@ -496,7 +503,7 @@ pub async fn run_service_checks_isolated(
         listener.local_addr()?.port()
     };
 
-    // Strip all live ports, controllers, and TUN from the isolated instance
+    // Strip all live ports, controllers, DNS listeners, profile cache, and TUN from the isolated instance
     for key in [
         "port",
         "socks-port",
@@ -507,9 +514,16 @@ pub async fn run_service_checks_isolated(
         "external-controller-tls",
         "external-controller-unix",
         "external-controller-pipe",
+        "external-controller-cors",
         "external-ui",
+        "external-ui-url",
+        "external-ui-name",
+        "bind-address",
         "tun",
         "listeners",
+        "tunnels",
+        "dns",
+        "profile",
     ] {
         map.remove(key);
     }

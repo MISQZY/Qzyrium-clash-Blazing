@@ -207,16 +207,26 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
     if scheme == "ssr" {
         let decoded = decode_base64(body)?;
         let (main_part, query_part) = decoded.split_once("/?").unwrap_or((&decoded, ""));
-        let fields: Vec<&str> = main_part.split(':').collect();
-        if fields.len() < 6 {
+        // Support bracketed IPv6 (`[2001:db8::1]:port:proto:cipher:obfs:pw`) as well as IPv4/hostnames
+        let (server, rest) = if let Some(after_open) = main_part.strip_prefix('[') {
+            let (host, tail) = after_open.split_once("]:")?;
+            (host, tail)
+        } else {
+            main_part.split_once(':')?
+        };
+        let fields: Vec<&str> = rest.split(':').collect();
+        if fields.len() < 5 {
             return None;
         }
-        let server = fields[0].trim_matches(['[', ']']);
-        let port = fields[1].parse::<u16>().ok()?;
-        let protocol = fields[2];
-        let cipher = fields[3];
-        let obfs = fields[4];
-        let password = decode_base64(fields[5]).unwrap_or_else(|| fields[5].to_string());
+        let server = server.trim();
+        let port = fields[0].parse::<u16>().ok()?;
+        let protocol = fields[1].trim();
+        let cipher = fields[2].trim();
+        let obfs = fields[3].trim();
+        let password = decode_base64(fields[4]).unwrap_or_else(|| fields[4].to_string());
+        if server.is_empty() || port == 0 || cipher.is_empty() || protocol.is_empty() {
+            return None;
+        }
         let mut params = HashMap::new();
         for pair in query_part.split('&') {
             if let Some((k, v)) = pair.split_once('=') {
@@ -283,7 +293,10 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
         if port == 0 {
             return None;
         }
-        let server = server.trim_matches(['[', ']']);
+        let server = server.trim_matches(['[', ']']).trim();
+        if server.is_empty() {
+            return None;
+        }
         let name = decode_url(name);
         let mut node = json!({
             "name": if name.trim().is_empty() { format!("{}:{}", server, port) } else { name.trim().into() },
@@ -342,7 +355,9 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
     // Handle Hysteria2 port-hopping syntax (e.g. hy2://pw@host:20000-30000/?...) before Url::parse
     let mut hy2_hopping_ports: Option<String> = None;
     let normalized_raw: std::borrow::Cow<'_, str> = if matches!(scheme.as_str(), "hysteria2" | "hy2") {
-        if let Some(at_pos) = body.find('@') {
+        let authority_end = body.find(['/', '?', '#']).unwrap_or(body.len());
+        let authority = &body[..authority_end];
+        if let Some(at_pos) = authority.rfind('@') {
             let after_at = &body[at_pos + 1..];
             let host_port_end = after_at.find(['/', '?', '#']).unwrap_or(after_at.len());
             let host_port = &after_at[..host_port_end];
@@ -353,7 +368,11 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
             };
             if let Some(cpos) = colon_pos {
                 let port_spec = &host_port[cpos + 1..];
-                if port_spec.contains('-') || port_spec.contains(',') {
+                let valid_spec = !port_spec.is_empty()
+                    && port_spec
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, ',' | '-'));
+                if valid_spec && (port_spec.contains('-') || port_spec.contains(',')) {
                     if let Some(first_port) = port_spec
                         .split([',', '-'])
                         .next()
@@ -701,13 +720,15 @@ fn is_clash_yaml(content: &str) -> bool {
 }
 
 pub fn convert_subscription(content: &str) -> Result<String> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     if is_clash_yaml(content) {
         return Ok(content.into());
     }
     let decoded = decode_base64(content);
     if let Some(ref decoded_str) = decoded {
-        if is_clash_yaml(decoded_str) {
-            return Ok(decoded_str.clone());
+        let cleaned_decoded = decoded_str.strip_prefix('\u{feff}').unwrap_or(decoded_str);
+        if is_clash_yaml(cleaned_decoded) {
+            return Ok(cleaned_decoded.to_string());
         }
     }
     let candidate = decoded.as_deref().unwrap_or(content);
@@ -748,8 +769,27 @@ pub fn convert_subscription(content: &str) -> Result<String> {
         names.push(json!(name));
     }
 
-    let select = if seen.contains("PROXY") { "QZYRIUM-PROXY" } else { "PROXY" };
-    let auto = if seen.contains("AUTO") { "QZYRIUM-AUTO" } else { "AUTO" };
+    let pick_unique_group = |primary: &str, fallback: &str, used: &mut HashSet<String>| -> String {
+        if !used.contains(&primary.to_ascii_uppercase()) {
+            used.insert(primary.to_ascii_uppercase());
+            return primary.to_string();
+        }
+        if !used.contains(&fallback.to_ascii_uppercase()) {
+            used.insert(fallback.to_ascii_uppercase());
+            return fallback.to_string();
+        }
+        let mut idx = 2usize;
+        loop {
+            let cand = format!("{}-{}", fallback, idx);
+            if !used.contains(&cand.to_ascii_uppercase()) {
+                used.insert(cand.to_ascii_uppercase());
+                return cand;
+            }
+            idx += 1;
+        }
+    };
+    let select = pick_unique_group("PROXY", "QZYRIUM-PROXY", &mut seen);
+    let auto = pick_unique_group("AUTO", "QZYRIUM-AUTO", &mut seen);
     let mut options = vec![json!(auto)];
     options.extend(names.clone());
 
@@ -1142,8 +1182,40 @@ pub fn logo_cache_path(url: &str, logos_dir: &Path) -> PathBuf {
     logos_dir.join(format!("{}.{}", short, ext))
 }
 
+fn validate_logo_payload(bytes: &[u8], is_svg: bool) -> Result<()> {
+    if bytes.is_empty() {
+        bail!("Empty profile logo payload");
+    }
+    if is_svg {
+        let text = std::str::from_utf8(bytes).context("SVG profile logo is not valid UTF-8")?;
+        let lower = text.to_ascii_lowercase();
+        if !lower.contains("<svg")
+            || lower.contains("<script")
+            || lower.contains("javascript:")
+            || lower.contains("<foreignobject")
+            || lower.contains("onload=")
+            || lower.contains("onerror=")
+            || lower.contains("onclick=")
+        {
+            bail!("Rejected unsafe SVG profile logo");
+        }
+        return Ok(());
+    }
+    let valid_magic = bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]);
+    if !valid_magic {
+        bail!("Unsupported or invalid image format for profile logo");
+    }
+    Ok(())
+}
+
 /// Download and atomically cache a subscription logo (`https://`, `http://`, or `data:image/...;base64,...`).
 pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBuf> {
+    const MAX_LOGO_BYTES: usize = 4 * 1024 * 1024;
     let trimmed = url.trim();
     if trimmed.is_empty() {
         bail!("Empty profile logo URL");
@@ -1157,41 +1229,91 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
         }
     }
     let _ = std::fs::create_dir_all(logos_dir);
+    let is_svg = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
 
     let bytes: Vec<u8> = if let Some(rest) = trimmed.strip_prefix("data:image/") {
         let Some((_, b64)) = rest.split_once("base64,") else {
             bail!("Unsupported data:image URI");
         };
+        // Reject oversized base64 payloads BEFORE allocating or decoding
+        let max_b64_len = (MAX_LOGO_BYTES / 3 + 2) * 4;
+        if b64.len() > max_b64_len.saturating_mul(2) {
+            bail!("Inline profile logo exceeds 4 MiB limit");
+        }
         let cleaned: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
-        general_purpose::STANDARD
+        if cleaned.len() > max_b64_len {
+            bail!("Inline profile logo exceeds 4 MiB limit");
+        }
+        let decoded = general_purpose::STANDARD
             .decode(cleaned.as_bytes())
-            .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(cleaned.trim_end_matches('=').as_bytes()))?
+            .or_else(|_| {
+                general_purpose::STANDARD_NO_PAD
+                    .decode(cleaned.trim_end_matches('=').as_bytes())
+            })?;
+        if decoded.len() > MAX_LOGO_BYTES {
+            bail!("Inline profile logo exceeds 4 MiB limit");
+        }
+        decoded
     } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-        let parsed = Url::parse(trimmed).context("Invalid profile logo URL")?;
-        if let Some(host) = parsed.host_str() {
-            let h = host.to_ascii_lowercase();
-            if h == "localhost"
-                || h.ends_with(".localhost")
-                || h.ends_with(".local")
-                || host
+        let initial_url = Url::parse(trimmed).context("Invalid profile logo URL")?;
+        let mut current_url = initial_url.clone();
+        let mut final_resp = None;
+        for hop in 0..=5 {
+            let addrs =
+                crate::profile_manager::resolve_and_validate_external_url(&current_url, true)
+                    .await?;
+            let mut builder = reqwest::Client::builder()
+                .timeout(Duration::from_secs(10))
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")));
+            if let Some(host) = current_url.host_str() {
+                if host
                     .trim_matches(['[', ']'])
                     .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
-            {
-                bail!("Loopback profile logo URLs are blocked");
+                    .is_err()
+                {
+                    builder = builder.resolve_to_addrs(host, &addrs);
+                }
             }
-        }
-        static ASSET_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-        let client = ASSET_CLIENT.get_or_init(|| {
-            reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
+            let client = builder
                 .build()
-                .expect("Failed to create shared asset HTTP client")
-        });
-        let mut resp = client.get(parsed).send().await?.error_for_status()?;
-        const MAX_LOGO_BYTES: usize = 4 * 1024 * 1024;
-        if resp.content_length().is_some_and(|n| n as usize > MAX_LOGO_BYTES) {
+                .context("Failed to create profile logo HTTP client")?;
+            let resp = client.get(current_url.clone()).send().await?;
+            if resp.status().is_redirection() {
+                if hop == 5 {
+                    bail!("Too many redirects while fetching profile logo");
+                }
+                let Some(loc) = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                else {
+                    final_resp = Some(resp);
+                    break;
+                };
+                let next_url = current_url
+                    .join(loc)
+                    .context("Invalid redirect URL in profile logo response")?;
+                if initial_url.scheme() == "https" && next_url.scheme() == "http" {
+                    bail!("Refused insecure HTTPS to HTTP redirect for profile logo");
+                }
+                current_url = next_url;
+                continue;
+            }
+            final_resp = Some(resp);
+            break;
+        }
+        let mut resp = final_resp
+            .context("Missing profile logo HTTP response")?
+            .error_for_status()?;
+        if resp
+            .content_length()
+            .is_some_and(|n| n as usize > MAX_LOGO_BYTES)
+        {
             bail!("Profile logo size out of bounds");
         }
         let mut raw = Vec::new();
@@ -1209,10 +1331,11 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
         bail!("Unsupported profile logo URL scheme");
     };
 
-    if bytes.is_empty() {
-        bail!("Empty profile logo payload");
-    }
-    write_atomic(&dest, &bytes, false)?;
+    validate_logo_payload(&bytes, is_svg)?;
+    let dest_clone = dest.clone();
+    tokio::task::spawn_blocking(move || write_atomic(&dest_clone, &bytes, false))
+        .await
+        .context("Logo write task panicked")??;
     Ok(dest)
 }
 
@@ -1238,7 +1361,8 @@ pub fn parse_offline_proxies(
     mihomo_run_dir: &Path,
     selected: &HashMap<String, String>,
 ) -> (Vec<ProxyGroup>, Vec<ProxyNode>) {
-    let Ok(root) = serde_yaml::from_str::<Value>(yaml_str) else {
+    let cleaned = yaml_str.strip_prefix('\u{feff}').unwrap_or(yaml_str);
+    let Ok(root) = serde_yaml::from_str::<Value>(cleaned) else {
         return (Vec::new(), Vec::new());
     };
     let Some(root_obj) = root.as_object() else {
@@ -1320,38 +1444,42 @@ pub fn parse_offline_proxies(
                 }
             }
 
-            if let Some(rel_path) = p_map.get("path").and_then(|v| v.as_str()) {
-                let rel = Path::new(rel_path);
-                let has_traversal = rel.is_absolute()
-                    || rel.components().any(|c| {
-                        matches!(
-                            c,
-                            std::path::Component::ParentDir
-                                | std::path::Component::RootDir
-                                | std::path::Component::Prefix(_)
-                        )
-                    });
-                if !has_traversal {
-                    let candidate = mihomo_run_dir.join(rel);
-                    let confined = match (
-                        std::fs::canonicalize(mihomo_run_dir),
-                        std::fs::canonicalize(&candidate),
-                    ) {
-                        (Ok(base), Ok(target)) => target.starts_with(&base),
-                        _ => false,
-                    };
-                    if confined {
-                        if let Ok(meta) = std::fs::metadata(&candidate) {
-                            if meta.len() <= 8 * 1024 * 1024 {
-                                if let Ok(raw) = std::fs::read_to_string(&candidate) {
-                                    if let Ok(parsed) = serde_yaml::from_str::<Value>(&raw) {
-                                        if let Some(arr) =
-                                            parsed.get("proxies").and_then(|v| v.as_array())
-                                        {
-                                            for item in arr {
-                                                if let Some(obj) = item.as_object() {
-                                                    if let Some(n) = add_node(obj, prefix, suffix) {
-                                                        prov_nodes.push(n);
+            if !mihomo_run_dir.as_os_str().is_empty() {
+                if let Some(rel_path) = p_map.get("path").and_then(|v| v.as_str()) {
+                    let rel = Path::new(rel_path);
+                    let has_traversal = rel.is_absolute()
+                        || rel.components().any(|c| {
+                            matches!(
+                                c,
+                                std::path::Component::ParentDir
+                                    | std::path::Component::RootDir
+                                    | std::path::Component::Prefix(_)
+                            )
+                        });
+                    if !has_traversal {
+                        let candidate = mihomo_run_dir.join(rel);
+                        let confined = match (
+                            std::fs::canonicalize(mihomo_run_dir),
+                            std::fs::canonicalize(&candidate),
+                        ) {
+                            (Ok(base), Ok(target)) => target.starts_with(&base),
+                            _ => false,
+                        };
+                        if confined {
+                            if let Ok(meta) = std::fs::metadata(&candidate) {
+                                if meta.len() <= 8 * 1024 * 1024 {
+                                    if let Ok(raw) = std::fs::read_to_string(&candidate) {
+                                        if let Ok(parsed) = serde_yaml::from_str::<Value>(&raw) {
+                                            if let Some(arr) =
+                                                parsed.get("proxies").and_then(|v| v.as_array())
+                                            {
+                                                for item in arr {
+                                                    if let Some(obj) = item.as_object() {
+                                                        if let Some(n) =
+                                                            add_node(obj, prefix, suffix)
+                                                        {
+                                                            prov_nodes.push(n);
+                                                        }
                                                     }
                                                 }
                                             }

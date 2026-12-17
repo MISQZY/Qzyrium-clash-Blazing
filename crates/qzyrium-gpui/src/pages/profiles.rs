@@ -18,7 +18,7 @@ use gpui::{
     Subscription, Window, deferred, div, img, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::StyledExt;
-use gpui_component::input::{Editor, EditorState, Input, InputState};
+use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use qzyrium_core::converter::compute_subscription_health;
 use qzyrium_core::rule_editor::{
     RULE_DEFINITIONS, VisualRuleItem, convert_visual_rule_to_string, parse_yaml_to_visual_rules,
@@ -110,8 +110,8 @@ pub struct ProfilesPageView {
     rule_src: bool,
     rule_search_input: Entity<InputState>,
     rule_type_picker_open: bool,
-    editing_rule_idx: Option<usize>,
-    _sub: Subscription,
+    editing_rule_id: Option<String>,
+    _subs: Vec<Subscription>,
 }
 
 impl ProfilesPageView {
@@ -132,6 +132,11 @@ impl ProfilesPageView {
         let rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph));
         let rule_search_input = cx.new(|cx| InputState::new(window, cx).placeholder(search_ph));
         let sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let sub_rule_search = cx.subscribe(&rule_search_input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
 
         Self {
             state,
@@ -172,8 +177,8 @@ impl ProfilesPageView {
             rule_src: false,
             rule_search_input,
             rule_type_picker_open: false,
-            editing_rule_idx: None,
-            _sub: sub,
+            editing_rule_id: None,
+            _subs: vec![sub, sub_rule_search],
         }
     }
 }
@@ -228,11 +233,23 @@ impl Render for ProfilesPageView {
             self.add_yaml_input.update(cx, |inp, cx| inp.set_value("", window, cx));
         }
 
-        // Reset ProfileEditorDialog YAML mode when switching profiles or closing
+        // Reset ProfileEditorDialog YAML mode and edit state when switching profiles or closing
         if rule_editor_id != self.rule_editor_loaded_id {
             self.rule_editor_loaded_id = rule_editor_id.clone();
             self.rule_yaml_mode = false;
             self.rule_type_picker_open = false;
+            self.editing_rule_id = None;
+        }
+        if let Some(ref edit_id) = self.editing_rule_id {
+            if !self
+                .state
+                .read(cx)
+                .visual_rules
+                .iter()
+                .any(|r| r.id == *edit_id)
+            {
+                self.editing_rule_id = None;
+            }
         }
 
         // Sync file editor input once per opened profile
@@ -1976,6 +1993,9 @@ impl ProfilesPageView {
                                     .cursor_pointer()
                                     .when(submitting, |b| b.opacity(0.6))
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.state.read(cx).profiles_ui.add_submitting {
+                                            return;
+                                        }
                                         let name = this.add_name_input.read(cx).value().trim().to_string();
                                         let dto = if this.add_mode_local {
                                             let yaml = this.add_yaml_input.read(cx).value().to_string();
@@ -2754,6 +2774,7 @@ impl ProfilesPageView {
                                                                         s.rule_editor_dirty = true;
                                                                         cx.notify();
                                                                     });
+                                                                    this.editing_rule_id = None;
                                                                     this.rule_yaml_mode = false;
                                                                 }
                                                                 Err(e) => {
@@ -2783,6 +2804,7 @@ impl ProfilesPageView {
                                                             this.rule_yaml_input.update(cx, |inp, cx| {
                                                                 inp.set_value(yaml, window, cx);
                                                             });
+                                                            this.editing_rule_id = None;
                                                             this.rule_yaml_mode = true;
                                                             cx.notify();
                                                         }
@@ -3023,7 +3045,7 @@ impl ProfilesPageView {
                                                 )
                                             })
                                             // Prepend & Append buttons (or Save Edit / Cancel when editing an existing rule)
-                                            .when(self.editing_rule_idx.is_none(), |form| {
+                                            .when(self.editing_rule_id.is_none(), |form| {
                                                 form.child(
                                                     div()
                                                         .flex()
@@ -3065,7 +3087,7 @@ impl ProfilesPageView {
                                                         ),
                                                 )
                                             })
-                                            .when_some(self.editing_rule_idx, |form, edit_idx| {
+                                            .when_some(self.editing_rule_id.clone(), |form, edit_id| {
                                                 form.child(
                                                     div()
                                                         .flex()
@@ -3084,7 +3106,7 @@ impl ProfilesPageView {
                                                                 .text_color(p.primary_foreground)
                                                                 .cursor_pointer()
                                                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                                                    this.apply_visual_rule_edit(edit_idx, window, cx);
+                                                                    this.apply_visual_rule_edit(&edit_id, window, cx);
                                                                 }))
                                                                 .child(cx.t("common", "save")),
                                                         )
@@ -3099,7 +3121,7 @@ impl ProfilesPageView {
                                                                 .text_color(p.foreground)
                                                                 .cursor_pointer()
                                                                 .on_click(cx.listener(|this, _, window, cx| {
-                                                                    this.editing_rule_idx = None;
+                                                                    this.editing_rule_id = None;
                                                                     this.rule_payload_input.update(cx, |i, cx| i.set_value("", window, cx));
                                                                     cx.notify();
                                                                 }))
@@ -3158,6 +3180,9 @@ impl ProfilesPageView {
                                                             let st_en = st_list.clone();
                                                             let st_drop = st_list.clone();
                                                             let page_ed = page_weak.clone();
+                                                            let page_del = page_weak.clone();
+                                                            let rule_id_ed = r.id.clone();
+                                                            let rule_id_del = r.id.clone();
                                                             let is_del = r.is_deleted;
                                                             let is_cust = r.is_custom;
                                                             let is_enabled = r.enabled;
@@ -3336,7 +3361,7 @@ impl ProfilesPageView {
                                                                                             .hover(move |st| st.bg(p_h.muted))
                                                                                             .on_click(move |_, window, cx| {
                                                                                                 let _ = page_ed.update(cx, |page, cx| {
-                                                                                                    page.begin_visual_rule_edit(orig_idx, window, cx);
+                                                                                                    page.begin_visual_rule_edit(&rule_id_ed, window, cx);
                                                                                                 });
                                                                                             })
                                                                                             .child(lucide_icon("pencil", px(12.0), p_c.muted_foreground))
@@ -3393,18 +3418,30 @@ impl ProfilesPageView {
                                                                                             .rounded(px(4.0))
                                                                                             .cursor_pointer()
                                                                                             .hover(move |st| st.bg(p_h.muted))
-                                                                                            .on_click(move |_, _, cx| {
+                                                                                            .on_click(move |_, window, cx| {
+                                                                                                let mut removed_or_deleted = false;
                                                                                                 st_del.update(cx, |s, cx| {
-                                                                                                    if let Some(item) = s.visual_rules.get_mut(orig_idx) {
-                                                                                                        if item.is_custom && item.source_rule.is_none() {
-                                                                                                            s.visual_rules.remove(orig_idx);
+                                                                                                    if let Some(pos) = s.visual_rules.iter().position(|x| x.id == rule_id_del) {
+                                                                                                        if s.visual_rules[pos].is_custom && s.visual_rules[pos].source_rule.is_none() {
+                                                                                                            s.visual_rules.remove(pos);
+                                                                                                            removed_or_deleted = true;
                                                                                                         } else {
-                                                                                                            item.is_deleted = !item.is_deleted;
+                                                                                                            s.visual_rules[pos].is_deleted = !s.visual_rules[pos].is_deleted;
+                                                                                                            removed_or_deleted = s.visual_rules[pos].is_deleted;
                                                                                                         }
                                                                                                         s.rule_editor_dirty = true;
                                                                                                         cx.notify();
                                                                                                     }
                                                                                                 });
+                                                                                                if removed_or_deleted {
+                                                                                                    let _ = page_del.update(cx, |page, cx| {
+                                                                                                        if page.editing_rule_id.as_deref() == Some(rule_id_del.as_str()) {
+                                                                                                            page.editing_rule_id = None;
+                                                                                                            page.rule_payload_input.update(cx, |i, cx| i.set_value("", window, cx));
+                                                                                                            cx.notify();
+                                                                                                        }
+                                                                                                    });
+                                                                                                }
                                                                                             })
                                                                                             .child(lucide_icon(
                                                                                                 if is_del { "undo-2" } else { "trash" },
@@ -3559,10 +3596,13 @@ impl ProfilesPageView {
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
     }
 
-    fn begin_visual_rule_edit(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin_visual_rule_edit(&mut self, rule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (rule_opt, targets) = {
             let s = self.state.read(cx);
-            (s.visual_rules.get(idx).cloned(), s.rule_editor_targets.clone())
+            (
+                s.visual_rules.iter().find(|r| r.id == rule_id).cloned(),
+                s.rule_editor_targets.clone(),
+            )
         };
         let Some(r) = rule_opt else {
             return;
@@ -3576,11 +3616,11 @@ impl ProfilesPageView {
         self.rule_no_resolve = r.additional_params.iter().any(|p| p == "no-resolve");
         self.rule_src = r.additional_params.iter().any(|p| p == "src");
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value(r.payload, window, cx));
-        self.editing_rule_idx = Some(idx);
+        self.editing_rule_id = Some(r.id);
         cx.notify();
     }
 
-    fn apply_visual_rule_edit(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_visual_rule_edit(&mut self, rule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let def = &RULE_DEFINITIONS[self.rule_type_idx % RULE_DEFINITIONS.len()];
         let payload = if def.name == "MATCH" {
             String::new()
@@ -3604,7 +3644,7 @@ impl ProfilesPageView {
             additional_params.push("src".to_string());
         }
         self.state.update(cx, |s, cx| {
-            if let Some(item) = s.visual_rules.get_mut(idx) {
+            if let Some(item) = s.visual_rules.iter_mut().find(|r| r.id == rule_id) {
                 item.rule_type = def.name.to_string();
                 item.payload = payload;
                 item.proxy = proxy;
@@ -3616,7 +3656,7 @@ impl ProfilesPageView {
                 cx.notify();
             }
         });
-        self.editing_rule_idx = None;
+        self.editing_rule_id = None;
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
     }
 

@@ -20,9 +20,15 @@ import kotlinx.serialization.json.contentOrNull
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.URI
 import java.net.URLDecoder
+import java.nio.channels.FileLock
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -57,6 +63,7 @@ class AppRepository(private val context: Context) {
         private const val MAX_GEODATA_BYTES = 60L * 1024L * 1024L
         private const val MAX_BACKUP_BYTES = 20 * 1024 * 1024
         private val storageLock = Any()
+        private var storageLockDepth = 0
     }
 
     private val json = Json {
@@ -77,6 +84,31 @@ class AppRepository(private val context: Context) {
     val runDir: File by lazy { File(baseDir, "run").apply { mkdirs() } }
     private val settingsFile: File by lazy { File(baseDir, "settings.json") }
     private val indexFile: File by lazy { File(baseDir, "profiles_index.json") }
+    private val storageLockFile: File by lazy { File(baseDir, ".storage.lock") }
+
+    private inline fun <T> withStorageLock(block: () -> T): T = synchronized(storageLock) {
+        if (storageLockDepth > 0) {
+            storageLockDepth++
+            try {
+                return block()
+            } finally {
+                storageLockDepth--
+            }
+        }
+        storageLockDepth = 1
+        var raf: RandomAccessFile? = null
+        var fileLock: FileLock? = null
+        try {
+            baseDir.mkdirs()
+            raf = RandomAccessFile(storageLockFile, "rw")
+            fileLock = raf.channel.lock()
+            return block()
+        } finally {
+            runCatching { fileLock?.release() }
+            runCatching { raf?.close() }
+            storageLockDepth = 0
+        }
+    }
 
     private fun isSafeId(id: String): Boolean = SAFE_ID_REGEX.matches(id)
 
@@ -85,7 +117,7 @@ class AppRepository(private val context: Context) {
         return id
     }
 
-    fun loadCustomThemes(): List<CustomThemePack> = synchronized(storageLock) {
+    fun loadCustomThemes(): List<CustomThemePack> = withStorageLock {
         val files = themesDir.listFiles { f -> f.isFile && f.extension.equals("json", ignoreCase = true) }
             ?: return emptyList()
         files.mapNotNull { file ->
@@ -99,14 +131,14 @@ class AppRepository(private val context: Context) {
     fun importCustomThemeJson(rawJson: String): Result<CustomThemePack> = runCatching {
         require(rawJson.toByteArray(Charsets.UTF_8).size <= 256 * 1024) { "Theme JSON exceeds 256 KiB" }
         val pack = parseThemePackJson(rawJson)
-        synchronized(storageLock) {
+        withStorageLock {
             val outFile = File(themesDir, "${requireSafeId(pack.id)}.json")
             writeAtomic(outFile, json.encodeToString(pack))
         }
         pack
     }
 
-    fun deleteCustomTheme(id: String) = synchronized(storageLock) {
+    fun deleteCustomTheme(id: String) = withStorageLock {
         if (isSafeId(id)) {
             File(themesDir, "$id.json").delete()
         }
@@ -160,14 +192,14 @@ class AppRepository(private val context: Context) {
         return CustomThemePack(id = id, name = name, mode = mode, colors = colors, builtIn = false)
     }
 
-    fun loadSettings(): AppSettings = synchronized(storageLock) {
+    fun loadSettings(): AppSettings = withStorageLock {
         if (!settingsFile.exists()) return AppSettings()
         runCatching {
             sanitizeSettings(json.decodeFromString<AppSettings>(settingsFile.readText()))
         }.getOrElse { AppSettings() }
     }
 
-    fun saveSettings(settings: AppSettings) = synchronized(storageLock) {
+    fun saveSettings(settings: AppSettings) = withStorageLock {
         writeAtomic(settingsFile, json.encodeToString(sanitizeSettings(settings)))
     }
 
@@ -184,7 +216,7 @@ class AppRepository(private val context: Context) {
         )
     }
 
-    fun loadProfiles(): Pair<String?, List<ProfileItem>> = synchronized(storageLock) {
+    fun loadProfiles(): Pair<String?, List<ProfileItem>> = withStorageLock {
         if (!indexFile.exists()) return null to emptyList()
         val store = runCatching {
             json.decodeFromString<ProfileIndexStore>(indexFile.readText())
@@ -200,7 +232,7 @@ class AppRepository(private val context: Context) {
 
     fun profileYamlFile(id: String): File = File(profilesDir, "${requireSafeId(id)}.yaml")
 
-    fun readProfileYaml(id: String): String? = synchronized(storageLock) {
+    fun readProfileYaml(id: String): String? = withStorageLock {
         if (!isSafeId(id)) return null
         profileYamlFile(id).takeIf { it.exists() }?.readText(Charsets.UTF_8)
     }
@@ -208,7 +240,7 @@ class AppRepository(private val context: Context) {
     fun saveProfileYaml(id: String, yaml: String): Result<Unit> = runCatching {
         requireSafeId(id)
         require(yaml.isNotBlank()) { "YAML content cannot be empty" }
-        synchronized(storageLock) {
+        withStorageLock {
             writeAtomic(profileYamlFile(id), yaml)
             val (activeId, profiles) = loadProfiles()
             val updated = profiles.map {
@@ -218,21 +250,21 @@ class AppRepository(private val context: Context) {
         }
     }
 
-    fun getActiveProfileWithYaml(): Pair<ProfileItem, String>? = synchronized(storageLock) {
+    fun getActiveProfileWithYaml(): Pair<ProfileItem, String>? = withStorageLock {
         val (activeId, profiles) = loadProfiles()
         val active = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull() ?: return null
         val yaml = readProfileYaml(active.id) ?: return null
         active to yaml
     }
 
-    fun setActiveProfile(id: String): Pair<String?, List<ProfileItem>> = synchronized(storageLock) {
+    fun setActiveProfile(id: String): Pair<String?, List<ProfileItem>> = withStorageLock {
         val (_, profiles) = loadProfiles()
         val valid = profiles.firstOrNull { it.id == id }?.id
         saveIndexLocked(valid, profiles)
         valid to profiles
     }
 
-    fun deleteProfile(id: String): Pair<String?, List<ProfileItem>> = synchronized(storageLock) {
+    fun deleteProfile(id: String): Pair<String?, List<ProfileItem>> = withStorageLock {
         val (activeId, profiles) = loadProfiles()
         val remaining = profiles.filterNot { it.id == id }
         if (isSafeId(id)) {
@@ -244,14 +276,14 @@ class AppRepository(private val context: Context) {
     }
 
     fun saveCustomRules(profileId: String, rules: List<CustomRuleItem>): Pair<String?, List<ProfileItem>> =
-        synchronized(storageLock) {
+        withStorageLock {
             val (activeId, profiles) = loadProfiles()
             val updated = profiles.map { if (it.id == profileId) it.copy(customRules = rules) else it }
             saveIndexLocked(activeId, updated)
             activeId to updated
         }
 
-    fun exportBackupJson(): String = synchronized(storageLock) {
+    fun exportBackupJson(): String = withStorageLock {
         val settings = loadSettings()
         val (activeId, profiles) = loadProfiles()
         val contents = buildMap {
@@ -277,7 +309,7 @@ class AppRepository(private val context: Context) {
         val safeProfiles = bundle.profiles.filter { isSafeId(it.id) }
         val validIds = safeProfiles.map { it.id }.toSet()
 
-        synchronized(storageLock) {
+        withStorageLock {
             saveSettings(bundle.settings)
             for ((id, yaml) in bundle.profileContents) {
                 if (id in validIds && yaml.isNotBlank()) {
@@ -345,7 +377,7 @@ class AppRepository(private val context: Context) {
                 url = null,
                 updatedAt = System.currentTimeMillis(),
             )
-            synchronized(storageLock) {
+            withStorageLock {
                 writeAtomic(profileYamlFile(id), converted)
                 val (activeId, profiles) = loadProfiles()
                 saveIndexLocked(activeId ?: item.id, profiles + item)
@@ -411,7 +443,7 @@ class AppRepository(private val context: Context) {
                     runCatching { ProfileLogoCache.loadOrFetch(context, headerLogo, forceRefresh = existingId != null) }
                 }
 
-                synchronized(storageLock) {
+                withStorageLock {
                     val (activeId, profiles) = loadProfiles()
                     val existing = existingId?.let { eid -> profiles.firstOrNull { it.id == eid } }
                     val id = existing?.id ?: UUID.randomUUID().toString()
@@ -597,10 +629,26 @@ class AppRepository(private val context: Context) {
         parent.mkdirs()
         val tmp = File.createTempFile("${target.name}-", ".tmp", parent)
         try {
-            tmp.writeText(content, Charsets.UTF_8)
+            FileOutputStream(tmp).use { fos ->
+                fos.write(content.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            if (tmp.renameTo(target)) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val moved = runCatching {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                    true
+                }.getOrDefault(false)
+                if (moved) return
+            }
             if (!tmp.renameTo(target)) {
-                target.writeText(content, Charsets.UTF_8)
-                tmp.delete()
+                throw IOException("Failed to atomically replace ${target.name}")
             }
         } catch (e: Exception) {
             tmp.delete()

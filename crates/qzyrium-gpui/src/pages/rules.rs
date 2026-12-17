@@ -157,10 +157,12 @@ impl Render for RulesPageView {
                                                 prof.custom_rules
                                                     .iter()
                                                     .filter(|r| {
-                                                        matches!(
-                                                            r.rule_type.as_str(),
-                                                            "PROCESS-NAME" | "PROCESS-PATH"
-                                                        ) && !r.is_deleted
+                                                        r.source_rule.is_none()
+                                                            && matches!(
+                                                                r.rule_type.as_str(),
+                                                                "PROCESS-NAME" | "PROCESS-PATH"
+                                                            )
+                                                            && !r.is_deleted
                                                     })
                                                     .map(|r| {
                                                         (
@@ -662,6 +664,10 @@ impl RulesPageView {
                                                 } else {
                                                     "PROCESS-NAME".to_string()
                                                 };
+                                                if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload(&rt, &val) {
+                                                    this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+                                                    return;
+                                                }
                                                 if !this.split_entries.iter().any(|(_, p, _)| p.eq_ignore_ascii_case(&val)) {
                                                     this.split_entries.push((rt, val, selected_route.clone()));
                                                 }
@@ -737,6 +743,10 @@ impl RulesPageView {
                                                 .cursor_pointer()
                                                 .hover(move |st| st.bg(p.primary.opacity(0.16)).text_color(p.primary))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload("PROCESS-NAME", &pn) {
+                                                        this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+                                                        return;
+                                                    }
                                                     if !this.split_entries.iter().any(|(_, p, _)| p.eq_ignore_ascii_case(&pn)) {
                                                         this.split_entries.push(("PROCESS-NAME".into(), pn.clone(), r_c.clone()));
                                                         cx.notify();

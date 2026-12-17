@@ -42,7 +42,10 @@ fn parse_backup_archive(raw_json: &str) -> Result<BackupArchive> {
     }
     let val: Value = serde_json::from_str(raw_json).context("Invalid Qzyrium backup JSON")?;
     let format = val["format"].as_str().unwrap_or("").to_string();
-    let version = val["version"].as_u64().unwrap_or(0) as u32;
+    let version = val["version"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
     let exported_at = val["exportedAt"]
         .as_str()
         .or_else(|| val["createdAt"].as_str())
@@ -183,7 +186,12 @@ pub async fn import_backup_json(
     batch.commit()?;
 
     // Clean up orphaned profile YAML files and custom themes not present in restored backup
-    let keep_profiles: HashSet<&str> = archive.profiles.iter().map(|p| p.id.as_str()).collect();
+    // Compare ASCII-lowercased IDs so Windows case-preserving NTFS never deletes a restored profile.
+    let keep_profiles: HashSet<String> = archive
+        .profiles
+        .iter()
+        .map(|p| p.id.to_ascii_lowercase())
+        .collect();
     if let Ok(entries) = std::fs::read_dir(data_dir.join("profiles")) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -192,7 +200,7 @@ pub async fn import_backup_json(
                     .strip_suffix(".yaml.bak")
                     .or_else(|| fname.strip_suffix(".yaml"));
                 if let Some(id) = stem {
-                    if !keep_profiles.contains(id) {
+                    if !keep_profiles.contains(&id.to_ascii_lowercase()) {
                         let _ = std::fs::remove_file(&path);
                     }
                 }
@@ -223,13 +231,21 @@ pub async fn import_backup_json(
 /// before exporting diagnostics.
 pub fn redact_diagnostic_text(input: &str) -> String {
     static RE_URL_QUERY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_URL_USERINFO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_PROXY_URI: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static RE_UUID: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static RE_WIN_USER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static RE_UNIX_USER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static RE_IPV4: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static RE_IPV6: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
 
     let re_url_query = RE_URL_QUERY
-        .get_or_init(|| regex::Regex::new(r"https?://[^\s\x22'<>]+\?[^\s\x22'<>]+").unwrap());
+        .get_or_init(|| regex::Regex::new(r"https?://[^\s\x22'<>]+(?:\?[^\s\x22'<>]+|/[^\s\x22'<>]{16,})").unwrap());
+    let re_url_userinfo = RE_URL_USERINFO
+        .get_or_init(|| regex::Regex::new(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@\x22'<>]+@").unwrap());
+    let re_proxy_uri = RE_PROXY_URI.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|wireguard|wg)://[^\s\x22'<>]+").unwrap()
+    });
     let re_uuid = RE_UUID.get_or_init(|| {
         regex::Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
             .unwrap()
@@ -240,6 +256,9 @@ pub fn redact_diagnostic_text(input: &str) -> String {
         RE_UNIX_USER.get_or_init(|| regex::Regex::new(r"(/(?:home|Users)/)[^/\s]+").unwrap());
     let re_ipv4 =
         RE_IPV4.get_or_init(|| regex::Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
+    let re_ipv6 = RE_IPV6.get_or_init(|| {
+        regex::Regex::new(r"(?i)\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|\b(?:[0-9a-f]{1,4}:)*::(?:[0-9a-f]{1,4}:)*[0-9a-f]{1,4}\b").unwrap()
+    });
 
     let mut out = String::with_capacity(input.len());
     for line in input.lines() {
@@ -254,7 +273,9 @@ pub fn redact_diagnostic_text(input: &str) -> String {
         {
             out.push_str("[REDACTED LINE]\n");
         } else {
-            let s = re_url_query.replace_all(line, "[REDACTED_URL]");
+            let s = re_proxy_uri.replace_all(line, "[REDACTED_PROXY_URI]");
+            let s = re_url_userinfo.replace_all(&s, "${1}[REDACTED]@");
+            let s = re_url_query.replace_all(&s, "[REDACTED_URL]");
             let s = re_uuid.replace_all(&s, "[REDACTED_UUID]");
             let s = re_win_user.replace_all(&s, "${1}[USER]");
             let s = re_unix_user.replace_all(&s, "${1}[USER]");
@@ -264,6 +285,14 @@ pub fn redact_diagnostic_text(input: &str) -> String {
                     ip.to_string()
                 } else {
                     "[REDACTED_IP]".to_string()
+                }
+            });
+            let s = re_ipv6.replace_all(&s, |caps: &regex::Captures| {
+                let ip = &caps[0];
+                if ip == "::1" || ip == "::" {
+                    ip.to_string()
+                } else {
+                    "[REDACTED_IPV6]".to_string()
                 }
             });
             out.push_str(&s);

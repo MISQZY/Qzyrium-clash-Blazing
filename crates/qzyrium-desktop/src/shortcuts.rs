@@ -1,6 +1,6 @@
 ﻿//! One Windows message queue owns the hotkeys for the lifetime of the app.
 //! No keyboard hook is installed. Only explicitly registered actions reach GPUI.
-use gpui::{App, Entity, Window};
+use gpui::{App, Entity};
 use qzyrium_gpui::{ActiveI18n, AppState, ToastKind, TunnelMode};
 use serde_json::{json, Value};
 use std::sync::mpsc;
@@ -116,72 +116,95 @@ impl Worker {
     }
 }
 
-pub fn install(state:Entity<AppState>,window:&mut Window,cx:&mut App){
-    let (commands,rx)=mpsc::channel::<Value>();
-    let (events,mut incoming)=tokio::sync::mpsc::unbounded_channel();
-    let (ready,id)=mpsc::channel();
+pub fn install(
+    state: Entity<AppState>,
+    ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<crate::UiWindowCmd>,
+    cx: &mut App,
+) {
+    let (commands, rx) = mpsc::channel::<Value>();
+    let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+    let (ready, id) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut msg=MSG::default();
+        let mut msg = MSG::default();
         // Peek once before publishing the thread ID so PostThreadMessage can find the queue.
         unsafe {
-            let _=PeekMessageW(&mut msg,None,0,0,PM_NOREMOVE);
-            if ready.send(GetCurrentThreadId()).is_err(){return;}
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            if ready.send(GetCurrentThreadId()).is_err() {
+                return;
+            }
         }
-        let mut current=Vec::new();
-        while unsafe {GetMessageW(&mut msg,None,0,0)}.0>0 {
+        let mut current = Vec::new();
+        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
             match msg.message {
-                WM_APP=>{
-                    let Ok(value)=rx.try_recv() else {continue};
-                    let result=bindings(&value).and_then(|next|{
+                WM_APP => {
+                    let Ok(value) = rx.try_recv() else { continue };
+                    let result = bindings(&value).and_then(|next| {
                         release(&current);
-                        if let Err(failed)=register(&next){
-                            if register(&current).is_err(){current.clear();}
-                            let label = value[ACTIONS[(failed-1) as usize]]
+                        if let Err(failed) = register(&next) {
+                            if register(&current).is_err() {
+                                current.clear();
+                            }
+                            let label = value[ACTIONS[(failed - 1) as usize]]
                                 .as_str()
                                 .unwrap_or("")
                                 .to_string();
                             return Err(label);
                         }
-                        current=next;
+                        current = next;
                         Ok(())
                     });
-                    if events.send(Event::Applied(value,result)).is_err(){break;}
+                    if events.send(Event::Applied(value, result)).is_err() {
+                        break;
+                    }
                 }
                 WM_HOTKEY if events.send(Event::Trigger(msg.wParam.0 as i32)).is_err() => break,
-                _=>{}
+                _ => {}
             }
         }
         release(&current);
     });
-    let Ok(thread)=id.recv() else {return};
-    let worker=Worker{thread,commands};
-    let mut last=Value::Null;
-    cx.observe(&state,move |entity,cx|{
-        let shortcuts=&entity.read(cx).settings["general"]["shortcuts"];
-        if shortcuts.is_object() && shortcuts!=&last {
-            last=shortcuts.clone();
+    let Ok(thread) = id.recv() else { return };
+    let worker = Worker { thread, commands };
+    // Apply initial shortcut bindings immediately (including in --silent headless startups)
+    let initial = state.read(cx).settings["general"]["shortcuts"].clone();
+    let mut last = if initial.is_object() {
+        worker.send(initial.clone());
+        initial
+    } else {
+        Value::Null
+    };
+    cx.observe(&state, move |entity, cx| {
+        let shortcuts = &entity.read(cx).settings["general"]["shortcuts"];
+        if shortcuts.is_object() && shortcuts != &last {
+            last = shortcuts.clone();
             worker.send(last.clone());
         }
-    }).detach();
-    window.spawn(cx,async move |cx|{
-        let mut applied=None;
-        let mut rollback=false;
-        while let Some(event)=incoming.recv().await {
-            if cx.update(|window, cx| match event {
-                Event::Trigger(1) => crate::restore_window(&state, window, cx),
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        let mut applied = None;
+        let mut rollback = false;
+        while let Some(event) = incoming.recv().await {
+            let mut deferred_start = false;
+            cx.update(|cx| match event {
+                Event::Trigger(1) => {
+                    let _ = ui_cmd_tx.send(crate::UiWindowCmd::OpenMain(None));
+                }
                 _ => state.update(cx, |s, cx| match event {
                     Event::Trigger(2) => {
                         let enable_proxy = !s.sys_proxy_enabled;
+                        let was_stopped = s.core_status != qzyrium_gpui::CoreState::Running;
                         s.set_connection_routing(if enable_proxy { "sysproxy" } else { "off" }, cx);
-                        if enable_proxy && s.core_status != qzyrium_gpui::CoreState::Running {
-                            s.start_kernel(cx);
+                        if enable_proxy && was_stopped {
+                            deferred_start = true;
                         }
                     }
                     Event::Trigger(3) => {
                         let enable_tun = !s.tun_enabled;
+                        let was_stopped = s.core_status != qzyrium_gpui::CoreState::Running;
                         s.set_connection_routing(if enable_tun { "tun" } else { "off" }, cx);
-                        if enable_tun && s.core_status != qzyrium_gpui::CoreState::Running {
-                            s.start_kernel(cx);
+                        if enable_tun && was_stopped {
+                            deferred_start = true;
                         }
                     }
                     Event::Trigger(4) => s.update_mode(TunnelMode::Rule, cx),
@@ -201,7 +224,10 @@ pub fn install(state:Entity<AppState>,window:&mut Window,cx:&mut App){
                                 if !rollback {
                                     if let Some(old) = &applied {
                                         rollback = true;
-                                        s.save_settings_patch(json!({"general":{"shortcuts":old}}), cx);
+                                        s.save_settings_patch(
+                                            json!({"general":{"shortcuts":old}}),
+                                            cx,
+                                        );
                                     }
                                 }
                                 s.push_toast(
@@ -213,13 +239,26 @@ pub fn install(state:Entity<AppState>,window:&mut Window,cx:&mut App){
                         }
                     }
                 }),
-            })
-            .is_err()
-            {
-                break;
+            });
+            if deferred_start {
+                for _ in 0..40 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    let still_busy = state.read_with(cx, |s, _| s.busy);
+                    if !still_busy {
+                        break;
+                    }
+                }
+                state.update(cx, |s, cx| {
+                    if !s.busy && s.core_status != qzyrium_gpui::CoreState::Running {
+                        s.start_kernel(cx);
+                    }
+                });
             }
         }
-    }).detach();
+    })
+    .detach();
 }
 
 #[cfg(test)]

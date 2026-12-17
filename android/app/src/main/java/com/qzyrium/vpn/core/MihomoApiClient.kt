@@ -303,7 +303,7 @@ class MihomoApiClient(
 
     fun openTrafficStream(
         onSample: (TrafficSample) -> Unit,
-        onClosed: () -> Unit = {},
+        onClosed: (WebSocket) -> Unit = {},
     ): WebSocket {
         val urlBuilder = HttpUrl.Builder()
             .scheme("http")
@@ -323,11 +323,11 @@ class MihomoApiClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                onClosed()
+                onClosed(webSocket)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                onClosed()
+                onClosed(webSocket)
             }
         })
     }

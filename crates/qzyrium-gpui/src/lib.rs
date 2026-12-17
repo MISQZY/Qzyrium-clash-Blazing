@@ -448,7 +448,10 @@ impl Render for QzyriumRootView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.state.update(cx, |s, cx| {
-                    if !s.sidebar_position.is_horizontal() {
+                    if !s.has_page_modal_open()
+                        && !s.whats_new_open
+                        && !s.sidebar_position.is_horizontal()
+                    {
                         s.toggle_sidebar(cx);
                     }
                 });
@@ -457,6 +460,10 @@ impl Render for QzyriumRootView {
                 this.state.update(cx, |s, cx| s.close_active_modal(cx));
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                let s = this.state.read(cx);
+                if s.has_page_modal_open() || s.whats_new_open {
+                    return;
+                }
                 match &this.active_page {
                     ActivePage::Proxies(v) => v.update(cx, |v, cx| v.focus_search(window, cx)),
                     ActivePage::Connections(v) => v.update(cx, |v, cx| v.focus_search(window, cx)),
@@ -466,25 +473,53 @@ impl Render for QzyriumRootView {
                 }
             }))
             .on_action(cx.listener(|this, _: &SwitchTab1, _, cx| {
-                this.state.update(cx, |s, cx| s.set_tab(NavTab::Dashboard, cx));
+                this.state.update(cx, |s, cx| {
+                    if !s.has_page_modal_open() && !s.whats_new_open {
+                        s.set_tab(NavTab::Dashboard, cx);
+                    }
+                });
             }))
             .on_action(cx.listener(|this, _: &SwitchTab2, _, cx| {
-                this.state.update(cx, |s, cx| s.set_tab(NavTab::Proxies, cx));
+                this.state.update(cx, |s, cx| {
+                    if !s.has_page_modal_open() && !s.whats_new_open {
+                        s.set_tab(NavTab::Proxies, cx);
+                    }
+                });
             }))
             .on_action(cx.listener(|this, _: &SwitchTab3, _, cx| {
-                this.state.update(cx, |s, cx| s.set_tab(NavTab::Profiles, cx));
+                this.state.update(cx, |s, cx| {
+                    if !s.has_page_modal_open() && !s.whats_new_open {
+                        s.set_tab(NavTab::Profiles, cx);
+                    }
+                });
             }))
             .on_action(cx.listener(|this, _: &SwitchTab4, _, cx| {
-                this.state.update(cx, |s, cx| s.set_tab(NavTab::Connections, cx));
+                this.state.update(cx, |s, cx| {
+                    if !s.has_page_modal_open() && !s.whats_new_open {
+                        s.set_tab(NavTab::Connections, cx);
+                    }
+                });
             }))
             .on_action(cx.listener(|this, _: &SwitchTab5, _, cx| {
-                this.state.update(cx, |s, cx| s.set_tab(NavTab::Rules, cx));
+                this.state.update(cx, |s, cx| {
+                    if !s.has_page_modal_open() && !s.whats_new_open {
+                        s.set_tab(NavTab::Rules, cx);
+                    }
+                });
             }))
             .on_action(cx.listener(|this, _: &SwitchTab6, _, cx| {
-                this.state.update(cx, |s, cx| s.set_tab(NavTab::Logs, cx));
+                this.state.update(cx, |s, cx| {
+                    if !s.has_page_modal_open() && !s.whats_new_open {
+                        s.set_tab(NavTab::Logs, cx);
+                    }
+                });
             }))
             .on_action(cx.listener(|this, _: &SwitchTab7, _, cx| {
-                this.state.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
+                this.state.update(cx, |s, cx| {
+                    if !s.has_page_modal_open() && !s.whats_new_open {
+                        s.set_tab(NavTab::Settings, cx);
+                    }
+                });
             }))
             .relative()
             .size_full()
@@ -521,8 +556,8 @@ pub fn init_gpui_headless(
     cx.bind_keys([
         KeyBinding::new("ctrl-b", ToggleSidebar, Some("!Input")),
         KeyBinding::new("cmd-b", ToggleSidebar, Some("!Input")),
-        KeyBinding::new("ctrl-f", FocusSearch, None),
-        KeyBinding::new("cmd-f", FocusSearch, None),
+        KeyBinding::new("ctrl-f", FocusSearch, Some("!ShortcutRecorder")),
+        KeyBinding::new("cmd-f", FocusSearch, Some("!ShortcutRecorder")),
         KeyBinding::new("ctrl-1", SwitchTab1, Some("!Input")),
         KeyBinding::new("ctrl-2", SwitchTab2, Some("!Input")),
         KeyBinding::new("ctrl-3", SwitchTab3, Some("!Input")),
@@ -530,7 +565,7 @@ pub fn init_gpui_headless(
         KeyBinding::new("ctrl-5", SwitchTab5, Some("!Input")),
         KeyBinding::new("ctrl-6", SwitchTab6, Some("!Input")),
         KeyBinding::new("ctrl-7", SwitchTab7, Some("!Input")),
-        KeyBinding::new("escape", CloseModal, None),
+        KeyBinding::new("escape", CloseModal, Some("!ShortcutRecorder")),
     ]);
 }
 

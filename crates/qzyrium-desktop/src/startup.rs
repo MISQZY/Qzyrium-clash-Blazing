@@ -10,7 +10,7 @@ fn system32_binary(name: &str) -> std::path::PathBuf {
     root.join("System32").join(name)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn xml_escape(input: &str) -> String {
     input
         .replace('&', "&amp;")
@@ -48,11 +48,21 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
             KEY_SET_VALUE,
         )?;
 
-        // Clean existing scheduled task first
-        let _ = Command::new(&schtasks)
+        // Clean existing scheduled task first; fail cleanly if an elevated task exists and we lack privileges to remove it
+        let del_out = Command::new(&schtasks)
             .args(["/Delete", "/TN", crate::PRODUCT_NAME, "/F"])
             .creation_flags(CREATE_NO_WINDOW)
             .output();
+        let task_still_exists = Command::new(&schtasks)
+            .args(["/Query", "/TN", crate::PRODUCT_NAME])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if task_still_exists && !del_out.is_ok_and(|o| o.status.success()) {
+            bail!(
+                "Administrator privileges are required to remove the existing elevated startup task"
+            );
+        }
 
         if !enabled {
             let _ = run_key.delete_value(crate::PRODUCT_NAME);
@@ -60,7 +70,18 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
             return Ok(());
         }
 
-        if as_admin {
+        // Only register a HighestAvailable scheduled task if the executable resides in an
+        // admin-protected directory (prevents LPE from user-writable install locations).
+        // When installed in a user-chosen folder, HKCU Run + QzyriumTunService starts TUN safely without UAC.
+        let can_register_elevated_task =
+            as_admin && qzyrium_service::security::is_path_admin_protected(&exe);
+        if as_admin && !can_register_elevated_task {
+            info!(
+                "Executable is in a user-writable folder; using safe HKCU Run autostart (QzyriumTunService handles TUN without UAC)"
+            );
+        }
+
+        if can_register_elevated_task {
             if !crate::elevation::is_elevated() {
                 bail!("Administrator privileges are required to register an elevated startup task");
             }
@@ -160,6 +181,7 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
         } else {
             ""
         };
+        let exe_escaped = xml_escape(&exe_str);
         let plist = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -169,7 +191,7 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
   <string>com.misqzy.qzyrium.clash.blaze</string>
   <key>ProgramArguments</key>
   <array>
-    <string>{exe_str}</string>{silent_arg}
+    <string>{exe_escaped}</string>{silent_arg}
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -199,10 +221,15 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
         }
         std::fs::create_dir_all(&autostart_dir)?;
         let exe = std::env::current_exe()?;
+        let escaped_exe = exe
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%");
         let exec_line = if silent {
-            format!("\"{}\" --silent", exe.to_string_lossy())
+            format!("\"{}\" --silent", escaped_exe)
         } else {
-            format!("\"{}\"", exe.to_string_lossy())
+            format!("\"{}\"", escaped_exe)
         };
         let entry = format!(
             "[Desktop Entry]\nType=Application\nName={}\nExec={}\nX-GNOME-Autostart-enabled=true\n",
