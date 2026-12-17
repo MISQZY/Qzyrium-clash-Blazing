@@ -5754,7 +5754,7 @@ dependencies = [
 
 [[package]]
 name = "qzyrium-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5783,7 +5783,7 @@ dependencies = [
 
 [[package]]
 name = "qzyrium-desktop"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5815,7 +5815,7 @@ dependencies = [
 
 [[package]]
 name = "qzyrium-gpui"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5854,7 +5854,7 @@ dependencies = [
 
 [[package]]
 name = "qzyrium-service"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "hex",
