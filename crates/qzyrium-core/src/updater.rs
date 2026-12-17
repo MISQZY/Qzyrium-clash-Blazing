@@ -17,13 +17,19 @@ const MAX_CORE_BINARY_BYTES: usize = 200 * 1024 * 1024;
 const MAX_GEO_FILE_BYTES: usize = 80 * 1024 * 1024;
 const MIN_GEO_FILE_BYTES: usize = 16 * 1024;
 
+fn build_http_client(proxy_url: Option<&str>) -> Result<Client> {
+    let mut builder = Client::builder()
+        .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")));
+    if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    }
+    Ok(builder.build()?)
+}
+
 fn shared_http_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        Client::builder()
-            .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("Failed to create shared updater HTTP client")
+        build_http_client(None).expect("Failed to create shared updater HTTP client")
     })
 }
 
@@ -68,31 +74,99 @@ pub enum AppReleaseTarget {
 
 impl AppReleaseTarget {
     pub fn parse_stable_version(self, tag: &str) -> Option<&str> {
+        let trimmed = tag.trim();
         let ver = match self {
-            Self::Desktop => tag.strip_prefix("desktop-v").or_else(|| tag.strip_prefix('v')),
-            Self::Android => tag.strip_prefix("android-v"),
-            Self::Ios => tag.strip_prefix("ios-v"),
+            Self::Desktop => strip_ascii_prefix(trimmed, "desktop-v")
+                .or_else(|| strip_ascii_prefix(trimmed, "v")),
+            Self::Android => strip_ascii_prefix(trimmed, "android-v"),
+            Self::Ios => strip_ascii_prefix(trimmed, "ios-v"),
         }?;
         is_stable_semver(ver).then_some(ver)
     }
 
     pub fn pick_installer_asset(self, assets: &[Value]) -> Option<&Value> {
-        assets.iter().find(|a| {
-            let name = a["name"].as_str().unwrap_or("").to_ascii_lowercase();
-            match self {
-                Self::Desktop => {
-                    if cfg!(windows) {
-                        name.ends_with(".exe") && name.contains("setup")
-                    } else if cfg!(target_os = "macos") {
-                        name.ends_with(".dmg")
+        let prefer_portable =
+            cfg!(windows) && std::env::args_os().skip(1).any(|a| a == "--portable");
+        self.pick_installer_asset_with_options(assets, prefer_portable, &[])
+    }
+
+    pub fn pick_installer_asset_with_options<'a>(
+        self,
+        assets: &'a [Value],
+        prefer_portable: bool,
+        preferred_abis: &[&str],
+    ) -> Option<&'a Value> {
+        let name_of = |a: &Value| a["name"].as_str().unwrap_or("").to_ascii_lowercase();
+        match self {
+            Self::Desktop => {
+                if cfg!(windows) {
+                    let is_setup = |n: &str| n.ends_with(".exe") && n.contains("setup");
+                    let is_portable = |n: &str| n.ends_with(".exe") && !n.contains("setup");
+                    if prefer_portable {
+                        assets
+                            .iter()
+                            .find(|a| is_portable(&name_of(a)))
+                            .or_else(|| assets.iter().find(|a| is_setup(&name_of(a))))
                     } else {
-                        name.ends_with(".appimage")
+                        assets
+                            .iter()
+                            .find(|a| is_setup(&name_of(a)))
+                            .or_else(|| assets.iter().find(|a| is_portable(&name_of(a))))
+                    }
+                } else if cfg!(target_os = "macos") {
+                    let arch_hints: &[&str] = if cfg!(target_arch = "aarch64") {
+                        &["arm64", "aarch64"]
+                    } else {
+                        &["x64", "x86_64", "amd64"]
+                    };
+                    assets
+                        .iter()
+                        .find(|a| {
+                            let n = name_of(a);
+                            n.ends_with(".dmg") && arch_hints.iter().any(|h| n.contains(h))
+                        })
+                        .or_else(|| {
+                            assets.iter().find(|a| {
+                                let n = name_of(a);
+                                n.ends_with(".dmg") && n.contains("universal")
+                            })
+                        })
+                        .or_else(|| assets.iter().find(|a| name_of(a).ends_with(".dmg")))
+                } else {
+                    let arch_hints: &[&str] = if cfg!(target_arch = "aarch64") {
+                        &["arm64", "aarch64"]
+                    } else {
+                        &["x64", "x86_64", "amd64"]
+                    };
+                    assets
+                        .iter()
+                        .find(|a| {
+                            let n = name_of(a);
+                            n.ends_with(".appimage") && arch_hints.iter().any(|h| n.contains(h))
+                        })
+                        .or_else(|| assets.iter().find(|a| name_of(a).ends_with(".appimage")))
+                }
+            }
+            Self::Android => {
+                for abi in preferred_abis {
+                    let needle = abi.to_ascii_lowercase();
+                    if let Some(found) = assets.iter().find(|a| {
+                        let n = name_of(a);
+                        n.ends_with(".apk") && n.contains(&needle)
+                    }) {
+                        return Some(found);
                     }
                 }
-                Self::Android => name.ends_with(".apk"),
-                Self::Ios => name.ends_with(".ipa"),
+                assets
+                    .iter()
+                    .find(|a| {
+                        let n = name_of(a);
+                        n.ends_with(".apk") && n.contains("universal")
+                    })
+                    .or_else(|| assets.iter().find(|a| name_of(a).ends_with(".apk")))
             }
-        })
+            Self::Ios => assets.iter().find(|a| name_of(a).ends_with(".ipa")),
+        }
     }
 
     pub fn allows_installer_filename(self, name: &str) -> bool {
@@ -104,6 +178,14 @@ impl AppReleaseTarget {
             Self::Android => lower.ends_with(".apk"),
             Self::Ios => lower.ends_with(".ipa"),
         }
+    }
+}
+
+fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&s[prefix.len()..])
+    } else {
+        None
     }
 }
 
@@ -234,11 +316,11 @@ pub async fn fetch_whats_new_releases_since(
     for page in 1..=5 {
         let batch: Vec<GithubRelease> = github_json(
             client,
-            format!("{base}/releases?per_page=30&page={page}"),
+            format!("{base}/releases?per_page=100&page={page}"),
             Duration::from_secs(8),
         )
         .await?;
-        let last = batch.len() < 30;
+        let last = batch.len() < 100;
         releases.extend(
             batch
                 .into_iter()
@@ -310,7 +392,7 @@ pub async fn fetch_whats_new_releases_since(
     Ok(out)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct AppUpdateStatus {
     pub current_version: String,
     pub latest_version: String,
@@ -332,12 +414,288 @@ fn select_latest_release_for_target(
         .max_by(|(_, va), (_, vb)| compare_semver(va, vb))
 }
 
+fn parse_atom_releases(xml: &str, repo: &str) -> Vec<GithubRelease> {
+    static TAG_HREF_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let tag_href_re = TAG_HREF_RE.get_or_init(|| {
+        regex::Regex::new(r#"href="https://github\.com/[^"/]+/[^"/]+/releases/tag/([^"/?#]+)""#)
+            .expect("valid atom tag href regex")
+    });
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in xml.split("<entry>").skip(1) {
+        let entry = entry.split("</entry>").next().unwrap_or(entry);
+        let Some(caps) = tag_href_re.captures(entry) else {
+            continue;
+        };
+        let raw_tag = caps[1].trim();
+        let tag = urlencoding::decode(raw_tag)
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|_| raw_tag.to_string());
+        if tag.is_empty() || !seen.insert(tag.clone()) {
+            continue;
+        }
+        out.push(GithubRelease {
+            html_url: Some(format!("https://github.com/{repo}/releases/tag/{tag}")),
+            tag_name: tag,
+            draft: false,
+            prerelease: false,
+            body: None,
+            assets: Vec::new(),
+        });
+    }
+    out
+}
+
+fn parse_expanded_assets(html: &str, repo: &str, tag: &str) -> Vec<Value> {
+    static ASSET_HREF_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let asset_re = ASSET_HREF_RE.get_or_init(|| {
+        regex::Regex::new(r#"href="(/[^"]+/releases/download/[^"]+)""#)
+            .expect("valid expanded assets href regex")
+    });
+    let expected_prefix = format!("/{repo}/releases/download/{tag}/").to_ascii_lowercase();
+    let mut seen = std::collections::HashSet::new();
+    let mut assets = Vec::new();
+    for caps in asset_re.captures_iter(html) {
+        let path = &caps[1];
+        if !path.to_ascii_lowercase().starts_with(&expected_prefix) {
+            continue;
+        }
+        let Some(raw_name) = path.rsplit('/').next() else {
+            continue;
+        };
+        let name = urlencoding::decode(raw_name)
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|_| raw_name.to_string());
+        if name.is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        assets.push(serde_json::json!({
+            "name": name,
+            "browser_download_url": format!("https://github.com{path}"),
+        }));
+    }
+    assets
+}
+
+fn parse_sha256sums_entry(text: &str, asset_name: &str) -> Option<String> {
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(hash), Some(file)) = (parts.next(), parts.next()) {
+            let clean = file.trim_start_matches('*').trim_start_matches("./");
+            if clean.eq_ignore_ascii_case(asset_name)
+                && hash.len() == 64
+                && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Some(hash.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_releases_via_api(
+    client: &Client,
+    repo: &str,
+    target: AppReleaseTarget,
+) -> Result<Vec<GithubRelease>> {
+    let mut matching = Vec::new();
+    for page in 1..=5 {
+        let batch: Vec<GithubRelease> = github_json(
+            client,
+            format!("https://api.github.com/repos/{repo}/releases?per_page=100&page={page}"),
+            Duration::from_secs(12),
+        )
+        .await?;
+        let last = batch.len() < 100;
+        matching.extend(
+            batch
+                .into_iter()
+                .filter(|r| stable_release_for_target(r, target)),
+        );
+        if last || !matching.is_empty() {
+            break;
+        }
+    }
+    Ok(matching)
+}
+
+async fn fetch_release_via_atom(
+    client: &Client,
+    repo: &str,
+    target: AppReleaseTarget,
+) -> Result<Option<GithubRelease>> {
+    let atom_url = format!("https://github.com/{repo}/releases.atom");
+    let xml = client
+        .get(&atom_url)
+        .timeout(Duration::from_secs(12))
+        .header("Accept", "application/atom+xml, application/xml, text/xml")
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let candidates = parse_atom_releases(&xml, repo);
+    let Some((best, _)) = select_latest_release_for_target(&candidates, target) else {
+        return Ok(None);
+    };
+    let mut release = GithubRelease {
+        tag_name: best.tag_name.clone(),
+        draft: false,
+        prerelease: false,
+        html_url: best.html_url.clone(),
+        body: best.body.clone(),
+        assets: Vec::new(),
+    };
+    let expanded_url = format!(
+        "https://github.com/{repo}/releases/expanded_assets/{}",
+        urlencoding::encode(&release.tag_name)
+    );
+    if let Ok(resp) = client
+        .get(&expanded_url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    {
+        if let Ok(resp) = resp.error_for_status() {
+            if let Ok(html) = resp.text().await {
+                release.assets = parse_expanded_assets(&html, repo, &release.tag_name);
+            }
+        }
+    }
+    Ok(Some(release))
+}
+
+async fn check_app_update_with_client(
+    client: &Client,
+    repo: &str,
+    target: AppReleaseTarget,
+    current: &str,
+) -> Result<AppUpdateStatus> {
+    let selected = match fetch_releases_via_api(client, repo, target).await {
+        Ok(matching) => select_latest_release_for_target(&matching, target).map(|(r, v)| {
+            (
+                GithubRelease {
+                    tag_name: r.tag_name.clone(),
+                    draft: r.draft,
+                    prerelease: r.prerelease,
+                    html_url: r.html_url.clone(),
+                    body: r.body.clone(),
+                    assets: r.assets.clone(),
+                },
+                v.to_string(),
+            )
+        }),
+        Err(api_err) => {
+            tracing::warn!(
+                "GitHub REST API release check failed ({api_err}); falling back to releases.atom"
+            );
+            match fetch_release_via_atom(client, repo, target).await {
+                Ok(Some(rel)) => target
+                    .parse_stable_version(&rel.tag_name)
+                    .map(|v| v.to_string())
+                    .map(|v| (rel, v)),
+                Ok(None) => None,
+                Err(atom_err) => {
+                    return Err(api_err.context(format!("Atom fallback also failed: {atom_err}")));
+                }
+            }
+        }
+    };
+
+    let Some((release, latest)) = selected else {
+        return Ok(AppUpdateStatus {
+            current_version: current.to_string(),
+            latest_version: current.to_string(),
+            update_available: false,
+            release_url: None,
+            installer_url: None,
+            installer_sha256: None,
+            notes: String::new(),
+        });
+    };
+
+    let update_available = compare_semver(&latest, current) == std::cmp::Ordering::Greater;
+
+    let mut installer_url = None;
+    let mut installer_sha256 = None;
+    if let Some(asset) = target.pick_installer_asset(&release.assets) {
+        let asset_name = asset["name"].as_str().unwrap_or("");
+        installer_url = asset["browser_download_url"].as_str().map(String::from);
+        installer_sha256 = asset["digest"]
+            .as_str()
+            .and_then(|d| d.strip_prefix("sha256:"))
+            .map(|h| h.to_ascii_lowercase());
+
+        // When resolved via releases.atom / expanded_assets, native API `digest` is absent;
+        // try verifying against the release's official SHA256SUMS-* file if present.
+        if installer_sha256.is_none() && !asset_name.is_empty() {
+            let sum_asset = release.assets.iter().find(|a| {
+                let n = a["name"].as_str().unwrap_or("").to_ascii_lowercase();
+                if !n.starts_with("sha256sums") {
+                    return false;
+                }
+                match target {
+                    AppReleaseTarget::Desktop => {
+                        if cfg!(windows) {
+                            n.contains("windows") || n == "sha256sums"
+                        } else if cfg!(target_os = "macos") {
+                            n.contains("macos") || n.contains("darwin") || n == "sha256sums"
+                        } else {
+                            n.contains("linux") || n == "sha256sums"
+                        }
+                    }
+                    AppReleaseTarget::Android => n.contains("android") || n == "sha256sums",
+                    AppReleaseTarget::Ios => n.contains("ios") || n == "sha256sums",
+                }
+            });
+            if let Some(sum_url) = sum_asset.and_then(|a| a["browser_download_url"].as_str()) {
+                if let Ok(resp) = client
+                    .get(sum_url)
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await
+                {
+                    if let Ok(resp) = resp.error_for_status() {
+                        if let Ok(bytes) = read_response_capped(resp, 64 * 1024).await {
+                            let text = String::from_utf8_lossy(&bytes);
+                            installer_sha256 = parse_sha256sums_entry(&text, asset_name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(AppUpdateStatus {
+        current_version: current.to_string(),
+        latest_version: latest,
+        update_available,
+        release_url: release.html_url.clone(),
+        installer_url,
+        installer_sha256,
+        notes: release.body.clone().unwrap_or_default(),
+    })
+}
+
 /// Check latest GitHub release for a specific platform target against `current_version`.
 pub async fn check_app_update(
     target: AppReleaseTarget,
     current_version: &str,
 ) -> Result<AppUpdateStatus> {
-    let current = current_version.trim().trim_start_matches('v').to_string();
+    check_app_update_with_proxy(target, current_version, None).await
+}
+
+/// Check latest GitHub release for a specific platform target, retrying through
+/// `fallback_proxy` (e.g. local Mihomo HTTP proxy) if direct GitHub access fails.
+pub async fn check_app_update_with_proxy(
+    target: AppReleaseTarget,
+    current_version: &str,
+    fallback_proxy: Option<&str>,
+) -> Result<AppUpdateStatus> {
+    let current = current_version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
     let Some(repo) = APP_REPO else {
         return Ok(AppUpdateStatus {
             current_version: current.clone(),
@@ -349,60 +707,21 @@ pub async fn check_app_update(
             notes: String::new(),
         });
     };
-    let client = shared_http_client();
-    let mut matching = Vec::new();
-    for page in 1..=5 {
-        let batch: Vec<GithubRelease> = github_json(
-            client,
-            format!("https://api.github.com/repos/{repo}/releases?per_page=30&page={page}"),
-            Duration::from_secs(12),
-        )
-        .await?;
-        let last = batch.len() < 30;
-        matching.extend(
-            batch
-                .into_iter()
-                .filter(|r| stable_release_for_target(r, target)),
-        );
-        if last || !matching.is_empty() {
-            break;
+    let direct_err = match check_app_update_with_client(shared_http_client(), repo, target, &current)
+        .await
+    {
+        Ok(status) => return Ok(status),
+        Err(err) => err,
+    };
+    if let Some(proxy) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(proxied) = build_http_client(Some(proxy)) {
+            if let Ok(status) = check_app_update_with_client(&proxied, repo, target, &current).await
+            {
+                return Ok(status);
+            }
         }
     }
-
-    let Some((release, latest_ver)) = select_latest_release_for_target(&matching, target) else {
-        return Ok(AppUpdateStatus {
-            current_version: current.clone(),
-            latest_version: current,
-            update_available: false,
-            release_url: None,
-            installer_url: None,
-            installer_sha256: None,
-            notes: String::new(),
-        });
-    };
-
-    let latest = latest_ver.to_string();
-    let update_available = compare_semver(&latest, &current) == std::cmp::Ordering::Greater;
-
-    let mut installer_url = None;
-    let mut installer_sha256 = None;
-    if let Some(asset) = target.pick_installer_asset(&release.assets) {
-        installer_url = asset["browser_download_url"].as_str().map(String::from);
-        installer_sha256 = asset["digest"]
-            .as_str()
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .map(|h| h.to_ascii_lowercase());
-    }
-
-    Ok(AppUpdateStatus {
-        current_version: current,
-        latest_version: latest,
-        update_available,
-        release_url: release.html_url.clone(),
-        installer_url,
-        installer_sha256,
-        notes: release.body.clone().unwrap_or_default(),
-    })
+    Err(direct_err)
 }
 
 /// Download the platform installer from an official HTTPS GitHub release URL,
@@ -412,6 +731,17 @@ pub async fn download_app_installer(
     download_url: &str,
     expected_sha256: Option<&str>,
     dest_dir: &Path,
+) -> Result<std::path::PathBuf> {
+    download_app_installer_with_proxy(target, download_url, expected_sha256, dest_dir, None).await
+}
+
+/// Download the platform installer, retrying through `fallback_proxy` if direct access fails.
+pub async fn download_app_installer_with_proxy(
+    target: AppReleaseTarget,
+    download_url: &str,
+    expected_sha256: Option<&str>,
+    dest_dir: &Path,
+    fallback_proxy: Option<&str>,
 ) -> Result<std::path::PathBuf> {
     let parsed = reqwest::Url::parse(download_url).context("Invalid installer URL")?;
     if parsed.scheme() != "https" {
@@ -424,14 +754,30 @@ pub async fn download_app_installer(
         .context("Unrecognized app installer filename")?
         .to_string();
 
-    let client = shared_http_client();
-    let resp = client
-        .get(download_url)
-        .timeout(Duration::from_secs(180))
-        .send()
-        .await?
-        .error_for_status()?;
-    let bytes = read_response_capped(resp, 250 * 1024 * 1024).await?;
+    let fetch_bytes = |client: Client, url: String| async move {
+        let resp = client
+            .get(&url)
+            .timeout(Duration::from_secs(180))
+            .send()
+            .await?
+            .error_for_status()?;
+        read_response_capped(resp, 250 * 1024 * 1024).await
+    };
+
+    let bytes = match fetch_bytes(shared_http_client().clone(), download_url.to_string()).await {
+        Ok(b) => b,
+        Err(direct_err) => {
+            if let Some(proxy) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+                if let Ok(proxied) = build_http_client(Some(proxy)) {
+                    fetch_bytes(proxied, download_url.to_string()).await?
+                } else {
+                    return Err(direct_err);
+                }
+            } else {
+                return Err(direct_err);
+            }
+        }
+    };
 
     if let Some(expected) = expected_sha256 {
         let actual = hex::encode(Sha256::digest(&bytes));
@@ -919,5 +1265,89 @@ mod whats_new_tests {
         .map(String::from);
         assert_eq!(commit_notes(messages.to_vec(), true), ["last", "first"]);
         assert_eq!(commit_notes(messages.to_vec(), false), ["first", "last"]);
+    }
+
+    #[test]
+    fn atom_and_expanded_assets_fallback_parses_all_platforms() {
+        let atom = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases/tag/desktop-v0.3.0-beta.1"/>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases/tag/desktop-v0.2.1"/>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases/tag/android-v0.2.0"/>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases/tag/ios-v1.0.0"/>
+  </entry>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/MISQZY/Qzyrium-clash-Blazing/releases/tag/v0.1.0"/>
+  </entry>
+</feed>"#;
+        let releases = parse_atom_releases(atom, "MISQZY/Qzyrium-clash-Blazing");
+        let (d_rel, d_ver) =
+            select_latest_release_for_target(&releases, AppReleaseTarget::Desktop).unwrap();
+        assert_eq!(d_rel.tag_name, "desktop-v0.2.1");
+        assert_eq!(d_ver, "0.2.1");
+        let (a_rel, a_ver) =
+            select_latest_release_for_target(&releases, AppReleaseTarget::Android).unwrap();
+        assert_eq!(a_rel.tag_name, "android-v0.2.0");
+        assert_eq!(a_ver, "0.2.0");
+        let (i_rel, i_ver) =
+            select_latest_release_for_target(&releases, AppReleaseTarget::Ios).unwrap();
+        assert_eq!(i_rel.tag_name, "ios-v1.0.0");
+        assert_eq!(i_ver, "1.0.0");
+
+        let html = r#"
+          <a href="/MISQZY/Qzyrium-clash-Blazing/releases/download/desktop-v0.2.1/Qzyrium-clash-Blazing_0.2.1_x64.exe">portable</a>
+          <a href="/MISQZY/Qzyrium-clash-Blazing/releases/download/desktop-v0.2.1/Qzyrium-clash-Blazing_0.2.1_x64_setup.exe">setup</a>
+          <a href="/MISQZY/Qzyrium-clash-Blazing/releases/download/desktop-v0.2.1/SHA256SUMS-windows">sums</a>
+        "#;
+        let assets = parse_expanded_assets(html, "MISQZY/Qzyrium-clash-Blazing", "desktop-v0.2.1");
+        assert_eq!(assets.len(), 3);
+        #[cfg(windows)]
+        {
+            let setup = AppReleaseTarget::Desktop
+                .pick_installer_asset_with_options(&assets, false, &[])
+                .unwrap();
+            assert_eq!(
+                setup["name"].as_str(),
+                Some("Qzyrium-clash-Blazing_0.2.1_x64_setup.exe")
+            );
+            let portable = AppReleaseTarget::Desktop
+                .pick_installer_asset_with_options(&assets, true, &[])
+                .unwrap();
+            assert_eq!(
+                portable["name"].as_str(),
+                Some("Qzyrium-clash-Blazing_0.2.1_x64.exe")
+            );
+        }
+
+        let android_assets = vec![
+            serde_json::json!({"name": "Qzyrium-clash-0.2.0-android-tv-arm64-v8a.apk"}),
+            serde_json::json!({"name": "Qzyrium-clash-0.2.0-android-tv-universal.apk"}),
+            serde_json::json!({"name": "Qzyrium-clash-0.2.0-android-tv-x86_64.apk"}),
+        ];
+        assert_eq!(
+            AppReleaseTarget::Android
+                .pick_installer_asset_with_options(&android_assets, false, &[])
+                .unwrap()["name"],
+            "Qzyrium-clash-0.2.0-android-tv-universal.apk"
+        );
+        assert_eq!(
+            AppReleaseTarget::Android
+                .pick_installer_asset_with_options(&android_assets, false, &["x86_64"])
+                .unwrap()["name"],
+            "Qzyrium-clash-0.2.0-android-tv-x86_64.apk"
+        );
+
+        let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Qzyrium-clash-Blazing_0.2.1_x64_setup.exe\n";
+        assert_eq!(
+            parse_sha256sums_entry(sums, "Qzyrium-clash-Blazing_0.2.1_x64_setup.exe").as_deref(),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
     }
 }
