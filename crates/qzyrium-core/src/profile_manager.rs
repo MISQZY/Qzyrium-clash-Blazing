@@ -86,8 +86,9 @@ impl ProfileManager {
     pub(crate) fn read_profile(&self, id: &str) -> Result<String> {
         ensure_safe_identifier(id)?;
         let path = self.profile_yaml_path(id);
-        let text = fs::read_to_string(&path)
+        let raw = fs::read_to_string(&path)
             .with_context(|| format!("Failed to read profile YAML at {}", path.display()))?;
+        let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw).to_string();
         if text.trim().is_empty() {
             bail!("Profile YAML is empty");
         }

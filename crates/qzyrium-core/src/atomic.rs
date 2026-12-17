@@ -144,12 +144,16 @@ impl WriteBatch {
 /// Parse both candidates before deciding to use defaults. Repair the primary
 /// without copying corrupt bytes into the last known good backup.
 pub(crate) fn read_checked<T>(path: &Path, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
-    if let Some(value) = fs::read_to_string(path).ok().and_then(|s| parse(&s)) {
+    if let Some(value) = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| parse(s.strip_prefix('\u{feff}').unwrap_or(&s)))
+    {
         return Some(value);
     }
     let text = fs::read_to_string(backup_path(path)).ok()?;
-    let value = parse(&text)?;
-    if let Err(err) = write_atomic(path, text.as_bytes(), false) {
+    let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let value = parse(clean)?;
+    if let Err(err) = write_atomic(path, clean.as_bytes(), false) {
         tracing::warn!("Failed to restore {}: {}", path.display(), err);
     }
     Some(value)

@@ -42,10 +42,11 @@ impl ActiveConfigBuilder {
     }
 
     fn parse_profile(profile_yaml: &str) -> Result<Json> {
-        if profile_yaml.trim().is_empty() {
+        let cleaned = profile_yaml.strip_prefix('\u{feff}').unwrap_or(profile_yaml);
+        if cleaned.trim().is_empty() {
             bail!("Profile YAML is empty");
         }
-        let doc: Json = serde_yaml::from_str(profile_yaml).context("Invalid profile YAML")?;
+        let doc: Json = serde_yaml::from_str(cleaned).context("Invalid profile YAML")?;
         if !doc.is_object() {
             bail!("Profile YAML must be a mapping");
         }
