@@ -22,10 +22,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
-  CARGO_PROFILE_DEV_OPT_LEVEL: '0'
-  CARGO_PROFILE_TEST_OPT_LEVEL: '0'
   CI: 'true'
 
 jobs:
@@ -35,6 +31,11 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
+      - &win-defender
+        name: Exclude build paths from Windows Defender
+        if: runner.os == 'Windows'
+        run: |
+          Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup" -ErrorAction SilentlyContinue
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -50,25 +51,20 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
           rustc --version
-      - &cache
-        name: Cache downloaded crates
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: desktop-checks
       - name: Check desktop release tag
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: python scripts/release.py version
-      - run: cargo clippy --locked -p qzyrium-core -p qzyrium-gpui -p qzyrium-desktop --all-targets -- -D warnings
-      - run: cargo check --locked -p qzyrium-desktop --example ui_snapshots --features ui-snapshots
+      - run: cargo clippy --locked --profile ci -p qzyrium-core -p qzyrium-gpui -p qzyrium-desktop --all-targets -- -D warnings
+      - run: cargo check --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots
 
   functional:
     name: Desktop tests and runtime (${{ matrix.os }})
-    needs: checks
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
@@ -76,10 +72,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
+      - *win-defender
       - *checkout
       - *python
       - *rust
-      - *cache
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-functional-${{ matrix.os }}
       - &linux-deps
         name: Linux desktop dependencies
         if: runner.os == 'Linux'
@@ -98,14 +98,14 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p artifacts
-          cargo test --locked -p qzyrium-core -p qzyrium-gpui -p qzyrium-desktop 2>&1 | tee artifacts/tests.log
+          cargo test --locked --profile ci -p qzyrium-core -p qzyrium-gpui -p qzyrium-desktop 2>&1 | tee artifacts/tests.log
       - name: Capture GPUI pages in Russian and English
         if: runner.os == 'Windows'
         timeout-minutes: 30
         run: |
-          cargo run --locked -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/ru ru dark 840 620
+          cargo run --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/ru ru dark 840 620
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo run --locked -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/en en light 1040 720
+          cargo run --locked --profile ci -p qzyrium-desktop --example ui_snapshots --features ui-snapshots -- artifacts/ui/en en light 1040 720
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($locale in 'ru','en') {
             if (@(Get-ChildItem "artifacts/ui/$locale/*.png").Count -lt 15) { throw "Incomplete UI captures for $locale" }
@@ -121,7 +121,7 @@ jobs:
 
   package:
     name: Build and verify ${{ matrix.platform }} packages
-    needs: functional
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
@@ -135,10 +135,14 @@ jobs:
     env:
       RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
+      - *win-defender
       - *checkout
       - *python
       - *rust
-      - *cache
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop-package-${{ matrix.platform }}
       - *linux-deps
       - if: runner.os == 'Linux'
         run: sudo apt-get install -y rpm squashfs-tools
@@ -157,7 +161,7 @@ jobs:
 
   publish:
     name: Publish Desktop GitHub Release
-    needs: package
+    needs: [checks, functional, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
