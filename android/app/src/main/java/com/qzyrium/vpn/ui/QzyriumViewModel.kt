@@ -93,8 +93,11 @@ data class QzyriumUiState(
     val coreVersion: String = "",
     val mihomoVersion: String? = null,
     val checkingAppUpdate: Boolean = false,
+    val downloadingAppUpdate: Boolean = false,
+    val appUpdateDownloadProgress: Int? = null,
     val appUpdateVersion: String? = null,
     val appUpdateUrl: String? = null,
+    val appUpdateSha256: String? = null,
     val appUpdateNotes: String? = null,
 ) {
     val downloadingGeo: Boolean get() = downloadingGeoTarget != null
@@ -967,6 +970,19 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private data class AndroidReleaseInfo(
+        val version: String,
+        val downloadUrl: String?,
+        val sha256: String?,
+        val notes: String?,
+    )
+
+    private data class ReleaseAssetInfo(
+        val name: String,
+        val url: String,
+        val sha256: String? = null,
+    )
+
     fun checkAppUpdate() = checkAppUpdate(silent = false)
 
     fun checkAppUpdate(silent: Boolean) {
@@ -979,19 +995,20 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                         .recoverCatching { fetchLatestAndroidReleaseViaAtom() }
                         .getOrThrow()
                 }
-                result.onSuccess { (latestTag, downloadUrl, notes) ->
+                result.onSuccess { info ->
                     initialUpdateCheckSucceeded = true
                     val current = BuildConfig.VERSION_NAME.trim().trimStart('v', 'V')
-                    val hasNewer = latestTag.isNotBlank() && compareSemver(latestTag, current) > 0
-                    val isNewNotice = _uiState.value.appUpdateVersion != latestTag
+                    val hasNewer = info.version.isNotBlank() && compareSemver(info.version, current) > 0
+                    val isNewNotice = _uiState.value.appUpdateVersion != info.version
                     _uiState.update {
                         it.copy(
-                            appUpdateVersion = if (hasNewer) latestTag else null,
-                            appUpdateUrl = if (hasNewer) downloadUrl else null,
-                            appUpdateNotes = if (hasNewer) notes?.takeIf { n -> n.isNotBlank() } else null,
+                            appUpdateVersion = if (hasNewer) info.version else null,
+                            appUpdateUrl = if (hasNewer) info.downloadUrl else null,
+                            appUpdateSha256 = if (hasNewer) info.sha256 else null,
+                            appUpdateNotes = if (hasNewer) info.notes?.takeIf { n -> n.isNotBlank() } else null,
                             toastMessage = when {
                                 hasNewer && (!silent || isNewNotice) ->
-                                    msg("Доступно обновление v$latestTag", "Update v$latestTag available")
+                                    msg("Доступно обновление v${info.version}", "Update v${info.version} available")
                                 !hasNewer && !silent ->
                                     msg("Установлена последняя версия (v$current)", "You are on the latest version (v$current)")
                                 else -> it.toastMessage
@@ -1010,21 +1027,171 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun pickAndroidApkUrl(assets: List<Pair<String, String>>): String? {
-        val apks = assets.filter { (name, _) -> name.lowercase().endsWith(".apk") }
-        if (apks.isEmpty()) return null
-        val preferredAbi = Build.SUPPORTED_ABIS.firstOrNull { abi ->
-            apks.any { (name, _) -> name.lowercase().contains(abi.lowercase()) }
+    fun downloadAndInstallAppUpdate(
+        onReadyToInstall: (java.io.File) -> Unit,
+        onFallbackOpenUrl: (String) -> Unit,
+    ) {
+        val state = _uiState.value
+        if (state.downloadingAppUpdate) return
+        val downloadUrl = state.appUpdateUrl?.trim().orEmpty()
+        if (downloadUrl.isBlank()) return
+        if (!downloadUrl.lowercase().endsWith(".apk")) {
+            onFallbackOpenUrl(downloadUrl)
+            return
         }
-        val picked = preferredAbi?.let { abi ->
-            apks.firstOrNull { (name, _) -> name.lowercase().contains(abi.lowercase()) }
+        val expectedSha = state.appUpdateSha256?.trim()?.lowercase()?.takeIf { it.length == 64 }
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update {
+                it.copy(
+                    downloadingAppUpdate = true,
+                    appUpdateDownloadProgress = 0,
+                )
+            }
+            try {
+                val apkFile = downloadVerifiedApk(downloadUrl, expectedSha)
+                withContext(Dispatchers.Main) {
+                    onReadyToInstall(apkFile)
+                }
+            } catch (err: Throwable) {
+                android.util.Log.w("QzyriumUpdater", "APK download failed: ${err.message}", err)
+                showToast(
+                    msg(
+                        "Ошибка загрузки обновления: ${err.message}",
+                        "Update download failed: ${err.message}",
+                    ),
+                )
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        downloadingAppUpdate = false,
+                        appUpdateDownloadProgress = null,
+                    )
+                }
+            }
         }
-            ?: apks.firstOrNull { (name, _) -> name.lowercase().contains("universal") }
-            ?: apks.firstOrNull()
-        return picked?.second
     }
 
-    private fun fetchLatestAndroidReleaseViaApi(): Result<Triple<String, String?, String?>> = runCatching {
+    private fun downloadVerifiedApk(downloadUrl: String, expectedSha256: String?): java.io.File {
+        require(downloadUrl.startsWith("https://")) { "Installer URL must use HTTPS" }
+        val rawName = downloadUrl.substringAfterLast('/').substringBefore('?').ifBlank { "qzyrium-update.apk" }
+        val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .let { if (it.lowercase().endsWith(".apk")) it else "$it.apk" }
+
+        val updatesDir = java.io.File(getApplication<Application>().cacheDir, "updates").apply { mkdirs() }
+        updatesDir.listFiles()?.forEach { old ->
+            if (old.isFile && (old.name.endsWith(".apk") || old.name.endsWith(".part"))) {
+                old.delete()
+            }
+        }
+        val partFile = java.io.File(updatesDir, "$safeName.part")
+        val finalFile = java.io.File(updatesDir, safeName)
+
+        val dlClient = NetworkClients.sharedHttpClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
+            .callTimeout(240, TimeUnit.SECONDS)
+            .build()
+        val req = Request.Builder()
+            .url(downloadUrl)
+            .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
+            .build()
+
+        val maxBytes = 250L * 1024L * 1024L
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        try {
+            dlClient.newCall(req).execute().use { resp ->
+                require(resp.isSuccessful) { "HTTP ${resp.code}" }
+                val body = resp.body ?: error("Empty installer body")
+                val total = body.contentLength()
+                if (total > maxBytes) error("APK exceeds 250 MiB size limit")
+                var downloaded = 0L
+                var lastPct = -1
+                body.byteStream().use { input ->
+                    java.io.FileOutputStream(partFile).use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            downloaded += n
+                            if (downloaded > maxBytes) error("APK exceeds 250 MiB size limit")
+                            digest.update(buf, 0, n)
+                            output.write(buf, 0, n)
+                            if (total > 0L) {
+                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct && (pct - lastPct >= 2 || pct == 100)) {
+                                    lastPct = pct
+                                    _uiState.update { it.copy(appUpdateDownloadProgress = pct) }
+                                }
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+            }
+            if (expectedSha256 != null) {
+                val actual = digest.digest().joinToString("") { "%02x".format(java.util.Locale.US, it) }
+                if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                    error("SHA-256 mismatch")
+                }
+            }
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                partFile.delete()
+            }
+            return finalFile
+        } catch (t: Throwable) {
+            partFile.delete()
+            finalFile.delete()
+            throw t
+        }
+    }
+
+    private fun pickAndroidApkAsset(assets: List<ReleaseAssetInfo>): ReleaseAssetInfo? {
+        val apks = assets.filter { it.name.lowercase().endsWith(".apk") }
+        if (apks.isEmpty()) return null
+        val preferredAbi = Build.SUPPORTED_ABIS.firstOrNull { abi ->
+            apks.any { it.name.lowercase().contains(abi.lowercase()) }
+        }
+        return preferredAbi?.let { abi ->
+            apks.firstOrNull { it.name.lowercase().contains(abi.lowercase()) }
+        }
+            ?: apks.firstOrNull { it.name.lowercase().contains("universal") }
+            ?: apks.firstOrNull()
+    }
+
+    private fun fetchSha256FromSumsAsset(assets: List<ReleaseAssetInfo>, assetName: String): String? {
+        val sumsAsset = assets.firstOrNull { a ->
+            val lower = a.name.lowercase()
+            lower.startsWith("sha256sums") && (lower.contains("android") || lower == "sha256sums")
+        } ?: return null
+        return runCatching {
+            val req = Request.Builder()
+                .url(sumsAsset.url)
+                .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
+                .build()
+            updateHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val text = resp.body?.string().orEmpty()
+                text.lineSequence().firstNotNullOfOrNull { line ->
+                    val parts = line.trim().split(Regex("\\s+"))
+                    if (parts.size >= 2) {
+                        val hash = parts[0].lowercase()
+                        val file = parts[1].trimStart('*').removePrefix("./")
+                        if (file.equals(assetName, ignoreCase = true) && hash.length == 64 && hash.all { it in '0'..'9' || it in 'a'..'f' }) {
+                            hash
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun fetchLatestAndroidReleaseViaApi(): Result<AndroidReleaseInfo> = runCatching {
         val matching = mutableListOf<JsonObject>()
         for (page in 1..5) {
             val req = Request.Builder()
@@ -1049,24 +1216,29 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             val va = parseAndroidReleaseVersion((a["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
             val vb = parseAndroidReleaseVersion((b["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
             compareSemver(va, vb)
-        }) ?: return@runCatching Triple("", null, null)
+        }) ?: return@runCatching AndroidReleaseInfo("", null, null, null)
 
         val ver = parseAndroidReleaseVersion((latest["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()).orEmpty()
         val htmlUrl = (latest["html_url"] as? JsonPrimitive)?.contentOrNull
         val notes = (latest["body"] as? JsonPrimitive)?.contentOrNull
-        val assetPairs = (latest["assets"] as? JsonArray)
+        val assets = (latest["assets"] as? JsonArray)
             ?.mapNotNull { it as? JsonObject }
             ?.mapNotNull { a ->
                 val name = (a["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
                 val url = (a["browser_download_url"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-                name to url
+                val digest = (a["digest"] as? JsonPrimitive)?.contentOrNull
+                    ?.removePrefix("sha256:")
+                    ?.lowercase()
+                    ?.takeIf { it.length == 64 }
+                ReleaseAssetInfo(name, url, digest)
             }
             .orEmpty()
-        val apkUrl = pickAndroidApkUrl(assetPairs)
-        Triple(ver, apkUrl ?: htmlUrl, notes)
+        val picked = pickAndroidApkAsset(assets)
+        val sha = picked?.sha256 ?: picked?.let { fetchSha256FromSumsAsset(assets, it.name) }
+        AndroidReleaseInfo(ver, picked?.url ?: htmlUrl, sha, notes)
     }
 
-    private fun fetchLatestAndroidReleaseViaAtom(): Triple<String, String?, String?> {
+    private fun fetchLatestAndroidReleaseViaAtom(): AndroidReleaseInfo {
         val repo = "MISQZY/Qzyrium-clash-Blazing"
         val atomReq = Request.Builder()
             .url("https://github.com/$repo/releases.atom")
@@ -1084,10 +1256,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             .mapNotNull { tag -> parseAndroidReleaseVersion(tag)?.let { ver -> tag to ver } }
             .toList()
         val (bestTag, bestVer) = tags.maxWithOrNull(Comparator { a, b -> compareSemver(a.second, b.second) })
-            ?: return Triple("", null, null)
+            ?: return AndroidReleaseInfo("", null, null, null)
 
         val htmlUrl = "https://github.com/$repo/releases/tag/$bestTag"
         var apkUrl: String? = null
+        var apkSha: String? = null
         runCatching {
             val encodedTag = java.net.URLEncoder.encode(bestTag, "UTF-8")
             val expReq = Request.Builder()
@@ -1100,19 +1273,21 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             }
             val assetRegex = Regex("""href="(/[^"]+/releases/download/[^"]+)"""")
             val expectedPrefix = "/$repo/releases/download/$bestTag/".lowercase()
-            val assetPairs = assetRegex.findAll(html)
+            val assets = assetRegex.findAll(html)
                 .map { it.groupValues[1] }
                 .filter { it.lowercase().startsWith(expectedPrefix) }
                 .mapNotNull { path ->
                     val rawName = path.substringAfterLast('/')
                     if (rawName.isBlank()) return@mapNotNull null
                     val decodedName = java.net.URLDecoder.decode(rawName, "UTF-8")
-                    decodedName to "https://github.com$path"
+                    ReleaseAssetInfo(decodedName, "https://github.com$path")
                 }
                 .toList()
-            apkUrl = pickAndroidApkUrl(assetPairs)
+            val picked = pickAndroidApkAsset(assets)
+            apkUrl = picked?.url
+            apkSha = picked?.let { fetchSha256FromSumsAsset(assets, it.name) }
         }
-        return Triple(bestVer, apkUrl ?: htmlUrl, null)
+        return AndroidReleaseInfo(bestVer, apkUrl ?: htmlUrl, apkSha, null)
     }
 
     private fun parseAndroidReleaseVersion(tagName: String): String? {

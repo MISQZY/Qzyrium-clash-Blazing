@@ -3,9 +3,11 @@ package com.qzyrium.vpn
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -67,6 +69,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +120,27 @@ class MainActivity : ComponentActivity() {
             VpnIpcClient.bind(this, forceRebindIfNotConnected = true)
         } else {
             viewModel.showToast(localizedMsg("Разрешение VPN отклонено", "VPN permission denied"))
+        }
+    }
+
+    private var pendingInstallApk: File? = null
+
+    private val installPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val pending = pendingInstallApk
+        pendingInstallApk = null
+        if (pending != null && pending.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                launchApkInstaller(pending)
+            } else {
+                viewModel.showToast(
+                    localizedMsg(
+                        "Разрешение на установку APK не предоставлено",
+                        "Permission to install APKs was not granted",
+                    ),
+                )
+            }
         }
     }
 
@@ -200,6 +225,63 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openExternalUrl(url: String) {
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            viewModel.showToast(
+                localizedMsg(
+                    "На этом устройстве не найден браузер",
+                    "No browser app is available on this device",
+                ),
+            )
+        }
+    }
+
+    private fun installDownloadedApk(apkFile: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = apkFile
+            viewModel.showToast(
+                localizedMsg(
+                    "Разрешите установку обновлений из этого источника",
+                    "Allow installing updates from this source",
+                ),
+            )
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            )
+            runCatching { installPermissionLauncher.launch(intent) }.onFailure {
+                pendingInstallApk = null
+                launchApkInstaller(apkFile)
+            }
+            return
+        }
+        launchApkInstaller(apkFile)
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        runCatching {
+            val uri = FileProvider.getUriForFile(
+                this,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                apkFile,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        }.onFailure { err ->
+            viewModel.showToast(
+                localizedMsg(
+                    "Не удалось запустить установщик: ${err.message}",
+                    "Could not open package installer: ${err.message}",
+                ),
+            )
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -229,6 +311,12 @@ class MainActivity : ComponentActivity() {
                     },
                     onExportThemeTemplate = {
                         launchDocumentAction { exportThemeTemplateLauncher.launch("qzyrium-theme-template.json") }
+                    },
+                    onDownloadAppUpdate = {
+                        viewModel.downloadAndInstallAppUpdate(
+                            onReadyToInstall = ::installDownloadedApk,
+                            onFallbackOpenUrl = ::openExternalUrl,
+                        )
                     },
                 )
             }
@@ -351,6 +439,7 @@ private fun AdaptiveQzyriumShell(
     onImportBackup: () -> Unit,
     onImportThemeFile: () -> Unit,
     onExportThemeTemplate: () -> Unit,
+    onDownloadAppUpdate: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     val deviceClass = LocalDeviceClass.current
@@ -563,6 +652,7 @@ private fun AdaptiveQzyriumShell(
                             onExportBackup = onExportBackup,
                             onImportBackup = onImportBackup,
                             onCheckAppUpdate = viewModel::checkAppUpdate,
+                            onDownloadAppUpdate = onDownloadAppUpdate,
                         )
                     }
                 }

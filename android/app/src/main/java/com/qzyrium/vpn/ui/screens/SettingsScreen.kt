@@ -1,8 +1,5 @@
 package com.qzyrium.vpn.ui.screens
 
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -106,9 +102,9 @@ fun SettingsScreen(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onCheckAppUpdate: () -> Unit,
+    onDownloadAppUpdate: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    val context = LocalContext.current
     val deviceClass = LocalDeviceClass.current
     val isTv = deviceClass == UiDeviceClass.TV
     val isPhone = deviceClass == UiDeviceClass.PHONE
@@ -144,8 +140,6 @@ fun SettingsScreen(
         }
     }
 
-    val noBrowserMsg = tr("На устройстве нет браузера для открытия ссылки", "No browser is available to open the download link")
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -158,24 +152,19 @@ fun SettingsScreen(
 
         // 0. Exact Desktop App Version (+ Mihomo Core Version 50/50 on TV/Tablet) Banner (`settings.rs:1854-2062`)
         item(key = "settings-version") {
-            val openUpdateUrl: (String) -> Unit = { url ->
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                }.onFailure {
-                    Toast.makeText(context, noBrowserMsg, Toast.LENGTH_SHORT).show()
-                }
-            }
             val coreLabel = state.mihomoVersion ?: "Mihomo · ${if (hevAvailable) "hev-socks5" else "TUN"}"
 
             if (isPhone) {
                 AppVersionBannerCard(
                     appVersion = BuildConfig.VERSION_NAME,
                     checking = state.checkingAppUpdate,
+                    downloading = state.downloadingAppUpdate,
+                    downloadProgress = state.appUpdateDownloadProgress,
                     updateVersion = state.appUpdateVersion,
                     updateUrl = state.appUpdateUrl,
                     onOpenWhatsNew = { showWhatsNewDialog = true },
                     onCheckUpdate = onCheckAppUpdate,
-                    onDownloadUpdate = { url -> openUpdateUrl(url) },
+                    onDownloadUpdate = onDownloadAppUpdate,
                 )
             } else {
                 Row(
@@ -187,11 +176,13 @@ fun SettingsScreen(
                     AppVersionBannerCard(
                         appVersion = BuildConfig.VERSION_NAME,
                         checking = state.checkingAppUpdate,
+                        downloading = state.downloadingAppUpdate,
+                        downloadProgress = state.appUpdateDownloadProgress,
                         updateVersion = state.appUpdateVersion,
                         updateUrl = state.appUpdateUrl,
                         onOpenWhatsNew = { showWhatsNewDialog = true },
                         onCheckUpdate = onCheckAppUpdate,
-                        onDownloadUpdate = { url -> openUpdateUrl(url) },
+                        onDownloadUpdate = onDownloadAppUpdate,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
                     QzyriumFocusableCard(
@@ -907,11 +898,13 @@ fun SettingsScreen(
 private fun AppVersionBannerCard(
     appVersion: String,
     checking: Boolean,
+    downloading: Boolean,
+    downloadProgress: Int?,
     updateVersion: String?,
     updateUrl: String?,
     onOpenWhatsNew: () -> Unit,
     onCheckUpdate: () -> Unit,
-    onDownloadUpdate: (String) -> Unit,
+    onDownloadUpdate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
@@ -996,10 +989,19 @@ private fun AppVersionBannerCard(
                         modifier = Modifier.weight(1f).padding(end = 8.dp),
                     )
                     if (!updateUrl.isNullOrBlank()) {
+                        val dlLabel = if (downloading) {
+                            if (downloadProgress != null && downloadProgress > 0) {
+                                tr("Загрузка $downloadProgress%", "Downloading $downloadProgress%")
+                            } else {
+                                tr("Загрузка…", "Downloading…")
+                            }
+                        } else {
+                            tr("Установить", "Install")
+                        }
                         QzyriumFocusableChip(
-                            label = tr("Скачать", "Download"),
+                            label = dlLabel,
                             active = true,
-                            onClick = { onDownloadUpdate(updateUrl) },
+                            onClick = { if (!downloading) onDownloadUpdate() },
                         )
                     }
                 }
