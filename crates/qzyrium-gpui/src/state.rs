@@ -42,6 +42,49 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::runtime::Handle as TokioHandle;
 
+/// Spawn the downloaded platform installer off the UI thread.
+/// Returns `Ok(true)` when the current app should exit cleanly so the installer can
+/// overwrite the running binary (Windows NSIS setup upgrade).
+async fn launch_downloaded_installer(path: PathBuf) -> Result<bool> {
+    tokio::task::spawn_blocking(move || -> Result<bool> {
+        #[cfg(windows)]
+        {
+            let name_lower = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_setup = name_lower.ends_with(".exe") && name_lower.contains("setup");
+            if is_setup {
+                std::process::Command::new(&path).spawn()?;
+                return Ok(true);
+            }
+            if name_lower.ends_with(".exe") {
+                // Portable build: reveal the downloaded executable in Explorer so the user can
+                // replace their portable copy instead of running from `%APPDATA%/updates`.
+                let mut select_arg = std::ffi::OsString::from("/select,");
+                select_arg.push(&path);
+                if std::process::Command::new("explorer.exe")
+                    .arg(select_arg)
+                    .spawn()
+                    .is_ok()
+                {
+                    return Ok(false);
+                }
+            }
+            open::that(&path)?;
+            Ok(false)
+        }
+        #[cfg(not(windows))]
+        {
+            open::that(&path)?;
+            Ok(false)
+        }
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("Installer launch task panicked: {e}"))?
+}
+
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -3552,25 +3595,28 @@ impl AppState {
                 .tokio
                 .clone()
                 .spawn(async move {
-                    download_app_installer_with_proxy(
+                    let path = download_app_installer_with_proxy(
                         AppReleaseTarget::Desktop,
                         &installer_url,
                         expected_sha.as_deref(),
                         &dest_dir,
                         fallback_proxy.as_deref(),
                     )
-                    .await
+                    .await?;
+                    let should_quit = launch_downloaded_installer(path).await?;
+                    Ok::<bool, anyhow::Error>(should_quit)
                 })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 s.app_downloading_update = false;
                 match res {
-                    Ok(path) => {
-                        if let Err(e) = s.services.hooks.open_path(path) {
-                            s.push_toast(e.to_string(), ToastKind::Error, cx);
-                        }
+                    Ok(true) => {
+                        cx.notify();
+                        cx.quit();
+                        return;
                     }
+                    Ok(false) => {}
                     Err(e) => {
                         s.push_toast(e.to_string(), ToastKind::Error, cx);
                     }

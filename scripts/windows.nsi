@@ -27,8 +27,10 @@ Var CheckBundle
   InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
   InstallDirRegKey HKCU "${UNINSTALL}" "InstallLocation"
   !define MUI_ICON "..\resources\icon.ico"
+  !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
   !insertmacro MUI_PAGE_DIRECTORY
   !insertmacro MUI_PAGE_INSTFILES
+  !insertmacro MUI_PAGE_FINISH
   !insertmacro MUI_UNPAGE_CONFIRM
   !insertmacro MUI_UNPAGE_INSTFILES
   !insertmacro MUI_LANGUAGE "English"
@@ -57,6 +59,30 @@ Section
     payload:
   !endif
   SetOutPath "$INSTDIR"
+  !ifdef SETUP
+    StrCmp $CheckBundle 1 extract_payload
+    ; Wait briefly for a graceful in-app shutdown during self-update so running binaries unlock cleanly.
+    StrCpy $R1 0
+    wait_unlock_loop:
+      IfFileExists "$INSTDIR\${APP_EXE}" 0 check_legacy_lock
+      ClearErrors
+      FileOpen $1 "$INSTDIR\${APP_EXE}" a
+      IfErrors wait_unlock_sleep
+      FileClose $1
+    check_legacy_lock:
+      IfFileExists "$INSTDIR\qzyrium-vpn.exe" 0 extract_payload
+      ClearErrors
+      FileOpen $1 "$INSTDIR\qzyrium-vpn.exe" a
+      IfErrors wait_unlock_sleep
+      FileClose $1
+      Goto extract_payload
+    wait_unlock_sleep:
+      IntOp $R1 $R1 + 1
+      IntCmp $R1 16 extract_payload 0 extract_payload
+      Sleep 500
+      Goto wait_unlock_loop
+    extract_payload:
+  !endif
   File /r "${PAYLOAD}\*"
   StrCmp $CheckBundle 1 0 normal
     ClearErrors
