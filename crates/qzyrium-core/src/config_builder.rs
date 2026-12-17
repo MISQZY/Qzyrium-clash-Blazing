@@ -316,7 +316,7 @@ impl ActiveConfigBuilder {
             tun_map
                 .entry("auto-detect-interface".to_string())
                 .or_insert_with(|| json!(true));
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             tun_map
                 .entry("device".to_string())
                 .or_insert_with(|| json!("Qzyrium"));

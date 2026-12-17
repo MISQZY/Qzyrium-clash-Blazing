@@ -71,3 +71,30 @@ async fn test_desktop_runtime_lifecycle() {
     supervisor.stop().await.expect("stop supervisor");
     assert!(!supervisor.is_running().await, "Core should be stopped");
 }
+
+#[tokio::test]
+async fn test_tun_config_validates_with_dedicated_device_name() {
+    let binary = sidecar_binary();
+    if !binary.is_file() {
+        return;
+    }
+    let tmp = tempdir().expect("create tempdir");
+    let work_dir = tmp.path();
+    let config_path = work_dir.join("tun_config.yaml");
+
+    let builder = ActiveConfigBuilder::new(free_port(), free_port(), None, true);
+    let sample_yaml = "proxies: []\nrules:\n  - MATCH,DIRECT\n";
+    let rendered = builder.render(sample_yaml).expect("render TUN config");
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    assert!(
+        rendered.contains("device: Qzyrium"),
+        "TUN config must use dedicated Qzyrium device name to avoid colliding with Meta:\n{rendered}"
+    );
+    fs::write(&config_path, rendered).expect("write TUN config");
+
+    let supervisor = MihomoSupervisor::with_binary(binary);
+    supervisor
+        .validate_config(work_dir, &config_path)
+        .await
+        .expect("Mihomo -t must accept generated TUN config with device: Qzyrium");
+}
