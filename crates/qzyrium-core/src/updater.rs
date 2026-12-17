@@ -1327,21 +1327,30 @@ mod whats_new_tests {
         }
 
         let android_assets = vec![
-            serde_json::json!({"name": "Qzyrium-clash-0.2.0-android-tv-arm64-v8a.apk"}),
-            serde_json::json!({"name": "Qzyrium-clash-0.2.0-android-tv-universal.apk"}),
-            serde_json::json!({"name": "Qzyrium-clash-0.2.0-android-tv-x86_64.apk"}),
+            serde_json::json!({"name": "Qzyrium-clash-Blazing_0.2.0_android_arm64-v8a.apk"}),
+            serde_json::json!({"name": "Qzyrium-clash-Blazing_0.2.0_android_universal.apk"}),
+            serde_json::json!({"name": "Qzyrium-clash-Blazing_0.2.0_android_x86_64.apk"}),
         ];
         assert_eq!(
             AppReleaseTarget::Android
                 .pick_installer_asset_with_options(&android_assets, false, &[])
                 .unwrap()["name"],
-            "Qzyrium-clash-0.2.0-android-tv-universal.apk"
+            "Qzyrium-clash-Blazing_0.2.0_android_universal.apk"
         );
         assert_eq!(
             AppReleaseTarget::Android
                 .pick_installer_asset_with_options(&android_assets, false, &["x86_64"])
                 .unwrap()["name"],
-            "Qzyrium-clash-0.2.0-android-tv-x86_64.apk"
+            "Qzyrium-clash-Blazing_0.2.0_android_x86_64.apk"
+        );
+        let legacy_android_assets = vec![
+            serde_json::json!({"name": "Qzyrium-clash-0.1.0-android-tv-universal.apk"}),
+        ];
+        assert_eq!(
+            AppReleaseTarget::Android
+                .pick_installer_asset_with_options(&legacy_android_assets, false, &[])
+                .unwrap()["name"],
+            "Qzyrium-clash-0.1.0-android-tv-universal.apk"
         );
 
         let sums = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  Qzyrium-clash-Blazing_0.2.1_x64_setup.exe\n";

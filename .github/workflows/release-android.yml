@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing Android version tag to test, build and publish (e.g. android-v0.7.0)
+        description: Existing Android version tag to test, build and publish (e.g. android-v0.1.1)
         required: true
         type: string
 
@@ -21,10 +21,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_PROFILE_TEST_DEBUG: '0'
-  CARGO_PROFILE_DEV_OPT_LEVEL: '0'
-  CARGO_PROFILE_TEST_OPT_LEVEL: '0'
   CI: 'true'
 
 jobs:
@@ -49,25 +45,20 @@ jobs:
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
           rustc --version
-      - &cache
-        name: Cache downloaded crates
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          shared-key: android-checks
       - name: Check Android release tag against build.gradle.kts
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: python scripts/build-android.py --check-tag "$RELEASE_TAG"
-      - run: cargo clippy --locked -p qzyrium-core -p qzyrium-mobile --all-targets -- -D warnings
-      - run: cargo test --locked -p qzyrium-core -p qzyrium-mobile
+      - run: cargo clippy --locked --profile ci -p qzyrium-core -p qzyrium-mobile --all-targets -- -D warnings
+      - run: cargo test --locked --profile ci -p qzyrium-core -p qzyrium-mobile
 
   package:
     name: Build Android & Android TV Release APK
-    needs: checks
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -77,7 +68,10 @@ jobs:
       - *checkout
       - *python
       - *rust
-      - *cache
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android-package
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -87,10 +81,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Install Rust Android targets and cargo-ndk
-        run: |
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-          cargo install cargo-ndk --locked
+      - name: Install Rust Android targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - name: Install prebuilt cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
       - name: Locate Android NDK and optional Release Keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -116,7 +112,7 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64 universal; do
             APK_SRC=$(ls android/app/build/outputs/apk/release/*-"${abi}"-release*.apk 2>/dev/null | head -n 1 || true)
             if [ -n "$APK_SRC" ]; then
-              cp "$APK_SRC" "${OUT_DIR}/Qzyrium-clash-${VER}-android-tv-${abi}.apk"
+              cp "$APK_SRC" "${OUT_DIR}/Qzyrium-clash-Blazing_${VER}_android_${abi}.apk"
             fi
           done
           if ! ls "${OUT_DIR}"/*.apk >/dev/null 2>&1; then
@@ -133,7 +129,7 @@ jobs:
 
   publish:
     name: Publish Android GitHub Release
-    needs: package
+    needs: [checks, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -154,4 +150,4 @@ jobs:
           sha256sum --check SHA256SUMS-android
           flags=(--latest=false)
           if [[ "$VER" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Android v${VER}" --generate-notes "${flags[@]}"
+          gh release create "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Android & Android TV v${VER}" --notes "Adaptive APK for Android phones, tablets, and Android TV (pick your device ABI or \`universal\`)." --generate-notes "${flags[@]}"
