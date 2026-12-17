@@ -157,38 +157,52 @@ mod win_sys {
                 let _ = CloseHandle(handle);
             }
         }
-        // Parent exited (possibly killed via Task Manager / crash) — restore proxy cleanly.
-        let _ = qzyrium_desktop::DesktopSysProxy::apply_manual(
-            false,
-            "127.0.0.1",
-            0,
-            &[],
-            Some(&data_dir),
-        );
+        // Parent exited (possibly killed via Task Manager / crash) — restore proxy cleanly
+        // ONLY if the recovery journal still belongs to `parent_pid`.
+        let _ = qzyrium_desktop::DesktopSysProxy::restore_if_owned_by(parent_pid, Some(&data_dir));
     }
 
-    static WATCHDOG_SPAWNED: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
+    static WATCHDOG_CHILD: std::sync::Mutex<Option<std::process::Child>> =
+        std::sync::Mutex::new(None);
 
     pub fn ensure_proxy_watchdog_spawned(data_dir: &std::path::Path) {
         use std::os::windows::process::CommandExt;
-        use std::sync::atomic::Ordering;
-        if WATCHDOG_SPAWNED.swap(true, Ordering::SeqCst) {
+        let Ok(mut guard) = WATCHDOG_CHILD.lock() else {
             return;
+        };
+        if let Some(ref mut child) = *guard {
+            if matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
         }
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         const DETACHED_PROCESS: u32 = 0x00000008;
-        let _ = std::process::Command::new(exe)
+        if let Ok(child) = std::process::Command::new(exe)
             .args([
                 "--proxy-watchdog",
                 &std::process::id().to_string(),
                 &data_dir.to_string_lossy(),
             ])
             .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
-            .spawn();
+            .spawn()
+        {
+            *guard = Some(child);
+        }
+    }
+
+    /// Terminate the crash-recovery watchdog during a clean shutdown (after proxy was
+    /// already restored) so it never races with a newly launched elevated child or holds
+    /// an open executable handle in portable NSIS `$PLUGINSDIR`.
+    pub fn stop_proxy_watchdog() {
+        if let Ok(mut guard) = WATCHDOG_CHILD.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 
     /// Returns `(total_ms_including_sleep, awake_ms_excluding_sleep)`.
@@ -2099,8 +2113,11 @@ fn run_app() -> Result<()> {
     });
 
     // Final safety cleanup if window loop exits cleanly
-    tokio_rt.block_on(hooks.stop_core())?;
+    let stop_res = tokio_rt.block_on(hooks.stop_core());
+    #[cfg(windows)]
+    win_sys::stop_proxy_watchdog();
     file_logger.flush();
+    stop_res?;
 
     Ok(())
 }

@@ -20,6 +20,8 @@ struct ProxyRecoverySnapshot {
 struct Recovery {
     original: ProxyRecoverySnapshot,
     applied: ProxyRecoverySnapshot,
+    #[serde(default)]
+    owner_pid: Option<u32>,
 }
 
 fn journal_path(dir: &Path) -> PathBuf {
@@ -56,11 +58,18 @@ fn save_journal(dir: &Path, recovery: &Recovery) -> Result<()> {
 fn restore(
     dir: &Path,
     current: &ProxyRecoverySnapshot,
+    expected_owner_pid: Option<u32>,
     write: impl FnOnce(&ProxyRecoverySnapshot) -> Result<()>,
 ) -> Result<bool> {
     let Some(recovery) = read_journal(dir)? else {
         return Ok(false);
     };
+    if let Some(expected_pid) = expected_owner_pid {
+        if recovery.owner_pid.is_some_and(|pid| pid != expected_pid) {
+            // Another live instance (e.g. elevated replacement) now owns the journal.
+            return Ok(false);
+        }
+    }
     let owned = recovery.applied == *current;
     if owned {
         write(&recovery.original)?;
@@ -148,6 +157,53 @@ impl DesktopSysProxy {
             target.proxy_enable = Some(0);
             target.auto_config_url = Some(pac_url.to_owned());
         })
+    }
+
+    /// Restore the system proxy only if the recovery journal still belongs to `owner_pid`.
+    /// Prevents a dying process's crash-recovery watchdog from overwriting a newly launched
+    /// (e.g. UAC-elevated) replacement instance's proxy settings.
+    pub fn restore_if_owned_by(owner_pid: u32, recovery_dir: Option<&Path>) -> Result<bool> {
+        #[cfg(windows)]
+        {
+            let default_dir;
+            let dir = match recovery_dir {
+                Some(dir) => dir,
+                None => {
+                    default_dir =
+                        PathBuf::from(std::env::var("APPDATA")?).join(crate::PRODUCT_NAME);
+                    &default_dir
+                }
+            };
+            if !journal_path(dir).try_exists()? {
+                return Ok(false);
+            }
+            let settings = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+                KEY_READ | KEY_SET_VALUE,
+            )?;
+            let current = ProxyRecoverySnapshot::read(&settings)?;
+            let restored = restore(dir, &current, Some(owner_pid), |original| {
+                if let Err(e) = original.write(&settings) {
+                    current.write(&settings)?;
+                    return Err(e);
+                }
+                Ok(())
+            })?;
+            if restored {
+                info!(
+                    "Restored previous Windows system proxy settings (watchdog for PID {})",
+                    owner_pid
+                );
+                Self::flush_dns_async();
+                Self::notify_wininet();
+            }
+            Ok(restored)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (owner_pid, recovery_dir);
+            Ok(false)
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -326,7 +382,11 @@ impl DesktopSysProxy {
                 .unwrap_or_else(|| current.clone());
             let mut applied = current.clone();
             configure(&mut applied);
-            let record = Recovery { original, applied };
+            let record = Recovery {
+                original,
+                applied,
+                owner_pid: Some(std::process::id()),
+            };
             save_journal(dir, &record)?;
             if let Err(e) = record.applied.write(&settings) {
                 let _ = current.write(&settings);
@@ -338,7 +398,7 @@ impl DesktopSysProxy {
                 return Err(e);
             }
         } else {
-            if !restore(dir, &current, |original| {
+            if !restore(dir, &current, None, |original| {
                 if let Err(e) = original.write(&settings) {
                     current.write(&settings)?;
                     return Err(e);
@@ -406,16 +466,53 @@ mod tests {
             &Recovery {
                 original: previous.clone(),
                 applied,
+                owner_pid: Some(1234),
             },
         )?;
-        assert!(restore(dir.path(), &current.clone(), |value| {
+        assert!(restore(dir.path(), &current.clone(), None, |value| {
             current = value.clone();
             Ok(())
         })?);
         assert_eq!(current, previous);
-        assert!(!restore(dir.path(), &current, |_| panic!(
+        assert!(!restore(dir.path(), &current, None, |_| panic!(
             "unexpected write"
         ))?);
+        Ok(())
+    }
+
+    #[test]
+    fn watchdog_skips_restore_when_another_pid_owns_journal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let original = ProxyRecoverySnapshot {
+            proxy_enable: Some(0),
+            ..Default::default()
+        };
+        let applied = ProxyRecoverySnapshot {
+            proxy_enable: Some(1),
+            proxy_server: Some("127.0.0.1:7895".into()),
+            ..Default::default()
+        };
+        save_journal(
+            dir.path(),
+            &Recovery {
+                original: original.clone(),
+                applied: applied.clone(),
+                owner_pid: Some(9999),
+            },
+        )?;
+        // Old parent PID 1111 must NOT touch PID 9999's journal or proxy
+        assert!(!restore(dir.path(), &applied, Some(1111), |_| panic!(
+            "unexpected write for foreign owner_pid"
+        ))?);
+        assert!(journal_path(dir.path()).exists());
+        // Matching owner PID 9999 restores cleanly
+        let mut current = applied.clone();
+        assert!(restore(dir.path(), &applied, Some(9999), |val| {
+            current = val.clone();
+            Ok(())
+        })?);
+        assert_eq!(current, original);
+        assert!(!journal_path(dir.path()).exists());
         Ok(())
     }
 
@@ -424,7 +521,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let old = br#"{"proxy_enable":1}"#;
         std::fs::write(journal_path(dir.path()), old)?;
-        assert!(!restore(dir.path(), &Default::default(), |_| panic!(
+        assert!(!restore(dir.path(), &Default::default(), None, |_| panic!(
             "unexpected write"
         ))?);
         let archived = std::fs::read_dir(dir.path())?.next().unwrap()?.path();
@@ -441,14 +538,15 @@ mod tests {
                 proxy_enable: Some(1),
                 ..Default::default()
             },
+            owner_pid: Some(42),
         };
         save_journal(dir.path(), &record)?;
-        assert!(restore(dir.path(), &record.applied, |_| anyhow::bail!(
+        assert!(restore(dir.path(), &record.applied, None, |_| anyhow::bail!(
             "write denied"
         ))
         .is_err());
         assert!(read_journal(dir.path())?.is_some());
-        assert!(!restore(dir.path(), &record.original, |_| panic!(
+        assert!(!restore(dir.path(), &record.original, None, |_| panic!(
             "unexpected write"
         ))?);
         assert!(!journal_path(dir.path()).exists());
