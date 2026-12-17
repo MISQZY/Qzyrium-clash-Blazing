@@ -1026,9 +1026,10 @@ fn run_app() -> Result<()> {
         }
     };
 
-    // Register URI schemes and UAC-free elevation helper off the main startup path
+    // Register URI schemes, migrate legacy autostart path, and refresh elevation helper off startup path
     std::thread::spawn(|| {
         register_uri_schemes();
+        qzyrium_desktop::startup::refresh_auto_start_exe_path();
         ensure_elevation_task();
     });
 
@@ -1553,6 +1554,7 @@ fn run_app() -> Result<()> {
                                         let _ = tx_close.send(UiWindowCmd::HidePopup);
                                     });
                                 cx.open_window(opts, |window, cx| {
+                                    window.set_window_title(qzyrium_desktop::PRODUCT_NAME);
                                     let view = cx.new(|cx| {
                                         tray_popup::TrayPopupView::new(
                                             st_pop, on_open, on_close, cx,

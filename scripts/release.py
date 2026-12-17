@@ -21,7 +21,8 @@ EXT = ".exe" if OS == "windows" else ""
 LOCK = json.loads((ROOT / "scripts/resources.lock.json").read_text())
 VERSION = tomllib.loads((ROOT / "crates/qzyrium-desktop/Cargo.toml").read_text())["package"]["version"]
 NAME = f"Qzyrium-clash-Blazing_{VERSION}_x64"
-APP = "qzyrium-vpn" + EXT
+CARGO_BIN = "qzyrium-vpn" + EXT
+APP = "Qzyrium - Clash (Blaze).exe" if OS == "windows" else "qzyrium-vpn"
 CORE = "mihomo" + EXT
 
 
@@ -111,7 +112,7 @@ def prepare(dest, source=None):
 def bundle(dest, source):
     meta = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version=1", "--no-deps"], cwd=ROOT))
-    binary = Path(meta["target_directory"]) / "release" / APP
+    binary = Path(meta["target_directory"]) / "release" / CARGO_BIN
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(binary, dest / APP)
     prepare(dest / "resources", source)

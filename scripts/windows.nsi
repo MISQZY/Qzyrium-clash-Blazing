@@ -1,6 +1,7 @@
 Unicode true
 !include "FileFunc.nsh"
 !define PRODUCT "Qzyrium - Clash (Blaze)"
+!define APP_EXE "${PRODUCT}.exe"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\QzyriumBlazing"
 Name "${PRODUCT} ${VERSION}"
 OutFile "${OUTPUT}"
@@ -8,7 +9,12 @@ Icon "..\resources\icon.ico"
 RequestExecutionLevel user
 VIProductVersion "${FILEVERSION}"
 VIAddVersionKey /LANG=1033 "ProductName" "${PRODUCT}"
-VIAddVersionKey /LANG=1033 "FileDescription" "${PRODUCT}"
+!ifdef SETUP
+  VIAddVersionKey /LANG=1033 "FileDescription" "${PRODUCT} Setup"
+!else
+  VIAddVersionKey /LANG=1033 "FileDescription" "${PRODUCT}"
+!endif
+VIAddVersionKey /LANG=1033 "InternalName" "${PRODUCT}"
 VIAddVersionKey /LANG=1033 "CompanyName" "MISQZY"
 VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
@@ -54,25 +60,27 @@ Section
   File /r "${PAYLOAD}\*"
   StrCmp $CheckBundle 1 0 normal
     ClearErrors
-    ExecWait '"$INSTDIR\qzyrium-vpn.exe" --check-bundle' $0
+    ExecWait '"$INSTDIR\${APP_EXE}" --check-bundle' $0
     IfErrors failed
     SetErrorLevel $0
     Quit
   normal:
   !ifdef SETUP
+    Delete "$INSTDIR\qzyrium-vpn.exe"
     Delete "$DESKTOP\Qzyrium-clash Blazing.lnk"
     Delete "$SMPROGRAMS\Qzyrium-clash Blazing.lnk"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
-    CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\qzyrium-vpn.exe"
-    CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\qzyrium-vpn.exe"
+    CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${APP_EXE}"
+    CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\${APP_EXE}"
     WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${PRODUCT}"
+    WriteRegStr HKCU "${UNINSTALL}" "Publisher" "MISQZY"
     WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
-    WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\qzyrium-vpn.exe"
+    WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
     WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   !else
     ClearErrors
-    ExecWait '"$INSTDIR\qzyrium-vpn.exe" --portable $R0' $0
+    ExecWait '"$INSTDIR\${APP_EXE}" --portable $R0' $0
     IfErrors failed
     SetErrorLevel $0
   !endif
@@ -86,6 +94,7 @@ SectionEnd
 Section "Uninstall"
   Delete "$DESKTOP\${PRODUCT}.lnk"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+  Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\qzyrium-vpn.exe"
   Delete "$INSTDIR\resources\sidecar\mihomo.exe"
   Delete "$INSTDIR\resources\files\country.mmdb"

@@ -218,3 +218,51 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
     }
     Ok(())
 }
+
+/// If an existing Windows HKCU `Run` autostart entry still points to the legacy `qzyrium-vpn.exe`
+/// in the same installation directory, seamlessly update it to the current executable path
+/// (`Qzyrium - Clash (Blaze).exe`) while preserving `--silent`.
+pub fn refresh_auto_start_exe_path() {
+    #[cfg(windows)]
+    {
+        if std::env::args_os().skip(1).any(|a| a == "--portable")
+            || std::env::var_os("QZYRIUM_USER_DATA").is_some_and(|v| !v.is_empty())
+        {
+            return;
+        }
+        use winreg::enums::*;
+        use winreg::RegKey;
+
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let Some(install_dir) = exe.parent() else {
+            return;
+        };
+        let legacy_exe = install_dir
+            .join("qzyrium-vpn.exe")
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok(run_key) = hkcu.open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Run",
+            KEY_READ | KEY_SET_VALUE,
+        ) else {
+            return;
+        };
+        let Ok(existing): Result<String, _> = run_key.get_value(crate::PRODUCT_NAME) else {
+            return;
+        };
+        if existing.to_ascii_lowercase().contains(&legacy_exe) {
+            let silent = existing.contains("--silent");
+            let exe_str = exe.to_string_lossy();
+            let updated = if silent {
+                format!("\"{exe_str}\" --silent")
+            } else {
+                format!("\"{exe_str}\"")
+            };
+            let _ = run_key.set_value(crate::PRODUCT_NAME, &updated);
+            info!("Migrated Windows autostart entry to {}", exe_str);
+        }
+    }
+}

@@ -57,7 +57,8 @@ mod handoff {
         HSTRING::from("Local\\QzyriumElevatedReady-Task")
     }
 
-    const ELEVATE_TASK_NAME: &str = "Qzyrium-clash-blazing-elevate";
+    const ELEVATE_TASK_NAME: &str = "Qzyrium - Clash (Blaze) Elevate";
+    const LEGACY_ELEVATE_TASK_NAME: &str = "Qzyrium-clash-blazing-elevate";
 
     fn system32_schtasks() -> std::path::PathBuf {
         let root = std::env::var_os("SystemRoot")
@@ -224,7 +225,12 @@ mod handoff {
         }
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = std::process::Command::new(system32_schtasks())
+        let schtasks = system32_schtasks();
+        let _ = std::process::Command::new(&schtasks)
+            .args(["/Delete", "/TN", LEGACY_ELEVATE_TASK_NAME, "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        let _ = std::process::Command::new(schtasks)
             .args([
                 "/Create",
                 "/TN",
@@ -415,14 +421,27 @@ pub fn register_uri_schemes() {
         };
         let exe_str = exe.to_string_lossy().to_string();
         let command = format!("\"{}\" \"%1\"", exe_str);
+        let icon_val = format!("\"{}\",0", exe_str);
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Some(exe_name) = exe.file_name().and_then(|n| n.to_str()) {
+            let app_key_path = format!(r"Software\Classes\Applications\{}", exe_name);
+            if let Ok((app_key, _)) = hkcu.create_subkey(&app_key_path) {
+                let _ = app_key.set_value("FriendlyAppName", &crate::PRODUCT_NAME);
+            }
+        }
         for scheme in ["clash", "clash-meta", "clashmeta", "qzyrium", "mihomo"] {
             let base = format!(r"Software\Classes\{}", scheme);
             let Ok((scheme_key, _)) = hkcu.create_subkey(&base) else {
                 continue;
             };
-            let _ = scheme_key.set_value("", &format!("URL:Qzyrium {} Protocol", scheme));
+            let _ = scheme_key.set_value(
+                "",
+                &format!("URL:{} ({}) Protocol", crate::PRODUCT_NAME, scheme),
+            );
             let _ = scheme_key.set_value("URL Protocol", &"");
+            if let Ok((icon_key, _)) = hkcu.create_subkey(format!(r"{}\DefaultIcon", base)) {
+                let _ = icon_key.set_value("", &icon_val);
+            }
             if let Ok((cmd_key, _)) = hkcu.create_subkey(format!(r"{}\shell\open\command", base)) {
                 let current: String = cmd_key.get_value("").unwrap_or_default();
                 if current != command {
