@@ -459,17 +459,26 @@ impl MihomoSupervisor {
         }
 
         // Perform HTTP graceful shutdown OUTSIDE `self.child` mutex so `is_running()` never stalls!
+        // Give Windows enough time to tear down Wintun, restore IP routes, and release DNS settings
+        // so hard termination never leaves stale routes or adapters behind.
         if let Some(client) = api {
-            let _ = tokio::time::timeout(
-                Duration::from_millis(600),
+            let tun_disabled = tokio::time::timeout(
+                Duration::from_millis(2000),
                 client.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
             )
-            .await;
+            .await
+            .is_ok();
             let _ = tokio::time::timeout(
-                Duration::from_millis(400),
+                Duration::from_millis(600),
                 client.close_all_connections(),
             )
             .await;
+            #[cfg(windows)]
+            if tun_disabled {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            #[cfg(not(windows))]
+            let _ = tun_disabled;
         }
 
         let mut lock = self.child.lock().await;
