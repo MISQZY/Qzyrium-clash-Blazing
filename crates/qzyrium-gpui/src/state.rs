@@ -21,8 +21,9 @@ use qzyrium_core::service_check::{
     default_service_check_targets, remnawave_geocheck_targets, run_service_checks_for_node,
 };
 use qzyrium_core::updater::{
-    AppReleaseTarget, check_app_update, check_core_release, download_app_installer,
-    download_geo_file, fetch_whats_new_releases, fetch_whats_new_releases_since,
+    AppReleaseTarget, check_app_update_with_proxy, check_core_release,
+    download_app_installer_with_proxy, download_geo_file, fetch_whats_new_releases,
+    fetch_whats_new_releases_since,
 };
 use qzyrium_core::{
     ActiveConfigBuilder, AddProfileDto, ConnectionItem, CoreVersionInfo, CustomLocalizationPack,
@@ -494,6 +495,8 @@ pub struct AppState {
     pub app_update_installer_sha256: Option<String>,
     pub app_checking_update: bool,
     pub app_downloading_update: bool,
+    pub app_update_check_succeeded: bool,
+    app_update_periodic_started: bool,
     pub error: Option<String>,
     pub warning: Option<String>,
 
@@ -609,6 +612,8 @@ impl AppState {
             app_update_installer_sha256: None,
             app_checking_update: false,
             app_downloading_update: false,
+            app_update_check_succeeded: false,
+            app_update_periodic_started: false,
             error: None,
             warning: None,
             traffic: TrafficSample::default(),
@@ -839,6 +844,7 @@ impl AppState {
                 if settings["general"]["autoCheckUpdates"].as_bool().unwrap_or(true) {
                     state.check_for_app_updates(false, cx);
                 }
+                state.ensure_periodic_app_update_check(cx);
 
                 // Fetch direct origin for 3D Globe
                 state.refresh_globe_origin(cx);
@@ -1518,6 +1524,23 @@ impl AppState {
                             s.fetch_rules(cx);
                             s.fetch_connections(cx);
                             s.recompute_globe_locations();
+                            if !s.app_update_check_succeeded
+                                && s.settings["general"]["autoCheckUpdates"]
+                                    .as_bool()
+                                    .unwrap_or(true)
+                            {
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_secs(3))
+                                        .await;
+                                    let _ = this.update(cx, |s, cx| {
+                                        if !s.app_update_check_succeeded && !s.app_checking_update {
+                                            s.check_for_app_updates(false, cx);
+                                        }
+                                    });
+                                })
+                                .detach();
+                            }
                         } else {
                             s.core_status = CoreState::Stopped;
                             s.clear_session();
@@ -3476,6 +3499,38 @@ impl AppState {
         self.services.hooks.enter_core_only();
     }
 
+    fn local_proxy_url(&self) -> Option<String> {
+        (self.core_status == CoreState::Running && self.effective_core.mixed_port > 0)
+            .then(|| format!("http://127.0.0.1:{}", self.effective_core.mixed_port))
+    }
+
+    fn ensure_periodic_app_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.app_update_periodic_started {
+            return;
+        }
+        self.app_update_periodic_started = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(6 * 60 * 60))
+                .await;
+            let keep_going = this
+                .update(cx, |s, cx| {
+                    if s.settings["general"]["autoCheckUpdates"]
+                        .as_bool()
+                        .unwrap_or(true)
+                        && !s.app_checking_update
+                    {
+                        s.check_for_app_updates(false, cx);
+                    }
+                })
+                .is_ok();
+            if !keep_going {
+                break;
+            }
+        })
+        .detach();
+    }
+
     pub fn download_and_launch_app_update(&mut self, cx: &mut Context<Self>) {
         if self.app_downloading_update {
             return;
@@ -3487,6 +3542,7 @@ impl AppState {
             return;
         };
         let expected_sha = self.app_update_installer_sha256.clone();
+        let fallback_proxy = self.local_proxy_url();
         self.app_downloading_update = true;
         cx.notify();
         let services = self.services.clone();
@@ -3496,11 +3552,12 @@ impl AppState {
                 .tokio
                 .clone()
                 .spawn(async move {
-                    download_app_installer(
+                    download_app_installer_with_proxy(
                         AppReleaseTarget::Desktop,
                         &installer_url,
                         expected_sha.as_deref(),
                         &dest_dir,
+                        fallback_proxy.as_deref(),
                     )
                     .await
                 })
@@ -3531,12 +3588,18 @@ impl AppState {
         self.app_checking_update = true;
         cx.notify();
         let services = self.services.clone();
+        let fallback_proxy = self.local_proxy_url();
         cx.spawn(async move |this, cx| {
             let res = services
                 .tokio
                 .clone()
                 .spawn(async move {
-                    check_app_update(AppReleaseTarget::Desktop, &services.app_version).await
+                    check_app_update_with_proxy(
+                        AppReleaseTarget::Desktop,
+                        &services.app_version,
+                        fallback_proxy.as_deref(),
+                    )
+                    .await
                 })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
@@ -3544,23 +3607,35 @@ impl AppState {
                 s.app_checking_update = false;
                 match res {
                     Ok(status) => {
+                        s.app_update_check_succeeded = true;
                         if status.update_available {
+                            let is_new_notice = s.app_update_version.as_deref()
+                                != Some(status.latest_version.as_str());
                             s.app_update_version = Some(status.latest_version.clone());
                             s.app_update_url = status.release_url;
                             s.app_update_installer_url = status.installer_url;
                             s.app_update_installer_sha256 = status.installer_sha256;
-                            let msg = cx.t_args(
-                                "networksettings",
-                                "updateAvailable",
-                                &[("version", &status.latest_version)],
-                            );
-                            s.push_toast(msg, ToastKind::Info, cx);
-                        } else if notify_up_to_date {
-                            let msg = cx.t("networksettings", "latestVersionInstalled");
-                            s.push_toast(msg, ToastKind::Success, cx);
+                            if is_new_notice || notify_up_to_date {
+                                let msg = cx.t_args(
+                                    "networksettings",
+                                    "updateAvailable",
+                                    &[("version", &status.latest_version)],
+                                );
+                                s.push_toast(msg, ToastKind::Info, cx);
+                            }
+                        } else {
+                            s.app_update_version = None;
+                            s.app_update_url = None;
+                            s.app_update_installer_url = None;
+                            s.app_update_installer_sha256 = None;
+                            if notify_up_to_date {
+                                let msg = cx.t("networksettings", "latestVersionInstalled");
+                                s.push_toast(msg, ToastKind::Success, cx);
+                            }
                         }
                     }
                     Err(e) => {
+                        tracing::warn!("App update check failed: {e}");
                         if notify_up_to_date {
                             s.push_toast(e.to_string(), ToastKind::Error, cx);
                         }

@@ -168,7 +168,7 @@ pub fn render_sidebar(
         .as_bool()
         .unwrap_or(false);
     let app_update_version = s.app_update_version.clone();
-    let app_update_url = s.app_update_url.clone();
+    let app_downloading_update = s.app_downloading_update;
     let tour_open = s.tour_open;
 
     let animate = window.is_window_active()
@@ -424,16 +424,25 @@ pub fn render_sidebar(
                         // UpdateIndicator badge if a newer app version is available
                         .when_some(app_update_version, |g, ver| {
                             let st = state_entity.clone();
-                            let url = app_update_url.clone();
                             let hover_bg = p.primary.opacity(0.22);
+                            let tip = cx.t_args(
+                                "networksettings",
+                                "updateAvailable",
+                                &[("version", &ver)],
+                            );
+                            let dl_label = if app_downloading_update {
+                                cx.t("networksettings", "updateDownloading")
+                            } else {
+                                format!("v{}", ver)
+                            };
                             g.child(
                                 div()
                                     .id("sidebar-update-indicator")
                                     .flex()
                                     .items_center()
                                     .gap(px(10.0))
-                                    .min_h(px(44.0))
-                                    .mb(px(8.0))
+                                    .min_h(px(40.0))
+                                    .mb(px(6.0))
                                     .px(px(10.0))
                                     .when(!open, |b| {
                                         b.flex_col().justify_center().gap(px(4.0)).px(px(0.0))
@@ -442,23 +451,30 @@ pub fn render_sidebar(
                                         b.size(px(36.0)).min_h(px(36.0)).mb(px(0.0)).gap(px(2.0))
                                     })
                                     .rounded(px(8.0))
-                                    .bg(p.primary.opacity(0.12))
+                                    .bg(p.primary.opacity(0.14))
+                                    .border_1()
+                                    .border_color(p.primary.opacity(0.32))
                                     .text_xs()
                                     .font_medium()
                                     .text_color(p.primary)
                                     .cursor_pointer()
+                                    .tooltip(app_tooltip(tip))
                                     .hover(move |s| s.bg(hover_bg))
                                     .on_click(move |_, _, cx| {
-                                        if let Some(ref u) = url {
-                                            let _ = st
-                                                .read(cx)
-                                                .services
-                                                .hooks
-                                                .open_external_url(u.clone());
-                                        }
+                                        st.update(cx, |s, cx| s.download_and_launch_app_update(cx));
                                     })
                                     .child(lucide_icon("download", px(14.0), p.primary))
-                                    .when(open, |b| b.child(format!("v{}", ver))),
+                                    .when(show_labels, |b| {
+                                        b.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .opacity(label_alpha)
+                                                .child(dl_label),
+                                        )
+                                    }),
                             )
                         })
                         .child(settings_btn),
