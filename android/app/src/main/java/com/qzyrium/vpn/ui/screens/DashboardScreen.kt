@@ -51,8 +51,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -244,7 +248,7 @@ fun DashboardScreen(
                 .clipToBounds(),
         ) {
             val totalHeight = maxHeight
-            val minPanelHeight = 126.dp.coerceAtMost((totalHeight * 0.45f).coerceAtLeast(100.dp))
+            val minPanelHeight = 134.dp.coerceAtMost((totalHeight * 0.45f).coerceAtLeast(108.dp))
             val maxPanelHeight = (totalHeight * 0.68f)
                 .coerceAtLeast(minPanelHeight)
                 .coerceAtMost(508.dp)
@@ -307,8 +311,69 @@ fun DashboardScreen(
             val isExpandedLayerActive by remember {
                 derivedStateOf { sheetProgress.value > 0.02f }
             }
+            val isExpandedInteractive by remember {
+                derivedStateOf { sheetProgress.value > 0.55f }
+            }
+            val bodyScrollState = rememberScrollState()
 
-            val dragModifier = Modifier.pointerInput(travelPx) {
+            val settleSheet: (Float) -> Unit = { velY ->
+                val velProgress = if (travelPx > 1f) -velY / travelPx else 0f
+                val nextExpanded = when {
+                    velProgress > 0.35f -> true
+                    velProgress < -0.35f -> false
+                    panelExpanded -> sheetProgress.value > 0.72f
+                    else -> sheetProgress.value >= 0.28f
+                }
+                animateSheetTo(nextExpanded, velProgress)
+            }
+
+            // NestedScrollConnection lets the user pull the expanded sheet down from ANYWHERE inside
+            // the card (as long as the inner body is at the top of scroll) — no hunting for a tiny pill!
+            val sheetNestedScroll = remember(travelPx, bodyScrollState, panelExpanded) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (source != NestedScrollSource.UserInput || travelPx <= 1f) return Offset.Zero
+                        val dy = available.y
+                        val cur = sheetProgress.value
+                        // While sheet is partially open/closed, OR pulling down from top of scroll
+                        val shouldConsume = (cur < 0.999f && dy != 0f) ||
+                            (cur >= 0.999f && dy > 0f && bodyScrollState.value == 0)
+                        if (!shouldConsume) return Offset.Zero
+                        val next = (cur - dy / travelPx).coerceIn(0f, 1f)
+                        val consumedY = (cur - next) * travelPx
+                        scope.launch { sheetProgress.snapTo(next) }
+                        return Offset(0f, consumedY)
+                    }
+
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource,
+                    ): Offset {
+                        if (source != NestedScrollSource.UserInput || travelPx <= 1f) return Offset.Zero
+                        val dy = available.y
+                        if (dy > 0f && bodyScrollState.value == 0) {
+                            val cur = sheetProgress.value
+                            val next = (cur - dy / travelPx).coerceIn(0f, 1f)
+                            val consumedY = (cur - next) * travelPx
+                            scope.launch { sheetProgress.snapTo(next) }
+                            return Offset(0f, consumedY)
+                        }
+                        return Offset.Zero
+                    }
+
+                    override suspend fun onPreFling(available: Velocity): Velocity {
+                        val cur = sheetProgress.value
+                        val draggingSheet = cur in 0.001f..0.999f ||
+                            (cur >= 0.999f && bodyScrollState.value == 0 && available.y > 220f)
+                        if (!draggingSheet) return Velocity.Zero
+                        settleSheet(available.y)
+                        return Velocity(0f, available.y)
+                    }
+                }
+            }
+
+            val dragModifier = Modifier.pointerInput(travelPx, panelExpanded) {
                 val velocityTracker = VelocityTracker()
                 var trackedY = 0f
                 detectVerticalDragGestures(
@@ -319,16 +384,10 @@ fun DashboardScreen(
                     },
                     onDragEnd = {
                         val velY = velocityTracker.calculateVelocity().y
-                        val velProgress = if (travelPx > 1f) -velY / travelPx else 0f
-                        val nextExpanded = when {
-                            velProgress > 0.55f -> true
-                            velProgress < -0.55f -> false
-                            else -> sheetProgress.value >= 0.45f
-                        }
-                        animateSheetTo(nextExpanded, velProgress)
+                        settleSheet(velY)
                     },
                     onDragCancel = {
-                        animateSheetTo(sheetProgress.value >= 0.5f, 0f)
+                        settleSheet(0f)
                     },
                     onVerticalDrag = { change, dragAmount ->
                         change.consume()
@@ -350,21 +409,23 @@ fun DashboardScreen(
                     .padding(horizontal = 10.dp)
                     .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                     .background(c.card)
-                    .then(dragModifier),
+                    .nestedScroll(sheetNestedScroll),
             ) {
+                // Generous 44dp accessible drag/tap handle at top of sheet
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(32.dp)
+                        .height(44.dp)
+                        .then(dragModifier)
                         .clickable { animateSheetTo(sheetProgress.value < 0.5f, 0f) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(36.dp)
-                            .height(4.dp)
+                            .width(44.dp)
+                            .height(4.5.dp)
                             .clip(RoundedCornerShape(99.dp))
-                            .background(c.mutedForeground.copy(alpha = 0.35f)),
+                            .background(c.mutedForeground.copy(alpha = 0.42f)),
                     )
                 }
 
@@ -399,7 +460,7 @@ fun DashboardScreen(
                             liveMetricsActive = isExpandedLayerActive,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
+                                .verticalScroll(bodyScrollState, enabled = isExpandedInteractive),
                         )
                     }
 
@@ -409,7 +470,8 @@ fun DashboardScreen(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
-                                .height((minPanelHeight - 32.dp).coerceAtLeast(64.dp))
+                                .height((minPanelHeight - 44.dp).coerceAtLeast(68.dp))
+                                .then(dragModifier)
                                 .graphicsLayer {
                                     val p = sheetProgress.value
                                     alpha = (1f - p * 2.4f).coerceIn(0f, 1f)
@@ -494,14 +556,17 @@ private fun CollapsedControlBar(
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .clickable(onClick = onExpand)
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(start = 16.dp, end = 10.dp, top = 2.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clickable(onClick = onExpand)
+                .padding(end = 8.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
             Text(
                 text = statusLabel,

@@ -1,5 +1,6 @@
 package com.qzyrium.vpn.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.Locale
@@ -213,6 +214,7 @@ data class GlobePoint(
     val city: String? = null,
 )
 
+@Immutable
 @Serializable
 data class GlobeRoute(
     val id: String = "",
@@ -226,6 +228,7 @@ data class GlobeRoute(
     val isChainSegment: Boolean = false,
 )
 
+@Immutable
 @Serializable
 data class GlobeLocations(
     val origin: GlobePoint? = null,

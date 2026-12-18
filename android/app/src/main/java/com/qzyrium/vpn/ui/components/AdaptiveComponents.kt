@@ -1033,7 +1033,7 @@ fun DesktopPowerButton(
     ) {
         Box(
             modifier = Modifier
-                .size(buttonSize)
+                .size(buttonSize + 10.dp)
                 .clip(CircleShape)
                 .semantics {
                     contentDescription = toggleDesc

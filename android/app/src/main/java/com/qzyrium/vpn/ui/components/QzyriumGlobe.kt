@@ -4,9 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas as AndroidCanvas
-import android.graphics.DashPathEffect
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -261,6 +259,8 @@ private class CachedBgBitmapHolder {
     var bitmap: Bitmap? = null
     var width: Int = 0
     var height: Int = 0
+    var drawLeft: Float = 0f
+    var drawTop: Float = 0f
     var key: Int = 0
 
     fun getOrRender(
@@ -276,23 +276,35 @@ private class CachedBgBitmapHolder {
         showGlow: Boolean,
         rimStrokePx: Float,
     ): Bitmap? {
-        if (w <= 4 || h <= 4) return null
-        var hash = w * 31 + h
+        if (w <= 4 || h <= 4 || radius <= 2f) return null
+        // Tight-crop bitmap to the globe+glow bounding box instead of full-viewport ARGB_8888 (saves ~60% RAM & fill-rate)
+        val extent = if (showGlow) (radius * 1.48f) else (radius + rimStrokePx * 2f + 4f)
+        val bw = (kotlin.math.ceil(extent * 2f).toInt()).coerceIn(8, w)
+        val bh = (kotlin.math.ceil(extent * 2f).toInt()).coerceIn(8, h)
+        val left = (cx - bw * 0.5f).coerceIn(0f, (w - bw).coerceAtLeast(0).toFloat())
+        val top = (cy - bh * 0.5f).coerceIn(0f, (h - bh).coerceAtLeast(0).toFloat())
+        val localCx = cx - left
+        val localCy = cy - top
+
+        var hash = bw * 31 + bh
         hash = hash * 31 + surfaceArgb
         hash = hash * 31 + rimArgb
         hash = hash * 31 + glowInnerArgb
         hash = hash * 31 + glowMidArgb
         hash = hash * 31 + if (showGlow) 1 else 0
+        hash = hash * 31 + (radius * 10f).toInt()
         val existing = bitmap
-        if (existing != null && !existing.isRecycled && width == w && height == h && key == hash) {
+        if (existing != null && !existing.isRecycled && width == bw && height == bh && key == hash) {
+            drawLeft = left
+            drawTop = top
             return existing
         }
-        val target = if (existing != null && !existing.isRecycled && width == w && height == h) {
+        val target = if (existing != null && !existing.isRecycled && width == bw && height == bh) {
             existing.eraseColor(android.graphics.Color.TRANSPARENT)
             existing
         } else {
             existing?.recycle()
-            runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
+            runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
         }
 
         val canvas = AndroidCanvas(target)
@@ -302,29 +314,31 @@ private class CachedBgBitmapHolder {
             val glowRadius = (radius * 1.46f).coerceAtLeast(1f)
             paint.style = Paint.Style.FILL
             paint.shader = RadialGradient(
-                cx,
-                cy,
+                localCx,
+                localCy,
                 glowRadius,
                 intArrayOf(glowInnerArgb, glowMidArgb, android.graphics.Color.TRANSPARENT),
                 floatArrayOf(0f, 0.56f, 1f),
                 Shader.TileMode.CLAMP,
             )
-            canvas.drawCircle(cx, cy, glowRadius, paint)
+            canvas.drawCircle(localCx, localCy, glowRadius, paint)
             paint.shader = null
         }
 
         paint.style = Paint.Style.FILL
         paint.color = surfaceArgb
-        canvas.drawCircle(cx, cy, radius, paint)
+        canvas.drawCircle(localCx, localCy, radius, paint)
 
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = rimStrokePx
         paint.color = rimArgb
-        canvas.drawCircle(cx, cy, radius, paint)
+        canvas.drawCircle(localCx, localCy, radius, paint)
 
         bitmap = target
-        width = w
-        height = h
+        width = bw
+        height = bh
+        drawLeft = left
+        drawTop = top
         key = hash
         return target
     }
@@ -334,6 +348,8 @@ private class CachedBgBitmapHolder {
         bitmap = null
         width = 0
         height = 0
+        drawLeft = 0f
+        drawTop = 0f
         key = 0
     }
 }
@@ -503,11 +519,12 @@ fun QzyriumGlobe(
             isFakeBoldText = true
         }
     }
-    val arcPath = remember { Path() }
+    val arcLinesBuf = remember { FloatArray((ARC_SEGS + 2) * 4) }
+    val dashLinesBuf = remember { FloatArray((ARC_SEGS + 2) * 4) }
     val endpointsBuf = remember { ArrayList<ProjectedEndpoint>(12) }
     val placedLabelsBuf = remember { ArrayList<PlacedLabelBox>(12) }
-    val cachedDashPhaseHolder = remember { floatArrayOf(Float.NaN) }
-    val cachedDashEffectHolder = remember { arrayOf<DashPathEffect?>(null) }
+    val dyOffsetsBuf = remember { FloatArray(5) }
+    val candidatesXBuf = remember { FloatArray(2) }
 
     // Unified draw-phase VSync loop:
     // - Runs at full VSync while user is dragging, coasting, or tunnels are revealing.
@@ -703,10 +720,6 @@ fun QzyriumGlobe(
                 leaderPaint.strokeWidth = 1.0f * this.density
                 labelPaint.textSize = (if (autoRotate) 12.5f else 11.5f) * this.density
 
-                val dashOn = 10f * this.density
-                val dashOff = 10f * this.density
-                val dashIntervals = floatArrayOf(dashOn, dashOff)
-
                 val cachedBg = bgHolder.getOrRender(
                     w = wInt,
                     h = hInt,
@@ -750,9 +763,9 @@ fun QzyriumGlobe(
                     drawIntoCanvas { canvas ->
                         val nc = canvas.nativeCanvas
 
-                        // 0 & 1. Blit pre-rendered sphere + radial glow in a single GPU texture copy
+                        // 0 & 1. Blit pre-rendered sphere + radial glow in a single tight-cropped GPU texture copy
                         if (cachedBg != null && !cachedBg.isRecycled) {
-                            nc.drawBitmap(cachedBg, 0f, 0f, null)
+                            nc.drawBitmap(cachedBg, bgHolder.drawLeft, bgHolder.drawTop, null)
                         }
 
                         // 2. Single batched drawPoints call for all front-hemisphere land dots
@@ -812,16 +825,7 @@ fun QzyriumGlobe(
                                 0.80f - 0.36f * easeOutCubic((tDraw - 0.2f) / 0.8f)
                             }
                             val dashFade = easeOutCubic((routeAge - 1.35f) / 0.75f)
-                            val dashEffect = if (dashFade > 0.02f) {
-                                val quantized = floor(dashPhase * 4f) * 0.25f
-                                if (cachedDashEffectHolder[0] == null || cachedDashPhaseHolder[0] != quantized) {
-                                    cachedDashPhaseHolder[0] = quantized
-                                    cachedDashEffectHolder[0] = DashPathEffect(dashIntervals, -quantized * this.density)
-                                }
-                                cachedDashEffectHolder[0]
-                            } else {
-                                null
-                            }
+                            val dashShift = (dashPhase * 0.25f)
 
                             endpointsBuf.clear()
 
@@ -829,22 +833,22 @@ fun QzyriumGlobe(
                                 val routeArgb = routeColorsArgb[Math.floorMod(route.colorIndex, routeColorsArgb.size)]
                                 val rgb = routeArgb and 0x00FFFFFF
 
-                                // Tunnel arcs
+                                // Tunnel arcs drawn via flat batched drawLines (zero Skia Path/DashPathEffect GPU mask stalls!)
                                 val arcAlphaByte = (baseArcAlpha * markersAlpha * 255f).toInt().coerceIn(0, 255)
                                 arcPaint.color = (arcAlphaByte shl 24) or rgb
                                 val dashAlphaByte = (dashFade * markersAlpha * 245f).toInt().coerceIn(0, 255)
                                 dashPaint.color = (dashAlphaByte shl 24) or rgb
-                                dashPaint.pathEffect = dashEffect
+                                val drawDashes = dashFade > 0.02f && dashAlphaByte > 4
 
                                 for (seg in route.arcSegments) {
                                     val segVertCount = seg.size / 3
                                     if (segVertCount < 2) continue
                                     val limit = drawProgress * (segVertCount - 1)
-                                    arcPath.rewind()
+                                    var arcOut = 0
+                                    var dashOut = 0
                                     var hasPrev = false
                                     var prevX = 0f
                                     var prevY = 0f
-                                    var hasSegment = false
 
                                     for (i in 0 until segVertCount) {
                                         if (i.toFloat() > limit + 0.999f) break
@@ -866,21 +870,33 @@ fun QzyriumGlobe(
                                             val frac = (limit + 1f - i.toFloat()).coerceIn(0f, 1f)
                                             val endX = prevX + (px - prevX) * frac
                                             val endY = prevY + (py - prevY) * frac
-                                            arcPath.lineTo(endX, endY)
-                                            hasSegment = true
-                                        } else {
-                                            arcPath.moveTo(px, py)
+                                            if (arcOut + 4 <= arcLinesBuf.size) {
+                                                arcLinesBuf[arcOut++] = prevX
+                                                arcLinesBuf[arcOut++] = prevY
+                                                arcLinesBuf[arcOut++] = endX
+                                                arcLinesBuf[arcOut++] = endY
+                                            }
+                                            if (drawDashes) {
+                                                // Smooth flowing dashed highlight along segment index without DashPathEffect
+                                                val cycle = ((i.toFloat() - dashShift) % 4f + 4f) % 4f
+                                                if (cycle < 1.85f && dashOut + 4 <= dashLinesBuf.size) {
+                                                    dashLinesBuf[dashOut++] = prevX
+                                                    dashLinesBuf[dashOut++] = prevY
+                                                    dashLinesBuf[dashOut++] = endX
+                                                    dashLinesBuf[dashOut++] = endY
+                                                }
+                                            }
                                         }
                                         prevX = px
                                         prevY = py
                                         hasPrev = true
                                     }
 
-                                    if (hasSegment) {
-                                        nc.drawPath(arcPath, arcPaint)
-                                        if (dashEffect != null && dashAlphaByte > 4) {
-                                            nc.drawPath(arcPath, dashPaint)
-                                        }
+                                    if (arcOut >= 4) {
+                                        nc.drawLines(arcLinesBuf, 0, arcOut, arcPaint)
+                                    }
+                                    if (dashOut >= 4) {
+                                        nc.drawLines(dashLinesBuf, 0, dashOut, dashPaint)
                                     }
                                 }
 
@@ -951,7 +967,11 @@ fun QzyriumGlobe(
                                 val padY = 10f * this.density
                                 val textOffsetX = 9f * this.density
                                 val rowH = 18f * this.density
-                                val dyOffsets = floatArrayOf(0f, -rowH, rowH, -rowH * 2f, rowH * 2f)
+                                dyOffsetsBuf[0] = 0f
+                                dyOffsetsBuf[1] = -rowH
+                                dyOffsetsBuf[2] = rowH
+                                dyOffsetsBuf[3] = -rowH * 2f
+                                dyOffsetsBuf[4] = rowH * 2f
 
                                 for (ep in endpointsBuf) {
                                     if (ep.label.isBlank()) continue
@@ -959,12 +979,14 @@ fun QzyriumGlobe(
                                     val textW = labelPaint.measureText(text) + 4f * this.density
 
                                     var placed = false
-                                    for (dy in dyOffsets) {
+                                    for (dyIdx in 0 until 5) {
                                         if (placed) break
-                                        val ly = ep.y + dy
+                                        val ly = ep.y + dyOffsetsBuf[dyIdx]
                                         if (ly - padY < padY || ly + padY > h - padY) continue
-                                        val candidatesX = floatArrayOf(ep.x + textOffsetX, ep.x - textW - textOffsetX)
-                                        for (lx in candidatesX) {
+                                        candidatesXBuf[0] = ep.x + textOffsetX
+                                        candidatesXBuf[1] = ep.x - textW - textOffsetX
+                                        for (lxIdx in 0 until 2) {
+                                            val lx = candidatesXBuf[lxIdx]
                                             if (lx < padX || lx + textW > w - padX) continue
                                             var overlaps = false
                                             for (box in placedLabelsBuf) {
