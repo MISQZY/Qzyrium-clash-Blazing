@@ -1,0 +1,292 @@
+//! Central application state and Tokio-to-GPUI async bridge.
+
+mod async_ops;
+mod background;
+mod connections;
+mod core;
+mod modals;
+mod profiles;
+mod proxies;
+mod rules;
+mod settings;
+mod types;
+mod updates;
+
+pub use types::*;
+
+use crate::theme::CustomThemePack;
+use gpui::{Context, EventEmitter};
+use qzyrium_core::background::PreparedBackgroundCrop;
+use qzyrium_core::geo::CachedProfileHeader;
+use qzyrium_core::rule_editor::VisualRuleItem;
+use qzyrium_core::service_check::default_service_check_targets;
+use qzyrium_core::{
+    CoreVersionInfo, CustomLocalizationPack, CustomLocalizationStore, EffectiveCoreSummary,
+    GlobeLocations, GlobePoint, LogMessage, LogSource, RuleItem, ServiceCheckTarget, ThemeStore,
+    TrafficAccounting, TrafficSample, WhatsNewRelease,
+};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub struct AppState {
+    pub services: Arc<CoreServices>,
+
+    // Navigation & shell
+    pub active_tab: NavTab,
+    pub sidebar_open: bool,
+    pub sidebar_position: SidebarPosition,
+    pub lite_dashboard: bool,
+    pub only_vpn_traffic: bool,
+
+    // Core / network / mode state
+    pub core_status: CoreState,
+    pub busy: bool,
+    pending_reload: bool,
+    pending_reload_confirm: bool,
+    pub mode: TunnelMode,
+    pub tun_enabled: bool,
+    pub sys_proxy_enabled: bool,
+    pub is_elevated: bool,
+    pub restarting_as_admin: bool,
+    pub core_version: String,
+    pub core_update_info: Option<CoreVersionInfo>,
+    pub core_checking: bool,
+    pub core_installing: bool,
+    pub core_restart_attempts: u32,
+    pub app_update_version: Option<String>,
+    pub app_update_url: Option<String>,
+    pub app_update_installer_url: Option<String>,
+    pub app_update_installer_sha256: Option<String>,
+    pub app_checking_update: bool,
+    pub app_downloading_update: bool,
+    pub app_update_progress: Option<u8>,
+    pub app_update_check_succeeded: bool,
+    app_update_periodic_started: bool,
+    pub error: Option<String>,
+    pub warning: Option<String>,
+
+    pub custom_background_path: Option<PathBuf>,
+    pub background_enabled: bool,
+    pub background_blur: u32,
+    pub profile_background_paths: HashMap<String, PathBuf>,
+    pub active_background_image: Option<Arc<gpui::RenderImage>>,
+    active_background_key: Option<(PathBuf, u32)>,
+    pub bg_blur_gen: u64,
+    pub background_loading: bool,
+    pub bg_crop_session: Option<PreparedBackgroundCrop>,
+
+    // Live metrics
+    pub traffic: TrafficSample,
+    pub traffic_accounting: TrafficAccounting,
+    pub session_upload: u64,
+    pub session_download: u64,
+    pub session_started_at: Option<std::time::Instant>,
+    pub memory_inuse: u64,
+
+    // Globe
+    pub globe_origin: Option<GlobePoint>,
+    pub globe_locations: Arc<GlobeLocations>,
+    pub globe_version: u64,
+    globe_chains: HashMap<Vec<String>, usize>,
+    pub globe_hovered_route: Option<String>,
+    pub globe_pinned_route: Option<String>,
+    pub active_profile_yaml_cache: String,
+    pub cached_profile_header: CachedProfileHeader,
+    pub cached_service_check_targets: Vec<ServiceCheckTarget>,
+
+    // Domain states
+    pub settings: Value,
+    pub effective_core: EffectiveCoreSummary,
+    pub proxies_ui: ProxiesUiState,
+    pub proxies_version: u64,
+    pub profiles_ui: ProfilesUiState,
+    pub connections_ui: ConnectionsUiState,
+    pub connections_version: u64,
+    connections_pending: bool,
+    pub view_suspended: bool,
+    pub rules: Arc<Vec<RuleItem>>,
+    rules_request: u64,
+    pub rules_version: u64,
+    pub rule_search: String,
+    pub log_search: String,
+    pub rule_type_filter: String,
+    pub visual_rules: Vec<VisualRuleItem>,
+    pub visual_base_rules: Vec<VisualRuleItem>,
+    pub visual_rules_initial_fingerprint: u64,
+    pub rule_editor_targets: Vec<String>,
+    pub rule_editor_dirty: bool,
+    pub rule_editor_error: Option<String>,
+
+    // Logs (dual source, O(1) ring buffer)
+    pub logs: VecDeque<Arc<LogMessage>>,
+    pub app_logs: VecDeque<Arc<LogMessage>>,
+    pub logs_version: u64,
+    pub log_source: LogSource,
+    pub log_level_filter: String,
+    pub log_auto_scroll: bool,
+    pub logs_paused: bool,
+
+    // Config preview & split tunneling modal state
+    pub config_preview_open: bool,
+    pub config_preview_yaml: gpui::SharedString,
+    pub config_preview_raw: String,
+    pub config_preview_diff: bool,
+    pub config_preview_side_by_side: bool,
+    pub split_tunnel_open: bool,
+
+    // Overlays, themes & localizations
+    pub toasts: Vec<ToastMessage>,
+    next_toast_id: u64,
+    pub tour_open: bool,
+    pub tour_step: usize,
+    pub whats_new_open: bool,
+    pub(crate) closing_dialog: Option<&'static str>,
+    pub whats_new_loading: bool,
+    pub whats_new_releases: Vec<WhatsNewRelease>,
+    pub clipboard_url: Option<String>,
+    pub clipboard_name: Option<String>,
+    pub clipboard_dismissed: HashSet<String>,
+    pub custom_themes: Vec<CustomThemePack>,
+    pub custom_localizations: Vec<CustomLocalizationPack>,
+    pub emoji_paths: HashMap<String, PathBuf>,
+    // Async safety / generation / re-entry guards
+    modal_open_gen: u64,
+    settings_save_gen: u64,
+    session_gen: u64,
+    file_dialog_open: bool,
+    geodata_downloading: HashSet<String>,
+}
+
+impl EventEmitter<StateChanged> for AppState {}
+
+impl AppState {
+    pub fn new(services: Arc<CoreServices>, _cx: &mut Context<Self>) -> Self {
+        let is_elevated = services.hooks.is_elevated();
+        let custom_themes: Vec<CustomThemePack> = ThemeStore::new(&services.data_dir)
+            .load_all()
+            .into_iter()
+            .map(CustomThemePack::from)
+            .collect();
+        let custom_localizations = CustomLocalizationStore::new(&services.data_dir).load_all();
+
+        Self {
+            services,
+            active_tab: NavTab::Dashboard,
+            sidebar_open: true,
+            sidebar_position: SidebarPosition::Left,
+            lite_dashboard: false,
+            only_vpn_traffic: true,
+            core_status: CoreState::Stopped,
+            busy: false,
+            pending_reload: false,
+            pending_reload_confirm: false,
+            mode: TunnelMode::Rule,
+            tun_enabled: false,
+            sys_proxy_enabled: false,
+            is_elevated,
+            restarting_as_admin: false,
+            core_version: String::new(),
+            core_update_info: None,
+            core_checking: false,
+            core_installing: false,
+            core_restart_attempts: 0,
+            app_update_version: None,
+            app_update_url: None,
+            app_update_installer_url: None,
+            app_update_installer_sha256: None,
+            app_checking_update: false,
+            app_downloading_update: false,
+            app_update_progress: None,
+            app_update_check_succeeded: false,
+            app_update_periodic_started: false,
+            custom_background_path: None,
+            background_enabled: true,
+            background_blur: 0,
+            profile_background_paths: HashMap::new(),
+            active_background_image: None,
+            active_background_key: None,
+            bg_blur_gen: 0,
+            background_loading: false,
+            bg_crop_session: None,
+            error: None,
+            warning: None,
+            traffic: TrafficSample::default(),
+            traffic_accounting: TrafficAccounting::default(),
+            session_upload: 0,
+            session_download: 0,
+            session_started_at: None,
+            memory_inuse: 0,
+            globe_origin: None,
+            globe_locations: Arc::new(GlobeLocations::default()),
+            globe_version: 0,
+            globe_chains: HashMap::new(),
+            globe_hovered_route: None,
+            globe_pinned_route: None,
+            active_profile_yaml_cache: String::new(),
+            cached_profile_header: CachedProfileHeader::default(),
+            cached_service_check_targets: default_service_check_targets(),
+            settings: Value::Object(Default::default()),
+            effective_core: EffectiveCoreSummary::default(),
+            proxies_ui: ProxiesUiState::default(),
+            proxies_version: 0,
+            profiles_ui: ProfilesUiState {
+                view_mode: "list".to_string(),
+                ..Default::default()
+            },
+            connections_ui: ConnectionsUiState::default(),
+            connections_version: 0,
+            connections_pending: false,
+            view_suspended: false,
+            rules: Arc::default(),
+            rules_request: 0,
+            rules_version: 0,
+            rule_search: String::new(),
+            log_search: String::new(),
+            rule_type_filter: "all".to_string(),
+            visual_rules: Vec::new(),
+            visual_base_rules: Vec::new(),
+            visual_rules_initial_fingerprint: 0,
+            rule_editor_targets: vec![
+                "DIRECT".into(),
+                "REJECT".into(),
+                "PROXY".into(),
+            ],
+            rule_editor_dirty: false,
+            rule_editor_error: None,
+            logs: VecDeque::with_capacity(512),
+            app_logs: VecDeque::with_capacity(256),
+            logs_version: 0,
+            log_source: LogSource::Mihomo,
+            log_level_filter: "all".to_string(),
+            log_auto_scroll: true,
+            logs_paused: false,
+            config_preview_open: false,
+            config_preview_yaml: Default::default(),
+            config_preview_raw: String::new(),
+            config_preview_diff: false,
+            config_preview_side_by_side: false,
+            split_tunnel_open: false,
+            toasts: Vec::new(),
+            next_toast_id: 1,
+            tour_open: false,
+            tour_step: 0,
+            whats_new_open: false,
+            closing_dialog: None,
+            whats_new_loading: false,
+            whats_new_releases: Vec::new(),
+            clipboard_url: None,
+            clipboard_name: None,
+            clipboard_dismissed: HashSet::new(),
+            custom_themes,
+            custom_localizations,
+            emoji_paths: HashMap::new(),
+            modal_open_gen: 0,
+            settings_save_gen: 0,
+            session_gen: 0,
+            file_dialog_open: false,
+            geodata_downloading: HashSet::new(),
+        }
+    }
+}

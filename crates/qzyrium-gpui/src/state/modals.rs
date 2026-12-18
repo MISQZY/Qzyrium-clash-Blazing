@@ -1,0 +1,289 @@
+//! Modal dialogs, toast notifications, tab navigation, and window view suspension.
+
+use super::{AppState, CoreState, NavTab, ToastKind, ToastMessage};
+use crate::i18n::ActiveI18n;
+use gpui::Context;
+use qzyrium_core::geo::LocalGeoIp;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+impl AppState {
+    fn clear_page_modals_for_tab(&mut self, target_tab: NavTab) {
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+        self.config_preview_open = false;
+        self.config_preview_raw = Default::default();
+        self.config_preview_yaml = Default::default();
+        self.split_tunnel_open = false;
+        self.proxies_ui.providers_open = false;
+        self.proxies_ui.providers_list = Default::default();
+        if self.proxies_ui.service_check_node.is_some() || self.proxies_ui.service_check_running {
+            self.proxies_ui.service_check_node = None;
+            self.proxies_ui.service_check_running = false;
+            self.proxies_ui.service_check_gen = self.proxies_ui.service_check_gen.wrapping_add(1);
+        }
+        self.connections_ui.quick_rule_target = None;
+        self.connections_ui.selected_id = None;
+        self.connections_ui.selected_snapshot = None;
+        self.profiles_ui.rule_editor_profile_id = None;
+        self.visual_base_rules = Default::default();
+        self.visual_rules = Default::default();
+        self.rule_editor_targets = Default::default();
+        self.rule_editor_dirty = false;
+        self.rule_editor_error = None;
+        self.profiles_ui.editor_dialog_id = None;
+        self.profiles_ui.editor_original = Default::default();
+        self.profiles_ui.info_dialog_id = None;
+        self.profiles_ui.diff_dialog_id = None;
+        self.profiles_ui.diff_raw = Default::default();
+        self.profiles_ui.diff_rendered = Default::default();
+        self.profiles_ui.delete_confirm_id = None;
+        let preserve_deep_link_add =
+            target_tab == NavTab::Profiles && self.profiles_ui.add_prefill_url.is_some();
+        if !preserve_deep_link_add {
+            self.profiles_ui.add_dialog_open = false;
+            self.profiles_ui.add_prefill_url = None;
+            self.profiles_ui.add_prefill_name = None;
+            self.profiles_ui.add_error = None;
+        }
+        if !self.whats_new_open {
+            self.closing_dialog = None;
+        }
+    }
+
+    pub fn set_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        if self.active_tab != tab {
+            self.clear_page_modals_for_tab(tab);
+            if self.active_tab == NavTab::Rules {
+                self.release_rules();
+            }
+            self.active_tab = tab;
+            if tab != NavTab::Dashboard {
+                self.globe_chains = HashMap::new();
+                LocalGeoIp::clear_cache();
+            }
+            if !self.needs_connection_rows() && !self.connections_ui.paused {
+                self.connections_ui.items = Arc::default();
+                self.connections_version = self.connections_version.wrapping_add(1);
+            }
+            if tab == NavTab::Dashboard {
+                self.recompute_globe_locations();
+                if self.core_status == CoreState::Running {
+                    self.fetch_connections(cx);
+                }
+            } else if tab == NavTab::Proxies && self.core_status == CoreState::Running {
+                self.fetch_proxies(cx);
+            } else if tab == NavTab::Rules && self.core_status == CoreState::Running {
+                self.fetch_rules(cx);
+            } else if tab == NavTab::Connections && self.core_status == CoreState::Running {
+                self.fetch_connections(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        let collapsed = !self.sidebar_open;
+        self.save_settings_patch(
+            json!({ "general": { "sidebarCollapsed": collapsed } }),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn push_toast(&mut self, message: impl Into<String>, kind: ToastKind, cx: &mut Context<Self>) {
+        self.push_rich_toast(None, message.into(), None, false, kind, cx);
+    }
+
+    pub fn push_rich_toast(
+        &mut self,
+        title: Option<String>,
+        message: String,
+        details: Option<String>,
+        show_admin_restart: bool,
+        kind: ToastKind,
+        cx: &mut Context<Self>,
+    ) {
+        let message = crate::error_i18n::localize_error_message(&message, cx.i18n());
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(ToastMessage {
+            id,
+            title,
+            message,
+            details,
+            details_expanded: false,
+            show_admin_restart,
+            kind,
+        });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+        cx.notify();
+
+        let duration_secs = if kind == ToastKind::Error || show_admin_restart {
+            10
+        } else {
+            4
+        };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(duration_secs))
+                .await;
+            let _ = this.update(cx, |s, cx| {
+                // Keep toast alive if user expanded details
+                if s.toasts.iter().any(|t| t.id == id && t.details_expanded) {
+                    return;
+                }
+                s.toasts.retain(|t| t.id != id);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_toast_details(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(t) = self.toasts.iter_mut().find(|t| t.id == id) {
+            t.details_expanded = !t.details_expanded;
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.toasts.retain(|t| t.id != id);
+        cx.notify();
+    }
+
+    /// The core-only tray mode has no page to display rule or connection rows.
+    pub fn set_view_suspended(&mut self, suspended: bool, cx: &mut Context<Self>) {
+        if self.view_suspended == suspended {
+            return;
+        }
+        self.view_suspended = suspended;
+        if suspended {
+            self.release_rules();
+            LocalGeoIp::clear_cache();
+            crate::assets::clear_dynamic_assets();
+            self.globe_chains = HashMap::new();
+            self.globe_locations = Arc::default();
+            self.proxies_ui.service_check_geo_cache = None;
+            self.proxies_ui.service_check_custom_cache = None;
+            self.proxies_ui.service_check_results.clear();
+            self.proxies_ui.service_check_results.shrink_to_fit();
+            self.whats_new_releases.clear();
+            self.whats_new_releases.shrink_to_fit();
+            self.logs.shrink_to_fit();
+            self.app_logs.shrink_to_fit();
+            if !self.connections_ui.paused {
+                self.connections_ui.items = Arc::default();
+                self.connections_version = self.connections_version.wrapping_add(1);
+            }
+        } else {
+            if self.active_tab == NavTab::Dashboard {
+                self.recompute_globe_locations();
+            }
+            if self.core_status == CoreState::Running {
+                match self.active_tab {
+                    NavTab::Rules => self.fetch_rules(cx),
+                    NavTab::Dashboard | NavTab::Connections => self.fetch_connections(cx),
+                    _ => {}
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Returns true if any page-level modal is currently open (used to dim & block sidebar/header).
+    pub fn has_page_modal_open(&self) -> bool {
+        self.page_dialog().is_some()
+    }
+
+    fn page_dialog(&self) -> Option<&'static str> {
+        if self.config_preview_open { return Some("cfg-prev-backdrop"); }
+        if self.split_tunnel_open { return Some("split-tunnel-backdrop"); }
+        if self.proxies_ui.providers_open { return Some("providers-dialog-backdrop"); }
+        if self.proxies_ui.service_check_node.is_some() { return Some("service-check-backdrop"); }
+        if self.connections_ui.quick_rule_target.is_some() { return Some("quick-rule-backdrop"); }
+        if self.connections_ui.selected_id.is_some() { return Some("conn-details-backdrop"); }
+        if self.profiles_ui.rule_editor_profile_id.is_some() { return Some("prof-rule-ed-backdrop"); }
+        if self.profiles_ui.editor_dialog_id.is_some() { return Some("file-editor-backdrop"); }
+        if self.profiles_ui.info_dialog_id.is_some() { return Some("prof-settings-backdrop"); }
+        if self.profiles_ui.diff_dialog_id.is_some() { return Some("diff-backdrop"); }
+        if self.profiles_ui.delete_confirm_id.is_some() { return Some("del-prof-backdrop"); }
+        if self.profiles_ui.add_dialog_open { return Some("add-prof-backdrop"); }
+        None
+    }
+
+    fn active_dialog(&self) -> Option<&'static str> {
+        if self.whats_new_open { Some("whats-new-backdrop") } else { self.page_dialog() }
+    }
+
+    pub fn close_active_modal(&mut self, cx: &mut Context<Self>) {
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+        if self.tour_open {
+            self.tour_open = false;
+            self.save_settings_patch(json!({ "general": { "tourCompleted": true } }), cx);
+            cx.notify();
+            return;
+        }
+        let Some(id) = self.active_dialog() else { return };
+        if self.closing_dialog.is_some() { return; }
+        if crate::components::reduced_motion() {
+            self.finish_close(id);
+        } else {
+            self.closing_dialog = Some(id);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(crate::components::DIALOG_DURATION).await;
+                let _ = this.update(cx, |s, cx| {
+                    s.closing_dialog = None;
+                    // A different dialog may have been opened by an asynchronous action.
+                    if s.active_dialog() == Some(id) { s.finish_close(id); }
+                    cx.notify();
+                });
+            }).detach();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_close(&mut self, id: &str) {
+        match id {
+            "whats-new-backdrop" => self.whats_new_open = false,
+            "cfg-prev-backdrop" => {
+                self.config_preview_open = false;
+                self.config_preview_raw = Default::default();
+                self.config_preview_yaml = Default::default();
+            }
+            "split-tunnel-backdrop" => self.split_tunnel_open = false,
+            "providers-dialog-backdrop" => {
+                self.proxies_ui.providers_open = false;
+                self.proxies_ui.providers_list = Default::default();
+            }
+            "service-check-backdrop" => self.proxies_ui.service_check_node = None,
+            "quick-rule-backdrop" => self.connections_ui.quick_rule_target = None,
+            "conn-details-backdrop" => self.connections_ui.selected_id = None,
+            "prof-rule-ed-backdrop" => {
+                self.profiles_ui.rule_editor_profile_id = None;
+                self.visual_base_rules = Default::default();
+                self.visual_rules = Default::default();
+                self.visual_rules_initial_fingerprint = 0;
+                self.rule_editor_targets = Default::default();
+                self.rule_editor_dirty = false;
+                self.rule_editor_error = None;
+            }
+            "file-editor-backdrop" => {
+                self.profiles_ui.editor_dialog_id = None;
+                self.profiles_ui.editor_original = Default::default();
+            }
+            "prof-settings-backdrop" => self.profiles_ui.info_dialog_id = None,
+            "diff-backdrop" => {
+                self.profiles_ui.diff_dialog_id = None;
+                self.profiles_ui.diff_raw = Default::default();
+                self.profiles_ui.diff_rendered = Default::default();
+            }
+            "del-prof-backdrop" => self.profiles_ui.delete_confirm_id = None,
+            "add-prof-backdrop" => self.profiles_ui.add_dialog_open = false,
+            _ => {}
+        }
+    }
+}

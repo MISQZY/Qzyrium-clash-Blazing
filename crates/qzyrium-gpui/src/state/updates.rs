@@ -1,0 +1,480 @@
+//! App self-updates, Mihomo core updates & channels, GeoDB downloads, and What's New releases.
+
+use super::{AppState, ToastKind};
+use crate::i18n::ActiveI18n;
+use anyhow::Result;
+use gpui::Context;
+use qzyrium_core::geo::LocalGeoIp;
+use qzyrium_core::updater::{
+    AppReleaseTarget, check_app_update_with_proxy, check_core_release,
+    download_app_installer_with_progress, download_geo_file, fetch_whats_new_releases,
+};
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Spawn the downloaded platform installer off the UI thread.
+/// Returns `Ok(true)` when the current app should exit cleanly so the installer can
+/// overwrite the running binary (Windows NSIS setup upgrade).
+async fn launch_downloaded_installer(path: PathBuf) -> Result<bool> {
+    tokio::task::spawn_blocking(move || -> Result<bool> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let name_lower = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_setup = name_lower.ends_with(".exe") && name_lower.contains("setup");
+            if is_setup {
+                let mut cmd = std::process::Command::new(&path);
+                cmd.arg("/UPDATE");
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(dir) = exe.parent() {
+                        let dir_str = dir.to_string_lossy();
+                        let is_temp_dir = dir_str.to_ascii_lowercase().contains("\\temp\\");
+                        if !dir_str.is_empty()
+                            && !is_temp_dir
+                            && !dir_str.contains('"')
+                            && !dir_str.contains('\r')
+                            && !dir_str.contains('\n')
+                        {
+                            // NSIS requires /D= to be the final unquoted parameter.
+                            cmd.raw_arg(format!("/D={dir_str}"));
+                        }
+                    }
+                }
+                cmd.spawn()?;
+                return Ok(true);
+            }
+            if name_lower.ends_with(".exe") {
+                // Portable build: reveal the downloaded executable in Explorer so the user can
+                // replace their portable copy instead of running from `%APPDATA%/updates`.
+                let mut select_arg = std::ffi::OsString::from("/select,");
+                select_arg.push(&path);
+                if std::process::Command::new("explorer.exe")
+                    .arg(select_arg)
+                    .spawn()
+                    .is_ok()
+                {
+                    return Ok(false);
+                }
+            }
+            open::that(&path)?;
+            Ok(false)
+        }
+        #[cfg(not(windows))]
+        {
+            open::that(&path)?;
+            Ok(false)
+        }
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("Installer launch task panicked: {e}"))?
+}
+
+impl AppState {
+    pub fn download_geodata(&mut self, kind: &'static str, cx: &mut Context<Self>) {
+        if !self.geodata_downloading.insert(kind.to_string()) {
+            return;
+        }
+        let (url, filename) = match kind {
+            "geoip" => (
+                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
+                "Country.mmdb",
+            ),
+            "geoip-dat" => (
+                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat",
+                "geoip.dat",
+            ),
+            _ => (
+                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
+                "geosite.dat",
+            ),
+        };
+        let mirror = self.settings["kernel"]["coreDownloadMirror"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        let dest = self.services.data_dir.join("run").join(filename);
+        let dl_msg = cx.t_args("networksettings", "geoDownloading", &[("file", filename)]);
+        self.push_toast(dl_msg, ToastKind::Info, cx);
+
+        LocalGeoIp::clear_cache();
+        self.spawn_tokio(
+            cx,
+            move |_| async move { download_geo_file(url, &mirror, &dest).await },
+            move |res, s, cx| {
+                s.geodata_downloading.remove(kind);
+                match res {
+                    Ok(bytes) => {
+                        LocalGeoIp::clear_cache();
+                        s.recompute_globe_locations();
+                        let msg = cx.t_args(
+                            "networksettings",
+                            "geoUpdatedFile",
+                            &[("file", filename), ("kb", &(bytes / 1024).to_string())],
+                        );
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Err(e) => {
+                        let msg =
+                            format!("{} ({})", cx.t("networksettings", "geoUpdateFailed"), e);
+                        s.push_toast(msg, ToastKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn check_for_core_updates(&mut self, cx: &mut Context<Self>) {
+        if self.core_checking {
+            return;
+        }
+        self.core_checking = true;
+        cx.notify();
+
+        let installed = self.core_version.clone();
+        let channel = self.settings["kernel"]["channel"]
+            .as_str()
+            .unwrap_or("stable")
+            .to_string();
+        let mirror = self.settings["kernel"]["coreDownloadMirror"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+
+        self.spawn_tokio(
+            cx,
+            move |_| async move { check_core_release(&installed, &channel, &mirror).await },
+            |res, s, cx| {
+                s.core_checking = false;
+                match res {
+                    Ok(info) => {
+                        let avail = info.update_available;
+                        let latest = info.latest_version.clone().unwrap_or_default();
+                        s.core_update_info = Some(info);
+                        if avail {
+                            let msg = format!(
+                                "{}: {}",
+                                cx.t("networksettings", "coreUpdateAvailable"),
+                                latest
+                            );
+                            s.push_toast(msg, ToastKind::Info, cx);
+                        } else {
+                            let msg = cx.t("networksettings", "coreIsUpToDate");
+                            s.push_toast(msg, ToastKind::Success, cx);
+                        }
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn install_core_update(&mut self, cx: &mut Context<Self>) {
+        let Some(url) = self
+            .core_update_info
+            .as_ref()
+            .and_then(|i| i.download_url.clone())
+        else {
+            return;
+        };
+        if self.busy || self.core_installing {
+            return;
+        }
+        self.busy = true;
+        self.core_installing = true;
+        cx.notify();
+        let channel = self.settings["kernel"]["channel"]
+            .as_str()
+            .unwrap_or("stable")
+            .to_string();
+
+        self.spawn_tokio(
+            cx,
+            move |services| async move {
+                services
+                    .hooks
+                    .install_core_binary_for_channel(url, channel)
+                    .await
+            },
+            |res, s, cx| {
+                s.busy = false;
+                s.core_installing = false;
+                match res {
+                    Ok(new_ver) => {
+                        s.core_version = new_ver.clone();
+                        s.core_update_info = None;
+                        let msg =
+                            cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
+                        s.push_toast(msg, ToastKind::Success, cx);
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                s.drain_pending_reload(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn switch_core_channel(&mut self, channel: String, cx: &mut Context<Self>) {
+        if self.busy || self.core_installing {
+            return;
+        }
+        let normalized = if channel == "alpha" {
+            "alpha"
+        } else {
+            "stable"
+        }
+        .to_string();
+        self.busy = true;
+        self.core_installing = true;
+        self.save_settings_patch(json!({ "kernel": { "channel": normalized } }), cx);
+        self.core_update_info = None;
+        cx.notify();
+        let ch = normalized.clone();
+        self.spawn_tokio(
+            cx,
+            move |services| async move { services.hooks.switch_core_channel(ch).await },
+            |res, s, cx| {
+                s.busy = false;
+                s.core_installing = false;
+                match res {
+                    Ok(ver) if !ver.is_empty() => {
+                        s.core_version = ver;
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Warning, cx),
+                    _ => {}
+                }
+                s.drain_pending_reload(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    pub(super) fn ensure_periodic_app_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.app_update_periodic_started {
+            return;
+        }
+        self.app_update_periodic_started = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(6 * 60 * 60))
+                .await;
+            let keep_going = this
+                .update(cx, |s, cx| {
+                    if s.settings["general"]["autoCheckUpdates"]
+                        .as_bool()
+                        .unwrap_or(true)
+                        && !s.app_checking_update
+                    {
+                        s.check_for_app_updates(false, cx);
+                    }
+                })
+                .is_ok();
+            if !keep_going {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    pub fn download_and_launch_app_update(&mut self, cx: &mut Context<Self>) {
+        if self.app_downloading_update {
+            return;
+        }
+        let initial_installer_url = self.app_update_installer_url.clone();
+        let initial_expected_sha = self.app_update_installer_sha256.clone();
+        let fallback_proxy = self.local_proxy_url();
+        self.app_downloading_update = true;
+        self.app_update_progress = Some(0);
+        cx.notify();
+        let dest_dir = self.services.data_dir.join("updates");
+        let (prog_tx, mut prog_rx) = tokio::sync::watch::channel::<u8>(0);
+
+        // Live progress listener for sidebar & settings update buttons
+        cx.spawn(async move |this, cx| {
+            while prog_rx.changed().await.is_ok() {
+                let pct = *prog_rx.borrow();
+                if this
+                    .update(cx, |s, cx| {
+                        if s.app_downloading_update {
+                            s.app_update_progress = Some(pct);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        self.spawn_tokio(
+            cx,
+            move |services| async move {
+                // Always resolve a real installer URL + SHA-256 instead of opening the browser releases page.
+                let (installer_url, expected_sha) =
+                    if let (Some(u), Some(sha)) = (initial_installer_url, initial_expected_sha) {
+                        (u, Some(sha))
+                    } else {
+                        let fresh = check_app_update_with_proxy(
+                            AppReleaseTarget::Desktop,
+                            &services.app_version,
+                            fallback_proxy.as_deref(),
+                        )
+                        .await?;
+                        let url = fresh.installer_url.ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "No downloadable installer asset found for this platform in v{}",
+                                fresh.latest_version
+                            )
+                        })?;
+                        (url, fresh.installer_sha256)
+                    };
+
+                let progress_cb: Arc<dyn Fn(u8) + Send + Sync> = Arc::new(move |pct| {
+                    let _ = prog_tx.send(pct);
+                });
+                let path = download_app_installer_with_progress(
+                    AppReleaseTarget::Desktop,
+                    &installer_url,
+                    expected_sha.as_deref(),
+                    &dest_dir,
+                    fallback_proxy.as_deref(),
+                    Some(progress_cb),
+                )
+                .await?;
+
+                // On Windows setup upgrades, stop Mihomo/proxy/watchdog BEFORE spawning the installer
+                // so the executable and sidecar files unlock cleanly without conflicts.
+                let is_win_setup = cfg!(windows)
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| {
+                            let l = n.to_ascii_lowercase();
+                            l.ends_with(".exe") && l.contains("setup")
+                        })
+                        .unwrap_or(false);
+                if is_win_setup {
+                    let _ = services.hooks.prepare_app_update_exit().await;
+                }
+
+                launch_downloaded_installer(path).await
+            },
+            |res, s, cx| {
+                s.app_downloading_update = false;
+                s.app_update_progress = None;
+                match res {
+                    Ok(true) => {
+                        cx.notify();
+                        // Close every open GPUI window immediately so the app exits cleanly
+                        // without requiring the user to close the window manually.
+                        let windows = cx.windows();
+                        for handle in windows {
+                            let _ = handle.update(cx, |_, window, _| {
+                                window.remove_window();
+                            });
+                        }
+                        cx.quit();
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn check_for_app_updates(&mut self, notify_up_to_date: bool, cx: &mut Context<Self>) {
+        if self.app_checking_update {
+            return;
+        }
+        self.app_checking_update = true;
+        cx.notify();
+        let fallback_proxy = self.local_proxy_url();
+        self.spawn_tokio(
+            cx,
+            move |services| async move {
+                check_app_update_with_proxy(
+                    AppReleaseTarget::Desktop,
+                    &services.app_version,
+                    fallback_proxy.as_deref(),
+                )
+                .await
+            },
+            move |res, s, cx| {
+                s.app_checking_update = false;
+                match res {
+                    Ok(status) => {
+                        s.app_update_check_succeeded = true;
+                        if status.update_available {
+                            let is_new_notice = s.app_update_version.as_deref()
+                                != Some(status.latest_version.as_str());
+                            s.app_update_version = Some(status.latest_version.clone());
+                            s.app_update_url = status.release_url;
+                            s.app_update_installer_url = status.installer_url;
+                            s.app_update_installer_sha256 = status.installer_sha256;
+                            if is_new_notice || notify_up_to_date {
+                                let msg = cx.t_args(
+                                    "networksettings",
+                                    "updateAvailable",
+                                    &[("version", &status.latest_version)],
+                                );
+                                s.push_toast(msg, ToastKind::Info, cx);
+                            }
+                        } else {
+                            s.app_update_version = None;
+                            s.app_update_url = None;
+                            s.app_update_installer_url = None;
+                            s.app_update_installer_sha256 = None;
+                            if notify_up_to_date {
+                                let msg = cx.t("networksettings", "latestVersionInstalled");
+                                s.push_toast(msg, ToastKind::Success, cx);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("App update check failed: {e}");
+                        if notify_up_to_date {
+                            s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn open_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.whats_new_open = true;
+        if self.whats_new_loading || !self.whats_new_releases.is_empty() {
+            cx.notify();
+            return;
+        }
+        self.whats_new_loading = true;
+        cx.notify();
+        self.spawn_tokio_default(
+            cx,
+            |services| async move {
+                fetch_whats_new_releases(AppReleaseTarget::Desktop, &services.app_version)
+                    .await
+                    .unwrap_or_default()
+            },
+            |res, s, cx| {
+                s.whats_new_loading = false;
+                s.whats_new_releases = res;
+                cx.notify();
+            },
+        );
+    }
+}

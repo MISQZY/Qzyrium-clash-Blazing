@@ -1,0 +1,148 @@
+//! Live connection snapshots and closing individual, process, or all connections.
+
+use super::{AppState, CoreState, NavTab};
+use gpui::Context;
+use std::sync::Arc;
+
+impl AppState {
+    pub(super) fn needs_connection_rows(&self) -> bool {
+        !self.view_suspended
+            && (self.active_tab == NavTab::Connections
+                || (self.active_tab == NavTab::Rules && self.split_tunnel_open))
+    }
+
+    pub fn fetch_connections(&mut self, cx: &mut Context<Self>) {
+        if (self.connections_ui.paused && self.needs_connection_rows()) || self.connections_pending {
+            return;
+        }
+        enum Snapshot {
+            Usage(qzyrium_core::UsageSnapshot),
+            Details(qzyrium_core::ConnectionsSnapshot),
+        }
+        self.connections_pending = true;
+        let details = self.needs_connection_rows();
+        self.spawn_tokio(
+            cx,
+            move |services| async move {
+                if details {
+                    services
+                        .api_client
+                        .get_connections_snapshot()
+                        .await
+                        .map(Snapshot::Details)
+                } else {
+                    services
+                        .api_client
+                        .get_connection_usage()
+                        .await
+                        .map(Snapshot::Usage)
+                }
+            },
+            move |res, s, cx| {
+                s.connections_pending = false;
+                if s.core_status != CoreState::Running
+                    || (s.connections_ui.paused && s.needs_connection_rows())
+                {
+                    return;
+                }
+                if details != s.needs_connection_rows() {
+                    s.fetch_connections(cx);
+                    return;
+                }
+                if let Ok(Snapshot::Usage(snap)) = res {
+                    s.traffic_accounting.update_from_usage_snapshot(&snap);
+                    let rows = snap.connections.unwrap_or_default();
+                    s.connections_ui.download_total = snap.download_total;
+                    s.connections_ui.upload_total = snap.upload_total;
+                    if !s.view_suspended && s.active_tab == NavTab::Dashboard {
+                        s.globe_chains.clear();
+                        if !s.lite_dashboard {
+                            for row in rows {
+                                *s.globe_chains
+                                    .entry(row.chains.unwrap_or_default())
+                                    .or_default() += 1;
+                            }
+                            s.recompute_globe_locations();
+                        }
+                        cx.notify();
+                    }
+                } else if let Ok(Snapshot::Details(snap)) = res {
+                    s.traffic_accounting.update_from_snapshot(&snap);
+                    s.connections_ui.download_total = snap.download_total;
+                    s.connections_ui.upload_total = snap.upload_total;
+                    // Keep ConnectionDetailsDialog snapshot alive even after connection closes (matches classic)
+                    if let Some(ref sel_id) = s.connections_ui.selected_id {
+                        if let Some(live) = snap.connections.iter().find(|c| &c.id == sel_id) {
+                            s.connections_ui.selected_snapshot = Some(live.clone());
+                        }
+                    }
+                    s.connections_ui.items = Arc::new(snap.connections);
+                    s.connections_version = s.connections_version.wrapping_add(1);
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    pub fn close_connection(&mut self, id: String, cx: &mut Context<Self>) {
+        let id_c = id.clone();
+        self.spawn_tokio_default(
+            cx,
+            move |services| async move {
+                let _ = services.api_client.close_connection(&id_c).await;
+            },
+            move |(), s, cx| {
+                Arc::make_mut(&mut s.connections_ui.items).retain(|c| c.id != id);
+                s.connections_version = s.connections_version.wrapping_add(1);
+                if s.connections_ui.selected_id.as_deref() == Some(&id) {
+                    s.connections_ui.selected_id = None;
+                    s.connections_ui.selected_snapshot = None;
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn close_process_connections(&mut self, process: String, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .connections_ui
+            .items
+            .iter()
+            .filter(|c| c.display_process() == process)
+            .map(|c| c.id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.spawn_tokio_default(
+            cx,
+            move |services| async move {
+                for id in ids {
+                    let _ = services.api_client.close_connection(&id).await;
+                }
+            },
+            move |(), s, cx| {
+                Arc::make_mut(&mut s.connections_ui.items)
+                    .retain(|c| c.display_process() != process);
+                s.connections_version = s.connections_version.wrapping_add(1);
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn close_all_connections(&mut self, cx: &mut Context<Self>) {
+        self.spawn_tokio_default(
+            cx,
+            |services| async move {
+                let _ = services.api_client.close_all_connections().await;
+            },
+            |(), s, cx| {
+                s.connections_ui.items = Arc::default();
+                s.connections_ui.selected_id = None;
+                s.connections_ui.selected_snapshot = None;
+                s.connections_version = s.connections_version.wrapping_add(1);
+                cx.notify();
+            },
+        );
+    }
+}

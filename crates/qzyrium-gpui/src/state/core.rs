@@ -1,0 +1,689 @@
+//! Core lifecycle, initial boot, routing/mode switching, auto-restart, and log buffers.
+
+use super::{AppState, CoreState, ToastKind, TunnelMode};
+use crate::i18n::ActiveI18n;
+use gpui::{Context, Window};
+use qzyrium_core::updater::{AppReleaseTarget, fetch_whats_new_releases_since};
+use qzyrium_core::{LogMessage, LogSource, TrafficSample, VpnStatusKind, resolve_vpn_status};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+impl AppState {
+    pub fn vpn_status_kind(&self) -> VpnStatusKind {
+        resolve_vpn_status(
+            self.core_status == CoreState::Running,
+            self.busy || self.core_status == CoreState::Starting,
+            self.core_status == CoreState::Error || self.error.is_some(),
+            self.tun_enabled,
+            self.sys_proxy_enabled,
+        )
+    }
+
+    pub fn load_initial(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.load_initial_with_appearance(window.appearance(), cx);
+    }
+
+    pub fn load_initial_with_appearance(
+        &mut self,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) {
+        self.spawn_tokio_default(
+            cx,
+            |services| async move {
+                let s = services.settings.get_value().await;
+                // Sync activeProfileId from persisted settings into ProfileManager
+                if let Some(aid) = s["activeProfileId"].as_str() {
+                    if !aid.is_empty() {
+                        services
+                            .profiles
+                            .set_active_profile_id(Some(aid.to_string()))
+                            .await;
+                    }
+                }
+                let profs = services.profiles.get_profiles().await;
+                let mut active = services.profiles.get_active_profile_id().await;
+                if active.is_none() {
+                    if let Some(first) = profs.first() {
+                        active = Some(first.id.clone());
+                        services.profiles.set_active_profile_id(active.clone()).await;
+                    }
+                }
+                let yaml = services
+                    .profiles
+                    .get_active_profile_content()
+                    .await
+                    .unwrap_or_default();
+                let run = services.hooks.is_core_running().await;
+                let ver = services.hooks.get_core_binary_version().await;
+                (s, (profs, active), run, ver, yaml)
+            },
+            move |(settings, profiles, running, bin_ver, active_yaml), state, cx| {
+                state.reload_custom_themes();
+                state.reload_custom_localizations();
+                state.apply_settings_snapshot(&settings, appearance, cx);
+                state.profiles_ui.items = profiles.0;
+                state.profiles_ui.active_id = profiles.1;
+                state.set_active_profile_yaml(&active_yaml);
+                state.core_version = bin_ver;
+                state.core_status = if running {
+                    CoreState::Running
+                } else {
+                    CoreState::Stopped
+                };
+                if running {
+                    state.session_started_at = Some(std::time::Instant::now());
+                    state.fetch_proxies(cx);
+                    if !state.view_suspended {
+                        state.fetch_rules(cx);
+                        state.fetch_connections(cx);
+                    }
+                } else {
+                    state.load_offline_proxies_from_yaml(&active_yaml);
+                }
+                state.ensure_profile_logos_cached(cx);
+                state.ensure_backgrounds_cached(cx);
+                state.ensure_proxy_icons_and_emojis_cached(cx);
+
+                // Auto-start interactive tour on very first launch
+                let tour_done = settings["general"]["tourCompleted"].as_bool().unwrap_or(false);
+                if !tour_done && state.profiles_ui.items.is_empty() {
+                    state.tour_open = true;
+                    state.tour_step = 0;
+                } else {
+                    let last_seen = settings["general"]["lastWhatsNewVersion"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    let current = state.services.app_version.clone();
+                    if last_seen != current {
+                        state.save_settings_patch(
+                            json!({ "general": { "lastWhatsNewVersion": current } }),
+                            cx,
+                        );
+                        // Auto-open What's New dialog on real version upgrades (matching classic)
+                        if !last_seen.is_empty() {
+                            state.spawn_tokio_default(
+                                cx,
+                                move |services| async move {
+                                    fetch_whats_new_releases_since(
+                                        AppReleaseTarget::Desktop,
+                                        &services.app_version,
+                                        Some(&last_seen),
+                                    )
+                                    .await
+                                    .unwrap_or_default()
+                                },
+                                |releases, s, cx| {
+                                    if !releases.is_empty() {
+                                        s.whats_new_releases = releases;
+                                        s.whats_new_loading = false;
+                                        s.whats_new_open = true;
+                                        cx.notify();
+                                    }
+                                },
+                            );
+                        }
+                    }
+                }
+
+                // Auto-connect if configured
+                if !running && settings["general"]["autoConnect"].as_bool().unwrap_or(false) {
+                    state.toggle_kernel(cx);
+                }
+
+                // Auto-check updates if configured
+                if settings["general"]["autoCheckUpdates"].as_bool().unwrap_or(true) {
+                    state.check_for_app_updates(false, cx);
+                }
+                state.ensure_periodic_app_update_check(cx);
+
+                // Fetch direct origin for 3D Globe
+                state.refresh_globe_origin(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
+        if self.restarting_as_admin || self.is_elevated {
+            return;
+        }
+        self.restarting_as_admin = true;
+        cx.notify();
+        self.spawn_tokio_blocking(
+            cx,
+            |services| services.hooks.restart_as_admin(),
+            |res, s, cx| {
+                s.restarting_as_admin = false;
+                match res {
+                    Ok(()) => cx.quit(),
+                    Err(e) => {
+                        let title = cx.t("app", "adminPrivilegesRequired");
+                        let body = cx.t("app", "adminRestartFailed");
+                        let detail = Self::localize_error(&e, cx);
+                        s.push_rich_toast(
+                            Some(title),
+                            body,
+                            if detail.is_empty() { None } else { Some(detail) },
+                            false,
+                            ToastKind::Error,
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                }
+            },
+        );
+    }
+
+    fn clear_session(&mut self) {
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self.globe_chains = HashMap::new();
+        self.globe_hovered_route = None;
+        self.globe_pinned_route = None;
+        self.proxies_ui.delays.clear();
+        self.proxies_ui.testing_nodes.clear();
+        self.proxies_ui.testing_groups.clear();
+        self.proxies_ui.testing_all = false;
+        self.proxies_ui.updating_providers.clear();
+        self.release_rules();
+        self.connections_ui.paused = false;
+        self.connections_ui.selected_id = None;
+        self.connections_ui.selected_snapshot = None;
+        self.connections_ui.selected_process = None;
+        self.connections_ui.download_total = 0;
+        self.connections_ui.upload_total = 0;
+        self.connections_version = self.connections_version.wrapping_add(1);
+        self.session_started_at = None;
+        self.session_upload = 0;
+        self.session_download = 0;
+        self.traffic = TrafficSample::default();
+        self.traffic_accounting.reset();
+        self.connections_ui.items = Arc::default();
+        self.load_offline_proxies_from_active_yaml();
+        self.recompute_globe_locations();
+    }
+
+    fn handle_core_error(&mut self, err: anyhow::Error, cx: &mut Context<Self>) {
+        let msg = err.to_string();
+        let needs_admin = crate::error_i18n::is_admin_required_error(&msg);
+        let localized_msg = crate::error_i18n::localize_error_message(&msg, cx.i18n());
+        self.core_status = CoreState::Error;
+        self.clear_session();
+        self.error = Some(localized_msg.clone());
+        let err_title = cx.t("app", "coreErrorTitle");
+        let fallback_msg = cx.t("app", "coreStartupFailed");
+        let first_line = localized_msg
+            .lines()
+            .next()
+            .unwrap_or(&fallback_msg)
+            .to_string();
+        let details = if msg.contains('\n') || msg.len() > 80 {
+            Some(msg)
+        } else {
+            None
+        };
+        self.push_rich_toast(
+            Some(err_title),
+            first_line,
+            details,
+            needs_admin,
+            ToastKind::Error,
+            cx,
+        );
+    }
+
+    fn schedule_auto_restart(&mut self, cx: &mut Context<Self>) {
+        let auto_restart = self.settings["general"]["autoRestartCore"]
+            .as_bool()
+            .unwrap_or(false);
+        let max_attempts = self.settings["general"]["coreRestartMaxAttempts"]
+            .as_u64()
+            .unwrap_or(3)
+            .clamp(1, 10) as u32;
+        if auto_restart && self.core_restart_attempts < max_attempts {
+            self.core_restart_attempts += 1;
+            let delay_secs = self.settings["general"]["coreRestartDelaySeconds"]
+                .as_u64()
+                .unwrap_or(5)
+                .clamp(1, 60);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(delay_secs))
+                    .await;
+                let _ = this.update(cx, |s, cx| {
+                    if s.core_status == CoreState::Error && !s.busy {
+                        s.restart_kernel(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn schedule_restart_counter_reset(&self, cx: &mut Context<Self>) {
+        if self.core_restart_attempts == 0 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(60))
+                .await;
+            let _ = this.update(cx, |s, _| {
+                if s.core_status == CoreState::Running {
+                    s.core_restart_attempts = 0;
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn core_exited(&mut self, cx: &mut Context<Self>) {
+        if self.core_status != CoreState::Running {
+            return;
+        }
+        self.core_status = CoreState::Error;
+        self.clear_session();
+        let message = cx.t("app", "coreUnexpectedError");
+        self.error = Some(message.clone());
+        self.push_toast(message, ToastKind::Error, cx);
+        self.schedule_auto_restart(cx);
+        cx.notify();
+    }
+
+    pub fn start_kernel(&mut self, cx: &mut Context<Self>) {
+        if self.core_status != CoreState::Running {
+            self.toggle_kernel(cx);
+        }
+    }
+
+    pub fn toggle_kernel(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.core_restart_attempts = 0;
+        let starting = self.core_status != CoreState::Running;
+        if starting && self.tun_enabled && !self.is_elevated {
+            let title = cx.t("app", "adminPrivilegesRequired");
+            let body = cx.t("app", "tunStartRequiresAdmin");
+            self.push_rich_toast(Some(title), body, None, true, ToastKind::Warning, cx);
+            return;
+        }
+
+        // Match classic Electron `PageContent.tsx`: auto-enable SysProxy when connecting with neither TUN nor SysProxy
+        let auto_enable_proxy = starting && !self.tun_enabled && !self.sys_proxy_enabled;
+        self.busy = true;
+        self.error = None;
+        if starting {
+            self.core_status = CoreState::Starting;
+        }
+        cx.notify();
+
+        self.spawn_tokio(
+            cx,
+            move |services| async move {
+                if auto_enable_proxy {
+                    let _ = services
+                        .settings
+                        .update_value(json!({ "sysProxy": { "enable": true } }))
+                        .await;
+                }
+                if starting {
+                    let start_res = services.hooks.start_core().await;
+                    if start_res.is_err() && auto_enable_proxy {
+                        let _ = services
+                            .settings
+                            .update_value(json!({ "sysProxy": { "enable": false } }))
+                            .await;
+                    }
+                    start_res
+                } else {
+                    services.hooks.stop_core().await
+                }
+            },
+            move |res, s, cx| {
+                s.busy = false;
+                match res {
+                    Ok(()) => {
+                        if starting {
+                            if auto_enable_proxy {
+                                s.sys_proxy_enabled = true;
+                                s.settings["sysProxy"]["enable"] = json!(true);
+                            }
+                            s.core_status = CoreState::Running;
+                            s.session_started_at = Some(std::time::Instant::now());
+                            s.session_upload = 0;
+                            s.session_download = 0;
+                            s.traffic_accounting.reset();
+                            s.fetch_proxies(cx);
+                            s.fetch_rules(cx);
+                            s.fetch_connections(cx);
+                            s.recompute_globe_locations();
+                            if !s.app_update_check_succeeded
+                                && s.settings["general"]["autoCheckUpdates"]
+                                    .as_bool()
+                                    .unwrap_or(true)
+                            {
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_secs(3))
+                                        .await;
+                                    let _ = this.update(cx, |s, cx| {
+                                        if !s.app_update_check_succeeded && !s.app_checking_update {
+                                            s.check_for_app_updates(false, cx);
+                                        }
+                                    });
+                                })
+                                .detach();
+                            }
+                        } else {
+                            s.core_status = CoreState::Stopped;
+                            s.clear_session();
+                        }
+                    }
+                    Err(err) => s.handle_core_error(err, cx),
+                }
+                s.drain_pending_reload(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn restart_kernel(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.core_status = CoreState::Starting;
+        cx.notify();
+        self.spawn_tokio(
+            cx,
+            |services| async move { services.hooks.restart_core().await },
+            |res, s, cx| {
+                s.busy = false;
+                match res {
+                    Ok(()) => {
+                        s.core_status = CoreState::Running;
+                        s.session_started_at = Some(std::time::Instant::now());
+                        s.error = None;
+                        s.schedule_restart_counter_reset(cx);
+                        s.fetch_proxies(cx);
+                        s.fetch_rules(cx);
+                        s.fetch_connections(cx);
+                        s.recompute_globe_locations();
+                    }
+                    Err(e) => {
+                        s.handle_core_error(e, cx);
+                        if s.core_restart_attempts > 0 {
+                            s.schedule_auto_restart(cx);
+                        }
+                    }
+                }
+                s.drain_pending_reload(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    pub(crate) fn save_and_reload(&mut self, patch: Value, cx: &mut Context<Self>) {
+        self.save_settings_patch_then(patch, cx, |saved, state, cx| {
+            if saved {
+                state.reload_after_save(true, cx);
+            }
+        });
+    }
+
+    pub(super) fn drain_pending_reload(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.core_installing || !self.pending_reload {
+            return;
+        }
+        self.pending_reload = false;
+        let confirm = std::mem::take(&mut self.pending_reload_confirm);
+        if self.core_status == CoreState::Running {
+            self.reload_after_save(confirm, cx);
+        }
+    }
+
+    pub fn reload_core_if_running(&mut self, cx: &mut Context<Self>) {
+        self.reload_after_save(false, cx);
+    }
+
+    fn reload_after_save(&mut self, confirm: bool, cx: &mut Context<Self>) {
+        if self.core_status != CoreState::Running {
+            if confirm {
+                self.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+            }
+            return;
+        }
+        if self.busy || self.core_installing {
+            self.pending_reload = true;
+            self.pending_reload_confirm |= confirm;
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        self.spawn_tokio(
+            cx,
+            |services| async move { services.hooks.reload_core().await },
+            move |res, s, cx| {
+                s.busy = false;
+                match res {
+                    Ok(()) => {
+                        if confirm {
+                            s.push_toast(
+                                cx.t("networksettings", "changesSaved"),
+                                ToastKind::Success,
+                                cx,
+                            );
+                        }
+                        s.fetch_proxies(cx);
+                        s.fetch_rules(cx);
+                        s.recompute_globe_locations();
+                    }
+                    Err(e) => {
+                        let msg = cx.t_args("app", "reloadFailed", &[("error", &e.to_string())]);
+                        s.push_toast(msg, ToastKind::Error, cx);
+                    }
+                }
+                s.drain_pending_reload(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Re-apply System Proxy / PAC settings immediately when SysProxy is already active
+    /// (fixes Critical bug where editing Host/Mode/Bypass/PAC while enabled had no effect).
+    pub fn reapply_sys_proxy_if_active(&mut self, cx: &mut Context<Self>) {
+        if !self.sys_proxy_enabled || self.tun_enabled || self.core_status != CoreState::Running {
+            return;
+        }
+        self.spawn_tokio(
+            cx,
+            |services| async move { services.hooks.set_sys_proxy(true).await },
+            |res, s, cx| {
+                if let Err(e) = res {
+                    s.push_toast(e.to_string(), ToastKind::Error, cx);
+                }
+            },
+        );
+    }
+
+    /// Mutually exclusive 3-way routing mode switcher: "off" | "sysproxy" | "tun".
+    pub fn set_connection_routing(&mut self, routing: &str, cx: &mut Context<Self>) {
+        let (tun, proxy) = match routing {
+            "tun" => {
+                if !self.is_elevated {
+                    let title = cx.t("app", "adminPrivilegesRequired");
+                    let body = cx.t("networksettings", "tunRequiresAdmin");
+                    self.push_rich_toast(Some(title), body, None, true, ToastKind::Warning, cx);
+                    return;
+                }
+                (true, false)
+            }
+            "sysproxy" => (false, true),
+            _ => (false, false),
+        };
+
+        let old = (self.tun_enabled, self.sys_proxy_enabled);
+        if self.busy || old == (tun, proxy) {
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+
+        let running = self.core_status == CoreState::Running;
+        self.spawn_tokio(
+            cx,
+            move |services| async move {
+                let patch = |tun: bool, proxy: bool| {
+                    json!({
+                        "kernel": { "tun": { "enable": tun } },
+                        "sysProxy": { "enable": proxy }
+                    })
+                };
+                let updated = services.settings.update_value(patch(tun, proxy)).await?;
+                if running {
+                    let apply = |enabled| {
+                        if old.0 != tun {
+                            services.hooks.reload_core()
+                        } else {
+                            services.hooks.set_sys_proxy(enabled)
+                        }
+                    };
+                    if let Err(err) = apply(proxy).await {
+                        services
+                            .settings
+                            .update_value(patch(old.0, old.1))
+                            .await
+                            .map_err(|rollback| {
+                                anyhow::anyhow!("{err}. Settings rollback: {rollback}")
+                            })?;
+                        apply(old.1).await.map_err(|rollback| {
+                            anyhow::anyhow!("{err}. Routing rollback: {rollback}")
+                        })?;
+                        return Err(err);
+                    }
+                }
+                Ok(updated)
+            },
+            move |res, s, cx| {
+                s.busy = false;
+                match res {
+                    Ok(v) => {
+                        s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
+                        s.settings = v;
+                        s.tun_enabled = tun;
+                        s.sys_proxy_enabled = proxy;
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                s.drain_pending_reload(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn update_mode(&mut self, mode: TunnelMode, cx: &mut Context<Self>) {
+        if self.mode == mode || self.busy {
+            return;
+        }
+        let old = self.mode;
+        self.busy = true;
+        cx.notify();
+
+        let running = self.core_status == CoreState::Running;
+        let auto_close = self.settings["general"]["autoCloseConnection"]
+            .as_bool()
+            .unwrap_or(false);
+        self.spawn_tokio(
+            cx,
+            move |services| async move {
+                let updated = services
+                    .settings
+                    .update_value(json!({ "kernel": { "mode": mode.as_str() } }))
+                    .await?;
+                if running {
+                    if let Err(err) = services
+                        .api_client
+                        .patch_configs(json!({ "mode": mode.as_str() }))
+                        .await
+                    {
+                        services
+                            .settings
+                            .update_value(json!({ "kernel": { "mode": old.as_str() } }))
+                            .await?;
+                        return Err(err);
+                    }
+                    if auto_close {
+                        let _ = services.api_client.close_all_connections().await;
+                    }
+                }
+                Ok(updated)
+            },
+            move |res, s, cx| {
+                s.busy = false;
+                match res {
+                    Ok(v) => {
+                        s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
+                        s.settings = v;
+                        s.mode = mode;
+                        s.recompute_globe_locations();
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                s.drain_pending_reload(cx);
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn enter_core_only(&mut self, _cx: &mut Context<Self>) {
+        self.services.hooks.enter_core_only();
+    }
+
+    pub(super) fn local_proxy_url(&self) -> Option<String> {
+        (self.core_status == CoreState::Running && self.effective_core.mixed_port > 0)
+            .then(|| format!("http://127.0.0.1:{}", self.effective_core.mixed_port))
+    }
+
+    // ─── Logs ──────────────────────────────────────────────────────────────────
+
+    pub fn push_log(&mut self, msg: LogMessage, cx: &mut Context<Self>) {
+        self.push_log_batch(vec![msg], cx);
+    }
+
+    pub fn push_log_batch(&mut self, batch: Vec<LogMessage>, cx: &mut Context<Self>) {
+        if batch.is_empty() {
+            return;
+        }
+        let max_logs = self.settings["general"]["maxLogs"]
+            .as_u64()
+            .unwrap_or(500)
+            .clamp(100, 5000) as usize;
+        for msg in batch {
+            let target = match msg.source {
+                LogSource::Mihomo => &mut self.logs,
+                LogSource::App => &mut self.app_logs,
+            };
+            target.push_back(Arc::new(msg));
+            while target.len() > max_logs {
+                target.pop_front();
+            }
+        }
+        self.logs_version = self.logs_version.wrapping_add(1);
+        if self.active_tab == super::NavTab::Logs && !self.logs_paused {
+            cx.notify();
+        }
+    }
+
+    pub fn clear_logs(&mut self, cx: &mut Context<Self>) {
+        match self.log_source {
+            LogSource::Mihomo => self.logs.clear(),
+            LogSource::App => self.app_logs.clear(),
+        }
+        self.logs_version = self.logs_version.wrapping_add(1);
+        cx.notify();
+    }
+}
