@@ -1,0 +1,692 @@
+//! ProfilesPage ported 1-to-1 from `QzyriumVPN/src/renderer/src/pages/ProfilesPage.tsx`
+//! including List/Cards views, real Update All, SubscriptionInfo/UsageBar, ProfileInfoDialog (Settings),
+//! AddProfileDialog (Remote + Local YAML + Advanced), ProfileFileEditorDialog (with live diff),
+//! ProfileEditorDialog (Visual 33-type + YAML non-destructive rule overrides), and DeleteProfileDialog.
+
+mod add_dialog;
+mod card;
+mod diff_dialog;
+mod file_editor;
+mod info_dialog;
+mod rule_editor;
+mod rule_editor_rows;
+
+use crate::components::diff_viewer::DiffCache;
+use crate::components::{
+    app_tooltip, lucide_icon, modal_backdrop, page_heading, page_spacing, tour_target_probe,
+};
+use crate::i18n::ActiveI18n;
+use crate::state::AppState;
+use crate::theme::ActiveQzyriumPalette;
+use gpui::{
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::StyledExt;
+use gpui_component::input::{EditorState, InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
+use serde_json::json;
+
+#[derive(Clone)]
+struct DraggedRule {
+    index: usize,
+    label: SharedString,
+}
+
+struct DraggedRulePreview(SharedString);
+
+impl Render for DraggedRulePreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.palette();
+        div()
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.primary)
+            .shadow_md()
+            .font_family("Consolas")
+            .text_xs()
+            .text_color(p.foreground)
+            .child(self.0.clone())
+    }
+}
+
+pub struct ProfilesPageView {
+    state: Entity<AppState>,
+    open_menu_id: Option<String>,
+    open_announce_id: Option<String>,
+    // Cached diffs (avoid running Myers TextDiff inside render!)
+    file_diff_cache: DiffCache,
+    config_diff_cache: DiffCache,
+    config_diff_side_by_side: bool,
+    // AddProfileDialog state
+    add_was_open: bool,
+    add_mode_local: bool,
+    add_name_input: Entity<InputState>,
+    add_url_input: Entity<InputState>,
+    add_yaml_input: Entity<EditorState>,
+    add_advanced_open: bool,
+    add_send_hwid: bool,
+    add_update_via_proxy: bool,
+    add_prefill_applied: String,
+    // ProfileFileEditorDialog state
+    file_editor_input: Entity<EditorState>,
+    file_editor_loaded_id: Option<String>,
+    // ProfileInfoDialog (Settings) state
+    info_loaded_id: Option<String>,
+    info_name_input: Entity<InputState>,
+    info_url_input: Entity<InputState>,
+    info_interval_input: Entity<InputState>,
+    info_ua_input: Entity<InputState>,
+    info_auto_update: bool,
+    info_send_hwid: bool,
+    info_update_via_proxy: bool,
+    info_protocols_hidden: bool,
+    info_advanced_open: bool,
+    // ProfileEditorDialog (Rules Visual + YAML) state
+    rule_editor_loaded_id: Option<String>,
+    rule_yaml_mode: bool,
+    rule_yaml_input: Entity<EditorState>,
+    rule_yaml_snapshot: String,
+    rule_type_idx: usize,
+    rule_payload_input: Entity<InputState>,
+    rule_target_idx: usize,
+    rule_no_resolve: bool,
+    rule_src: bool,
+    rule_search_input: Entity<InputState>,
+    rule_list_state: ListState,
+    rule_list_key: Option<(usize, String)>,
+    rule_create_expanded_narrow: bool,
+    // Inline row editing state (mirrors original RuleEditRow)
+    editing_rule_id: Option<String>,
+    edit_open_t: f32,
+    closing_edit_rule_id: Option<String>,
+    closing_edit_t: f32,
+    edit_anim_gen: u64,
+    edit_rule_type: String,
+    edit_rule_payload_input: Entity<InputState>,
+    edit_rule_proxy: String,
+    edit_rule_no_resolve: bool,
+    edit_rule_src: bool,
+    // Drag-and-drop visual + edge auto-scroll state
+    rule_drag_source_idx: Option<usize>,
+    rule_drag_scroll_speed: f32,
+    rule_drag_scroll_running: bool,
+    rule_discard_confirm: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl ProfilesPageView {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name_ph = cx.t("profiles", "egFastProxyEU");
+        let url_ph = cx.t("profiles", "importUrlPlaceholder");
+        let payload_ph = cx.t("profiles", "payloadPlaceholder");
+        let search_ph = cx.t("profiles", "searchRulesPlaceholder");
+        let add_name_input = cx.new(|cx| InputState::new(window, cx).placeholder(name_ph));
+        let add_url_input = cx.new(|cx| InputState::new(window, cx).placeholder(url_ph));
+        let add_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+        let file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+        let info_name_input = cx.new(|cx| InputState::new(window, cx));
+        let info_url_input = cx.new(|cx| InputState::new(window, cx));
+        let info_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("1440"));
+        let info_ua_input = cx.new(|cx| InputState::new(window, cx).placeholder("clash.meta/qzyrium"));
+        let rule_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+        let rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph.clone()));
+        let edit_rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph));
+        let rule_search_input = cx.new(|cx| InputState::new(window, cx).placeholder(search_ph));
+        let sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let sub_rule_search = cx.subscribe(&rule_search_input, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let sub_edit_enter = cx.subscribe_in(
+            &edit_rule_payload_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    if let Some(edit_id) = this.editing_rule_id.clone() {
+                        this.apply_inline_rule_edit(&edit_id, window, cx);
+                    }
+                }
+            },
+        );
+
+        Self {
+            state,
+            open_menu_id: None,
+            open_announce_id: None,
+            file_diff_cache: DiffCache::new(),
+            config_diff_cache: DiffCache::new(),
+            config_diff_side_by_side: false,
+            add_was_open: false,
+            add_mode_local: false,
+            add_name_input,
+            add_url_input,
+            add_yaml_input,
+            add_advanced_open: false,
+            add_send_hwid: false,
+            add_update_via_proxy: false,
+            add_prefill_applied: String::new(),
+            file_editor_input,
+            file_editor_loaded_id: None,
+            info_loaded_id: None,
+            info_name_input,
+            info_url_input,
+            info_interval_input,
+            info_ua_input,
+            info_auto_update: true,
+            info_send_hwid: false,
+            info_update_via_proxy: false,
+            info_protocols_hidden: false,
+            info_advanced_open: false,
+            rule_editor_loaded_id: None,
+            rule_yaml_mode: false,
+            rule_yaml_input,
+            rule_yaml_snapshot: String::new(),
+            rule_type_idx: 1, // DOMAIN-SUFFIX
+            rule_payload_input,
+            rule_target_idx: 0,
+            rule_no_resolve: false,
+            rule_src: false,
+            rule_search_input,
+            rule_list_state: ListState::new(0, ListAlignment::Top, px(160.0)),
+            rule_list_key: None,
+            rule_create_expanded_narrow: false,
+            editing_rule_id: None,
+            edit_open_t: 1.0,
+            closing_edit_rule_id: None,
+            closing_edit_t: 0.0,
+            edit_anim_gen: 0,
+            edit_rule_type: "DOMAIN-SUFFIX".to_string(),
+            edit_rule_payload_input,
+            edit_rule_proxy: "DIRECT".to_string(),
+            edit_rule_no_resolve: false,
+            edit_rule_src: false,
+            rule_drag_source_idx: None,
+            rule_drag_scroll_speed: 0.0,
+            rule_drag_scroll_running: false,
+            rule_discard_confirm: false,
+            _subs: vec![sub, sub_rule_search, sub_edit_enter],
+        }
+    }
+}
+
+impl Render for ProfilesPageView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = window.viewport_size().width < px(640.0);
+        let animate = window.is_window_active() && !crate::components::reduced_motion();
+        let (padding, gap) = page_spacing(window);
+        let p = cx.palette().clone();
+        let s = self.state.read(cx);
+        let items = s.profiles_ui.items.clone();
+        let active_id = s.profiles_ui.active_id.clone();
+        let activating_id = s.profiles_ui.activating_id.clone();
+        let view_mode = s.profiles_ui.view_mode.clone();
+        let is_cards = view_mode == "cards";
+        let updating_ids = s.profiles_ui.updating_ids.clone();
+        let runtime_delta = s.traffic_accounting.runtime_vpn_delta();
+
+        let add_open = s.profiles_ui.add_dialog_open;
+        let prefill_url = s.profiles_ui.add_prefill_url.clone();
+        let prefill_name = s.profiles_ui.add_prefill_name.clone();
+        let delete_id = s.profiles_ui.delete_confirm_id.clone();
+        let editor_id = s.profiles_ui.editor_dialog_id.clone();
+        let info_id = s.profiles_ui.info_dialog_id.clone();
+        let rule_editor_id = s.profiles_ui.rule_editor_profile_id.clone();
+        let diff_id = s.profiles_ui.diff_dialog_id.clone();
+        let tour_open = s.tour_open;
+
+        // Apply SmartClipboard prefill into AddProfileDialog; reset all inputs when dialog closes
+        if add_open {
+            self.add_was_open = true;
+            if let Some(ref u) = prefill_url {
+                if self.add_prefill_applied != *u {
+                    self.add_prefill_applied = u.clone();
+                    self.add_mode_local = false;
+                    self.add_url_input.update(cx, |inp, cx| inp.set_value(u.clone(), window, cx));
+                    if let Some(ref n) = prefill_name {
+                        self.add_name_input.update(cx, |inp, cx| inp.set_value(n.clone(), window, cx));
+                    }
+                }
+            }
+        } else if self.add_was_open {
+            self.add_was_open = false;
+            self.add_mode_local = false;
+            self.add_advanced_open = false;
+            self.add_send_hwid = false;
+            self.add_update_via_proxy = false;
+            self.add_prefill_applied.clear();
+            self.add_name_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.add_url_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.add_yaml_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+        }
+
+        // Reset ProfileEditorDialog state when switching profiles or closing
+        if rule_editor_id != self.rule_editor_loaded_id {
+            self.rule_editor_loaded_id = rule_editor_id.clone();
+            self.rule_yaml_mode = false;
+            self.rule_yaml_snapshot.clear();
+            self.editing_rule_id = None;
+            self.edit_open_t = 1.0;
+            self.closing_edit_rule_id = None;
+            self.closing_edit_t = 0.0;
+            self.edit_anim_gen = self.edit_anim_gen.wrapping_add(1);
+            self.rule_create_expanded_narrow = false;
+            self.rule_list_key = None;
+            self.rule_list_state.reset(0);
+            self.rule_drag_source_idx = None;
+            self.rule_drag_scroll_speed = 0.0;
+            self.rule_discard_confirm = false;
+            self.rule_target_idx = 0;
+            self.rule_no_resolve = false;
+            self.rule_src = false;
+            self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.edit_rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.rule_search_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            if rule_editor_id.is_none() {
+                self.rule_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+            }
+        }
+        if !cx.has_active_drag() && (self.rule_drag_source_idx.is_some() || self.rule_drag_scroll_speed != 0.0) {
+            self.rule_drag_source_idx = None;
+            self.rule_drag_scroll_speed = 0.0;
+        }
+        if let Some(ref edit_id) = self.editing_rule_id {
+            if !self
+                .state
+                .read(cx)
+                .visual_rules
+                .iter()
+                .any(|r| r.id == *edit_id)
+            {
+                self.editing_rule_id = None;
+            }
+        }
+
+        // Sync file editor input once per opened profile
+        if editor_id != self.file_editor_loaded_id {
+            self.file_editor_loaded_id = editor_id.clone();
+            if editor_id.is_some() {
+                let content = self.state.read(cx).profiles_ui.editor_original.clone();
+                self.file_editor_input.update(cx, |inp, cx| inp.set_value(content, window, cx));
+            } else {
+                // Drop the closed document, including its undo history.
+                self.file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+                self.file_diff_cache.clear();
+            }
+        }
+
+        if diff_id.is_none() && !self.config_diff_cache.is_empty() {
+            self.config_diff_cache.clear();
+            self.config_diff_side_by_side = false;
+        }
+
+        // Sync Profile Settings modal fields once per opened profile
+        if info_id != self.info_loaded_id {
+            self.info_loaded_id = info_id.clone();
+            if let Some(ref pid) = info_id {
+                if let Some(prof) = items.iter().find(|x| x.id == *pid) {
+                    self.info_name_input.update(cx, |inp, cx| inp.set_value(prof.name.clone(), window, cx));
+                    self.info_url_input.update(cx, |inp, cx| {
+                        inp.set_value(prof.url.clone().unwrap_or_default(), window, cx)
+                    });
+                    self.info_interval_input.update(cx, |inp, cx| {
+                        inp.set_value(
+                            prof.update_interval.unwrap_or(1440).to_string(),
+                            window,
+                            cx,
+                        )
+                    });
+                    self.info_ua_input.update(cx, |inp, cx| {
+                        inp.set_value(prof.custom_ua.clone().unwrap_or_default(), window, cx)
+                    });
+                    self.info_auto_update = prof.auto_update.unwrap_or(true);
+                    self.info_send_hwid = prof.send_hwid.unwrap_or(false);
+                    self.info_update_via_proxy = prof.update_via_proxy.unwrap_or(false);
+                    self.info_protocols_hidden = prof.protocols_hidden.unwrap_or(false);
+                    self.info_advanced_open = false;
+                }
+            }
+        }
+
+        let title = cx.t("profiles", "profiles");
+        let add_lbl = cx.t("profiles", "addSubscription");
+
+        let st_view_toggle = self.state.clone();
+        let st_add_open = self.state.clone();
+
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(padding)
+            .gap(gap)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.open_menu_id.is_some() {
+                        this.open_menu_id = None;
+                        cx.notify();
+                    }
+                }),
+            )
+            // Header: h1 left | [View toggle -> Primary Add Subscription CTA] right
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(page_heading(title, &p))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.0))
+                            // Single 32x32 view-mode toggle button (matching Electron)
+                            .child(
+                                div()
+                                    .id("profiles-view-toggle")
+                                    .size(px(32.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.card.opacity(0.90))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .tooltip(app_tooltip(if is_cards {
+                                        cx.t("profiles", "viewModeListTooltip")
+                                    } else {
+                                        cx.t("profiles", "viewModeCardsTooltip")
+                                    }))
+                                    .hover(move |st| st.bg(p.muted))
+                                    .on_click(move |_, _, cx| {
+                                        let next = if is_cards { "list" } else { "cards" };
+                                        st_view_toggle.update(cx, |s, cx| {
+                                            s.profiles_ui.view_mode = next.into();
+                                            s.save_settings_patch(
+                                                json!({ "general": { "profilesViewMode": next } }),
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(lucide_icon(
+                                        if is_cards { "layout-list" } else { "layout-grid" },
+                                        px(15.0),
+                                        p.muted_foreground,
+                                    )),
+                            )
+                            // Primary Add Subscription CTA button
+                            .child(
+                                div()
+                                    .id("profiles-add-btn")
+                                    .relative()
+                                    .h(px(32.0))
+                                    .px(px(13.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.primary)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(p.primary_foreground)
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        st_add_open.update(cx, |s, cx| {
+                                            s.profiles_ui.add_error = None;
+                                            s.profiles_ui.add_dialog_open = true;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(tour_target_probe("add-profile", tour_open))
+                                    .child(lucide_icon("plus", px(14.0), p.primary_foreground))
+                                    .child(add_lbl),
+                            ),
+                    ),
+            )
+            // Profiles List (vertical scrollbar) or Cards (horizontal scrollbar carousel matching Electron)
+            .child(if is_cards {
+                div()
+                    .id("profiles-scroll-cards")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .when(items.is_empty(), |col| {
+                        col.h_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .p(px(48.0))
+                            .rounded(px(14.0))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.card.opacity(0.86))
+                            .child(lucide_icon("globe", px(36.0), p.muted_foreground))
+                            .child(
+                                div()
+                                    .mt(px(12.0))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("profiles", "noSubscriptionsLoaded")),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(4.0))
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(cx.t("profiles", "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML")),
+                            )
+                    })
+                    .when(!items.is_empty(), |container| {
+                        container
+                            .flex()
+                            .flex_row()
+                            .items_stretch()
+                            .gap(px(16.0))
+                            .pb(px(14.0))
+                            .children(items.iter().map(|prof| {
+                                self.render_profile_card(
+                                    prof,
+                                    active_id.as_deref() == Some(prof.id.as_str()),
+                                    activating_id.as_deref() == Some(prof.id.as_str()),
+                                    updating_ids.contains(&prof.id),
+                                    true, compact, animate,
+                                    if active_id.as_deref() == Some(prof.id.as_str()) {
+                                        runtime_delta
+                                    } else {
+                                        0
+                                    },
+                                    cx,
+                                )
+                            }))
+                    })
+                    .overflow_x_scrollbar()
+                    .into_any_element()
+            } else {
+                div()
+                    .id("profiles-scroll-list")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .when(items.is_empty(), |col| {
+                        col.flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .p(px(48.0))
+                            .rounded(px(14.0))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.card.opacity(0.86))
+                            .child(lucide_icon("globe", px(36.0), p.muted_foreground))
+                            .child(
+                                div()
+                                    .mt(px(12.0))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("profiles", "noSubscriptionsLoaded")),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(4.0))
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(cx.t("profiles", "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML")),
+                            )
+                    })
+                    .when(!items.is_empty(), |container| {
+                        let max_w = crate::components::page_content_max_width(window);
+                        container
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .when_some(max_w, |c, mw| c.w_full().max_w(mw).mx_auto())
+                            .children(items.iter().map(|prof| {
+                                self.render_profile_card(
+                                    prof,
+                                    active_id.as_deref() == Some(prof.id.as_str()),
+                                    activating_id.as_deref() == Some(prof.id.as_str()),
+                                    updating_ids.contains(&prof.id),
+                                    false, compact, animate,
+                                    if active_id.as_deref() == Some(prof.id.as_str()) {
+                                        runtime_delta
+                                    } else {
+                                        0
+                                    },
+                                    cx,
+                                )
+                            }))
+                    })
+                    .overflow_y_scrollbar()
+                    .into_any_element()
+            })
+            // Modals
+            .when(add_open, |el| el.child(self.render_add_profile_dialog(cx)))
+            .when_some(delete_id, |el, id| {
+                let target_name = items
+                    .iter()
+                    .find(|x| x.id == id)
+                    .map(|x| x.name.clone())
+                    .unwrap_or_default();
+                el.child(render_delete_dialog(self.state.clone(), id, target_name, cx))
+            })
+            .when_some(editor_id, |el, id| {
+                el.child(self.render_file_editor_dialog(id, window, cx))
+            })
+            .when_some(info_id, |el, id| {
+                if let Some(prof) = items.iter().find(|x| x.id == id).cloned() {
+                    el.child(self.render_profile_settings_dialog(prof, cx))
+                } else {
+                    el
+                }
+            })
+            .when_some(rule_editor_id, |el, id| {
+                let pname = items
+                    .iter()
+                    .find(|x| x.id == id)
+                    .map(|x| x.name.clone())
+                    .unwrap_or_default();
+                el.child(self.render_profile_rule_editor_dialog(pname, window, cx))
+            })
+            .when_some(diff_id, |el, _id| {
+                el.child(self.render_config_diff_dialog(window, cx))
+            })
+    }
+}
+
+fn render_delete_dialog(
+    state_entity: Entity<AppState>,
+    id: String,
+    name: String,
+    cx: &mut App,
+) -> impl IntoElement {
+    let p = cx.palette().clone();
+    let st_cancel = state_entity.clone();
+    let st_confirm = state_entity.clone();
+
+    modal_backdrop("del-prof-backdrop", state_entity.read(cx).closing_dialog,
+            div()
+                .w(px(448.0))
+                .max_w_full()
+                .overflow_hidden()
+                .p(px(24.0))
+                .rounded(px(12.0))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.border)
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(p.foreground)
+                        .child(cx.t("profiles", "deleteProfile")),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(p.muted_foreground)
+                        .child(crate::components::flag_text(&format!(
+                            "{} ({})",
+                            cx.t("profiles", "areYouSureYouWantToDeleteThisProfile"),
+                            name
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("del-cancel")
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .bg(p.muted)
+                                .text_xs()
+                                .text_color(p.foreground)
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    st_cancel.update(cx, |s, cx| {
+                                        s.close_active_modal(cx);
+                                    });
+                                })
+                                .child(cx.t("profiles", "cancel")),
+                        )
+                        .child(
+                            div()
+                                .id("del-confirm")
+                                .px(px(14.0))
+                                .py(px(7.0))
+                                .rounded(px(8.0))
+                                .bg(p.destructive)
+                                .text_xs()
+                                .font_medium()
+                                .text_color(p.destructive_foreground)
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    st_confirm.update(cx, |s, cx| s.delete_profile(id.clone(), cx));
+                                })
+                                .child(cx.t("profiles", "delete")),
+                        ),
+                ),
+        )
+}
