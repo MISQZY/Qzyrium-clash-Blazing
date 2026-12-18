@@ -3720,9 +3720,7 @@ impl SettingsPageView {
             .child(actions);
         let state = self.state.read(cx);
         let mut list = div()
-            .id(SharedString::from(format!("{key}-list")))
-            .max_h(px(220.))
-            .overflow_y_scroll()
+            .w_full()
             .flex()
             .flex_col()
             .gap(px(5.));
@@ -3826,6 +3824,7 @@ impl SettingsPageView {
                 )
         };
         if themes && !state.custom_themes.is_empty() {
+            let item_count = state.custom_themes.len();
             for theme in &state.custom_themes {
                 let colors = QzyriumPalette::from_pack(theme);
                 let preview = div().flex().gap(px(4.)).children(
@@ -3841,8 +3840,26 @@ impl SettingsPageView {
                 let is_active = active_theme_id == theme.id;
                 list = list.child(row(&theme.id, &theme.name, is_active, None, preview));
             }
-            body = body.child(list);
+            if item_count > 6 {
+                let list_h = px(220.);
+                body = body.child(
+                    div()
+                        .id(SharedString::from(format!("{key}-list-wrap")))
+                        .w_full()
+                        .h(list_h)
+                        .occlude()
+                        .child(
+                            list.h(list_h)
+                                .pr(px(10.))
+                                .overflow_y_scrollbar()
+                                .id(SharedString::from(format!("{key}-list"))),
+                        ),
+                );
+            } else {
+                body = body.child(list);
+            }
         } else if !themes && !state.custom_localizations.is_empty() {
+            let item_count = state.custom_localizations.len();
             for loc in &state.custom_localizations {
                 let locale = if loc.locale.is_empty() {
                     &loc.base_language
@@ -3858,7 +3875,24 @@ impl SettingsPageView {
                     div().text_size(px(10.)).child(locale.clone()),
                 ));
             }
-            body = body.child(list);
+            if item_count > 6 {
+                let list_h = px(220.);
+                body = body.child(
+                    div()
+                        .id(SharedString::from(format!("{key}-list-wrap")))
+                        .w_full()
+                        .h(list_h)
+                        .occlude()
+                        .child(
+                            list.h(list_h)
+                                .pr(px(10.))
+                                .overflow_y_scrollbar()
+                                .id(SharedString::from(format!("{key}-list"))),
+                        ),
+                );
+            } else {
+                body = body.child(list);
+            }
         }
         container.child(body)
     }

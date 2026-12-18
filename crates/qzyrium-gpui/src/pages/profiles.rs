@@ -3037,13 +3037,12 @@ impl ProfilesPageView {
                                                             .text_color(p.muted_foreground)
                                                             .child(cx.t("profiles", "proxyTarget")),
                                                     )
-                                                    .child(
-                                                        div()
-                                                            .id("re-target-list")
+                                                    .child({
+                                                        let many = targets.len() > 6;
+                                                        let inner = div()
+                                                            .w_full()
                                                             .flex()
                                                             .flex_wrap()
-                                                            .max_h(px(120.0))
-                                                            .overflow_y_scroll()
                                                             .gap(px(5.0))
                                                             .children(targets.iter().enumerate().map(|(i, t)| {
                                                                 let active = t == &selected_target;
@@ -3063,8 +3062,25 @@ impl ProfilesPageView {
                                                                         cx.notify();
                                                                     }))
                                                                     .child(crate::components::flag_text(t))
-                                                            })),
-                                                    ),
+                                                            }));
+                                                        if many {
+                                                            div()
+                                                                .id("re-target-list-wrap")
+                                                                .w_full()
+                                                                .h(px(108.0))
+                                                                .occlude()
+                                                                .child(
+                                                                    inner
+                                                                        .h(px(108.0))
+                                                                        .pr(px(10.0))
+                                                                        .overflow_y_scrollbar()
+                                                                        .id("re-target-list"),
+                                                                )
+                                                                .into_any_element()
+                                                        } else {
+                                                            inner.into_any_element()
+                                                        }
+                                                    }),
                                             )
                                             // no-resolve / src switches
                                             .when(supports_no_resolve(def.name) || supports_src(def.name), |col| {

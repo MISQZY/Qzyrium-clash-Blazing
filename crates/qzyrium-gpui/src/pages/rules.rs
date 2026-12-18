@@ -702,13 +702,12 @@ impl RulesPageView {
                                             .child(cx.t("rules", "add")),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .id("split-route-list")
+                            .child({
+                                let many = route_options.len() > 8;
+                                let inner = div()
+                                    .w_full()
                                     .flex()
                                     .flex_wrap()
-                                    .max_h(px(120.0))
-                                    .overflow_y_scroll()
                                     .gap(px(5.0))
                                     .children(route_options.iter().enumerate().map(|(i, r)| {
                                         let active = i == (self.split_route_idx % route_options.len().max(1));
@@ -728,8 +727,25 @@ impl RulesPageView {
                                                 cx.notify();
                                             }))
                                             .child(crate::components::flag_text(r))
-                                    })),
-                            ),
+                                    }));
+                                if many {
+                                    div()
+                                        .id("split-route-list-wrap")
+                                        .w_full()
+                                        .h(px(104.0))
+                                        .occlude()
+                                        .child(
+                                            inner
+                                                .h(px(104.0))
+                                                .pr(px(10.0))
+                                                .overflow_y_scrollbar()
+                                                .id("split-route-list"),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    inner.into_any_element()
+                                }
+                            }),
                     )
                     // Active Processes quick-add chips
                     .when(!active_procs.is_empty(), |col| {
@@ -783,13 +799,10 @@ impl RulesPageView {
                         )
                     })
                     // Configured Apps list
-                    .child(
-                        div()
-                            .id("split-configured-scroll")
-                            .flex_1()
-                            .min_h(px(120.0))
-                            .max_h(px(240.0))
-                            .overflow_y_scroll()
+                    .child({
+                        let many = entries.len() > 4;
+                        let list = div()
+                            .w_full()
                             .flex()
                             .flex_col()
                             .gap(px(6.0))
@@ -875,8 +888,24 @@ impl RulesPageView {
                                                     .child(lucide_icon("trash", px(13.0), p.destructive)),
                                             ),
                                     )
-                            })),
-                    )
+                            }));
+                        if many {
+                            div()
+                                .id("split-configured-wrap")
+                                .w_full()
+                                .h(px(220.0))
+                                .occlude()
+                                .child(
+                                    list.h(px(220.0))
+                                        .pr(px(10.0))
+                                        .overflow_y_scrollbar()
+                                        .id("split-configured-scroll"),
+                                )
+                                .into_any_element()
+                        } else {
+                            list.into_any_element()
+                        }
+                    })
                     // Footer Save / Cancel
                     .child(
                         div()

@@ -7,6 +7,7 @@ use gpui::{
     Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
+use gpui_component::scroll::ScrollableElement as _;
 
 /// Rich bottom-right notification stack matching `ToastNotification.tsx`
 /// (supports title, expandable technical details box, and inline Restart as Administrator button).
@@ -75,6 +76,7 @@ pub fn render_toasts(
             let card = div()
                 .id(("toast", tid as usize))
                 .relative()
+                .occlude()
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -134,22 +136,41 @@ pub fn render_toasts(
                 )
                 .when(toast.details_expanded, |card| {
                     if let Some(ref det) = details {
-                        card.child(
-                            div()
-                                .id(("toast-details", tid as usize))
-                                .p(px(8.0))
-                                .rounded(px(6.0))
-                                .bg(p.muted.opacity(0.4))
-                                .border_1()
-                                .border_color(p.border.opacity(0.5))
-                                .text_size(px(11.0))
-                                .line_height(px(17.875))
-                                .font_family("Consolas")
-                                .text_color(p.foreground)
-                                .max_h(px(192.0))
-                                .overflow_y_scroll()
-                                .child(crate::components::flag_text(det)),
-                        )
+                        let est_lines = det
+                            .lines()
+                            .map(|l| (l.chars().count() / 42).max(1))
+                            .sum::<usize>()
+                            .max(1);
+                        let content = div()
+                            .w_full()
+                            .p(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(p.muted.opacity(0.4))
+                            .border_1()
+                            .border_color(p.border.opacity(0.5))
+                            .text_size(px(11.0))
+                            .line_height(px(17.875))
+                            .font_family("Consolas")
+                            .text_color(p.foreground)
+                            .child(crate::components::flag_text(det));
+                        if est_lines > 7 {
+                            card.child(
+                                div()
+                                    .id(("toast-details-wrap", tid as usize))
+                                    .w_full()
+                                    .h(px(160.0))
+                                    .occlude()
+                                    .child(
+                                        content
+                                            .h(px(160.0))
+                                            .pr(px(12.0))
+                                            .overflow_y_scrollbar()
+                                            .id(("toast-details", tid as usize)),
+                                    ),
+                            )
+                        } else {
+                            card.child(content)
+                        }
                     } else {
                         card
                     }

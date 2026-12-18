@@ -4,7 +4,8 @@
 
 use crate::components::process_icon::process_icon;
 use crate::components::{
-    lucide_icon, modal_backdrop, render_emoji_text, render_switch_visual, tour_target_probe,
+    app_tooltip, lucide_icon, modal_backdrop, render_emoji_text, render_switch_visual,
+    tour_target_probe,
 };
 use crate::format::{format_bytes_locale, format_elapsed_since_rfc3339_locale};
 use crate::components::{page_heading, page_spacing};
@@ -14,7 +15,7 @@ use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Animation, AnimationExt as _, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, uniform_list,
+    prelude::FluentBuilder as _, px, svg, uniform_list,
 };
 use gpui_component::StyledExt;
 use gpui_component::button::Button;
@@ -35,6 +36,7 @@ pub struct ConnectionsPageView {
     quick_rule_target_proxy: String,
     quick_rule_position: String,
     quick_rule_last_seed: String,
+    hovered_row: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -57,6 +59,7 @@ impl ConnectionsPageView {
             quick_rule_target_proxy: "DIRECT".to_string(),
             quick_rule_position: "top".to_string(),
             quick_rule_last_seed: String::new(),
+            hovered_row: None,
             _subs: vec![sub1, sub2],
         }
     }
@@ -255,6 +258,10 @@ impl Render for ConnectionsPageView {
         let filtered_rc = Rc::new(filtered);
         let st_proc_list = self.state.clone();
         let st_flat_list = self.state.clone();
+        let view_proc = cx.entity().clone();
+        let view_flat = cx.entity().clone();
+        let hovered_proc = self.hovered_row.clone();
+        let hovered_flat = self.hovered_row.clone();
         let p_proc = p.clone();
         let p_flat = p.clone();
 
@@ -593,39 +600,53 @@ impl Render for ConnectionsPageView {
                 let ppath_qr = path_str.clone();
 
                 let hero = div()
+                        .w_full()
+                        .overflow_hidden()
                         .p(px(14.0))
                         .rounded(px(12.0))
                         .bg(p.card)
                         .border_1()
                         .border_color(p.border)
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(px(12.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w(px(180.0))
+                                .overflow_hidden()
                                 .flex()
                                 .items_center()
                                 .gap(px(12.0))
                                 .child(process_icon(&path_str, &proc_name, 34., p.muted_foreground))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
                                         .flex()
                                         .flex_col()
                                         .gap(px(2.0))
                                         .child(
                                             div()
+                                                .truncate()
                                                 .text_sm()
                                                 .font_semibold()
                                                 .text_color(p.foreground)
                                                 .child(crate::components::flag_text(&proc_name)),
                                         )
                                         .when(!path_str.is_empty(), |col| {
+                                            let path_tip = path_str.clone();
                                             col.child(
                                                 div()
+                                                    .id("hero-proc-path")
+                                                    .truncate()
                                                     .text_size(px(10.5))
                                                     .font_family("Consolas")
                                                     .text_color(p.muted_foreground)
+                                                    .tooltip(app_tooltip(path_tip))
                                                     .child(path_str),
                                             )
                                         }),
@@ -633,11 +654,15 @@ impl Render for ConnectionsPageView {
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(10.0))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_xs()
                                         .font_family("Consolas")
                                         .text_color(p.muted_foreground)
@@ -650,6 +675,8 @@ impl Render for ConnectionsPageView {
                                 .child(
                                     div()
                                         .id("hero-proc-rule")
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .px(px(9.0))
                                         .py(px(5.0))
                                         .rounded(px(6.0))
@@ -676,6 +703,8 @@ impl Render for ConnectionsPageView {
                                 .child(
                                     div()
                                         .id("hero-proc-close")
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .px(px(9.0))
                                         .py(px(5.0))
                                         .rounded(px(6.0))
@@ -782,6 +811,11 @@ impl Render for ConnectionsPageView {
                                         let p_h2 = p_proc.clone();
                                         let p_h3 = p_proc.clone();
                                         let sess_lbl = cx.t_plural("connections", "sessions", *count);
+                                        let row_key = format!("proc:{}", proc_name);
+                                        let is_hovered = hovered_proc.as_deref() == Some(row_key.as_str());
+                                        let view_h = view_proc.clone();
+                                        let key_h = row_key.clone();
+                                        let view_open = view_proc.clone();
 
                                         rows.push(
                                             div()
@@ -802,7 +836,6 @@ impl Render for ConnectionsPageView {
                                                         .bg(p_c.card)
                                                         .border_1()
                                                         .border_color(p_c.border)
-                                                        .group("connection-card")
                                                         .flex()
                                                         .items_center()
                                                         .justify_between()
@@ -816,7 +849,23 @@ impl Render for ConnectionsPageView {
                                                             ))
                                                             .border_color(p_h.primary.opacity(0.5))
                                                         })
+                                                        .on_hover(move |hovered, _, cx| {
+                                                            view_h.update(cx, |this, cx| {
+                                                                if *hovered {
+                                                                    if this.hovered_row.as_deref() != Some(key_h.as_str()) {
+                                                                        this.hovered_row = Some(key_h.clone());
+                                                                        cx.notify();
+                                                                    }
+                                                                } else if this.hovered_row.as_deref() == Some(key_h.as_str()) {
+                                                                    this.hovered_row = None;
+                                                                    cx.notify();
+                                                                }
+                                                            });
+                                                        })
                                                         .on_click(move |_, _, cx| {
+                                                            view_open.update(cx, |this, _| {
+                                                                this.hovered_row = None;
+                                                            });
                                                             st_open.update(cx, |s, cx| {
                                                                 s.connections_ui.selected_process =
                                                                     Some(p_open.clone());
@@ -827,6 +876,7 @@ impl Render for ConnectionsPageView {
                                                             div()
                                                                 .flex_1()
                                                                 .min_w(px(0.0))
+                                                                .overflow_hidden()
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap(px(12.0))
@@ -835,6 +885,7 @@ impl Render for ConnectionsPageView {
                                                                     div()
                                                                         .flex_1()
                                                                         .min_w(px(0.0))
+                                                                        .overflow_hidden()
                                                                         .flex()
                                                                         .flex_col()
                                                                         .gap(px(2.0))
@@ -845,6 +896,7 @@ impl Render for ConnectionsPageView {
                                                                                 .gap(px(8.0))
                                                                                 .child(
                                                                                     div()
+                                                                                        .truncate()
                                                                                         .text_sm()
                                                                                         .font_semibold()
                                                                                         .text_color(
@@ -856,6 +908,8 @@ impl Render for ConnectionsPageView {
                                                                                 )
                                                                                 .child(
                                                                                     div()
+                                                                                        .flex_shrink_0()
+                                                                                        .whitespace_nowrap()
                                                                                         .text_size(px(
                                                                                             11.0,
                                                                                         ))
@@ -870,6 +924,7 @@ impl Render for ConnectionsPageView {
                                                                             |c| {
                                                                                 c.child(
                                                                                     div()
+                                                                                        .truncate()
                                                                                         .text_size(px(
                                                                                             10.5,
                                                                                         ))
@@ -879,8 +934,6 @@ impl Render for ConnectionsPageView {
                                                                                         .text_color(
                                                                                             p_c.muted_foreground,
                                                                                         )
-                                                                                        .overflow_hidden()
-                                                                                        .whitespace_nowrap()
                                                                                         .child(
                                                                                             proc_path.clone(),
                                                                                         ),
@@ -891,6 +944,7 @@ impl Render for ConnectionsPageView {
                                                         )
                                                         .child(
                                                             div()
+                                                                .flex_shrink_0()
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap(px(8.0))
@@ -922,75 +976,95 @@ impl Render for ConnectionsPageView {
                                                                                 )),
                                                                         ),
                                                                 )
-                                                                .child(
-                                                                    div()
-                                                                        .id(SharedString::from(
-                                                                            format!(
-                                                                                "proc-qr-{}",
+                                                                .when(is_hovered, |right_row| {
+                                                                    right_row.child(
+                                                                        div()
+                                                                            .id(SharedString::from(format!(
+                                                                                "proc-actions-{}",
                                                                                 p_qr
+                                                                            )))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap(px(4.0))
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(
+                                                                                        format!(
+                                                                                            "proc-qr-{}",
+                                                                                            p_qr
+                                                                                        ),
+                                                                                    ))
+                                                                                    .group("proc-qr-btn")
+                                                                                    .p(px(5.0))
+                                                                                    .rounded(px(6.0))
+                                                                                    .cursor_pointer()
+                                                                                    .hover({
+                                                                                        let hover_bg = p_h2.primary.opacity(0.20);
+                                                                                        move |st| st.bg(hover_bg)
+                                                                                    })
+                                                                                    .on_click(move |_, _, cx| {
+                                                                                        cx.stop_propagation();
+                                                                                        st_qr.update(cx, |s, cx| {
+                                                                                            s.connections_ui
+                                                                                                .quick_rule_target =
+                                                                                                Some(QuickRuleTarget {
+                                                                                                    host: String::new(),
+                                                                                                    process: p_qr.clone(),
+                                                                                                    process_path: pp_qr.clone(),
+                                                                                                    dest_ip: String::new(),
+                                                                                                });
+                                                                                            cx.notify();
+                                                                                        });
+                                                                                    })
+                                                                                    .child(
+                                                                                        svg()
+                                                                                            .path("icons/circle-plus.svg")
+                                                                                            .size(px(14.0))
+                                                                                            .flex_shrink_0()
+                                                                                            .text_color(p_c.muted_foreground)
+                                                                                            .group_hover("proc-qr-btn", move |st| {
+                                                                                                st.text_color(p_h2.primary)
+                                                                                            }),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(
+                                                                                        format!(
+                                                                                            "proc-close-{}",
+                                                                                            p_cl
+                                                                                        ),
+                                                                                    ))
+                                                                                    .group("proc-close-btn")
+                                                                                    .p(px(5.0))
+                                                                                    .rounded(px(6.0))
+                                                                                    .cursor_pointer()
+                                                                                    .hover({
+                                                                                        let hover_bg = p_h3.destructive.opacity(0.20);
+                                                                                        move |st| st.bg(hover_bg)
+                                                                                    })
+                                                                                    .on_click(move |_, _, cx| {
+                                                                                        cx.stop_propagation();
+                                                                                        st_cl.update(cx, |s, cx| {
+                                                                                            s.close_process_connections(
+                                                                                                p_cl.clone(),
+                                                                                                cx,
+                                                                                            );
+                                                                                        });
+                                                                                    })
+                                                                                    .child(
+                                                                                        svg()
+                                                                                            .path("icons/x.svg")
+                                                                                            .size(px(14.0))
+                                                                                            .flex_shrink_0()
+                                                                                            .text_color(p_c.muted_foreground)
+                                                                                            .group_hover("proc-close-btn", move |st| {
+                                                                                                st.text_color(p_h3.destructive)
+                                                                                            }),
+                                                                                    ),
                                                                             ),
-                                                                        ))
-                                                                        .p(px(5.0))
-                                                                        .rounded(px(6.0))
-                                                                        .invisible()
-                                                                        .group_hover("connection-card", |style| style.visible())
-                                                                        .cursor_pointer()
-                                                                        .hover(move |st| {
-                                                                            st.bg(p_h2.muted)
-                                                                        })
-                                                                        .on_click(move |_, _, cx| {
-                                                                            cx.stop_propagation();
-                                                                            st_qr.update(cx, |s, cx| {
-                                                                                s.connections_ui
-                                                                                    .quick_rule_target =
-                                                                                    Some(QuickRuleTarget {
-                                                                                        host: String::new(),
-                                                                                        process: p_qr.clone(),
-                                                                                        process_path: pp_qr.clone(),
-                                                                                        dest_ip: String::new(),
-                                                                                    });
-                                                                                cx.notify();
-                                                                            });
-                                                                        })
-                                                                        .child(lucide_icon(
-                                                                            "circle-plus",
-                                                                            px(14.0),
-                                                                            p_c.muted_foreground,
-                                                                        )),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .id(SharedString::from(
-                                                                            format!(
-                                                                                "proc-close-{}",
-                                                                                p_cl
-                                                                            ),
-                                                                        ))
-                                                                        .p(px(5.0))
-                                                                        .rounded(px(6.0))
-                                                                        .invisible()
-                                                                        .group_hover("connection-card", |style| style.visible())
-                                                                        .cursor_pointer()
-                                                                        .hover(move |st| {
-                                                                            st.bg(p_h3
-                                                                                .destructive
-                                                                                .opacity(0.15))
-                                                                        })
-                                                                        .on_click(move |_, _, cx| {
-                                                                            cx.stop_propagation();
-                                                                            st_cl.update(cx, |s, cx| {
-                                                                                s.close_process_connections(
-                                                                                    p_cl.clone(),
-                                                                                    cx,
-                                                                                );
-                                                                            });
-                                                                        })
-                                                                        .child(lucide_icon(
-                                                                            "x",
-                                                                            px(14.0),
-                                                                            p_c.muted_foreground,
-                                                                        )),
-                                                                )
+                                                                    )
+                                                                })
                                                                 .child(lucide_icon(
                                                                     "chevron-right",
                                                                     px(14.0),
@@ -1062,6 +1136,10 @@ impl Render for ConnectionsPageView {
                                         let st_copy = st_flat_list.clone();
                                         let st_qr = st_flat_list.clone();
                                         let st_close = st_flat_list.clone();
+                                        let row_key = format!("conn:{}", conn.id);
+                                        let is_hovered = hovered_flat.as_deref() == Some(row_key.as_str());
+                                        let view_h = view_flat.clone();
+                                        let key_h = row_key.clone();
 
                                         rows.push(
                                             div()
@@ -1082,7 +1160,6 @@ impl Render for ConnectionsPageView {
                                                         .bg(p_c.card)
                                                         .border_1()
                                                         .border_color(p_c.border)
-                                                        .group("connection-card")
                                                         .flex()
                                                         .items_center()
                                                         .justify_between()
@@ -1095,6 +1172,19 @@ impl Render for ConnectionsPageView {
                                                                 p_h.card,
                                                             ))
                                                             .border_color(p_h.primary.opacity(0.5))
+                                                        })
+                                                        .on_hover(move |hovered, _, cx| {
+                                                            view_h.update(cx, |this, cx| {
+                                                                if *hovered {
+                                                                    if this.hovered_row.as_deref() != Some(key_h.as_str()) {
+                                                                        this.hovered_row = Some(key_h.clone());
+                                                                        cx.notify();
+                                                                    }
+                                                                } else if this.hovered_row.as_deref() == Some(key_h.as_str()) {
+                                                                    this.hovered_row = None;
+                                                                    cx.notify();
+                                                                }
+                                                            });
                                                         })
                                                         .on_click({
                                                             let conn_snap = conn.clone();
@@ -1113,6 +1203,7 @@ impl Render for ConnectionsPageView {
                                                             div()
                                                                 .flex_1()
                                                                 .min_w(px(0.0))
+                                                                .overflow_hidden()
                                                                 .flex()
                                                                 .flex_col()
                                                                 .gap(px(3.0))
@@ -1123,6 +1214,7 @@ impl Render for ConnectionsPageView {
                                                                         .gap(px(6.0))
                                                                         .child(
                                                                             div()
+                                                                                .flex_shrink_0()
                                                                                 .px(px(5.0))
                                                                                 .py(px(1.0))
                                                                                 .rounded(px(4.0))
@@ -1149,6 +1241,8 @@ impl Render for ConnectionsPageView {
                                                                                         conn.id
                                                                                     ),
                                                                                 ))
+                                                                                .min_w(px(0.0))
+                                                                                .truncate()
                                                                                 .text_xs()
                                                                                 .font_family(
                                                                                     "Consolas",
@@ -1157,8 +1251,6 @@ impl Render for ConnectionsPageView {
                                                                                 .text_color(
                                                                                     p_c.foreground,
                                                                                 )
-                                                                                .overflow_hidden()
-                                                                                .whitespace_nowrap()
                                                                                 .on_click(
                                                                                     move |_, _, cx| {
                                                                                         cx.stop_propagation();
@@ -1185,6 +1277,8 @@ impl Render for ConnectionsPageView {
                                                                 )
                                                                 .child(
                                                                     div()
+                                                                        .overflow_hidden()
+                                                                        .whitespace_nowrap()
                                                                         .flex()
                                                                         .items_center()
                                                                         .gap(px(6.0))
@@ -1244,6 +1338,7 @@ impl Render for ConnectionsPageView {
                                                         )
                                                         .child(
                                                             div()
+                                                                .flex_shrink_0()
                                                                 .flex()
                                                                 .items_center()
                                                                 .gap(px(8.0))
@@ -1281,73 +1376,93 @@ impl Render for ConnectionsPageView {
                                                                                 )),
                                                                         ),
                                                                 )
-                                                                .child(
-                                                                    div()
-                                                                        .id(SharedString::from(
-                                                                            format!(
-                                                                                "conn-qr-{}",
+                                                                .when(is_hovered, |right_row| {
+                                                                    right_row.child(
+                                                                        div()
+                                                                            .id(SharedString::from(format!(
+                                                                                "conn-actions-{}",
                                                                                 conn.id
+                                                                            )))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .gap(px(4.0))
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(
+                                                                                        format!(
+                                                                                            "conn-qr-{}",
+                                                                                            conn.id
+                                                                                        ),
+                                                                                    ))
+                                                                                    .group("conn-qr-btn")
+                                                                                    .p(px(5.0))
+                                                                                    .rounded(px(5.0))
+                                                                                    .cursor_pointer()
+                                                                                    .hover({
+                                                                                        let hover_bg = p_h2.primary.opacity(0.20);
+                                                                                        move |st| st.bg(hover_bg)
+                                                                                    })
+                                                                                    .on_click(move |_, _, cx| {
+                                                                                        cx.stop_propagation();
+                                                                                        st_qr.update(cx, |s, cx| {
+                                                                                            s.connections_ui
+                                                                                                .quick_rule_target =
+                                                                                                Some(qt.clone());
+                                                                                            cx.notify();
+                                                                                        });
+                                                                                    })
+                                                                                    .child(
+                                                                                        svg()
+                                                                                            .path("icons/circle-plus.svg")
+                                                                                            .size(px(14.0))
+                                                                                            .flex_shrink_0()
+                                                                                            .text_color(p_c.muted_foreground)
+                                                                                            .group_hover("conn-qr-btn", move |st| {
+                                                                                                st.text_color(p_h2.primary)
+                                                                                            }),
+                                                                                    ),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .id(SharedString::from(
+                                                                                        format!(
+                                                                                            "conn-close-{}",
+                                                                                            cid_close
+                                                                                        ),
+                                                                                    ))
+                                                                                    .group("conn-close-btn")
+                                                                                    .p(px(5.0))
+                                                                                    .rounded(px(5.0))
+                                                                                    .cursor_pointer()
+                                                                                    .hover({
+                                                                                        let hover_bg = p_h3.destructive.opacity(0.20);
+                                                                                        move |st| st.bg(hover_bg)
+                                                                                    })
+                                                                                    .on_click(move |_, _, cx| {
+                                                                                        cx.stop_propagation();
+                                                                                        st_close.update(
+                                                                                            cx,
+                                                                                            |s, cx| {
+                                                                                                s.close_connection(
+                                                                                                    cid_close.clone(),
+                                                                                                    cx,
+                                                                                                );
+                                                                                            },
+                                                                                        );
+                                                                                    })
+                                                                                    .child(
+                                                                                        svg()
+                                                                                            .path("icons/x.svg")
+                                                                                            .size(px(14.0))
+                                                                                            .flex_shrink_0()
+                                                                                            .text_color(p_c.muted_foreground)
+                                                                                            .group_hover("conn-close-btn", move |st| {
+                                                                                                st.text_color(p_h3.destructive)
+                                                                                            }),
+                                                                                    ),
                                                                             ),
-                                                                        ))
-                                                                        .p(px(5.0))
-                                                                        .rounded(px(5.0))
-                                                                        .invisible()
-                                                                        .group_hover("connection-card", |style| style.visible())
-                                                                        .cursor_pointer()
-                                                                        .hover(move |st| {
-                                                                            st.bg(p_h2.muted)
-                                                                        })
-                                                                        .on_click(move |_, _, cx| {
-                                                                            cx.stop_propagation();
-                                                                            st_qr.update(cx, |s, cx| {
-                                                                                s.connections_ui
-                                                                                    .quick_rule_target =
-                                                                                    Some(qt.clone());
-                                                                                cx.notify();
-                                                                            });
-                                                                        })
-                                                                        .child(lucide_icon(
-                                                                            "circle-plus",
-                                                                            px(14.0),
-                                                                            p_c.muted_foreground,
-                                                                        )),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .id(SharedString::from(
-                                                                            format!(
-                                                                                "conn-close-{}",
-                                                                                cid_close
-                                                                            ),
-                                                                        ))
-                                                                        .p(px(5.0))
-                                                                        .rounded(px(5.0))
-                                                                        .invisible()
-                                                                        .group_hover("connection-card", |style| style.visible())
-                                                                        .cursor_pointer()
-                                                                        .hover(move |st| {
-                                                                            st.bg(p_h3
-                                                                                .destructive
-                                                                                .opacity(0.15))
-                                                                        })
-                                                                        .on_click(move |_, _, cx| {
-                                                                            cx.stop_propagation();
-                                                                            st_close.update(
-                                                                                cx,
-                                                                                |s, cx| {
-                                                                                    s.close_connection(
-                                                                                        cid_close.clone(),
-                                                                                        cx,
-                                                                                    );
-                                                                                },
-                                                                            );
-                                                                        })
-                                                                        .child(lucide_icon(
-                                                                            "x",
-                                                                            px(14.0),
-                                                                            p_c.muted_foreground,
-                                                                        )),
-                                                                )
+                                                                    )
+                                                                })
                                                                 .child(lucide_icon(
                                                                     "chevron-right",
                                                                     px(14.0),
@@ -1520,13 +1635,12 @@ impl ConnectionsPageView {
                     // Editable Payload input
                     .child(Input::new(&self.quick_payload_input))
                     // Real Mihomo Proxy Groups + Builtins selector
-                    .child(
-                        div()
-                            .id("qr-proxy-list")
+                    .child({
+                        let many = proxy_targets.len() > 8;
+                        let inner = div()
+                            .w_full()
                             .flex()
                             .flex_wrap()
-                            .max_h(px(120.0))
-                            .overflow_y_scroll()
                             .gap(px(6.0))
                             .children(proxy_targets.into_iter().map(|target| {
                                 let active = cur_proxy == target;
@@ -1547,8 +1661,25 @@ impl ConnectionsPageView {
                                         cx.notify();
                                     }))
                                     .child(crate::components::flag_text(&target))
-                            })),
-                    )
+                            }));
+                        if many {
+                            div()
+                                .id("qr-proxy-list-wrap")
+                                .w_full()
+                                .h(px(110.0))
+                                .occlude()
+                                .child(
+                                    inner
+                                        .h(px(110.0))
+                                        .pr(px(10.0))
+                                        .overflow_y_scrollbar()
+                                        .id("qr-proxy-list"),
+                                )
+                                .into_any_element()
+                        } else {
+                            inner.into_any_element()
+                        }
+                    })
                     // Position toggle (Top / Bottom)
                     .child(
                         div()
