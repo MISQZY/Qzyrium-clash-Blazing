@@ -184,16 +184,20 @@ private fun parseSimpleDomainOrIp(raw: String): Pair<String, String> {
     }
     cleaned = cleaned.substringBefore('?').substringBefore('#')
 
-    // Preserve CIDR prefix length (e.g. 192.168.1.0/24 or 2001:db8::/32) before stripping URL paths.
-    if (IPV4_CIDR_REGEX.matches(cleaned)) {
-        val cidr = if ('/' in cleaned) cleaned else "$cleaned/32"
-        return "IP-CIDR" to cidr
+    // Preserve CIDR prefix length (e.g. 192.168.1.0/24 or 2001:db8::/32) when not a URL with path.
+    if (!hadScheme && IPV4_CIDR_REGEX.matches(cleaned)) {
+        val prefixLen = cleaned.substringAfter('/', "").toIntOrNull()
+        if (prefixLen == null || prefixLen in 0..32) {
+            val cidr = if ('/' in cleaned) cleaned else "$cleaned/32"
+            return "IP-CIDR" to cidr
+        }
     }
     val bracketless = cleaned.removePrefix("[").substringBefore(']')
     if (cleaned.startsWith("[") && ':' in bracketless) {
-        return "IP-CIDR6" to "$bracketless/128"
+        val cidr = if ('/' in bracketless) bracketless else "$bracketless/128"
+        return "IP-CIDR6" to cidr
     }
-    if (':' in cleaned && IPV6_CIDR_REGEX.matches(cleaned)) {
+    if (!hadScheme && ':' in cleaned && IPV6_CIDR_REGEX.matches(cleaned)) {
         val cidr = if ('/' in cleaned) cleaned else "$cleaned/128"
         return "IP-CIDR6" to cidr
     }
@@ -625,6 +629,8 @@ fun RulesScreen(
     // Simple Mobile/TV "Add Site" Dialog
     if (showAddSiteDialog) {
         val emptyMsg = tr("Введите домен или IP/подсеть", "Enter a domain or IP/CIDR")
+        val invalidMsg = tr("Некорректное значение правила", "Invalid domain or IP/CIDR")
+        val noProfileMsg = tr("Сначала добавьте профиль подписки", "Add a subscription profile first")
         QzyriumModalDialog(
             title = tr("Добавить сайт", "Add Site Rule"),
             onDismiss = {
@@ -637,6 +643,8 @@ fun RulesScreen(
                 val (ruleType, cleanedPayload) = parseSimpleDomainOrIp(siteInput)
                 if (cleanedPayload.isBlank()) {
                     siteError = emptyMsg
+                } else if (state.activeProfile == null) {
+                    siteError = noProfileMsg
                 } else {
                     val target = when (siteAction) {
                         RuleActionChoice.VPN -> primaryProxyTarget
@@ -647,6 +655,8 @@ fun RulesScreen(
                         siteInput = ""
                         siteError = null
                         showAddSiteDialog = false
+                    } else {
+                        siteError = invalidMsg
                     }
                 }
             },
@@ -702,6 +712,7 @@ fun RulesScreen(
         SplitTunnelAppsDialog(
             state = state,
             onTogglePackage = onToggleSplitPackage,
+            onReloadApps = onLoadInstalledApps,
             onDismiss = { showAppsDialog = false },
         )
     }
@@ -712,13 +723,22 @@ fun SplitTunnelAppsDialog(
     state: QzyriumUiState,
     onTogglePackage: (String) -> Unit,
     onDismiss: () -> Unit,
+    onReloadApps: () -> Unit = {},
 ) {
     val c = LocalQzyriumColors.current
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     var appSearch by remember { mutableStateOf("") }
     // Default to showing system apps on Android TV so preinstalled streaming apps (YouTube, Netflix, etc.) are selectable!
     var showSystemApps by remember(isTv) { mutableStateOf(isTv) }
+    var sysRowFocused by remember { mutableStateOf(false) }
     val splitMode = state.settings.splitTunnelMode
+
+    // Automatically reload if list was evicted by onTrimMemory while dialog remained open
+    androidx.compose.runtime.LaunchedEffect(state.installedApps.isEmpty()) {
+        if (state.installedApps.isEmpty() && !state.loadingInstalledApps) {
+            onReloadApps()
+        }
+    }
 
     val visibleApps = remember(state.installedApps, appSearch, showSystemApps, state.settings.splitTunnelPackages) {
         val q = appSearch.trim().lowercase()
@@ -757,8 +777,16 @@ fun SplitTunnelAppsDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
-                .dpadClickable(onClick = { showSystemApps = !showSystemApps })
-                .padding(horizontal = 4.dp, vertical = 2.dp),
+                .background(if (sysRowFocused) c.muted.copy(alpha = 0.55f) else Color.Transparent)
+                .then(
+                    if (sysRowFocused) Modifier.border(1.5.dp, c.primary, RoundedCornerShape(10.dp))
+                    else Modifier,
+                )
+                .dpadClickable(
+                    onFocusChange = { sysRowFocused = it },
+                    onClick = { showSystemApps = !showSystemApps },
+                )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {

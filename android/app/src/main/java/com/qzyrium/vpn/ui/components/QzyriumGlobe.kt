@@ -798,24 +798,26 @@ fun QzyriumGlobe(
                             }
                         }
 
-                        // 3. Origin marker, 3D Bezier tunnel arcs, intermediate hops, destination endpoints & country labels
+                        // 3. Origin marker (also visible while disconnected / DIRECT mode), plus 3D tunnel arcs & country labels
                         val activeGeom = if (connected) geom else displayedGeomHolder[0]
-                        if (routeAge > 0.01f && (activeGeom.originVec != null || activeGeom.routes.isNotEmpty())) {
-                            // Origin dot
-                            activeGeom.originVec?.let { ov ->
-                                val ox = ov[0]
-                                val oy = ov[1]
-                                val oz = ov[2]
-                                val depth = -spct * ox + st * oy + cpct * oz
-                                if (depth >= 0.0f) {
-                                    val sx = cx + (cp * ox + sp * oz) * radius
-                                    val sy = cy - (spst * ox + ct * oy - cpst * oz) * radius
-                                    markerPaint.color = originBaseColor.copy(alpha = 0.25f * markersAlpha).toArgb()
-                                    nc.drawCircle(sx, sy, 5.2f * this.density, markerPaint)
-                                    markerPaint.color = originBaseColor.copy(alpha = 0.78f * markersAlpha).toArgb()
-                                    nc.drawCircle(sx, sy, 2.7f * this.density, markerPaint)
-                                }
+                        val originVec = activeGeom.originVec ?: geom.originVec
+                        if (originVec != null) {
+                            val originAlpha = if (connected && routeAge > 0.01f) markersAlpha else 0.78f
+                            val ox = originVec[0]
+                            val oy = originVec[1]
+                            val oz = originVec[2]
+                            val depth = -spct * ox + st * oy + cpct * oz
+                            if (depth >= 0.0f) {
+                                val sx = cx + (cp * ox + sp * oz) * radius
+                                val sy = cy - (spst * ox + ct * oy - cpst * oz) * radius
+                                markerPaint.color = originBaseColor.copy(alpha = 0.25f * originAlpha).toArgb()
+                                nc.drawCircle(sx, sy, 5.2f * this.density, markerPaint)
+                                markerPaint.color = originBaseColor.copy(alpha = 0.78f * originAlpha).toArgb()
+                                nc.drawCircle(sx, sy, 2.7f * this.density, markerPaint)
                             }
+                        }
+
+                        if (routeAge > 0.01f && activeGeom.routes.isNotEmpty()) {
 
                             val tDraw = ((routeAge - 0.30f) / 1.45f).coerceIn(0f, 1f)
                             val drawProgress = easeOutCubic(tDraw)

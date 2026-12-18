@@ -300,14 +300,25 @@ fun SettingsScreen(
                             }
 
                             if (state.customThemes.isEmpty()) {
-                                Text(
-                                    text = tr(
-                                        "Пользовательские темы ещё не загружены. Импортируйте JSON-файл темы из десктопной версии.",
-                                        "No custom themes installed yet. Upload a desktop theme JSON file.",
-                                    ),
-                                    fontSize = 13.sp,
-                                    color = c.mutedForeground,
-                                )
+                                if (!isTv) {
+                                    Text(
+                                        text = tr(
+                                            "Пользовательские темы ещё не загружены. Импортируйте JSON-файл темы из десктопной версии.",
+                                            "No custom themes installed yet. Upload a desktop theme JSON file.",
+                                        ),
+                                        fontSize = 13.sp,
+                                        color = c.mutedForeground,
+                                    )
+                                } else {
+                                    Text(
+                                        text = tr(
+                                            "Пользовательские темы ещё не установлены.",
+                                            "No custom themes installed yet.",
+                                        ),
+                                        fontSize = 13.sp,
+                                        color = c.mutedForeground,
+                                    )
+                                }
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     state.customThemes.forEach { pack ->
@@ -864,11 +875,17 @@ fun SettingsScreen(
         SplitTunnelAppsDialog(
             state = state,
             onTogglePackage = onToggleSplitPackage,
+            onReloadApps = onLoadInstalledApps,
             onDismiss = { showAppPicker = false },
         )
     }
 
     if (showTvPortsDialog) {
+        var tvPortsError by remember { mutableStateOf<String?>(null) }
+        val invalidPortsMsg = tr(
+            "Проверьте порты (1024–65535, не совпадают), URL и User-Agent",
+            "Check ports (1024–65535, distinct), delay URL, and User-Agent",
+        )
         QzyriumModalDialog(
             title = tr("Ядро Mihomo и порты", "Mihomo Core & Ports"),
             onDismiss = {
@@ -887,14 +904,22 @@ fun SettingsScreen(
                     uaText,
                 )
                 if (saved) {
+                    if (delayUrlText.isBlank()) delayUrlText = s.delayTestUrl
+                    if (uaText.isBlank()) uaText = s.userAgent
+                    tvPortsError = null
                     showTvPortsDialog = false
+                } else {
+                    tvPortsError = invalidPortsMsg
                 }
             },
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DesktopTextField(
                     value = mixedPortText,
-                    onValueChange = { mixedPortText = it.filter(Char::isDigit).take(5) },
+                    onValueChange = {
+                        mixedPortText = it.filter(Char::isDigit).take(5)
+                        tvPortsError = null
+                    },
                     label = tr("Порт прокси (Mixed)", "Mixed Port"),
                     monospace = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -902,7 +927,10 @@ fun SettingsScreen(
                 )
                 DesktopTextField(
                     value = ctrlPortText,
-                    onValueChange = { ctrlPortText = it.filter(Char::isDigit).take(5) },
+                    onValueChange = {
+                        ctrlPortText = it.filter(Char::isDigit).take(5)
+                        tvPortsError = null
+                    },
                     label = tr("Порт API (Controller)", "Controller Port"),
                     monospace = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -911,35 +939,52 @@ fun SettingsScreen(
             }
             DesktopTextField(
                 value = delayUrlText,
-                onValueChange = { delayUrlText = it },
+                onValueChange = {
+                    delayUrlText = it
+                    tvPortsError = null
+                },
                 label = tr("URL теста задержки", "Delay Test URL"),
                 modifier = Modifier.fillMaxWidth(),
             )
             DesktopTextField(
                 value = uaText,
-                onValueChange = { uaText = it },
+                onValueChange = {
+                    uaText = it
+                    tvPortsError = null
+                },
                 label = "User-Agent",
                 modifier = Modifier.fillMaxWidth(),
             )
+            tvPortsError?.let { err ->
+                Text(text = err, fontSize = 14.sp, color = c.destructive)
+            }
         }
     }
 
     if (showPasteThemeDialog) {
+        var pasteThemeError by remember { mutableStateOf<String?>(null) }
+        val emptyThemeErr = tr("Вставьте JSON темы", "Paste theme JSON first")
         QzyriumModalDialog(
             title = tr("Импорт кастомной темы (JSON)", "Import Custom Theme (JSON)"),
             onDismiss = { showPasteThemeDialog = false },
             primaryActionLabel = tr("Применить", "Import"),
             onPrimaryAction = {
-                if (pasteThemeJson.isNotBlank()) {
+                if (pasteThemeJson.isBlank()) {
+                    pasteThemeError = emptyThemeErr
+                } else {
                     onImportThemeJson(pasteThemeJson)
                     pasteThemeJson = ""
+                    pasteThemeError = null
                     showPasteThemeDialog = false
                 }
             },
         ) {
             DesktopTextField(
                 value = pasteThemeJson,
-                onValueChange = { pasteThemeJson = it },
+                onValueChange = {
+                    pasteThemeJson = it
+                    pasteThemeError = null
+                },
                 singleLine = false,
                 minLines = 6,
                 maxLines = 12,
@@ -947,25 +992,36 @@ fun SettingsScreen(
                 placeholder = """{"id":"my-theme","name":"My Theme","mode":"dark","colors":{"--primary":"#38bdf8"}}""",
                 modifier = Modifier.fillMaxWidth(),
             )
+            pasteThemeError?.let { err ->
+                Text(text = err, fontSize = 14.sp, color = c.destructive)
+            }
         }
     }
 
     if (showWhatsNewDialog) {
+        val hasNewRelease = !state.appUpdateVersion.isNullOrBlank()
         val displayVer = state.appUpdateVersion ?: BuildConfig.VERSION_NAME
         QzyriumModalDialog(
             title = "${tr("Что нового", "What's New")} · v$displayVer",
             onDismiss = { showWhatsNewDialog = false },
         ) {
-            val notes = state.appUpdateNotes?.takeIf { it.isNotBlank() } ?: tr(
-                "• Обновлённый интерфейс Qzyrium Clash Blaze для Android и Android TV\n" +
-                    "• Сворачиваемые категории прокси с точным порядком групп профиля\n" +
-                    "• Быстрые правила маршрутизации, Split-Tunnel приложений и пресеты\n" +
-                    "• Нативное ядро Mihomo + hev-socks5-tunnel и поддержка тем десктопа",
-                "• Redesigned Qzyrium Clash Blaze UI for Android & Android TV\n" +
-                    "• Collapsible proxy categories matching desktop group ordering\n" +
-                    "• One-tap routing presets, per-app split tunneling & simple site rules\n" +
-                    "• Native Mihomo + hev-socks5-tunnel core and Desktop JSON themes",
-            )
+            val notes = state.appUpdateNotes?.takeIf { it.isNotBlank() } ?: if (hasNewRelease) {
+                tr(
+                    "Доступно обновление v$displayVer. Подробный список изменений опубликован на странице релизов GitHub.",
+                    "Update v$displayVer is available. Full release notes are published on the GitHub Releases page.",
+                )
+            } else {
+                tr(
+                    "• Обновлённый интерфейс Qzyrium Clash Blaze для Android и Android TV\n" +
+                        "• Сворачиваемые категории прокси с точным порядком групп профиля\n" +
+                        "• Быстрые правила маршрутизации, Split-Tunnel приложений и пресеты\n" +
+                        "• Нативное ядро Mihomo + hev-socks5-tunnel и поддержка тем десктопа",
+                    "• Redesigned Qzyrium Clash Blaze UI for Android & Android TV\n" +
+                        "• Collapsible proxy categories matching desktop group ordering\n" +
+                        "• One-tap routing presets, per-app split tunneling & simple site rules\n" +
+                        "• Native Mihomo + hev-socks5-tunnel core and Desktop JSON themes",
+                )
+            }
             Text(
                 text = notes,
                 fontSize = 15.sp,

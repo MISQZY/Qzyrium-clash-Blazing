@@ -132,9 +132,9 @@ fun ConnectionsScreen(
                 QzyriumIconButton(
                     icon = Icons.Rounded.DeleteSweep,
                     contentDescription = tr("Закрыть все", "Close All"),
-                    tint = c.destructive,
-                    enabled = state.connections.isNotEmpty(),
-                    onClick = { showConfirmCloseAll = true },
+                    tint = if (state.connections.isNotEmpty()) c.destructive else c.mutedForeground.copy(alpha = 0.4f),
+                    enabled = isTv || state.connections.isNotEmpty(),
+                    onClick = { if (state.connections.isNotEmpty()) showConfirmCloseAll = true },
                 )
             }
         }
@@ -270,8 +270,15 @@ fun ConnectionsScreen(
     }
 
     quickRuleConn?.let { conn ->
-        val rawIp = conn.destinationIp.ifBlank { conn.host }.trim()
-        val isDomain = conn.host.isNotBlank() && conn.host != conn.destinationIp
+        var quickRuleError by remember(conn.id) { mutableStateOf<String?>(null) }
+        val trimmedHost = conn.host.trim()
+        val hostLooksLikeIpv4 = Regex("""^(\d{1,3}\.){3}\d{1,3}$""").matches(trimmedHost)
+        val hostLooksLikeIpv6 = trimmedHost.contains(':')
+        val isDomain = trimmedHost.isNotBlank() &&
+            trimmedHost != conn.destinationIp &&
+            !hostLooksLikeIpv4 &&
+            !hostLooksLikeIpv6
+        val rawIp = conn.destinationIp.ifBlank { trimmedHost }.trim().removePrefix("[").substringBefore(']')
         val isIpv6 = !isDomain && rawIp.contains(':')
         val ruleType = when {
             isDomain -> "DOMAIN-SUFFIX"
@@ -279,7 +286,7 @@ fun ConnectionsScreen(
             else -> "IP-CIDR"
         }
         val payloadVal = when {
-            isDomain -> conn.host.trim()
+            isDomain -> trimmedHost
             rawIp.isBlank() -> ""
             rawIp.contains("/") -> rawIp
             isIpv6 -> "$rawIp/128"
@@ -290,6 +297,7 @@ fun ConnectionsScreen(
             1 -> "DIRECT"
             else -> "REJECT"
         }
+        val invalidRuleErr = tr("Не удалось добавить правило", "Failed to add routing rule")
         QzyriumModalDialog(
             title = tr("Быстрое правило", "Quick Routing Rule"),
             onDismiss = { quickRuleConn = null },
@@ -298,6 +306,8 @@ fun ConnectionsScreen(
                 {
                     if (onAddQuickRule("prepend", ruleType, payloadVal, target)) {
                         quickRuleConn = null
+                    } else {
+                        quickRuleError = invalidRuleErr
                     }
                 }
             } else {
@@ -311,6 +321,9 @@ fun ConnectionsScreen(
                 fontWeight = FontWeight.SemiBold,
                 color = c.primary,
             )
+            quickRuleError?.let { err ->
+                Text(text = err, fontSize = 14.sp, color = c.destructive)
+            }
             QzyriumSectionLabel(title = tr("ДЕЙСТВИЕ", "ACTION"))
             QzyriumSegmentedControl(
                 options = listOf(

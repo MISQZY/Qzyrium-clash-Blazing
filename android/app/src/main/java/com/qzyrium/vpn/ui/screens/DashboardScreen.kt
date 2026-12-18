@@ -70,7 +70,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -127,7 +129,11 @@ fun DashboardScreen(
 
     val connected = state.vpn.state == VpnConnectionState.CONNECTED
     val primaryGroup = remember(state.proxyGroups) {
-        state.proxyGroups.firstOrNull { it.type.equals("Selector", ignoreCase = true) }
+        val visible = state.proxyGroups.filter { g ->
+            !g.hidden && g.name != "GLOBAL" && g.name != "DIRECT" && g.name != "REJECT"
+        }
+        visible.firstOrNull { it.type.equals("Selector", ignoreCase = true) }
+            ?: visible.firstOrNull()
             ?: state.proxyGroups.firstOrNull()
     }
     val selectedNodeName = primaryGroup?.now?.takeIf { it.isNotBlank() }
@@ -271,7 +277,7 @@ fun DashboardScreen(
 
             LaunchedEffect(panelExpanded) {
                 val target = if (panelExpanded) 1f else 0f
-                if (kotlin.math.abs(sheetProgress.value - target) > 0.001f) {
+                if (!sheetProgress.isRunning && kotlin.math.abs(sheetProgress.value - target) > 0.001f) {
                     sheetProgress.animateTo(target, animationSpec = sheetSpring)
                 }
             }
@@ -376,9 +382,11 @@ fun DashboardScreen(
             val dragModifier = Modifier.pointerInput(travelPx, panelExpanded) {
                 val velocityTracker = VelocityTracker()
                 var trackedY = 0f
+                var dragProgress = 0f
                 detectVerticalDragGestures(
                     onDragStart = {
                         trackedY = 0f
+                        dragProgress = sheetProgress.value
                         velocityTracker.resetTracking()
                         scope.launch { sheetProgress.stop() }
                     },
@@ -393,8 +401,9 @@ fun DashboardScreen(
                         change.consume()
                         trackedY += dragAmount
                         velocityTracker.addPosition(change.uptimeMillis, Offset(0f, trackedY))
-                        val next = (sheetProgress.value - dragAmount / travelPx).coerceIn(0f, 1f)
-                        scope.launch { sheetProgress.snapTo(next) }
+                        dragProgress = (dragProgress - dragAmount / travelPx).coerceIn(0f, 1f)
+                        val snapTarget = dragProgress
+                        scope.launch { sheetProgress.snapTo(snapTarget) }
                     },
                 )
             }
@@ -434,34 +443,36 @@ fun DashboardScreen(
                         .weight(1f)
                         .fillMaxWidth(),
                 ) {
-                    // Expanded content stays mounted at fixed size -> zero mid-animation composition jank
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                val p = sheetProgress.value
-                                alpha = ((p - 0.16f) / 0.84f).coerceIn(0f, 1f)
-                                translationY = (1f - p) * 18f * density.density
-                            },
-                    ) {
-                        DesktopControlPanelBody(
-                            state = state,
-                            connected = connected,
-                            primaryGroupName = primaryGroup?.name.orEmpty(),
-                            primaryGroupIcon = primaryGroupIcon,
-                            selectedNodeName = selectedNodeName,
-                            selectedNodeIcon = selectedNodeIcon,
-                            selectedNodeDelay = selectedNodeDelay,
-                            proxyPort = proxyPort,
-                            powerFocusRequester = powerFocusRequester,
-                            onToggleVpn = onToggleVpn,
-                            onNavigate = onNavigate,
-                            compact = true,
-                            liveMetricsActive = isExpandedLayerActive,
+                    // Expanded content mounted only when active -> prevents collapsed TalkBack/focus bleed
+                    if (isExpandedLayerActive) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(bodyScrollState, enabled = isExpandedInteractive),
-                        )
+                                .graphicsLayer {
+                                    val p = sheetProgress.value
+                                    alpha = ((p - 0.16f) / 0.84f).coerceIn(0f, 1f)
+                                    translationY = (1f - p) * 18f * density.density
+                                },
+                        ) {
+                            DesktopControlPanelBody(
+                                state = state,
+                                connected = connected,
+                                primaryGroupName = primaryGroup?.name.orEmpty(),
+                                primaryGroupIcon = primaryGroupIcon,
+                                selectedNodeName = selectedNodeName,
+                                selectedNodeIcon = selectedNodeIcon,
+                                selectedNodeDelay = selectedNodeDelay,
+                                proxyPort = proxyPort,
+                                powerFocusRequester = powerFocusRequester,
+                                onToggleVpn = onToggleVpn,
+                                onNavigate = onNavigate,
+                                compact = true,
+                                liveMetricsActive = isExpandedLayerActive,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(bodyScrollState, enabled = isExpandedInteractive),
+                            )
+                        }
                     }
 
                     // Collapsed bar sits at top of sheet and crossfades out smoothly on GPU
@@ -684,13 +695,15 @@ private fun DesktopControlPanelBody(
     liveMetricsActive: Boolean = true,
 ) {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
     val running = state.vpn.state == VpnConnectionState.CONNECTED
     val switching = state.vpn.state == VpnConnectionState.CONNECTING
     val isError = state.vpn.state == VpnConnectionState.ERROR
 
     val statusLabel = when (state.vpn.state) {
         VpnConnectionState.CONNECTING -> tr("Подождите…", "Please wait…")
-        VpnConnectionState.ERROR -> state.vpn.errorMessage ?: tr("Ошибка подключения", "Connection error")
+        VpnConnectionState.ERROR -> state.vpn.errorMessage?.let { NativeCore.localizeCoreError(it, isRu) }
+            ?: tr("Ошибка подключения", "Connection error")
         VpnConnectionState.CONNECTED -> tr("Подключено", "Connected")
         VpnConnectionState.DISCONNECTED -> tr("Отключено", "Disconnected")
     }
@@ -1078,11 +1091,13 @@ private fun TvDashboardLayout(
     onOpenTvImport: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
     val switching = state.vpn.state == VpnConnectionState.CONNECTING
     val isError = state.vpn.state == VpnConnectionState.ERROR
     val statusLabel = when (state.vpn.state) {
         VpnConnectionState.CONNECTING -> tr("Подключение…", "Connecting…")
-        VpnConnectionState.ERROR -> state.vpn.errorMessage ?: tr("Ошибка подключения", "Connection error")
+        VpnConnectionState.ERROR -> state.vpn.errorMessage?.let { NativeCore.localizeCoreError(it, isRu) }
+            ?: tr("Ошибка подключения", "Connection error")
         VpnConnectionState.CONNECTED -> tr("Защищено", "Connected")
         VpnConnectionState.DISCONNECTED -> tr("Отключено", "Disconnected")
     }
@@ -1091,7 +1106,13 @@ private fun TvDashboardLayout(
         isError -> c.destructive
         else -> c.mutedForeground
     }
-    val isGlobal = state.settings.mode == RoutingMode.GLOBAL
+    val mode = state.settings.mode
+    val isGlobal = mode == RoutingMode.GLOBAL
+    val modeSubtitle = when (mode) {
+        RoutingMode.GLOBAL -> tr("Глобальный", "Global")
+        RoutingMode.DIRECT -> tr("Напрямую", "Direct")
+        RoutingMode.RULE -> tr("По правилам", "Rule mode")
+    }
 
     Column(
         modifier = Modifier
@@ -1259,10 +1280,15 @@ private fun TvDashboardLayout(
                     TvQuickActionTile(
                         iconRes = if (isGlobal) R.drawable.ic_tabler_world else R.drawable.ic_tabler_route,
                         title = tr("Режим", "Routing"),
-                        subtitle = if (isGlobal) tr("Глобальный", "Global") else tr("По правилам", "Rule mode"),
+                        subtitle = modeSubtitle,
                         highlight = false,
                         onClick = {
-                            onSelectMode(if (isGlobal) RoutingMode.RULE else RoutingMode.GLOBAL)
+                            val nextMode = when (mode) {
+                                RoutingMode.RULE -> RoutingMode.GLOBAL
+                                RoutingMode.GLOBAL -> RoutingMode.DIRECT
+                                RoutingMode.DIRECT -> RoutingMode.RULE
+                            }
+                            onSelectMode(nextMode)
                         },
                         modifier = Modifier.weight(1f),
                     )

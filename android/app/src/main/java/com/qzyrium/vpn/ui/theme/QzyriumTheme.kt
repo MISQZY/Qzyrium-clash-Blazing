@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -123,9 +124,15 @@ private fun relativeLuminance(c: Color): Float {
     return 0.2126f * lin(c.red) + 0.7152f * lin(c.green) + 0.0722f * lin(c.blue)
 }
 
-private fun contrastRatio(a: Color, b: Color): Float {
-    val la = relativeLuminance(a)
-    val lb = relativeLuminance(b)
+private fun contrastRatio(fg: Color, bg: Color): Float {
+    val opaqueBg = if (bg.alpha < 0.999f) {
+        bg.compositeOver(Color(0.08f, 0.09f, 0.10f, 1f))
+    } else {
+        bg
+    }
+    val opaqueFg = if (fg.alpha < 0.999f) fg.compositeOver(opaqueBg) else fg
+    val la = relativeLuminance(opaqueFg)
+    val lb = relativeLuminance(opaqueBg)
     val hi = max(la, lb)
     val lo = min(la, lb)
     return (hi + 0.05f) / (lo + 0.05f)
@@ -217,7 +224,11 @@ fun parseCssColor(raw: String, fallback: Color): Color {
         val inner = s.substring(6, s.length - 1)
         val parts = inner.split("/", limit = 2)
         val nums = parts[0].trim().split(WHITESPACE_REGEX).mapNotNull { t ->
-            if (t.endsWith("%")) t.dropLast(1).toFloatOrNull()?.div(100f) else t.toFloatOrNull()
+            when {
+                t.endsWith("%") -> t.dropLast(1).toFloatOrNull()?.div(100f)
+                t.endsWith("deg", ignoreCase = true) -> t.dropLast(3).toFloatOrNull()
+                else -> t.toFloatOrNull()
+            }
         }
         if (nums.size >= 3) {
             val alpha = parseCssAlpha(parts.getOrNull(1)?.trim())

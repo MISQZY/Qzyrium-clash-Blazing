@@ -165,9 +165,19 @@ fun ProxiesScreen(
     val allExpanded = visibleGroups.isNotEmpty() && visibleGroups.all { it.name in expandedGroups }
     val subtitle = if (visibleGroups.isNotEmpty()) {
         val totalNodes = visibleGroups.sumOf { it.all.size }
+        fun ruPlural(n: Int, one: String, few: String, many: String): String {
+            val mod100 = n % 100
+            val mod10 = n % 10
+            return when {
+                mod100 in 11..14 -> many
+                mod10 == 1 -> one
+                mod10 in 2..4 -> few
+                else -> many
+            }
+        }
         tr(
-            "${visibleGroups.size} групп · $totalNodes узлов",
-            "${visibleGroups.size} groups · $totalNodes nodes",
+            "${visibleGroups.size} ${ruPlural(visibleGroups.size, "группа", "группы", "групп")} · $totalNodes ${ruPlural(totalNodes, "узел", "узла", "узлов")}",
+            "${visibleGroups.size} ${if (visibleGroups.size == 1) "group" else "groups"} · $totalNodes ${if (totalNodes == 1) "node" else "nodes"}",
         )
     } else {
         null

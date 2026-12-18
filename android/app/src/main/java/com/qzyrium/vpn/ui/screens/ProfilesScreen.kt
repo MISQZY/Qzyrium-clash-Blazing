@@ -402,6 +402,7 @@ fun ProfilesScreen(
 
     if (showAddDialog) {
         val emptyUrlMsg = tr("Введите URL подписки (https://...)", "Enter a subscription URL (https://...)")
+        val invalidUrlMsg = tr("URL подписки должен начинаться с http:// или https://", "Subscription URL must start with http:// or https://")
         val emptyYamlMsg = tr("Вставьте YAML или ссылки узлов", "Paste YAML or proxy share links")
         val localDefaultName = tr("Локальный профиль", "Local Profile")
         QzyriumModalDialog(
@@ -417,6 +418,10 @@ fun ProfilesScreen(
                     val trimmedUrl = urlInput.trim()
                     if (trimmedUrl.isBlank()) {
                         addDialogError = emptyUrlMsg
+                    } else if (!trimmedUrl.startsWith("http://", ignoreCase = true) &&
+                        !trimmedUrl.startsWith("https://", ignoreCase = true)
+                    ) {
+                        addDialogError = invalidUrlMsg
                     } else {
                         onImportUrl(trimmedUrl, nameInput.trim().ifBlank { null }, sendHwid)
                         urlInput = ""
@@ -528,6 +533,7 @@ fun ProfilesScreen(
     }
 
     if (showQrScanner) {
+        val qrDefaultName = tr("QR-импорт", "QR Import")
         QrScannerDialog(
             onScanned = { scanned ->
                 showQrScanner = false
@@ -545,7 +551,7 @@ fun ProfilesScreen(
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
                         }
                     }
-                    trimmed.startsWith("http://") || trimmed.startsWith("https://") -> {
+                    trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> {
                         urlInput = trimmed
                         nameInput = ""
                         isLocalYamlMode = false
@@ -553,7 +559,7 @@ fun ProfilesScreen(
                     }
                     else -> {
                         yamlInput = trimmed
-                        nameInput = "QR Import"
+                        nameInput = qrDefaultName
                         isLocalYamlMode = true
                         showAddDialog = true
                     }

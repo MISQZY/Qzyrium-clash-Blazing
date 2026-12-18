@@ -1040,7 +1040,8 @@ fun DesktopPowerButton(
                     role = Role.Button
                 }
                 .dpadClickable(
-                    enabled = !switching,
+                    // Stay enabled during CONNECTING so tapping cancels a stalled connection and TV focus never ejects.
+                    enabled = true,
                     onFocusChange = { focused = it },
                     onClick = onClick,
                 ),

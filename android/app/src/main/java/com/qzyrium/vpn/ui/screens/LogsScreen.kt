@@ -91,7 +91,10 @@ fun LogsScreen(
         base.asReversed()
     }
 
-    val countText = tr(formatEntriesCountRu(filtered.size), "${filtered.size} entries")
+    val countText = tr(
+        formatEntriesCountRu(filtered.size),
+        "${filtered.size} ${if (filtered.size == 1) "entry" else "entries"}",
+    )
     val pausedSuffix = if (state.logsPaused) " · ${tr("пауза", "paused")}" else ""
     val subtitleText = "$countText$pausedSuffix"
 
@@ -133,8 +136,9 @@ fun LogsScreen(
                 QzyriumIconButton(
                     icon = Icons.Rounded.DeleteSweep,
                     contentDescription = tr("Очистить", "Clear"),
-                    enabled = state.logs.isNotEmpty(),
-                    onClick = onClear,
+                    tint = if (state.logs.isNotEmpty()) c.mutedForeground else c.mutedForeground.copy(alpha = 0.4f),
+                    enabled = isTv || state.logs.isNotEmpty(),
+                    onClick = { if (state.logs.isNotEmpty()) onClear() },
                 )
             }
         }
