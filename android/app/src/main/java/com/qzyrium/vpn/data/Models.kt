@@ -65,12 +65,18 @@ data class CustomRuleItem(
     val proxy: String = "DIRECT",
     val position: String = "top", // "top" | "bottom"
     val enabled: Boolean = true,
+    val additionalParams: List<String> = emptyList(),
+    val validationError: String? = null,
 ) {
     val displayRule: String
-        get() = if (type.equals("MATCH", ignoreCase = true) || payload.isBlank()) {
-            "$type,$proxy"
-        } else {
-            "$type,$payload,$proxy"
+        get() {
+            val base = if (type.equals("MATCH", ignoreCase = true) || payload.isBlank()) {
+                "$type,$proxy"
+            } else {
+                "$type,$payload,$proxy"
+            }
+            val extra = additionalParams.filter { it.isNotBlank() }
+            return if (extra.isEmpty()) base else "$base,${extra.joinToString(",")}"
         }
 }
 

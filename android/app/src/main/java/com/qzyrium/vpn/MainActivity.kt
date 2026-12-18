@@ -686,7 +686,7 @@ private fun AdaptiveQzyriumShell(
                             onRefreshProfile = viewModel::refreshProfile,
                             onDeleteProfile = viewModel::deleteProfile,
                             onReadProfileYaml = viewModel::readProfileYamlAsync,
-                            onSaveProfileYaml = viewModel::saveProfileYaml,
+                            onSaveProfileYaml = viewModel::saveProfileYamlChecked,
                             onImportUrl = viewModel::importSubscription,
                             onImportYaml = viewModel::importLocalYaml,
                             onDismissDeepLink = viewModel::dismissPendingDeepLink,

@@ -55,6 +55,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -580,28 +581,67 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         repository.readProfileYaml(profileId).orEmpty()
     }
 
-    fun saveProfileYaml(profileId: String, yaml: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.saveProfileYaml(profileId, yaml).onSuccess {
-                cachedProfileYamlId = null
-                val (activeId, profiles) = repository.loadProfiles()
-                _uiState.update {
-                    it.copy(
-                        activeProfileId = activeId,
-                        profiles = profiles,
-                        toastMessage = msg("YAML профиля сохранён", "Profile YAML saved"),
-                    )
-                }
-                val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
-                    _uiState.value.vpn.state == VpnConnectionState.CONNECTING
-                if (activeId == profileId && activeVpn) {
-                    QzyriumVpnService.reloadVpn(getApplication())
-                } else if (!activeVpn) {
-                    refreshOfflineProxies()
-                }
-            }.onFailure { err ->
-                showToast(err.message ?: msg("Не удалось сохранить YAML", "Failed to save YAML"))
+    suspend fun saveProfileYamlChecked(profileId: String, yaml: String): String? = withContext(Dispatchers.IO) {
+        val cleaned = yaml.trim()
+        if (cleaned.isEmpty()) {
+            return@withContext msg("YAML профиля пуст", "Profile YAML cannot be empty")
+        }
+        val settings = _uiState.value.settings
+        val customRules = _uiState.value.profiles
+            .firstOrNull { it.id == profileId }
+            ?.customRules
+            .orEmpty()
+        if (NativeCore.isLoaded) {
+            val rulesJson = runCatching { json.encodeToString(customRules) }.getOrDefault("[]")
+            val validationError = runCatching {
+                NativeCore.safeBuildConfig(
+                    profileYaml = yaml,
+                    mixedPort = settings.mixedPort,
+                    controllerPort = settings.controllerPort,
+                    settingsJson = "",
+                    customRulesJson = rulesJson,
+                )
+            }.exceptionOrNull()
+            if (validationError != null) {
+                val rawErr = validationError.message
+                    ?.takeIf { it.isNotBlank() }
+                    ?: msg("Некорректный YAML профиля", "Invalid profile YAML")
+                val localized = NativeCore.localizeCoreError(rawErr, isRu())
+                showToast(localized)
+                return@withContext localized
             }
+        }
+        val saved = repository.saveProfileYaml(profileId, yaml)
+        if (saved.isSuccess) {
+            cachedProfileYamlId = null
+            val (activeId, profiles) = repository.loadProfiles()
+            _uiState.update {
+                it.copy(
+                    activeProfileId = activeId,
+                    profiles = profiles,
+                    toastMessage = msg("YAML профиля сохранён", "Profile YAML saved"),
+                )
+            }
+            val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
+                _uiState.value.vpn.state == VpnConnectionState.CONNECTING
+            if (activeId == profileId && activeVpn) {
+                QzyriumVpnService.reloadVpn(getApplication())
+            } else if (!activeVpn) {
+                refreshOfflineProxies()
+            }
+            null
+        } else {
+            val rawErr = saved.exceptionOrNull()?.message
+                ?: msg("Не удалось сохранить YAML", "Failed to save YAML")
+            val localized = NativeCore.localizeCoreError(rawErr, isRu())
+            showToast(localized)
+            localized
+        }
+    }
+
+    fun saveProfileYaml(profileId: String, yaml: String) {
+        viewModelScope.launch {
+            saveProfileYamlChecked(profileId, yaml)
         }
     }
 

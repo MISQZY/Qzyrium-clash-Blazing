@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Public
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.SplitTunnelMode
@@ -504,9 +506,11 @@ fun RulesScreen(
                                     modifier = Modifier.padding(vertical = 4.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
+                                    val isRu = state.settings.language.equals("ru", ignoreCase = true)
                                     userSiteRules.forEach { item ->
                                         CustomSiteListRow(
                                             item = item,
+                                            isRu = isRu,
                                             onToggle = { onToggleRule(item.id) },
                                             onRemove = { onRemoveRule(item.id) },
                                         )
@@ -656,7 +660,9 @@ fun RulesScreen(
                         siteError = null
                         showAddSiteDialog = false
                     } else {
-                        siteError = invalidMsg
+                        val (_, nativeErr) = NativeCore.safeValidateRule(ruleType, cleanedPayload)
+                        val isRu = state.settings.language.equals("ru", ignoreCase = true)
+                        siteError = nativeErr?.let { NativeCore.localizeCoreError(it, isRu) } ?: invalidMsg
                     }
                 }
             },
@@ -951,11 +957,19 @@ private fun PresetListRow(
 @Composable
 private fun CustomSiteListRow(
     item: CustomRuleItem,
+    isRu: Boolean,
     onToggle: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     var focused by remember { mutableStateOf(false) }
+    val localizedError = remember(item.validationError, isRu) {
+        item.validationError
+            ?.takeIf { it.isNotBlank() }
+            ?.let { NativeCore.localizeCoreError(it, isRu) }
+    }
+    val hasError = localizedError != null
+    val effectivelyActive = item.enabled && !hasError
 
     val (actionLabel, actionColor) = when (item.proxy.uppercase()) {
         "DIRECT" -> tr("Напрямую", "Direct") to c.success
@@ -978,9 +992,13 @@ private fun CustomSiteListRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(
-            imageVector = Icons.Rounded.Language,
+            imageVector = if (hasError) Icons.Rounded.ErrorOutline else Icons.Rounded.Language,
             contentDescription = null,
-            tint = if (item.enabled) actionColor else c.mutedForeground,
+            tint = when {
+                hasError -> c.destructive
+                item.enabled -> actionColor
+                else -> c.mutedForeground
+            },
             modifier = Modifier.size(18.dp),
         )
         Column(
@@ -992,15 +1010,32 @@ private fun CustomSiteListRow(
                 fontSize = 15.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Medium,
-                color = if (item.enabled) c.foreground else c.mutedForeground,
+                color = if (effectivelyActive) c.foreground else c.mutedForeground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "$actionLabel · ${if (item.enabled) tr("Вкл", "On") else tr("Выкл", "Off")}",
+                text = if (hasError) {
+                    "$actionLabel · ${tr("Ошибка · Откл", "Error · Disabled")}"
+                } else {
+                    "$actionLabel · ${if (item.enabled) tr("Вкл", "On") else tr("Выкл", "Off")}"
+                },
                 fontSize = 13.sp,
-                color = if (item.enabled) actionColor else c.mutedForeground,
+                color = when {
+                    hasError -> c.destructive
+                    item.enabled -> actionColor
+                    else -> c.mutedForeground
+                },
             )
+            localizedError?.let { errText ->
+                Text(
+                    text = errText,
+                    fontSize = 12.sp,
+                    color = c.destructive,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         QzyriumIconButton(
             icon = Icons.Rounded.DeleteOutline,

@@ -115,7 +115,7 @@ fun ProfilesScreen(
     onRefreshProfile: (ProfileItem) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onReadProfileYaml: suspend (String) -> String,
-    onSaveProfileYaml: (id: String, yaml: String) -> Unit,
+    onSaveProfileYaml: suspend (id: String, yaml: String) -> String?,
     onImportUrl: (url: String, name: String?, sendHwid: Boolean) -> Unit,
     onImportYaml: (name: String, yaml: String) -> Unit,
     onDismissDeepLink: () -> Unit,
@@ -136,6 +136,8 @@ fun ProfilesScreen(
     var showQrScanner by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<ProfileItem?>(null) }
     var editingYamlText by remember { mutableStateOf("") }
+    var editingYamlError by remember { mutableStateOf<String?>(null) }
+    var savingYaml by remember { mutableStateOf(false) }
     var addDialogError by remember { mutableStateOf<String?>(null) }
     var tvActionsProfile by remember { mutableStateOf<ProfileItem?>(null) }
     var isLocalYamlMode by remember { mutableStateOf(false) }
@@ -330,6 +332,8 @@ fun ProfilesScreen(
                         onEditYaml = {
                             scope.launch {
                                 editingYamlText = onReadProfileYaml(profile.id)
+                                editingYamlError = null
+                                savingYaml = false
                                 editingProfile = profile
                             }
                         },
@@ -381,6 +385,8 @@ fun ProfilesScreen(
                     tvActionsProfile = null
                     scope.launch {
                         editingYamlText = onReadProfileYaml(target.id)
+                        editingYamlError = null
+                        savingYaml = false
                         editingProfile = target
                     }
                 },
@@ -510,25 +516,67 @@ fun ProfilesScreen(
     }
 
     editingProfile?.let { targetProf ->
+        val customRulesCount = targetProf.customRules.size
         QzyriumModalDialog(
             title = "${tr("Редактор YAML", "YAML Editor")}: ${targetProf.name}",
-            onDismiss = { editingProfile = null },
-            primaryActionLabel = tr("Сохранить", "Save & Apply"),
+            onDismiss = {
+                if (!savingYaml) {
+                    editingProfile = null
+                    editingYamlError = null
+                }
+            },
+            primaryActionLabel = if (savingYaml) {
+                tr("Проверка…", "Validating…")
+            } else {
+                tr("Сохранить", "Save & Apply")
+            },
             onPrimaryAction = {
-                onSaveProfileYaml(targetProf.id, editingYamlText)
-                editingProfile = null
+                if (!savingYaml) {
+                    savingYaml = true
+                    editingYamlError = null
+                    scope.launch {
+                        val err = onSaveProfileYaml(targetProf.id, editingYamlText)
+                        savingYaml = false
+                        if (err == null) {
+                            editingProfile = null
+                            editingYamlError = null
+                        } else {
+                            editingYamlError = err
+                        }
+                    }
+                }
             },
             maxWidth = 560.dp,
         ) {
+            if (customRulesCount > 0) {
+                Text(
+                    text = tr(
+                        "Примечание: поверх этого файла применяются пользовательские правила ($customRulesCount).",
+                        "Note: $customRulesCount custom rule override(s) are applied on top of this file.",
+                    ),
+                    fontSize = 13.sp,
+                    color = c.mutedForeground,
+                )
+            }
             DesktopTextField(
                 value = editingYamlText,
-                onValueChange = { editingYamlText = it },
+                onValueChange = {
+                    editingYamlText = it
+                    editingYamlError = null
+                },
                 singleLine = false,
                 minLines = 10,
                 maxLines = 16,
                 monospace = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            editingYamlError?.let { errText ->
+                Text(
+                    text = errText,
+                    fontSize = 14.sp,
+                    color = c.destructive,
+                )
+            }
         }
     }
 
