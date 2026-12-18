@@ -3,7 +3,14 @@ package com.qzyrium.vpn
 import android.net.Uri
 import android.util.Log
 import com.qzyrium.vpn.core.NetworkClients
+import com.qzyrium.vpn.data.ConnectionEntry
+import com.qzyrium.vpn.data.GlobeLocations
+import com.qzyrium.vpn.data.GlobePoint
+import com.qzyrium.vpn.data.ProxyGroup
+import com.qzyrium.vpn.data.ProxyNodeInfo
+import com.qzyrium.vpn.data.RoutingMode
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -101,6 +108,19 @@ class NativeCore {
 
         @JvmStatic
         external fun checkAppUpdate(target: String, currentVersion: String): String?
+
+        @JvmStatic
+        external fun resolveGlobeLocations(
+            profileYaml: String,
+            runDir: String,
+            groupsJson: String,
+            nodesJson: String,
+            connectionsJson: String,
+            originJson: String,
+            fallbackCountry: String,
+            mode: String,
+            coreRunning: Boolean,
+        ): String?
 
         fun safeConvertSubscription(raw: String): String {
             if (isLoaded) {
@@ -303,6 +323,47 @@ class NativeCore {
                 return ParsedMihomoLog(level = lvl, message = msg)
             }
             return ParsedMihomoLog(level = null, message = trimmed)
+        }
+
+        fun safeResolveGlobeLocations(
+            profileYaml: String,
+            runDir: String,
+            groups: List<ProxyGroup>,
+            nodes: Map<String, ProxyNodeInfo>,
+            connections: List<ConnectionEntry>,
+            origin: GlobePoint?,
+            fallbackCountry: String,
+            mode: RoutingMode,
+            coreRunning: Boolean,
+        ): GlobeLocations {
+            if (!isLoaded) {
+                return GlobeLocations(origin = origin)
+            }
+            return runCatching {
+                val groupsJson = json.encodeToString(groups)
+                val nodesJson = json.encodeToString(nodes)
+                val connectionsJson = json.encodeToString(connections)
+                val originJson = if (origin != null) json.encodeToString(origin) else ""
+                val raw = resolveGlobeLocations(
+                    profileYaml = profileYaml,
+                    runDir = runDir,
+                    groupsJson = groupsJson,
+                    nodesJson = nodesJson,
+                    connectionsJson = connectionsJson,
+                    originJson = originJson,
+                    fallbackCountry = fallbackCountry,
+                    mode = mode.wireValue,
+                    coreRunning = coreRunning,
+                )
+                if (!raw.isNullOrBlank()) {
+                    json.decodeFromString<GlobeLocations>(raw)
+                } else {
+                    GlobeLocations(origin = origin)
+                }
+            }.getOrElse { err ->
+                Log.w(TAG, "resolveGlobeLocations failed: ${err.message}")
+                GlobeLocations(origin = origin)
+            }
         }
 
         private fun shouldStripTopLevelKey(key: String): Boolean {

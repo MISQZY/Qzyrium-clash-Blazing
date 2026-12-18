@@ -186,6 +186,36 @@ data class InstalledAppItem(
     val isSystem: Boolean,
 )
 
+@Serializable
+data class GlobePoint(
+    val lat: Float = 0f,
+    val lon: Float = 0f,
+    val label: String = "",
+    val countryCode: String? = null,
+    val city: String? = null,
+)
+
+@Serializable
+data class GlobeRoute(
+    val id: String = "",
+    val name: String = "",
+    val colorIndex: Int = 0,
+    val from: GlobePoint = GlobePoint(),
+    val to: GlobePoint = GlobePoint(),
+    val hops: List<GlobePoint> = emptyList(),
+    val delay: Int? = null,
+    val activeConnections: Int = 0,
+    val isChainSegment: Boolean = false,
+)
+
+@Serializable
+data class GlobeLocations(
+    val origin: GlobePoint? = null,
+    val routes: List<GlobeRoute> = emptyList(),
+    val pendingNodes: List<String> = emptyList(),
+    val statusNote: String? = null,
+)
+
 enum class VpnConnectionState {
     DISCONNECTED,
     CONNECTING,

@@ -4,21 +4,28 @@
 //! while `#[cfg(target_os = "android")]` exposes thin JNI entry points.
 
 use qzyrium_core::converter::{parse_clash_deep_link, parse_offline_proxies};
+use qzyrium_core::geo::{
+    lookup_country_center, parse_profile_header_fast, resolve_globe_chains, LocalGeoIp,
+};
 use qzyrium_core::log_format::{
     parse_connection_log_parts, parse_mihomo_log_line, ConnectionLogPartKind,
 };
+use qzyrium_core::models::{GlobePoint, ProxyGroup, ProxyNode, VpnMode};
 use qzyrium_core::rule_editor::{resolve_effective_rules, validate_rule_payload};
 use qzyrium_core::updater::{check_app_update_isolated, AppReleaseTarget, AppUpdateStatus};
 use qzyrium_core::{convert_subscription, ActiveConfigBuilder, CustomRuleItem};
 use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[cfg(target_os = "android")]
 use jni::objects::{JClass, JString};
 #[cfg(target_os = "android")]
-use jni::sys::{jint, jstring};
+use jni::sys::{jboolean, jint, jstring};
 #[cfg(target_os = "android")]
 use jni::JNIEnv;
 
@@ -219,6 +226,201 @@ pub fn bridge_check_app_update(target: &str, current_version: &str) -> String {
         }))
         .unwrap_or_else(|_| r#"{"ok":false,"error":"Update check failed"}"#.to_string()),
     }
+}
+
+type CachedServerMap = (u64, HashMap<String, (String, Option<String>)>);
+static CACHED_PROFILE_SERVER_MAP: OnceLock<Mutex<Option<CachedServerMap>>> = OnceLock::new();
+
+fn cached_server_map(profile_yaml: &str) -> HashMap<String, (String, Option<String>)> {
+    if profile_yaml.trim().is_empty() {
+        return HashMap::new();
+    }
+    let mut hasher = DefaultHasher::new();
+    profile_yaml.hash(&mut hasher);
+    let key = hasher.finish();
+    let lock = CACHED_PROFILE_SERVER_MAP.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some((cached_key, ref map)) = *guard {
+            if cached_key == key {
+                return map.clone();
+            }
+        }
+    }
+    let map = parse_profile_header_fast(profile_yaml).server_map;
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((key, map.clone()));
+    }
+    map
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn bridge_resolve_globe_locations(
+    profile_yaml: &str,
+    run_dir: &str,
+    groups_json: &str,
+    nodes_json: &str,
+    connections_json: &str,
+    origin_json: &str,
+    fallback_country: &str,
+    mode: &str,
+    core_running: bool,
+) -> String {
+    let mut origin: Option<GlobePoint> = if origin_json.trim().is_empty() {
+        None
+    } else {
+        serde_json::from_str::<GlobePoint>(origin_json).ok()
+    };
+    if origin.is_none() {
+        let code = fallback_country.trim().to_ascii_uppercase();
+        if let Some((lat, lon)) = lookup_country_center(&code) {
+            origin = Some(GlobePoint {
+                lat,
+                lon,
+                label: code.clone(),
+                country_code: Some(code),
+                city: None,
+            });
+        }
+    }
+
+    let geoip = if run_dir.trim().is_empty() {
+        None
+    } else {
+        let base = Path::new(run_dir);
+        let p1 = base.join("Country.mmdb");
+        let p2 = base.join("country.mmdb");
+        if p1.exists() {
+            Some(LocalGeoIp::open_cached(&p1))
+        } else if p2.exists() {
+            Some(LocalGeoIp::open_cached(&p2))
+        } else {
+            None
+        }
+    };
+
+    let server_map = cached_server_map(profile_yaml);
+
+    let mut groups: Vec<ProxyGroup> = Vec::new();
+    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(groups_json) {
+        groups.reserve(arr.len());
+        for item in arr {
+            let Some(obj) = item.as_object() else { continue };
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let group_type = obj
+                .get("type")
+                .or_else(|| obj.get("group_type"))
+                .and_then(Value::as_str)
+                .unwrap_or("Selector")
+                .to_string();
+            let now = obj
+                .get("now")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let all = obj
+                .get("all")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let hidden = obj.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+            groups.push(ProxyGroup {
+                name,
+                group_type,
+                now,
+                all,
+                hidden,
+                icon: None,
+            });
+        }
+    }
+
+    let mut nodes: HashMap<String, ProxyNode> = HashMap::new();
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(nodes_json) {
+        nodes.reserve(map.len());
+        for (k, val) in map {
+            let Some(obj) = val.as_object() else { continue };
+            let name = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&k)
+                .to_string();
+            let node_type = obj
+                .get("type")
+                .or_else(|| obj.get("node_type"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let delay = obj
+                .get("delay")
+                .and_then(Value::as_i64)
+                .and_then(|d| u32::try_from(d).ok());
+            let udp = obj.get("udp").and_then(Value::as_bool).unwrap_or(false);
+            nodes.insert(
+                k,
+                ProxyNode {
+                    name,
+                    node_type,
+                    delay,
+                    udp,
+                    icon: None,
+                    hidden: false,
+                },
+            );
+        }
+    }
+
+    let mut chain_counts: HashMap<Vec<String>, usize> = HashMap::new();
+    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(connections_json) {
+        for item in arr {
+            let chains: Vec<String> = item
+                .get("chains")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !chains.is_empty() {
+                *chain_counts.entry(chains).or_default() += 1;
+            }
+        }
+    }
+
+    let active_mode = core_running.then(|| match mode.trim().to_ascii_lowercase().as_str() {
+        "global" => VpnMode::Global,
+        "direct" => VpnMode::Direct,
+        _ => VpnMode::Rule,
+    });
+
+    let locations = resolve_globe_chains(
+        origin,
+        geoip.as_deref(),
+        &server_map,
+        &groups,
+        &nodes,
+        chain_counts
+            .iter()
+            .map(|(chains, count)| (chains.as_slice(), *count)),
+        active_mode,
+    );
+
+    serde_json::to_string(&locations)
+        .unwrap_or_else(|_| r#"{"origin":null,"routes":[],"pendingNodes":[],"statusNote":null}"#.to_string())
 }
 
 #[cfg(target_os = "android")]
@@ -484,6 +686,65 @@ pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_checkAppUpdate(
     .unwrap_or(std::ptr::null_mut())
 }
 
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_resolveGlobeLocations(
+    mut env: JNIEnv,
+    _: JClass,
+    profile_yaml: JString,
+    run_dir: JString,
+    groups_json: JString,
+    nodes_json: JString,
+    connections_json: JString,
+    origin_json: JString,
+    fallback_country: JString,
+    mode: JString,
+    core_running: jboolean,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(yaml_opt) = jstr_checked(&mut env, &profile_yaml) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(run_opt) = jstr_checked(&mut env, &run_dir) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(groups_opt) = jstr_checked(&mut env, &groups_json) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(nodes_opt) = jstr_checked(&mut env, &nodes_json) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(conns_opt) = jstr_checked(&mut env, &connections_json) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(origin_opt) = jstr_checked(&mut env, &origin_json) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(country_opt) = jstr_checked(&mut env, &fallback_country) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(mode_opt) = jstr_checked(&mut env, &mode) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_resolve_globe_locations(
+            yaml_opt.as_deref().unwrap_or(""),
+            run_opt.as_deref().unwrap_or(""),
+            groups_opt.as_deref().unwrap_or("[]"),
+            nodes_opt.as_deref().unwrap_or("{}"),
+            conns_opt.as_deref().unwrap_or("[]"),
+            origin_opt.as_deref().unwrap_or(""),
+            country_opt.as_deref().unwrap_or(""),
+            mode_opt.as_deref().unwrap_or("rule"),
+            core_running != 0,
+        );
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,5 +814,23 @@ mod tests {
         assert!(parts.iter().any(|p| p["kind"] == "arrow" && p["text"] == "→"));
         assert!(parts.iter().any(|p| p["kind"] == "destination" && p["text"] == "example.com:443"));
         assert!(parts.iter().any(|p| p["kind"] == "node" && p["text"] == "DE-1"));
+
+        let globe_raw = bridge_resolve_globe_locations(
+            yaml,
+            "",
+            r#"[{"name":"PROXY","type":"Selector","now":"DE-1","all":["DE-1"],"hidden":false}]"#,
+            r#"{"DE-1":{"name":"DE-1","type":"Shadowsocks","delay":42,"udp":true}}"#,
+            r#"[{"chains":["DE-1","PROXY"]}]"#,
+            "",
+            "RU",
+            "rule",
+            true,
+        );
+        let globe: Value = serde_json::from_str(&globe_raw).unwrap();
+        assert_eq!(globe["origin"]["countryCode"], "RU");
+        let routes = globe["routes"].as_array().unwrap();
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes[0]["to"]["countryCode"], "DE");
+        assert_eq!(routes[0]["delay"], 42);
     }
 }

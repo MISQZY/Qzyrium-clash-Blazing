@@ -17,6 +17,8 @@ import com.qzyrium.vpn.data.ConnectionEntry
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.CustomThemePack
 import com.qzyrium.vpn.data.ExitIpInfo
+import com.qzyrium.vpn.data.GlobeLocations
+import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.InstalledAppItem
 import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.data.NavDestination
@@ -56,11 +58,14 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.IOException
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -81,6 +86,7 @@ data class QzyriumUiState(
     val connections: List<ConnectionEntry> = emptyList(),
     val connectionsDownloadTotal: Long = 0L,
     val connectionsUploadTotal: Long = 0L,
+    val globeLocations: GlobeLocations = GlobeLocations(),
     val serviceCheckOpen: Boolean = false,
     val serviceCheckRunning: Boolean = false,
     val serviceCheckIp: ExitIpInfo? = null,
@@ -148,9 +154,19 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var tvServer: TvWebImportServer? = null
     private var connectionsPollJob: Job? = null
+    private var globePollJob: Job? = null
+    private var globeResolveJob: Job? = null
     private var logsCollectJob: Job? = null
     private var offlineProxiesJob: Job? = null
     private var loadingAppsJob: Job? = null
+    @Volatile
+    private var cachedGlobeOrigin: GlobePoint? = null
+    @Volatile
+    private var globeOriginFetched: Boolean = false
+    @Volatile
+    private var cachedProfileYamlId: String? = null
+    @Volatile
+    private var cachedProfileYamlText: String = ""
     @Volatile
     private var initialUpdateCheckSucceeded: Boolean = false
 
@@ -182,6 +198,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
                     refreshOfflineProxies()
+                    fetchDirectOriginIfNeeded()
+                } else if (appInForeground && _uiState.value.activeDestination == NavDestination.DASHBOARD) {
+                    startDashboardGlobePolling()
                 }
                 checkAppUpdate(silent = true)
             } finally {
@@ -222,16 +241,23 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     if (appInForeground && _uiState.value.activeDestination == NavDestination.CONNECTIONS) {
                         startConnectionsPolling()
                     }
+                    if (appInForeground && _uiState.value.activeDestination == NavDestination.DASHBOARD) {
+                        startDashboardGlobePolling()
+                    }
                 } else if (snap.state != VpnConnectionState.CONNECTED && wasConnected) {
+                    globePollJob?.cancel()
+                    globePollJob = null
                     _uiState.update {
                         it.copy(
                             connections = emptyList(),
                             connectionsDownloadTotal = 0L,
                             connectionsUploadTotal = 0L,
                             liveRules = emptyList(),
+                            globeLocations = GlobeLocations(origin = cachedGlobeOrigin),
                         )
                     }
                     refreshOfflineProxies()
+                    fetchDirectOriginIfNeeded()
                 }
             }
         }
@@ -262,6 +288,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             val dest = _uiState.value.activeDestination
             if (dest == NavDestination.CONNECTIONS) {
                 startConnectionsPolling()
+            } else if (dest == NavDestination.DASHBOARD && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                startDashboardGlobePolling()
             } else if (dest == NavDestination.LOGS) {
                 startLogsCollection()
             } else if (dest == NavDestination.RULES && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
@@ -271,6 +299,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             stopTvWebImport()
             connectionsPollJob?.cancel()
             connectionsPollJob = null
+            globePollJob?.cancel()
+            globePollJob = null
             stopLogsCollection()
             VpnIpcClient.unbind(getApplication())
             // Release transient UI lists and idle HTTP sockets while backgrounded to minimize RAM.
@@ -313,6 +343,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         } else {
             connectionsPollJob?.cancel()
             connectionsPollJob = null
+        }
+        if (dest == NavDestination.DASHBOARD && appInForeground && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+            startDashboardGlobePolling()
+        } else {
+            globePollJob?.cancel()
+            globePollJob = null
         }
         if (dest == NavDestination.LOGS && appInForeground) {
             startLogsCollection()
@@ -434,6 +470,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
             viewModelScope.launch {
                 apiClient.setMode(mode)
+                recomputeGlobeLocations()
             }
         }
     }
@@ -476,6 +513,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun saveProfileYaml(profileId: String, yaml: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.saveProfileYaml(profileId, yaml).onSuccess {
+                cachedProfileYamlId = null
                 val (activeId, profiles) = repository.loadProfiles()
                 _uiState.update {
                     it.copy(
@@ -501,6 +539,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val result = repository.importRemoteSubscription(url = url, customName = name, sendHwid = sendHwid)
                 result.onSuccess { item ->
+                    cachedProfileYamlId = null
                     val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
                     _uiState.update {
                         it.copy(
@@ -529,6 +568,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val result = repository.importLocalYaml(name, yaml)
                 result.onSuccess { item ->
+                    cachedProfileYamlId = null
                     val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
                     _uiState.update {
                         it.copy(
@@ -563,6 +603,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     existingId = profile.id,
                 )
                 result.onSuccess { item ->
+                    cachedProfileYamlId = null
                     val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
                     _uiState.update {
                         it.copy(
@@ -623,10 +664,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+            recomputeGlobeLocations()
             viewModelScope.launch {
                 val ok = apiClient.selectProxy(groupName, nodeName)
                 if (ok) {
                     apiClient.closeAllConnections()
+                    recomputeGlobeLocations()
                 }
             }
         }
@@ -1423,6 +1466,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                         ?: groups.firstOrNull()?.name
                     cur.copy(proxyGroups = groups, proxyNodes = nodes, selectedGroupName = sel)
                 }
+                recomputeGlobeLocations()
             }
         }
     }
@@ -1436,6 +1480,180 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                         ?: groups.firstOrNull()?.name
                     cur.copy(proxyGroups = groups, proxyNodes = nodes, selectedGroupName = sel)
                 }
+                if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    recomputeGlobeLocations()
+                }
+            }
+        }
+    }
+
+    private fun fallbackCountryCode(): String {
+        val tz = TimeZone.getDefault().id
+        val fromTz = when {
+            tz.startsWith("Europe/Moscow") || tz.startsWith("Europe/Samara") ||
+                tz.startsWith("Europe/Kaliningrad") || tz.startsWith("Asia/Yekaterinburg") ||
+                tz.startsWith("Asia/Novosibirsk") || tz.startsWith("Asia/Vladivostok") ||
+                tz.startsWith("Asia/Krasnoyarsk") || tz.startsWith("Asia/Irkutsk") -> "RU"
+            tz.startsWith("Europe/Kiev") || tz.startsWith("Europe/Kyiv") -> "UA"
+            tz.startsWith("Europe/Minsk") -> "BY"
+            tz.startsWith("Asia/Almaty") -> "KZ"
+            tz.startsWith("Europe/Berlin") -> "DE"
+            tz.startsWith("Europe/Amsterdam") -> "NL"
+            tz.startsWith("Europe/London") -> "GB"
+            tz.startsWith("Europe/Paris") -> "FR"
+            tz.startsWith("Europe/Warsaw") -> "PL"
+            tz.startsWith("Europe/Helsinki") -> "FI"
+            tz.startsWith("Europe/Istanbul") -> "TR"
+            tz.startsWith("America/New_York") || tz.startsWith("America/Chicago") ||
+                tz.startsWith("America/Los_Angeles") || tz.startsWith("America/Denver") -> "US"
+            else -> null
+        }
+        if (fromTz != null) return fromTz
+        val localeCountry = Locale.getDefault().country.trim().uppercase(Locale.US)
+        if (localeCountry.length == 2) return localeCountry
+        return if (isRu()) "RU" else "DE"
+    }
+
+    private fun fetchDirectOriginIfNeeded() {
+        if (globeOriginFetched || _uiState.value.vpn.state == VpnConnectionState.CONNECTED) return
+        globeOriginFetched = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val point = fetchOriginFromEndpoints()
+            if (point != null) {
+                cachedGlobeOrigin = point
+                if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    recomputeGlobeLocations()
+                } else {
+                    _uiState.update { cur ->
+                        cur.copy(globeLocations = cur.globeLocations.copy(origin = point))
+                    }
+                }
+            } else {
+                globeOriginFetched = false
+            }
+        }
+    }
+
+    private fun fetchOriginFromEndpoints(): GlobePoint? {
+        runCatching {
+            val req = Request.Builder().url("https://ipwho.is/").build()
+            updateHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val body = resp.body?.string().orEmpty()
+                val obj = json.decodeFromString<JsonObject>(body)
+                if (obj["success"]?.jsonPrimitive?.booleanOrNull == true) {
+                    val lat = obj["latitude"]?.jsonPrimitive?.doubleOrNull
+                    val lon = obj["longitude"]?.jsonPrimitive?.doubleOrNull
+                    if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
+                        val city = obj["city"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val country = obj["country"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        val code = obj["country_code"]?.jsonPrimitive?.contentOrNull
+                            ?.trim()
+                            ?.uppercase(Locale.US)
+                            ?.takeIf { it.length == 2 }
+                        val label = when {
+                            city != null && country != null -> "$city, $country"
+                            country != null -> country
+                            code != null -> code
+                            else -> "Origin"
+                        }
+                        return GlobePoint(
+                            lat = lat.toFloat(),
+                            lon = lon.toFloat(),
+                            label = label,
+                            countryCode = code,
+                            city = city,
+                        )
+                    }
+                }
+            }
+        }
+        runCatching {
+            val req = Request.Builder().url("https://ipapi.co/json/").build()
+            updateHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val body = resp.body?.string().orEmpty()
+                val obj = json.decodeFromString<JsonObject>(body)
+                val lat = obj["latitude"]?.jsonPrimitive?.doubleOrNull
+                val lon = obj["longitude"]?.jsonPrimitive?.doubleOrNull
+                if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
+                    val city = obj["city"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val country = obj["country_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    val code = obj["country_code"]?.jsonPrimitive?.contentOrNull
+                        ?.trim()
+                        ?.uppercase(Locale.US)
+                        ?.takeIf { it.length == 2 }
+                    val label = when {
+                        city != null && country != null -> "$city, $country"
+                        country != null -> country
+                        code != null -> code
+                        else -> "Origin"
+                    }
+                    return GlobePoint(
+                        lat = lat.toFloat(),
+                        lon = lon.toFloat(),
+                        label = label,
+                        countryCode = code,
+                        city = city,
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    private fun startDashboardGlobePolling() {
+        globePollJob?.cancel()
+        globePollJob = viewModelScope.launch {
+            while (isActive && appInForeground && _uiState.value.activeDestination == NavDestination.DASHBOARD) {
+                if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    val (_, _, items) = apiClient.getConnections()
+                    recomputeGlobeLocations(liveConnections = items)
+                }
+                delay(4000L)
+            }
+        }
+    }
+
+    private fun recomputeGlobeLocations(liveConnections: List<ConnectionEntry>? = null) {
+        globeResolveJob?.cancel()
+        globeResolveJob = viewModelScope.launch(Dispatchers.IO) {
+            val st = _uiState.value
+            val connected = st.vpn.state == VpnConnectionState.CONNECTED
+            if (!connected) {
+                val cleared = GlobeLocations(origin = cachedGlobeOrigin)
+                if (st.globeLocations != cleared) {
+                    _uiState.update { it.copy(globeLocations = cleared) }
+                }
+                return@launch
+            }
+            val activeId = st.activeProfile?.id
+            val yaml = if (activeId != null) {
+                if (cachedProfileYamlId == activeId && cachedProfileYamlText.isNotEmpty()) {
+                    cachedProfileYamlText
+                } else {
+                    val loaded = repository.readProfileYaml(activeId).orEmpty()
+                    cachedProfileYamlId = activeId
+                    cachedProfileYamlText = loaded
+                    loaded
+                }
+            } else {
+                ""
+            }
+            val conns = liveConnections ?: st.connections
+            val resolved = NativeCore.safeResolveGlobeLocations(
+                profileYaml = yaml,
+                runDir = repository.runDir.absolutePath,
+                groups = st.proxyGroups,
+                nodes = st.proxyNodes,
+                connections = conns,
+                origin = cachedGlobeOrigin,
+                fallbackCountry = fallbackCountryCode(),
+                mode = st.settings.mode,
+                coreRunning = true,
+            )
+            if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED && _uiState.value.globeLocations != resolved) {
+                _uiState.update { it.copy(globeLocations = resolved) }
             }
         }
     }
@@ -1560,6 +1778,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         connectionsPollJob?.cancel()
+        globePollJob?.cancel()
+        globeResolveJob?.cancel()
         logsCollectJob?.cancel()
         offlineProxiesJob?.cancel()
         loadingAppsJob?.cancel()
