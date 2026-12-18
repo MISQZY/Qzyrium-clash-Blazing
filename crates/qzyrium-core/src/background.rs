@@ -15,13 +15,14 @@
 use crate::atomic::write_atomic;
 use crate::profile_manager::{resolve_and_validate_external_url, validate_external_url};
 use anyhow::{bail, Context, Result};
-use image::codecs::png::PngEncoder;
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::{FilterType, crop_imm, resize};
 use image::{ColorType, ImageEncoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use reqwest::{Client, Url};
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MAX_BACKGROUND_BYTES: usize = 10 * 1024 * 1024; // 10 MiB
@@ -188,7 +189,7 @@ fn decode_validated_background_image(bytes: &[u8]) -> Result<RgbaImage> {
 fn encode_rgba_png(rgba: &RgbaImage) -> Result<Vec<u8>> {
     let mut clean_png =
         Vec::with_capacity((rgba.width() as usize * rgba.height() as usize).min(2 * 1024 * 1024));
-    PngEncoder::new(&mut clean_png)
+    PngEncoder::new_with_quality(&mut clean_png, CompressionType::Fast, PngFilterType::Sub)
         .write_image(rgba.as_raw(), rgba.width(), rgba.height(), ColorType::Rgba8.into())
         .context("Failed to re-encode sanitized background PNG")?;
     Ok(clean_png)
@@ -319,6 +320,7 @@ pub fn blurred_background_cache_path(
 
 /// Fast O(W*H) 3-pass separable box blur approximating a Gaussian blur in premultiplied RGBA space
 /// (preserving semi-transparency with zero dark halos along alpha edges).
+/// Uses a row-major vertical pass for sequential L1 cache access & SIMD auto-vectorization.
 fn fast_blur_rgba(src: &RgbaImage, radius: usize) -> RgbaImage {
     let w = src.width() as usize;
     let h = src.height() as usize;
@@ -333,22 +335,24 @@ fn fast_blur_rgba(src: &RgbaImage, radius: usize) -> RgbaImage {
         cur[i] = [px[0] as f32 * af, px[1] as f32 * af, px[2] as f32 * af, a];
     }
     let mut tmp = vec![[0.0_f32; 4]; w * h];
+    let mut v_acc = vec![[0.0_f32; 4]; w];
 
     let win = (radius * 2 + 1) as f32;
     let inv = 1.0 / win;
+    let r_plus_1 = radius as f32 + 1.0;
 
     // 3 passes of box blur approximate a smooth Gaussian kernel in O(1) per pixel.
     for _ in 0..3 {
-        // Horizontal pass: cur -> tmp
+        // Horizontal pass: cur -> tmp (sequential row scan)
         for y in 0..h {
             let row = y * w;
             let first = cur[row];
             let last = cur[row + w - 1];
             let mut acc = [
-                first[0] * (radius as f32 + 1.0),
-                first[1] * (radius as f32 + 1.0),
-                first[2] * (radius as f32 + 1.0),
-                first[3] * (radius as f32 + 1.0),
+                first[0] * r_plus_1,
+                first[1] * r_plus_1,
+                first[2] * r_plus_1,
+                first[3] * r_plus_1,
             ];
             for k in 1..=radius {
                 let p = cur[row + k.min(w - 1)];
@@ -369,32 +373,37 @@ fn fast_blur_rgba(src: &RgbaImage, radius: usize) -> RgbaImage {
             }
         }
 
-        // Vertical pass: tmp -> cur
+        // Row-major vertical pass: tmp -> cur (sequential memory access, ~5x faster than column-major)
+        let first_row = &tmp[0..w];
         for x in 0..w {
-            let first = tmp[x];
-            let last = tmp[(h - 1) * w + x];
-            let mut acc = [
-                first[0] * (radius as f32 + 1.0),
-                first[1] * (radius as f32 + 1.0),
-                first[2] * (radius as f32 + 1.0),
-                first[3] * (radius as f32 + 1.0),
-            ];
-            for k in 1..=radius {
-                let p = tmp[k.min(h - 1) * w + x];
-                acc[0] += p[0];
-                acc[1] += p[1];
-                acc[2] += p[2];
-                acc[3] += p[3];
+            let f = first_row[x];
+            v_acc[x] = [f[0] * r_plus_1, f[1] * r_plus_1, f[2] * r_plus_1, f[3] * r_plus_1];
+        }
+        for k in 1..=radius {
+            let src_row = &tmp[k.min(h - 1) * w..(k.min(h - 1) + 1) * w];
+            for x in 0..w {
+                let p = src_row[x];
+                v_acc[x][0] += p[0];
+                v_acc[x][1] += p[1];
+                v_acc[x][2] += p[2];
+                v_acc[x][3] += p[3];
             }
-            for y in 0..h {
-                cur[y * w + x] = [acc[0] * inv, acc[1] * inv, acc[2] * inv, acc[3] * inv];
-                let out_p = if y >= radius { tmp[(y - radius) * w + x] } else { first };
-                let in_idx = y + radius + 1;
-                let in_p = if in_idx < h { tmp[in_idx * w + x] } else { last };
-                acc[0] += in_p[0] - out_p[0];
-                acc[1] += in_p[1] - out_p[1];
-                acc[2] += in_p[2] - out_p[2];
-                acc[3] += in_p[3] - out_p[3];
+        }
+        for y in 0..h {
+            let out_y = y.saturating_sub(radius);
+            let in_y = (y + radius + 1).min(h - 1);
+            let dst_row = &mut cur[y * w..(y + 1) * w];
+            let out_row = &tmp[out_y * w..(out_y + 1) * w];
+            let in_row = &tmp[in_y * w..(in_y + 1) * w];
+            for x in 0..w {
+                let a = v_acc[x];
+                dst_row[x] = [a[0] * inv, a[1] * inv, a[2] * inv, a[3] * inv];
+                let op = out_row[x];
+                let ip = in_row[x];
+                v_acc[x][0] += ip[0] - op[0];
+                v_acc[x][1] += ip[1] - op[1];
+                v_acc[x][2] += ip[2] - op[2];
+                v_acc[x][3] += ip[3] - op[3];
             }
         }
     }
@@ -417,6 +426,133 @@ fn fast_blur_rgba(src: &RgbaImage, radius: usize) -> RgbaImage {
     out
 }
 
+/// Convert RGBA8 image into BGRA8 pixel buffer expected by GPUI's `RenderImage`.
+fn rgba_to_bgra_bytes(rgba: &RgbaImage) -> Vec<u8> {
+    let raw = rgba.as_raw();
+    let mut bgra = Vec::with_capacity(raw.len());
+    for chunk in raw.chunks_exact(4) {
+        bgra.push(chunk[2]);
+        bgra.push(chunk[1]);
+        bgra.push(chunk[0]);
+        bgra.push(chunk[3]);
+    }
+    bgra
+}
+
+struct CachedBgSource {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+    full: RgbaImage,
+    work: RgbaImage,
+    work_scale: f64,
+}
+
+static CACHED_BG_SOURCE: OnceLock<Mutex<Option<CachedBgSource>>> = OnceLock::new();
+
+/// Drop the in-memory decoded background image cache (call when clearing/disabling custom backgrounds).
+pub fn clear_background_memory_cache() {
+    if let Ok(mut guard) = CACHED_BG_SOURCE.get_or_init(|| Mutex::new(None)).lock() {
+        *guard = None;
+    }
+}
+
+fn load_or_get_cached_bg_source(source: &Path) -> Result<(RgbaImage, RgbaImage, f64)> {
+    let meta = std::fs::metadata(source).context("Background image file not accessible")?;
+    let modified = meta.modified().ok();
+    let len = meta.len();
+
+    let lock = CACHED_BG_SOURCE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some(ref c) = *guard {
+            if c.path == source && c.modified == modified && c.len == len {
+                return Ok((c.full.clone(), c.work.clone(), c.work_scale));
+            }
+        }
+    }
+
+    let raw = read_local_background_bytes(source)?;
+    let full = decode_validated_background_image(&raw)?;
+    let (orig_w, orig_h) = full.dimensions();
+    let (work, work_scale) = if orig_w > BLUR_PREBAKE_MAX_SIDE || orig_h > BLUR_PREBAKE_MAX_SIDE {
+        let scale = (BLUR_PREBAKE_MAX_SIDE as f64 / orig_w.max(orig_h) as f64).min(1.0);
+        let nw = ((orig_w as f64 * scale).round() as u32).max(1);
+        let nh = ((orig_h as f64 * scale).round() as u32).max(1);
+        (resize(&full, nw, nh, FilterType::Triangle), scale)
+    } else {
+        (full.clone(), 1.0)
+    };
+
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some(CachedBgSource {
+            path: source.to_path_buf(),
+            modified,
+            len,
+            full: full.clone(),
+            work: work.clone(),
+            work_scale,
+        });
+    }
+    Ok((full, work, work_scale))
+}
+
+fn write_blurred_png_cache(dest: &Path, blurred: &RgbaImage, backgrounds_dir: &Path) -> Result<()> {
+    let png = encode_rgba_png(blurred)?;
+    std::fs::create_dir_all(backgrounds_dir)?;
+    if let Ok(entries) = std::fs::read_dir(backgrounds_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path != dest {
+                if let Some(name) = entry.file_name().to_str() {
+                    if name.starts_with("blur-") && name.ends_with(".png") {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+        }
+    }
+    write_atomic(dest, &png, false)?;
+    Ok(())
+}
+
+/// Produce a ready-to-upload BGRA8 pixel buffer `(width, height, bgra_bytes)` for GPUI's `RenderImage`.
+/// - During live slider drags (`write_disk_cache = false`), operates purely in RAM using the cached
+///   downscaled source image (~2-4ms, zero disk I/O, zero PNG encode/decode flicker).
+/// - On cold startup (`write_disk_cache = true`, `blur > 0`), reads the pre-baked blurred PNG cache
+///   directly if present on disk, avoiding full-res decode + blur at app launch.
+pub fn render_background_bgra(
+    source: &Path,
+    blur: u32,
+    backgrounds_dir: &Path,
+    write_disk_cache: bool,
+) -> Result<(u32, u32, Vec<u8>)> {
+    let clamped = blur.min(MAX_BACKGROUND_BLUR);
+    if clamped == 0 {
+        let (full, _, _) = load_or_get_cached_bg_source(source)?;
+        let (w, h) = full.dimensions();
+        return Ok((w, h, rgba_to_bgra_bytes(&full)));
+    }
+
+    let dest = blurred_background_cache_path(source, clamped, backgrounds_dir);
+    if write_disk_cache && dest.is_file() {
+        if let Ok(raw) = read_local_background_bytes(&dest) {
+            if let Ok(cached_img) = decode_validated_background_image(&raw) {
+                let (w, h) = cached_img.dimensions();
+                return Ok((w, h, rgba_to_bgra_bytes(&cached_img)));
+            }
+        }
+    }
+
+    let (_, work, scale) = load_or_get_cached_bg_source(source)?;
+    let radius = ((clamped as f64 * scale * 1.15).round() as usize).max(1);
+    let blurred = fast_blur_rgba(&work, radius);
+    if write_disk_cache {
+        let _ = write_blurred_png_cache(&dest, &blurred, backgrounds_dir);
+    }
+    let (w, h) = blurred.dimensions();
+    Ok((w, h, rgba_to_bgra_bytes(&blurred)))
+}
+
 /// Pre-bake a blurred PNG for a sanitized background image once on disk so runtime rendering
 /// stays a single static texture draw with zero per-frame blur shader overhead.
 pub fn ensure_blurred_background(
@@ -437,40 +573,10 @@ pub fn ensure_blurred_background(
         }
     }
 
-    let raw = read_local_background_bytes(source)?;
-    let rgba = decode_validated_background_image(&raw)?;
-    let (orig_w, orig_h) = rgba.dimensions();
-
-    // Downscale large images before blurring: blurred pixels carry no high-frequency detail,
-    // so pre-baking at <=960px is visually identical while running in ~5ms and cutting VRAM.
-    let (work, radius) = if clamped >= 2 && (orig_w > BLUR_PREBAKE_MAX_SIDE || orig_h > BLUR_PREBAKE_MAX_SIDE) {
-        let scale = (BLUR_PREBAKE_MAX_SIDE as f64 / orig_w.max(orig_h) as f64).min(1.0);
-        let nw = ((orig_w as f64 * scale).round() as u32).max(1);
-        let nh = ((orig_h as f64 * scale).round() as u32).max(1);
-        let r = ((clamped as f64 * scale * 1.15).round() as usize).max(1);
-        (resize(&rgba, nw, nh, FilterType::Triangle), r)
-    } else {
-        (rgba, (clamped as f64 * 1.15).round().max(1.0) as usize)
-    };
-
+    let (_, work, scale) = load_or_get_cached_bg_source(source)?;
+    let radius = ((clamped as f64 * scale * 1.15).round() as usize).max(1);
     let blurred = fast_blur_rgba(&work, radius);
-    let png = encode_rgba_png(&blurred)?;
-
-    std::fs::create_dir_all(backgrounds_dir)?;
-    // Keep disk tidy by evicting older pre-baked blur variants.
-    if let Ok(entries) = std::fs::read_dir(backgrounds_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path != dest {
-                if let Some(name) = entry.file_name().to_str() {
-                    if name.starts_with("blur-") && name.ends_with(".png") {
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
-            }
-        }
-    }
-    write_atomic(&dest, &png, false)?;
+    write_blurred_png_cache(&dest, &blurred, backgrounds_dir)?;
     Ok(dest)
 }
 
@@ -763,5 +869,37 @@ mod tests {
         let edge = blurred.get_pixel(8, 4).0;
         assert!(edge[3] > 0 && edge[3] < 255, "alpha should feather across boundary");
         assert!(edge[0] >= 250 && edge[1] >= 250 && edge[2] >= 250, "no dark halo on semi-transparent edge: {edge:?}");
+    }
+
+    #[test]
+    fn render_background_bgra_uses_memory_cache_and_optional_disk_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let src_path = dir.path().join("custom-test.png");
+        let mut img = RgbaImage::new(16, 12);
+        for p in img.pixels_mut() {
+            *p = image::Rgba([10, 40, 200, 255]); // R=10, G=40, B=200, A=255
+        }
+        std::fs::write(&src_path, encode_rgba_png(&img).unwrap()).unwrap();
+
+        clear_background_memory_cache();
+        // 1. Live drag (write_disk_cache = false) must NOT write blur PNG to disk
+        let (w, h, bgra) = render_background_bgra(&src_path, 4, dir.path(), false).unwrap();
+        assert_eq!((w, h), (16, 12));
+        assert_eq!(&bgra[0..4], &[200, 40, 10, 255], "BGRA channel order");
+        let disk_cache = blurred_background_cache_path(&src_path, 4, dir.path());
+        assert!(!disk_cache.exists(), "live drag should stay in RAM without disk write");
+
+        // 2. Release (write_disk_cache = true) persists fast PNG cache to disk
+        let (w2, h2, bgra2) = render_background_bgra(&src_path, 4, dir.path(), true).unwrap();
+        assert_eq!((w2, h2), (16, 12));
+        assert_eq!(bgra2, bgra);
+        assert!(disk_cache.is_file(), "persist should write disk cache");
+
+        // 3. Cold startup reads persisted blur cache directly
+        clear_background_memory_cache();
+        let (w3, h3, bgra3) = render_background_bgra(&src_path, 4, dir.path(), true).unwrap();
+        assert_eq!((w3, h3), (16, 12));
+        assert_eq!(bgra3, bgra);
+        clear_background_memory_cache();
     }
 }

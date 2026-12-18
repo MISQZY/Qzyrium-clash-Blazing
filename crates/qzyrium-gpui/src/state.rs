@@ -6,8 +6,9 @@ use anyhow::Result;
 use gpui::{BorrowAppContext, Context, EventEmitter, Window};
 use qzyrium_core::background::{
     BackgroundCropRect, MAX_BACKGROUND_BLUR, PreparedBackgroundCrop, background_url_cache_path,
-    blurred_background_cache_path, download_and_sanitize_background, ensure_blurred_background,
-    import_local_background_file_cropped, prepare_local_background_crop, validate_background_url,
+    clear_background_memory_cache, download_and_sanitize_background,
+    import_local_background_file_cropped, prepare_local_background_crop, render_background_bgra,
+    validate_background_url,
 };
 use qzyrium_core::backup::{export_backup_json, export_diagnostics_zip, import_backup_json};
 use qzyrium_core::converter::{
@@ -597,7 +598,8 @@ pub struct AppState {
     pub background_enabled: bool,
     pub background_blur: u32,
     pub profile_background_paths: HashMap<String, PathBuf>,
-    pub blurred_background_paths: HashMap<(PathBuf, u32), PathBuf>,
+    pub active_background_image: Option<Arc<gpui::RenderImage>>,
+    active_background_key: Option<(PathBuf, u32)>,
     pub bg_blur_gen: u64,
     pub background_loading: bool,
     pub bg_crop_session: Option<PreparedBackgroundCrop>,
@@ -729,7 +731,8 @@ impl AppState {
             background_enabled: true,
             background_blur: 0,
             profile_background_paths: HashMap::new(),
-            blurred_background_paths: HashMap::new(),
+            active_background_image: None,
+            active_background_key: None,
             bg_blur_gen: 0,
             background_loading: false,
             bg_crop_session: None,
@@ -1055,57 +1058,47 @@ impl AppState {
         None
     }
 
-    /// Resolve the active page background PNG path (or its pre-baked blurred variant when blur > 0).
-    pub fn effective_page_background(&self) -> Option<PathBuf> {
-        let base = self.effective_base_background()?;
-        let blur = self.background_blur.min(MAX_BACKGROUND_BLUR);
-        if blur == 0 {
-            return Some(base);
-        }
-        if let Some(cached) = self.blurred_background_paths.get(&(base.clone(), blur)) {
-            if cached.is_file() {
-                return Some(cached.clone());
-            }
-        }
-        // While a new blur radius is being pre-baked (~5-15ms), keep showing any ready variant
-        // for the same image so the background never flashes sharp or blank.
-        if let Some((_, existing)) = self
-            .blurred_background_paths
-            .iter()
-            .find(|((src, _), p)| src == &base && p.is_file())
-        {
-            return Some(existing.clone());
-        }
-        Some(base)
+    /// Decode/blur the active page background into an in-memory `Arc<gpui::RenderImage>` so
+    /// `img(render_image)` swaps GPU textures in a single frame with ZERO async disk re-decode
+    /// blank flashes on startup or during blur slider drags.
+    pub fn ensure_background_blur_ready(&mut self, debounce_ms: u64, cx: &mut Context<Self>) {
+        self.refresh_background_render_image(debounce_ms, true, cx);
     }
 
-    /// Pre-bake the blurred PNG on disk for the active background image if `background_blur > 0`.
-    pub fn ensure_background_blur_ready(&mut self, debounce_ms: u64, cx: &mut Context<Self>) {
-        let blur = self.background_blur.min(MAX_BACKGROUND_BLUR);
-        if blur == 0 {
-            self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
-            return;
-        }
+    fn refresh_background_render_image(
+        &mut self,
+        debounce_ms: u64,
+        write_disk_cache: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(base) = self.effective_base_background() else {
+            self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
+            if self.active_background_image.is_some() || self.active_background_key.is_some() {
+                self.active_background_image = None;
+                self.active_background_key = None;
+                clear_background_memory_cache();
+                cx.notify();
+            }
             return;
         };
-        if self
-            .blurred_background_paths
-            .get(&(base.clone(), blur))
-            .is_some_and(|p| p.is_file())
+        let blur = self.background_blur.min(MAX_BACKGROUND_BLUR);
+        let key = (base.clone(), blur);
+        if self.active_background_key.as_ref() == Some(&key)
+            && self.active_background_image.is_some()
+            && !write_disk_cache
         {
             return;
         }
-        let bg_dir = self.services.data_dir.join("backgrounds");
-        let cached = blurred_background_cache_path(&base, blur, &bg_dir);
-        if cached.is_file() {
-            self.blurred_background_paths.insert((base, blur), cached);
-            cx.notify();
+        if self.active_background_key.as_ref() == Some(&key)
+            && self.active_background_image.is_some()
+            && blur == 0
+        {
             return;
         }
 
         self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
         let my_gen = self.bg_blur_gen;
+        let bg_dir = self.services.data_dir.join("backgrounds");
         let tokio = self.services.tokio.clone();
         cx.spawn(async move |this, cx| {
             if debounce_ms > 0 {
@@ -1121,14 +1114,26 @@ impl AppState {
             }
             let src_for_task = base.clone();
             let res = tokio
-                .spawn_blocking(move || ensure_blurred_background(&src_for_task, blur, &bg_dir))
+                .spawn_blocking(move || {
+                    let (w, h, bgra) =
+                        render_background_bgra(&src_for_task, blur, &bg_dir, write_disk_cache)?;
+                    let img = image::RgbaImage::from_raw(w, h, bgra)
+                        .ok_or_else(|| anyhow::anyhow!("Invalid background BGRA buffer"))?;
+                    Ok::<Arc<gpui::RenderImage>, anyhow::Error>(Arc::new(gpui::RenderImage::new(
+                        vec![image::Frame::new(img)],
+                    )))
+                })
                 .await
                 .ok()
                 .and_then(|r| r.ok());
-            if let Some(path) = res {
+            if let Some(render_img) = res {
                 let _ = this.update(cx, |s, cx| {
-                    s.blurred_background_paths.retain(|(src, _), _| src != &base);
-                    s.blurred_background_paths.insert((base, blur), path);
+                    if s.bg_blur_gen != my_gen || s.effective_base_background().as_ref() != Some(&base)
+                    {
+                        return;
+                    }
+                    s.active_background_image = Some(render_img);
+                    s.active_background_key = Some((base, blur));
                     cx.notify();
                 });
             }
@@ -1145,10 +1150,11 @@ impl AppState {
                 json!({ "general": { "backgroundBlur": clamped } }),
                 cx,
             );
-            self.ensure_background_blur_ready(0, cx);
+            self.refresh_background_render_image(0, true, cx);
             cx.notify();
         } else if changed {
-            self.ensure_background_blur_ready(90, cx);
+            // Pure in-memory blur (~2-4ms, zero disk I/O / PNG encode) for silky 60fps slider drag
+            self.refresh_background_render_image(16, false, cx);
             cx.notify();
         }
     }
@@ -1357,6 +1363,11 @@ impl AppState {
         if enabled {
             self.ensure_backgrounds_cached(cx);
             self.ensure_background_blur_ready(0, cx);
+        } else {
+            self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
+            self.active_background_image = None;
+            self.active_background_key = None;
+            clear_background_memory_cache();
         }
         cx.notify();
     }

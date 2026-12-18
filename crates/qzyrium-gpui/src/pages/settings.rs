@@ -1237,36 +1237,43 @@ impl SettingsPageView {
                                                 .id("set-bg-blur")
                                                 .flex_shrink_0()
                                                 .h(px(30.0))
-                                                .px(px(8.0))
+                                                .px(px(10.0))
                                                 .rounded(px(7.0))
                                                 .bg(p.card.opacity(0.88))
                                                 .border_1()
                                                 .border_color(p.border)
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(5.0))
+                                                .gap(px(6.0))
                                                 .tooltip(app_tooltip(blur_tip))
                                                 .when(!bg_enabled, |el| el.opacity(0.45))
-                                                .child(lucide_icon(
-                                                    "sparkles",
-                                                    px(12.0),
-                                                    p.muted_foreground,
-                                                ))
                                                 .child(
                                                     div()
-                                                        .pl(px(4.0))
-                                                        .pr(px(2.0))
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .child(lucide_icon(
+                                                            "sparkles",
+                                                            px(12.0),
+                                                            p.muted_foreground,
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .pl(px(10.0))
+                                                        .pr(px(10.0))
                                                         .flex()
                                                         .items_center()
                                                         .child(
                                                             Slider::new(&this.bg_blur_slider)
-                                                                .w(px(76.0))
+                                                                .w(px(88.0))
                                                                 .disabled(!bg_enabled),
                                                         ),
                                                 )
                                                 .child(
                                                     div()
-                                                        .min_w(px(26.0))
+                                                        .min_w(px(28.0))
+                                                        .flex_shrink_0()
                                                         .text_right()
                                                         .font_family("Consolas")
                                                         .text_size(px(11.0))

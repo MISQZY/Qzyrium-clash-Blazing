@@ -14,8 +14,8 @@ pub mod theme;
 use components::sidebar::tab_icon_name;
 use components::{lucide_icon, render_ambient_glows};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, ObjectFit, Render,
-    Window, actions, div, img, prelude::*, px,
+    AnimationExt as _, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
+    ObjectFit, Render, Window, actions, div, img, prelude::*, px,
 };
 use gpui_component::StyledExt;
 use std::sync::Arc;
@@ -378,7 +378,7 @@ impl Render for QzyriumRootView {
                     .as_bool()
                     .unwrap_or(false)
         };
-        let page_bg = self.state.read(cx).effective_page_background();
+        let page_bg = self.state.read(cx).active_background_image.clone();
         let has_page_bg = page_bg.is_some();
         let workspace_header = if has_page_bg {
             workspace_header.bg(p.background.opacity(0.90))
@@ -400,27 +400,34 @@ impl Render for QzyriumRootView {
             .bg(p.background)
             .overflow_hidden()
             .when(!skip_glows, |el| el.child(render_ambient_glows(p.glow_secondary)))
-            // Custom or subscription-header background PNG layered ABOVE the normal theme background
-            // so semi-transparent PNGs composite cleanly over the base theme color, with an adaptive
-            // theme scrim so text, headings, and controls stay crisp over bright/busy images.
-            .when_some(page_bg, |el, bg_path| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .overflow_hidden()
-                        .child(
-                            img(bg_path)
-                                .size_full()
-                                .object_fit(ObjectFit::Cover),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .bg(p.background.opacity(bg_scrim_opacity)),
-                        ),
-                )
+            // Pre-decoded in-memory RenderImage layered ABOVE the normal theme background:
+            // swaps GPU textures in a single frame with zero async disk decode flicker on launch or blur change.
+            .when_some(page_bg, |el, bg_img| {
+                let bg_layer = div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(
+                        img(bg_img)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(p.background.opacity(bg_scrim_opacity)),
+                    );
+                if components::reduced_motion() {
+                    el.child(bg_layer)
+                } else {
+                    el.child(bg_layer.with_animation(
+                        "root-page-bg-fade",
+                        gpui::Animation::new(std::time::Duration::from_millis(180))
+                            .with_easing(|t| 1.0 - (1.0 - t).powi(3)),
+                        |layer, delta| layer.opacity(delta),
+                    ))
+                }
             })
             .child(workspace_header)
             .child(
