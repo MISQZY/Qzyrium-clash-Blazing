@@ -680,7 +680,6 @@ private fun DesktopControlPanelBody(
                     groupName = primaryGroupName,
                     nodeName = selectedNodeName,
                     delayMs = selectedNodeDelay,
-                    connected = connected,
                     onClick = { onNavigate(NavDestination.PROXIES) },
                 )
             }
@@ -898,7 +897,6 @@ private fun PanelRouteSelectorRow(
     groupName: String,
     nodeName: String,
     delayMs: Int?,
-    connected: Boolean,
     onClick: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
@@ -917,12 +915,6 @@ private fun PanelRouteSelectorRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(if (connected) c.primary else c.mutedForeground),
-        )
         Text(
             text = if (groupName.isNotBlank()) "$groupName · $nodeName" else nodeName,
             fontSize = 14.sp,
