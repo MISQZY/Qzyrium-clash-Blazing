@@ -225,11 +225,61 @@ impl ActiveConfigBuilder {
         doc["allow-lan"] = json!(allow_lan);
         doc["ipv6"] = json!(ipv6);
 
-        if doc.get("find-process-mode").is_none() {
-            doc["find-process-mode"] = json!("strict");
-        }
-        if doc.get("geodata-loader").is_none() {
+        let mobile_power_save = kernel["mobilePowerSave"].as_bool().unwrap_or(false);
+        if mobile_power_save {
+            // Non-root Android cannot inspect other apps' /proc sockets; `strict` causes
+            // per-connection netlink/procfs scans that burn CPU & battery for zero benefit.
+            doc["find-process-mode"] = json!("off");
             doc["geodata-loader"] = json!("memconservative");
+            doc["geo-auto-update"] = json!(false);
+            if doc.get("keep-alive-idle").is_none() {
+                doc["keep-alive-idle"] = json!(600);
+            }
+            if doc.get("keep-alive-interval").is_none() {
+                doc["keep-alive-interval"] = json!(60);
+            }
+            if doc.get("tcp-concurrent").is_none() {
+                doc["tcp-concurrent"] = json!(false);
+            }
+            // Enforce lazy health-checks and >= 600s interval on auto-testing groups/providers
+            // so Mihomo never wakes the cellular radio every 60-300s while idle in Doze.
+            if let Some(groups) = doc.get_mut("proxy-groups").and_then(|v| v.as_array_mut()) {
+                for g in groups {
+                    let Some(obj) = g.as_object_mut() else { continue };
+                    let gtype = obj
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if matches!(gtype.as_str(), "url-test" | "fallback" | "load-balance") {
+                        obj.insert("lazy".to_string(), json!(true));
+                        if let Some(interval) = obj.get("interval").and_then(|v| v.as_u64()) {
+                            if interval > 0 && interval < 600 {
+                                obj.insert("interval".to_string(), json!(600));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(providers) = doc.get_mut("proxy-providers").and_then(|v| v.as_object_mut()) {
+                for (_name, prov) in providers.iter_mut() {
+                    if let Some(hc) = prov.get_mut("health-check").and_then(|v| v.as_object_mut()) {
+                        hc.insert("lazy".to_string(), json!(true));
+                        if let Some(interval) = hc.get("interval").and_then(|v| v.as_u64()) {
+                            if interval > 0 && interval < 600 {
+                                hc.insert("interval".to_string(), json!(600));
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if doc.get("find-process-mode").is_none() {
+                doc["find-process-mode"] = json!("strict");
+            }
+            if doc.get("geodata-loader").is_none() {
+                doc["geodata-loader"] = json!("memconservative");
+            }
         }
         if self.settings["general"]["lowMemoryMode"]
             .as_bool()
@@ -519,5 +569,66 @@ impl ActiveConfigBuilder {
 
         let rendered = serde_yaml::to_string(&doc)?;
         Ok(rendered)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mobile_power_save_tunes_keepalive_and_lazy_healthchecks() {
+        let yaml = r#"
+find-process-mode: strict
+proxies:
+  - name: DE-1
+    type: ss
+    server: 1.1.1.1
+    port: 443
+    cipher: aes-256-gcm
+    password: secret
+proxy-groups:
+  - name: Auto
+    type: url-test
+    url: http://www.gstatic.com/generate_204
+    interval: 60
+    lazy: false
+    proxies:
+      - DE-1
+proxy-providers:
+  sub:
+    type: http
+    url: https://example.com/sub.yaml
+    health-check:
+      enable: true
+      interval: 120
+      lazy: false
+rules:
+  - MATCH,Auto
+"#;
+        let settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "controllerSecret": "abc",
+                "mode": "rule",
+                "logLevel": "warning",
+                "mobilePowerSave": true,
+                "tun": { "enable": false }
+            }
+        });
+        let rendered = ActiveConfigBuilder::from_settings(settings)
+            .render(yaml)
+            .expect("render mobile config");
+        let parsed: Json = serde_yaml::from_str(&rendered).expect("parse rendered yaml");
+        assert_eq!(parsed["find-process-mode"], "off");
+        assert_eq!(parsed["keep-alive-idle"], 600);
+        assert_eq!(parsed["keep-alive-interval"], 60);
+        assert_eq!(parsed["tcp-concurrent"], false);
+        assert_eq!(parsed["geo-auto-update"], false);
+        assert_eq!(parsed["proxy-groups"][0]["lazy"], true);
+        assert_eq!(parsed["proxy-groups"][0]["interval"], 600);
+        assert_eq!(parsed["proxy-providers"]["sub"]["health-check"]["lazy"], true);
+        assert_eq!(parsed["proxy-providers"]["sub"]["health-check"]["interval"], 600);
     }
 }

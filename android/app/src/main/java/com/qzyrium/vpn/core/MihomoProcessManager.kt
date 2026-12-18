@@ -32,6 +32,33 @@ class MihomoProcessManager(private val context: Context) {
         private const val TAG = "MihomoProcessManager"
         private const val PID_FILE_NAME = "mihomo.pid"
         private val PID_TO_STRING_REGEX = Regex("""pid=(\d+)""")
+        private val LOGFMT_REGEX = Regex("""^(?:time="[^"]+"\s+)?level=(\w+)\s+msg=("(?:[^"\\]|\\.)*"|.*)$""")
+
+        private fun parseStdoutLineFast(trimmed: String): Pair<String, String> {
+            val m = LOGFMT_REGEX.matchEntire(trimmed)
+            if (m != null) {
+                val lvl = when (m.groupValues[1].lowercase()) {
+                    "trace", "debug" -> "debug"
+                    "warn", "warning" -> "warning"
+                    "fatal", "panic", "error" -> "error"
+                    else -> "info"
+                }
+                val rawMsg = m.groupValues[2]
+                val msg = if (rawMsg.length >= 2 && rawMsg.startsWith("\"") && rawMsg.endsWith("\"")) {
+                    rawMsg.substring(1, rawMsg.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+                } else {
+                    rawMsg
+                }
+                return lvl to msg
+            }
+            val lvl = when {
+                trimmed.contains("level=error", ignoreCase = true) -> "error"
+                trimmed.contains("level=warning", ignoreCase = true) || trimmed.contains("level=warn", ignoreCase = true) -> "warning"
+                trimmed.contains("level=debug", ignoreCase = true) -> "debug"
+                else -> "info"
+            }
+            return lvl to trimmed
+        }
     }
 
     private val json = Json { encodeDefaults = true }
@@ -122,12 +149,12 @@ class MihomoProcessManager(private val context: Context) {
             pb.redirectErrorStream(true)
             val env = pb.environment()
             env["SAFE_PATHS"] = runDir.absolutePath
-            // Cap Go runtime heap & OS threads so mihomo stays compact on mobile & TV devices
-            // without triggering Android LMK or waking all big CPU cores.
+            // Tune Go GC for mobile battery life: avoid GC thrashing from overly tight GOGC/GOMEMLIMIT
+            // while still bounding heap & OS threads so Android LMK doesn't kill the :vpn process.
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val lowRam = am?.isLowRamDevice == true
-            env["GOGC"] = "25"
-            env["GOMEMLIMIT"] = if (lowRam) "28MiB" else "40MiB"
+            env["GOGC"] = if (lowRam) "50" else "80"
+            env["GOMEMLIMIT"] = if (lowRam) "48MiB" else "96MiB"
             env["GOMAXPROCS"] = Runtime.getRuntime().availableProcessors().coerceIn(1, 2).toString()
 
             val spawned = synchronized(lock) {
@@ -152,15 +179,9 @@ class MihomoProcessManager(private val context: Context) {
                         while (line != null) {
                             val trimmed = line.trim()
                             if (trimmed.isNotEmpty()) {
-                                val parsed = NativeCore.safeParseMihomoLogLine(trimmed)
-                                if (parsed.message.isNotBlank()) {
-                                    val lvl = parsed.level ?: when {
-                                        trimmed.contains("level=error", ignoreCase = true) -> "error"
-                                        trimmed.contains("level=warning", ignoreCase = true) -> "warning"
-                                        trimmed.contains("level=debug", ignoreCase = true) -> "debug"
-                                        else -> "info"
-                                    }
-                                    onLogLine(lvl, parsed.message)
+                                val (lvl, msg) = parseStdoutLineFast(trimmed)
+                                if (msg.isNotBlank()) {
+                                    onLogLine(lvl, msg)
                                 }
                             }
                             line = reader.readLine()
@@ -348,6 +369,7 @@ class MihomoProcessManager(private val context: Context) {
                 put("allowLan", settings.allowLan)
                 put("ipv6", settings.ipv6)
                 put("logLevel", "warning")
+                put("mobilePowerSave", true)
                 // On non-root Android, VpnService + HevTunBridge owns the TUN interface and forwards
                 // all TCP/UDP/DNS traffic into Mihomo's local mixed-port.
                 putJsonObject("tun") {

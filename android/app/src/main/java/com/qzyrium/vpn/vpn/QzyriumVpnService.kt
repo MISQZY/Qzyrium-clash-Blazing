@@ -36,7 +36,6 @@ import com.qzyrium.vpn.data.TrafficSample
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.VpnTrafficSnapshot
-import com.qzyrium.vpn.data.formatSpeed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -228,9 +227,6 @@ class QzyriumVpnService : VpnService() {
     private var trafficReconnectJob: Job? = null
 
     @Volatile
-    private var lastNotificationUpdateMs: Long = 0L
-
-    @Volatile
     private var lastNotificationTitle: String = ""
 
     @Volatile
@@ -246,13 +242,20 @@ class QzyriumVpnService : VpnService() {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
-                    // Stop 1s WebSocket & notification IPC completely while the screen is asleep.
+                    // Stop 1s WebSocket completely while the screen is asleep.
                     closeTrafficSocket("Screen off")
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
-                    if (_snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
+                    if (ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
                         syncTotalsAndOpenTrafficSocket()
+                    }
+                }
+                PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
+                    val pm = getSystemService(PowerManager::class.java)
+                    if (pm?.isDeviceIdleMode == true) {
+                        closeTrafficSocket("Device entered Doze")
+                        runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
                     }
                 }
             }
@@ -271,6 +274,7 @@ class QzyriumVpnService : VpnService() {
         val screenFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
         }
         runCatching {
             ContextCompat.registerReceiver(
@@ -323,6 +327,9 @@ class QzyriumVpnService : VpnService() {
                         VpnIpcContract.logsSnapshotToBundle(currentLogsSnapshot()),
                     )
                 }
+                if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && trafficSocket == null) {
+                    syncTotalsAndOpenTrafficSocket()
+                }
                 true
             }
             VpnIpcContract.MSG_UNREGISTER_CLIENT -> {
@@ -330,6 +337,10 @@ class QzyriumVpnService : VpnService() {
                 if (client != null) {
                     ipcClients.remove(client)
                     logSubscribers.remove(client)
+                }
+                if (ipcClients.isEmpty()) {
+                    // Zero background polling or WebSocket wakeups when the UI is not visible.
+                    closeTrafficSocket("UI detached")
                 }
                 true
             }
@@ -594,12 +605,17 @@ class QzyriumVpnService : VpnService() {
                 connectedSinceMs = System.currentTimeMillis(),
             ),
         )
+        val modeDetail = if (settings.enableTun) {
+            "TUN · ${settings.mode.wireValue.uppercase(Locale.US)}"
+        } else {
+            "Proxy :${settings.mixedPort}"
+        }
         updateNotification(
             title = "${getString(R.string.vpn_status_connected)} · ${profile.name}",
-            detail = "↓ 0 B/s   ↑ 0 B/s",
+            detail = modeDetail,
             force = true,
         )
-        if (isScreenInteractive) {
+        if (isScreenInteractive && ipcClients.isNotEmpty()) {
             openTrafficSocket()
         }
         QzyriumTileService.requestTileSync(applicationContext)
@@ -705,19 +721,23 @@ class QzyriumVpnService : VpnService() {
                     ),
                 )
             }
-            if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
+            if (isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
                 openTrafficSocket()
             }
         }
     }
 
     private fun openTrafficSocket() {
-        if (!isScreenInteractive) return
+        if (!isScreenInteractive || ipcClients.isEmpty()) return
         closeTrafficSocket("Reopening")
         trafficSocket = apiClient.openTrafficStream(
             onSample = { sample: TrafficSample ->
                 val snap = _snapshot.value
                 if (snap.state != VpnConnectionState.CONNECTED) return@openTrafficStream
+                if (!isScreenInteractive || ipcClients.isEmpty()) {
+                    closeTrafficSocket("UI backgrounded")
+                    return@openTrafficStream
+                }
                 val cur = _traffic.value
                 publishTraffic(
                     VpnTrafficSnapshot(
@@ -727,24 +747,15 @@ class QzyriumVpnService : VpnService() {
                         sessionUpload = cur.sessionUpload + sample.up,
                     ),
                 )
-                if (!isScreenInteractive) return@openTrafficStream
-                val now = System.currentTimeMillis()
-                if (now - lastNotificationUpdateMs >= 3000L) {
-                    lastNotificationUpdateMs = now
-                    updateNotification(
-                        title = "${getString(R.string.vpn_status_connected)} · ${snap.activeProfileName}",
-                        detail = "↓ ${formatSpeed(sample.down)}   ↑ ${formatSpeed(sample.up)}",
-                    )
-                }
             },
             onClosed = { ws ->
                 // Ignore callbacks from superseded/closed sockets so reopening never causes a reconnect storm.
                 if (ws !== trafficSocket) return@openTrafficStream
-                if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
+                if (isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
                     trafficReconnectJob?.cancel()
                     trafficReconnectJob = scope.launch {
                         delay(2000L)
-                        if (isActive && isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
+                        if (isActive && isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
                             openTrafficSocket()
                         }
                     }

@@ -34,8 +34,10 @@ object HevTunBridge {
             // 24 KiB coroutine stack cuts per-socket native RAM by ~70% vs default 80 KiB
             appendLine("  task-stack-size: 24576")
             appendLine("  connect-timeout: 5000")
-            appendLine("  read-write-timeout: 30000")
-            appendLine("  log-level: warn")
+            // 5-minute idle timeout keeps persistent push/messaging sockets (FCM, Telegram, etc.)
+            // alive without forcing reconnect storms and cellular radio wakeups every 30s.
+            appendLine("  read-write-timeout: 300000")
+            appendLine("  log-level: error")
             appendLine("tunnel:")
             appendLine("  name: tun0")
             appendLine("  mtu: $mtu")
