@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -42,16 +44,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
+import com.qzyrium.vpn.core.AppIconStyle
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DesktopSwitch
@@ -82,6 +87,7 @@ fun SettingsScreen(
     state: QzyriumUiState,
     onSetLanguage: (String) -> Unit,
     onSelectThemeId: (String) -> Unit,
+    onSelectAppIcon: (String) -> Unit,
     onImportThemeJson: (String) -> Unit,
     onImportThemeFile: () -> Unit,
     onExportThemeTemplate: () -> Unit,
@@ -468,6 +474,103 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // App Launcher Icon Picker (Dark, Light, Monochrome Dark/Light, Sapphire, Amethyst, Crimson)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column {
+                        Text(
+                            text = tr("Иконка приложения", "App Icon"),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.foreground,
+                        )
+                        Text(
+                            text = tr(
+                                "Тёмная, светлая, монохромная или цветная иконка на рабочем столе",
+                                "Dark, light, monochrome, or colored launcher icon",
+                            ),
+                            fontSize = 13.sp,
+                            color = c.mutedForeground,
+                        )
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(AppIconStyle.entries, key = { it.id }) { style ->
+                            val selected = s.appIcon.equals(style.id, ignoreCase = true)
+                            var tileFocused by remember { mutableStateOf(false) }
+                            val tileShape = RoundedCornerShape(12.dp)
+                            Column(
+                                modifier = Modifier
+                                    .width(if (isTv) 92.dp else 80.dp)
+                                    .clip(tileShape)
+                                    .background(
+                                        when {
+                                            tileFocused -> mixColor(c.primary, 0.16f, c.muted)
+                                            selected -> c.primarySoft
+                                            else -> c.muted.copy(alpha = 0.42f)
+                                        },
+                                    )
+                                    .border(
+                                        width = if (tileFocused || selected) 1.8.dp else 1.dp,
+                                        color = if (tileFocused || selected) c.primary else c.border.copy(alpha = 0.45f),
+                                        shape = tileShape,
+                                    )
+                                    .dpadClickable(
+                                        onFocusChange = { tileFocused = it },
+                                        onClick = { onSelectAppIcon(style.id) },
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 9.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box {
+                                    Image(
+                                        painter = painterResource(id = style.previewRes),
+                                        contentDescription = tr(style.labelRu, style.labelEn),
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(if (isTv) 52.dp else 46.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .border(
+                                                width = 0.8.dp,
+                                                color = c.border.copy(alpha = 0.6f),
+                                                shape = RoundedCornerShape(11.dp),
+                                            ),
+                                    )
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .background(c.primary),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = c.primaryForeground,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = tr(style.labelRu, style.labelEn),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected || tileFocused) c.primary else c.mutedForeground,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }

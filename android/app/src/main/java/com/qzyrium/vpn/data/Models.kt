@@ -111,6 +111,7 @@ data class AppSettings(
     val snifferEnabled: Boolean = true,
     val dashboardSheetCollapsed: Boolean = false,
     val selectedGroupProxies: Map<String, String> = emptyMap(),
+    val appIcon: String = "default",
 )
 
 @Serializable

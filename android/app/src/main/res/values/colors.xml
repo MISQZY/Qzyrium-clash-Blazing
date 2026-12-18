@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="qzyrium_bg">#050505</color>
+    <color name="qzyrium_bg_light">#F4F7F5</color>
+    <color name="qzyrium_bg_mono_dark">#0A0B0D</color>
+    <color name="qzyrium_bg_mono_light">#F3F4F6</color>
+    <color name="qzyrium_bg_sapphire">#050A14</color>
+    <color name="qzyrium_bg_amethyst">#0B0612</color>
+    <color name="qzyrium_bg_crimson">#0F0608</color>
 </resources>

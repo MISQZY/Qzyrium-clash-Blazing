@@ -7,6 +7,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.core.AppIconManager
+import com.qzyrium.vpn.core.AppIconStyle
 import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.core.ProfileLogoCache
@@ -181,7 +183,13 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     private fun loadInitialData() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val settings = repository.loadSettings()
+                val loadedSettings = repository.loadSettings()
+                val actualIcon = AppIconManager.currentActiveIconId(getApplication())
+                val settings = if (loadedSettings.appIcon != actualIcon) {
+                    loadedSettings.copy(appIcon = actualIcon)
+                } else {
+                    loadedSettings
+                }
                 val customThemes = repository.loadCustomThemes()
                 val (activeId, profiles) = repository.loadProfiles()
                 val coreVer = NativeCore.safeCoreVersion()
@@ -873,6 +881,23 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun selectAppIcon(iconId: String) {
+        val style = AppIconStyle.fromId(iconId)
+        if (_uiState.value.settings.appIcon.equals(style.id, ignoreCase = true)) return
+        val ok = AppIconManager.applyIcon(getApplication(), style.id)
+        if (ok) {
+            updateSettings { it.copy(appIcon = style.id) }
+            showToast(
+                msg(
+                    "Иконка изменена на «${style.labelRu}». Лаунчер обновит её через пару секунд.",
+                    "Icon changed to \"${style.labelEn}\". Your launcher will refresh shortly.",
+                ),
+            )
+        } else {
+            showToast(msg("Не удалось сменить иконку приложения", "Failed to change app icon"))
+        }
+    }
+
     fun importCustomThemeJson(rawJson: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.importCustomThemeJson(rawJson).onSuccess { pack ->
@@ -966,7 +991,13 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun importBackupJson(raw: String) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.importBackupJson(raw).onSuccess { count ->
-                val settings = repository.loadSettings()
+                val loadedSettings = repository.loadSettings()
+                val actualIcon = AppIconManager.currentActiveIconId(getApplication())
+                val settings = if (loadedSettings.appIcon != actualIcon) {
+                    loadedSettings.copy(appIcon = actualIcon)
+                } else {
+                    loadedSettings
+                }
                 val customThemes = repository.loadCustomThemes()
                 val (activeId, profiles) = repository.loadProfiles()
                 apiClient.port = settings.controllerPort

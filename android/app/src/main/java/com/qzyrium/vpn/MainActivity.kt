@@ -664,6 +664,7 @@ private fun AdaptiveQzyriumShell(
                             state = state,
                             onSetLanguage = viewModel::setLanguage,
                             onSelectThemeId = viewModel::selectThemeId,
+                            onSelectAppIcon = viewModel::selectAppIcon,
                             onImportThemeJson = viewModel::importCustomThemeJson,
                             onImportThemeFile = onImportThemeFile,
                             onExportThemeTemplate = onExportThemeTemplate,
