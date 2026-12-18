@@ -24,7 +24,10 @@ import kotlinx.serialization.json.jsonPrimitive
 class NativeCore {
     companion object {
         private const val TAG = "NativeCore"
-        private val json = Json { ignoreUnknownKeys = true }
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
 
         private val TOP_LEVEL_OVERRIDE_KEYS = setOf(
             "mixed-port",

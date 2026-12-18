@@ -333,26 +333,46 @@ class MihomoProcessManager(private val context: Context) {
     }
 
     private fun installBundledGeoAssets(runDir: File) {
-        val assetFiles = listOf("country.mmdb", "geoip.dat", "geosite.dat")
-        for (name in assetFiles) {
-            val dst = File(runDir, name)
-            if (dst.exists() && dst.length() > 1024L) continue
+        // Android filesystems are case-sensitive and Mihomo opens `Country.mmdb` (capital C)
+        // while some helper paths read `country.mmdb`, so mirror both names like Desktop Linux.
+        val assetTargets = listOf(
+            "country.mmdb" to listOf("Country.mmdb", "country.mmdb"),
+            "geoip.dat" to listOf("geoip.dat"),
+            "geosite.dat" to listOf("geosite.dat"),
+        )
+        for ((assetName, dstNames) in assetTargets) {
+            val missing = dstNames.map { File(runDir, it) }.filter { !it.exists() || it.length() <= 1024L }
+            if (missing.isEmpty()) continue
             runCatching {
-                val tmp = File.createTempFile("$name-", ".tmp", runDir)
+                val primary = missing.first()
+                val tmp = File.createTempFile("$assetName-", ".tmp", runDir)
                 try {
-                    context.assets.open("geo/$name").use { input ->
+                    context.assets.open("geo/$assetName").use { input ->
                         tmp.outputStream().use { out -> input.copyTo(out) }
                     }
-                    if (!tmp.renameTo(dst)) {
-                        tmp.copyTo(dst, overwrite = true)
+                    if (!tmp.renameTo(primary)) {
+                        tmp.copyTo(primary, overwrite = true)
                         tmp.delete()
                     }
                 } catch (e: Exception) {
                     tmp.delete()
                     throw e
                 }
+                for (mirror in missing.drop(1)) {
+                    val mirrorTmp = File.createTempFile("${mirror.name}-", ".tmp", runDir)
+                    try {
+                        primary.copyTo(mirrorTmp, overwrite = true)
+                        if (!mirrorTmp.renameTo(mirror)) {
+                            mirrorTmp.copyTo(mirror, overwrite = true)
+                            mirrorTmp.delete()
+                        }
+                    } catch (e: Exception) {
+                        mirrorTmp.delete()
+                        throw e
+                    }
+                }
             }.onFailure {
-                Log.w(TAG, "Could not unpack bundled geo asset $name: ${it.message}")
+                Log.w(TAG, "Could not unpack bundled geo asset $assetName: ${it.message}")
             }
         }
     }
@@ -395,6 +415,10 @@ class MihomoProcessManager(private val context: Context) {
                         putJsonArray("nameserver") {
                             add("https://cloudflare-dns.com/dns-query")
                             add("https://dns.google/dns-query")
+                        }
+                        putJsonArray("proxy-server-nameserver") {
+                            add("1.1.1.1")
+                            add("8.8.8.8")
                         }
                     }
                 }

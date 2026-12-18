@@ -532,10 +532,15 @@ pub struct ServiceCheckResult {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobePoint {
+    #[serde(default)]
     pub lat: f32,
+    #[serde(default)]
     pub lon: f32,
+    #[serde(default)]
     pub label: String,
+    #[serde(default)]
     pub country_code: Option<String>,
+    #[serde(default)]
     pub city: Option<String>,
 }
 

@@ -609,6 +609,46 @@ impl ActiveConfigBuilder {
             doc["tun"] = json!({ "enable": false });
         }
 
+        if mobile_power_save && !tun_enable {
+            // Non-root Android uses HevTunBridge instead of Mihomo's built-in TUN (`tun.enable = false`),
+            // so sanitize untrusted/desktop `dns` blocks and ensure default sniffer here too:
+            // - strip privileged `:53` or wildcard listeners (prevents `bind: permission denied` / LAN exposure)
+            // - enforce `dns.ipv6 = false` when IPv6 is disabled
+            if !has_dns_override {
+                if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
+                    let bad_listen = dns_map
+                        .get("listen")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|l| {
+                            let t = l.trim();
+                            t.starts_with("0.0.0.0:")
+                                || t.starts_with("[::]:")
+                                || t.starts_with(':')
+                                || t.ends_with(":53")
+                        });
+                    if bad_listen {
+                        dns_map.remove("listen");
+                    }
+                    if !ipv6 {
+                        dns_map.insert("ipv6".to_string(), json!(false));
+                    }
+                }
+            }
+            if doc.get("sniffer").is_none() {
+                doc["sniffer"] = json!({
+                    "enable": true,
+                    "parse-pure-ip": true,
+                    "override-destination": true,
+                    "skip-domain": ["Mijia Cloud", "dlg.io.mi.com", "+.apple.com"],
+                    "sniff": {
+                        "HTTP": { "ports": [80, "8080-8880"], "override-destination": true },
+                        "TLS": { "ports": [443, 8443] },
+                        "QUIC": { "ports": [443, 8443] }
+                    }
+                });
+            }
+        }
+
         let rendered = serde_yaml::to_string(&doc)?;
         Ok(rendered)
     }
@@ -632,6 +672,10 @@ proxies:
 tcp-concurrent: true
 keep-alive-idle: 15
 keep-alive-interval: 30
+dns:
+  enable: true
+  listen: 0.0.0.0:53
+  ipv6: true
 proxy-groups:
   - name: Auto
     type: url-test
@@ -685,5 +729,8 @@ rules:
         assert_eq!(parsed["proxy-providers"]["sub"]["health-check"]["lazy"], true);
         assert_eq!(parsed["proxy-providers"]["sub"]["health-check"]["interval"], 600);
         assert_eq!(parsed["rule-providers"]["ads"]["interval"], 21600);
+        assert!(parsed["dns"].get("listen").is_none());
+        assert_eq!(parsed["dns"]["ipv6"], false);
+        assert_eq!(parsed["sniffer"]["enable"], true);
     }
 }

@@ -306,7 +306,9 @@ class AppRepository(private val context: Context) {
             "Backup file exceeds 20 MiB limit"
         }
         val bundle = json.decodeFromString<AndroidBackupBundle>(rawJson)
-        val safeProfiles = bundle.profiles.filter { isSafeId(it.id) }
+        val safeProfiles = bundle.profiles
+            .filter { isSafeId(it.id) }
+            .distinctBy { it.id }
         val validIds = safeProfiles.map { it.id }.toSet()
 
         withStorageLock {
@@ -353,6 +355,21 @@ class AppRepository(private val context: Context) {
                     if (!tmp.renameTo(dest)) {
                         tmp.copyTo(dest, overwrite = true)
                         tmp.delete()
+                    }
+                    if (target == "geoip") {
+                        // Mirror to `Country.mmdb` (capital C) because Mihomo opens `Country.mmdb` on Android.
+                        val mmdbCapital = File(runDir, "Country.mmdb")
+                        val mirrorTmp = File.createTempFile("Country.mmdb-", ".tmp", runDir)
+                        try {
+                            dest.copyTo(mirrorTmp, overwrite = true)
+                            if (!mirrorTmp.renameTo(mmdbCapital)) {
+                                mirrorTmp.copyTo(mmdbCapital, overwrite = true)
+                                mirrorTmp.delete()
+                            }
+                        } catch (e: Exception) {
+                            mirrorTmp.delete()
+                            throw e
+                        }
                     }
                     written
                 } catch (e: Exception) {
