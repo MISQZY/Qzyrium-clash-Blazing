@@ -232,6 +232,12 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
     'proc_qr_scan: for y in (130..=260).step_by(12) {
         vcx.simulate_mouse_move(point(px(500.0), px(y as f32)), None, Modifiers::none());
         vcx.run_until_parked();
+        for _ in 0..20 {
+            vcx.background_executor
+                .advance_clock(std::time::Duration::from_millis(16));
+            let _ = vcx.refresh();
+            vcx.run_until_parked();
+        }
         for x in (1050..=1160).step_by(8) {
             vcx.simulate_mouse_move(point(px(x as f32), px(y as f32)), None, Modifiers::none());
             vcx.run_until_parked();
@@ -260,6 +266,12 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
                 vcx.run_until_parked();
                 vcx.simulate_mouse_move(point(px(500.0), px(y as f32)), None, Modifiers::none());
                 vcx.run_until_parked();
+                for _ in 0..20 {
+                    vcx.background_executor
+                        .advance_clock(std::time::Duration::from_millis(16));
+                    let _ = vcx.refresh();
+                    vcx.run_until_parked();
+                }
             }
         }
     }
@@ -388,6 +400,12 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
     'conn_scan: for y in (210..=360).step_by(14) {
         vcx.simulate_mouse_move(point(px(400.0), px(y as f32)), None, Modifiers::none());
         vcx.run_until_parked();
+        for _ in 0..20 {
+            vcx.background_executor
+                .advance_clock(std::time::Duration::from_millis(16));
+            let _ = vcx.refresh();
+            vcx.run_until_parked();
+        }
         for x in (1050..=1160).step_by(8) {
             vcx.simulate_mouse_move(point(px(x as f32), px(y as f32)), None, Modifiers::none());
             vcx.run_until_parked();
@@ -415,6 +433,12 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
                 vcx.run_until_parked();
                 vcx.simulate_mouse_move(point(px(400.0), px(y as f32)), None, Modifiers::none());
                 vcx.run_until_parked();
+                for _ in 0..20 {
+                    vcx.background_executor
+                        .advance_clock(std::time::Duration::from_millis(16));
+                    let _ = vcx.refresh();
+                    vcx.run_until_parked();
+                }
             }
         }
     }

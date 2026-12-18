@@ -14,7 +14,7 @@ use crate::state::{AppState, ConnectionSortMode, QuickRuleTarget, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Animation, AnimationExt as _, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
+    SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder as _, px, svg, uniform_list,
 };
 use gpui_component::StyledExt;
@@ -41,6 +41,52 @@ pub struct ConnectionsPageView {
     _subs: Vec<Subscription>,
 }
 
+fn wrap_row_actions_spring(
+    row_key: &str,
+    is_hovered: bool,
+    inner: gpui::Div,
+) -> gpui::AnyElement {
+    const ACTIONS_W: f32 = 52.0;
+    const ACTIONS_ML: f32 = 8.0;
+    let base = div()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_start();
+    if crate::components::reduced_motion() {
+        return if is_hovered {
+            base.w(px(ACTIONS_W))
+                .ml(px(ACTIONS_ML))
+                .child(inner.w(px(ACTIONS_W)).flex_shrink_0())
+                .into_any_element()
+        } else {
+            base.w(px(0.0)).into_any_element()
+        };
+    }
+    let target = if is_hovered { 1.0_f32 } else { 0.0_f32 };
+    // Critically damped spring (~180ms settle, zero bounce, velocity-preserving on mid-flight hover changes).
+    let spring = SpringAnimation::new(SpringConfig::new(500.0, 45.0, 1.0))
+        .to(target)
+        .with_epsilon(0.004);
+    base.with_spring(
+        SharedString::from(format!("conn-act-spring-{row_key}")),
+        spring,
+        move |el, value| {
+            let t = value.clamp(0.0, 1.0);
+            if t <= 0.002 {
+                el.w(px(0.0)).ml(px(0.0)).opacity(0.0)
+            } else {
+                el.w(px(ACTIONS_W * t))
+                    .ml(px(ACTIONS_ML * t))
+                    .opacity(t)
+                    .child(inner.w(px(ACTIONS_W)).flex_shrink_0())
+            }
+        },
+    )
+    .into_any_element()
+}
+
 impl ConnectionsPageView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = cx.t("connections", "searchHostProcessOrRoutingRule");
@@ -65,6 +111,22 @@ impl ConnectionsPageView {
             hovered_row: None,
             _subs: vec![sub1, sub2],
         }
+    }
+
+    fn set_row_hover(&mut self, key: String, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            if self.hovered_row.as_deref() != Some(key.as_str()) {
+                self.hovered_row = Some(key);
+                cx.notify();
+            }
+        } else if self.hovered_row.as_deref() == Some(key.as_str()) {
+            self.hovered_row = None;
+            cx.notify();
+        }
+    }
+
+    fn clear_row_hover(&mut self) {
+        self.hovered_row = None;
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -250,6 +312,7 @@ impl Render for ConnectionsPageView {
         let st_flat_list = self.state.clone();
         let view_proc = cx.entity().clone();
         let view_flat = cx.entity().clone();
+        let view_back = cx.entity().clone();
         let hovered_proc = self.hovered_row.clone();
         let hovered_flat = self.hovered_row.clone();
         let p_proc = p.clone();
@@ -299,6 +362,9 @@ impl Render for ConnectionsPageView {
                                         .cursor_pointer()
                                         .hover(move |st| st.bg(p_bk.muted))
                                         .on_click(move |_, _, cx| {
+                                            view_back.update(cx, |this, _| {
+                                                this.clear_row_hover();
+                                            });
                                             st_back.update(cx, |s, cx| {
                                                 s.connections_ui.selected_process = None;
                                                 cx.notify();
@@ -841,20 +907,12 @@ impl Render for ConnectionsPageView {
                                                         })
                                                         .on_hover(move |hovered, _, cx| {
                                                             view_h.update(cx, |this, cx| {
-                                                                if *hovered {
-                                                                    if this.hovered_row.as_deref() != Some(key_h.as_str()) {
-                                                                        this.hovered_row = Some(key_h.clone());
-                                                                        cx.notify();
-                                                                    }
-                                                                } else if this.hovered_row.as_deref() == Some(key_h.as_str()) {
-                                                                    this.hovered_row = None;
-                                                                    cx.notify();
-                                                                }
+                                                                this.set_row_hover(key_h.clone(), *hovered, cx);
                                                             });
                                                         })
                                                         .on_click(move |_, _, cx| {
                                                             view_open.update(cx, |this, _| {
-                                                                this.hovered_row = None;
+                                                                this.clear_row_hover();
                                                             });
                                                             st_open.update(cx, |s, cx| {
                                                                 s.connections_ui.selected_process =
@@ -937,7 +995,6 @@ impl Render for ConnectionsPageView {
                                                                 .flex_shrink_0()
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap(px(8.0))
                                                                 .child(
                                                                     div()
                                                                         .flex()
@@ -966,100 +1023,104 @@ impl Render for ConnectionsPageView {
                                                                                 )),
                                                                         ),
                                                                 )
-                                                                .when(is_hovered, |right_row| {
-                                                                    right_row.child(
-                                                                        div()
-                                                                            .id(SharedString::from(format!(
-                                                                                "proc-actions-{}",
-                                                                                p_qr
-                                                                            )))
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap(px(4.0))
-                                                                            .child(
-                                                                                div()
-                                                                                    .id(SharedString::from(
-                                                                                        format!(
-                                                                                            "proc-qr-{}",
-                                                                                            p_qr
-                                                                                        ),
-                                                                                    ))
-                                                                                    .group("proc-qr-btn")
-                                                                                    .p(px(5.0))
-                                                                                    .rounded(px(6.0))
-                                                                                    .cursor_pointer()
-                                                                                    .hover({
-                                                                                        let hover_bg = p_h2.primary.opacity(0.20);
-                                                                                        move |st| st.bg(hover_bg)
-                                                                                    })
-                                                                                    .on_click(move |_, _, cx| {
-                                                                                        cx.stop_propagation();
-                                                                                        st_qr.update(cx, |s, cx| {
-                                                                                            s.connections_ui
-                                                                                                .quick_rule_target =
-                                                                                                Some(QuickRuleTarget {
-                                                                                                    host: String::new(),
-                                                                                                    process: p_qr.clone(),
-                                                                                                    process_path: pp_qr.clone(),
-                                                                                                    dest_ip: String::new(),
-                                                                                                });
-                                                                                            cx.notify();
-                                                                                        });
-                                                                                    })
-                                                                                    .child(
-                                                                                        svg()
-                                                                                            .path("icons/circle-plus.svg")
-                                                                                            .size(px(14.0))
-                                                                                            .flex_shrink_0()
-                                                                                            .text_color(p_c.muted_foreground)
-                                                                                            .group_hover("proc-qr-btn", move |st| {
-                                                                                                st.text_color(p_h2.primary)
-                                                                                            }),
+                                                                .child({
+                                                                    let actions = div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap(px(4.0))
+                                                                        .child(
+                                                                            div()
+                                                                                .id(SharedString::from(
+                                                                                    format!(
+                                                                                        "proc-qr-{}",
+                                                                                        p_qr
                                                                                     ),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .id(SharedString::from(
-                                                                                        format!(
-                                                                                            "proc-close-{}",
-                                                                                            p_cl
-                                                                                        ),
-                                                                                    ))
-                                                                                    .group("proc-close-btn")
-                                                                                    .p(px(5.0))
-                                                                                    .rounded(px(6.0))
-                                                                                    .cursor_pointer()
-                                                                                    .hover({
-                                                                                        let hover_bg = p_h3.destructive.opacity(0.20);
-                                                                                        move |st| st.bg(hover_bg)
-                                                                                    })
-                                                                                    .on_click(move |_, _, cx| {
-                                                                                        cx.stop_propagation();
-                                                                                        st_cl.update(cx, |s, cx| {
-                                                                                            s.close_process_connections(
-                                                                                                p_cl.clone(),
-                                                                                                cx,
-                                                                                            );
-                                                                                        });
-                                                                                    })
-                                                                                    .child(
-                                                                                        svg()
-                                                                                            .path("icons/x.svg")
-                                                                                            .size(px(14.0))
-                                                                                            .flex_shrink_0()
-                                                                                            .text_color(p_c.muted_foreground)
-                                                                                            .group_hover("proc-close-btn", move |st| {
-                                                                                                st.text_color(p_h3.destructive)
-                                                                                            }),
+                                                                                ))
+                                                                                .group("proc-qr-btn")
+                                                                                .p(px(5.0))
+                                                                                .rounded(px(6.0))
+                                                                                .cursor_pointer()
+                                                                                .hover({
+                                                                                    let hover_bg = p_h2.primary.opacity(0.20);
+                                                                                    move |st| st.bg(hover_bg)
+                                                                                })
+                                                                                .on_click(move |_, _, cx| {
+                                                                                    cx.stop_propagation();
+                                                                                    st_qr.update(cx, |s, cx| {
+                                                                                        s.connections_ui
+                                                                                            .quick_rule_target =
+                                                                                            Some(QuickRuleTarget {
+                                                                                                host: String::new(),
+                                                                                                process: p_qr.clone(),
+                                                                                                process_path: pp_qr.clone(),
+                                                                                                dest_ip: String::new(),
+                                                                                            });
+                                                                                        cx.notify();
+                                                                                    });
+                                                                                })
+                                                                                .child(
+                                                                                    svg()
+                                                                                        .path("icons/circle-plus.svg")
+                                                                                        .size(px(14.0))
+                                                                                        .flex_shrink_0()
+                                                                                        .text_color(p_c.muted_foreground)
+                                                                                        .group_hover("proc-qr-btn", move |st| {
+                                                                                            st.text_color(p_h2.primary)
+                                                                                        }),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .id(SharedString::from(
+                                                                                    format!(
+                                                                                        "proc-close-{}",
+                                                                                        p_cl
                                                                                     ),
-                                                                            ),
+                                                                                ))
+                                                                                .group("proc-close-btn")
+                                                                                .p(px(5.0))
+                                                                                .rounded(px(6.0))
+                                                                                .cursor_pointer()
+                                                                                .hover({
+                                                                                    let hover_bg = p_h3.destructive.opacity(0.20);
+                                                                                    move |st| st.bg(hover_bg)
+                                                                                })
+                                                                                .on_click(move |_, _, cx| {
+                                                                                    cx.stop_propagation();
+                                                                                    st_cl.update(cx, |s, cx| {
+                                                                                        s.close_process_connections(
+                                                                                            p_cl.clone(),
+                                                                                            cx,
+                                                                                        );
+                                                                                    });
+                                                                                })
+                                                                                .child(
+                                                                                    svg()
+                                                                                        .path("icons/x.svg")
+                                                                                        .size(px(14.0))
+                                                                                        .flex_shrink_0()
+                                                                                        .text_color(p_c.muted_foreground)
+                                                                                        .group_hover("proc-close-btn", move |st| {
+                                                                                            st.text_color(p_h3.destructive)
+                                                                                        }),
+                                                                                ),
+                                                                        );
+                                                                    wrap_row_actions_spring(
+                                                                        &row_key, is_hovered, actions,
                                                                     )
                                                                 })
-                                                                .child(lucide_icon(
-                                                                    "chevron-right",
-                                                                    px(14.0),
-                                                                    p_c.muted_foreground,
-                                                                )),
+                                                                .child(
+                                                                    div()
+                                                                        .ml(px(8.0))
+                                                                        .flex_shrink_0()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .child(lucide_icon(
+                                                                            "chevron-right",
+                                                                            px(14.0),
+                                                                            p_c.muted_foreground,
+                                                                        )),
+                                                                ),
                                                         ),
                                                 ),
                                         );
@@ -1165,15 +1226,7 @@ impl Render for ConnectionsPageView {
                                                         })
                                                         .on_hover(move |hovered, _, cx| {
                                                             view_h.update(cx, |this, cx| {
-                                                                if *hovered {
-                                                                    if this.hovered_row.as_deref() != Some(key_h.as_str()) {
-                                                                        this.hovered_row = Some(key_h.clone());
-                                                                        cx.notify();
-                                                                    }
-                                                                } else if this.hovered_row.as_deref() == Some(key_h.as_str()) {
-                                                                    this.hovered_row = None;
-                                                                    cx.notify();
-                                                                }
+                                                                this.set_row_hover(key_h.clone(), *hovered, cx);
                                                             });
                                                         })
                                                         .on_click({
@@ -1331,7 +1384,6 @@ impl Render for ConnectionsPageView {
                                                                 .flex_shrink_0()
                                                                 .flex()
                                                                 .items_center()
-                                                                .gap(px(8.0))
                                                                 .child(
                                                                     div()
                                                                         .flex()
@@ -1366,98 +1418,102 @@ impl Render for ConnectionsPageView {
                                                                                 )),
                                                                         ),
                                                                 )
-                                                                .when(is_hovered, |right_row| {
-                                                                    right_row.child(
-                                                                        div()
-                                                                            .id(SharedString::from(format!(
-                                                                                "conn-actions-{}",
-                                                                                conn.id
-                                                                            )))
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .gap(px(4.0))
-                                                                            .child(
-                                                                                div()
-                                                                                    .id(SharedString::from(
-                                                                                        format!(
-                                                                                            "conn-qr-{}",
-                                                                                            conn.id
-                                                                                        ),
-                                                                                    ))
-                                                                                    .group("conn-qr-btn")
-                                                                                    .p(px(5.0))
-                                                                                    .rounded(px(5.0))
-                                                                                    .cursor_pointer()
-                                                                                    .hover({
-                                                                                        let hover_bg = p_h2.primary.opacity(0.20);
-                                                                                        move |st| st.bg(hover_bg)
-                                                                                    })
-                                                                                    .on_click(move |_, _, cx| {
-                                                                                        cx.stop_propagation();
-                                                                                        st_qr.update(cx, |s, cx| {
-                                                                                            s.connections_ui
-                                                                                                .quick_rule_target =
-                                                                                                Some(qt.clone());
-                                                                                            cx.notify();
-                                                                                        });
-                                                                                    })
-                                                                                    .child(
-                                                                                        svg()
-                                                                                            .path("icons/circle-plus.svg")
-                                                                                            .size(px(14.0))
-                                                                                            .flex_shrink_0()
-                                                                                            .text_color(p_c.muted_foreground)
-                                                                                            .group_hover("conn-qr-btn", move |st| {
-                                                                                                st.text_color(p_h2.primary)
-                                                                                            }),
+                                                                .child({
+                                                                    let actions = div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap(px(4.0))
+                                                                        .child(
+                                                                            div()
+                                                                                .id(SharedString::from(
+                                                                                    format!(
+                                                                                        "conn-qr-{}",
+                                                                                        conn.id
                                                                                     ),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .id(SharedString::from(
-                                                                                        format!(
-                                                                                            "conn-close-{}",
-                                                                                            cid_close
-                                                                                        ),
-                                                                                    ))
-                                                                                    .group("conn-close-btn")
-                                                                                    .p(px(5.0))
-                                                                                    .rounded(px(5.0))
-                                                                                    .cursor_pointer()
-                                                                                    .hover({
-                                                                                        let hover_bg = p_h3.destructive.opacity(0.20);
-                                                                                        move |st| st.bg(hover_bg)
-                                                                                    })
-                                                                                    .on_click(move |_, _, cx| {
-                                                                                        cx.stop_propagation();
-                                                                                        st_close.update(
-                                                                                            cx,
-                                                                                            |s, cx| {
-                                                                                                s.close_connection(
-                                                                                                    cid_close.clone(),
-                                                                                                    cx,
-                                                                                                );
-                                                                                            },
-                                                                                        );
-                                                                                    })
-                                                                                    .child(
-                                                                                        svg()
-                                                                                            .path("icons/x.svg")
-                                                                                            .size(px(14.0))
-                                                                                            .flex_shrink_0()
-                                                                                            .text_color(p_c.muted_foreground)
-                                                                                            .group_hover("conn-close-btn", move |st| {
-                                                                                                st.text_color(p_h3.destructive)
-                                                                                            }),
+                                                                                ))
+                                                                                .group("conn-qr-btn")
+                                                                                .p(px(5.0))
+                                                                                .rounded(px(5.0))
+                                                                                .cursor_pointer()
+                                                                                .hover({
+                                                                                    let hover_bg = p_h2.primary.opacity(0.20);
+                                                                                    move |st| st.bg(hover_bg)
+                                                                                })
+                                                                                .on_click(move |_, _, cx| {
+                                                                                    cx.stop_propagation();
+                                                                                    st_qr.update(cx, |s, cx| {
+                                                                                        s.connections_ui
+                                                                                            .quick_rule_target =
+                                                                                            Some(qt.clone());
+                                                                                        cx.notify();
+                                                                                    });
+                                                                                })
+                                                                                .child(
+                                                                                    svg()
+                                                                                        .path("icons/circle-plus.svg")
+                                                                                        .size(px(14.0))
+                                                                                        .flex_shrink_0()
+                                                                                        .text_color(p_c.muted_foreground)
+                                                                                        .group_hover("conn-qr-btn", move |st| {
+                                                                                            st.text_color(p_h2.primary)
+                                                                                        }),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .id(SharedString::from(
+                                                                                    format!(
+                                                                                        "conn-close-{}",
+                                                                                        cid_close
                                                                                     ),
-                                                                            ),
+                                                                                ))
+                                                                                .group("conn-close-btn")
+                                                                                .p(px(5.0))
+                                                                                .rounded(px(5.0))
+                                                                                .cursor_pointer()
+                                                                                .hover({
+                                                                                    let hover_bg = p_h3.destructive.opacity(0.20);
+                                                                                    move |st| st.bg(hover_bg)
+                                                                                })
+                                                                                .on_click(move |_, _, cx| {
+                                                                                    cx.stop_propagation();
+                                                                                    st_close.update(
+                                                                                        cx,
+                                                                                        |s, cx| {
+                                                                                            s.close_connection(
+                                                                                                cid_close.clone(),
+                                                                                                cx,
+                                                                                            );
+                                                                                        },
+                                                                                    );
+                                                                                })
+                                                                                .child(
+                                                                                    svg()
+                                                                                        .path("icons/x.svg")
+                                                                                        .size(px(14.0))
+                                                                                        .flex_shrink_0()
+                                                                                        .text_color(p_c.muted_foreground)
+                                                                                        .group_hover("conn-close-btn", move |st| {
+                                                                                            st.text_color(p_h3.destructive)
+                                                                                        }),
+                                                                                ),
+                                                                        );
+                                                                    wrap_row_actions_spring(
+                                                                        &row_key, is_hovered, actions,
                                                                     )
                                                                 })
-                                                                .child(lucide_icon(
-                                                                    "chevron-right",
-                                                                    px(14.0),
-                                                                    p_c.muted_foreground,
-                                                                )),
+                                                                .child(
+                                                                    div()
+                                                                        .ml(px(8.0))
+                                                                        .flex_shrink_0()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .child(lucide_icon(
+                                                                            "chevron-right",
+                                                                            px(14.0),
+                                                                            p_c.muted_foreground,
+                                                                        )),
+                                                                ),
                                                         ),
                                                 ),
                                         );
