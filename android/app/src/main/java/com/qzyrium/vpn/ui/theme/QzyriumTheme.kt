@@ -132,11 +132,37 @@ private fun contrastRatio(a: Color, b: Color): Float {
 
 fun ensureReadableContrast(fg: Color, bg: Color, minRatio: Float): Color {
     if (contrastRatio(fg, bg) >= minRatio) return fg
-    val bgLum = relativeLuminance(bg)
-    val target = if (bgLum < 0.5f) Color(0.96f, 0.98f, 0.97f, 1f) else Color(0.08f, 0.10f, 0.09f, 1f)
-    for (step in 1..10) {
-        val candidate = mixColor(target, step * 0.1f, fg)
+    val lightTarget = Color(0.97f, 0.98f, 0.98f, 1f)
+    val darkTarget = Color(0.07f, 0.09f, 0.08f, 1f)
+    // Pick whichever extreme actually gives higher WCAG contrast against `bg`
+    // (true luminance crossover is ~0.179, not 0.5).
+    val target = if (contrastRatio(lightTarget, bg) >= contrastRatio(darkTarget, bg)) {
+        lightTarget
+    } else {
+        darkTarget
+    }
+    for (step in 1..20) {
+        val candidate = mixColor(target, step * 0.05f, fg)
         if (contrastRatio(candidate, bg) >= minRatio) return candidate
+    }
+    return target
+}
+
+/**
+ * Adjust `fg` just enough so it satisfies `minRatio` WCAG contrast on BOTH `bg1` and `bg2`.
+ */
+fun ensureReadableOnSurfaces(fg: Color, bg1: Color, bg2: Color, minRatio: Float): Color {
+    if (contrastRatio(fg, bg1) >= minRatio && contrastRatio(fg, bg2) >= minRatio) return fg
+    val lightTarget = Color(0.97f, 0.98f, 0.98f, 1f)
+    val darkTarget = Color(0.07f, 0.09f, 0.08f, 1f)
+    val lightMin = min(contrastRatio(lightTarget, bg1), contrastRatio(lightTarget, bg2))
+    val darkMin = min(contrastRatio(darkTarget, bg1), contrastRatio(darkTarget, bg2))
+    val target = if (lightMin >= darkMin) lightTarget else darkTarget
+    for (step in 1..20) {
+        val candidate = mixColor(target, step * 0.05f, fg)
+        if (contrastRatio(candidate, bg1) >= minRatio && contrastRatio(candidate, bg2) >= minRatio) {
+            return candidate
+        }
     }
     return target
 }
@@ -411,33 +437,78 @@ val QzyriumLightColors: QzyriumColors = run {
 
 fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
     val base = if (pack.mode.equals("light", ignoreCase = true)) QzyriumLightColors else QzyriumDarkColors
+    val isDark = base.isDark
     fun get(key: String, def: Color): Color =
         pack.colors[key]?.let { parseCssColor(it, def) } ?: def
 
+    val hasCustomBg = pack.colors.containsKey("--background")
     val bg = get("--background", base.background)
-    val fg = ensureReadableContrast(get("--foreground", base.foreground), bg, 4.5f)
-    val card = get("--card", base.card)
+    val defaultCard = if (hasCustomBg) {
+        if (isDark) mixColor(Color.White, 0.05f, bg) else mixColor(Color.White, 0.65f, bg)
+    } else {
+        base.card
+    }
+    val card = get("--card", defaultCard)
     val popover = get("--popover", card)
-    val primary = get("--primary", base.primary)
+    val defaultSidebar = if (hasCustomBg) {
+        if (isDark) mixColor(Color.Black, 0.14f, bg) else mixColor(Color.Black, 0.03f, bg)
+    } else {
+        base.sidebar
+    }
+    val sidebar = get("--sidebar", defaultSidebar)
+
+    val rawFg = get("--foreground", base.foreground)
+    val fg = ensureReadableContrast(
+        ensureReadableOnSurfaces(rawFg, bg, card, 4.5f),
+        popover,
+        4.5f,
+    )
+
+    val rawPrimary = get("--primary", base.primary)
+    val primary = ensureReadableOnSurfaces(rawPrimary, card, bg, 3.0f)
     val primaryFg = ensureReadableContrast(get("--primary-foreground", base.primaryForeground), primary, 4.5f)
-    val secondary = get("--secondary", base.secondary)
+
+    // Derive harmonious secondary / muted / accent / sidebarAccent from the custom palette
+    // when omitted, instead of leaking the built-in emerald green tint into unrelated themes.
+    val defaultSecondary = mixColor(fg, if (isDark) 0.09f else 0.05f, card)
+    val secondary = get("--secondary", defaultSecondary)
     val secondaryFg = ensureReadableContrast(get("--secondary-foreground", fg), secondary, 4.5f)
-    val muted = get("--muted", base.muted)
-    val mutedFg = ensureReadableContrast(get("--muted-foreground", base.mutedForeground), bg, 3.5f)
-    val accent = get("--accent", primary.copy(alpha = 0.16f))
-    val accentFg = get("--accent-foreground", primary)
-    val destructive = get("--destructive", base.destructive)
-    val destructiveFg = get("--destructive-foreground", base.destructiveForeground)
-    val success = get("--success", base.success)
-    val warning = get("--warning", base.warning)
-    val info = get("--info", base.info)
-    val border = get("--border", base.border)
+
+    val defaultMuted = mixColor(fg, if (isDark) 0.07f else 0.04f, card)
+    val muted = get("--muted", defaultMuted)
+    val mutedFg = ensureReadableOnSurfaces(get("--muted-foreground", base.mutedForeground), bg, card, 3.5f)
+
+    val defaultAccent = mixColor(primary, if (isDark) 0.20f else 0.12f, card)
+    val accent = get("--accent", defaultAccent)
+    val accentFg = ensureReadableContrast(get("--accent-foreground", primary), accent, 4.5f)
+
+    val destructive = ensureReadableOnSurfaces(get("--destructive", base.destructive), card, bg, 3.0f)
+    val destructiveFg = ensureReadableContrast(
+        get("--destructive-foreground", base.destructiveForeground),
+        destructive,
+        4.5f,
+    )
+    val success = ensureReadableOnSurfaces(get("--success", base.success), card, bg, 3.0f)
+    val warning = ensureReadableOnSurfaces(get("--warning", base.warning), card, bg, 3.0f)
+    val info = ensureReadableOnSurfaces(get("--info", base.info), card, bg, 3.0f)
+
+    val defaultBorder = if (hasCustomBg) {
+        mixColor(fg, if (isDark) 0.14f else 0.12f, card)
+    } else {
+        base.border
+    }
+    val border = get("--border", defaultBorder)
     val input = get("--input", border)
-    val sidebar = get("--sidebar", base.sidebar)
+
     val sidebarFg = ensureReadableContrast(get("--sidebar-foreground", fg), sidebar, 4.5f)
-    val sidebarPrimary = get("--sidebar-primary", primary)
-    val sidebarAccent = get("--sidebar-accent", base.sidebarAccent)
-    val sidebarAccentFg = ensureReadableContrast(get("--sidebar-accent-foreground", fg), sidebarAccent, 4.5f)
+    val sidebarPrimary = ensureReadableContrast(get("--sidebar-primary", primary), sidebar, 3.0f)
+    val defaultSidebarAccent = mixColor(sidebarFg, if (isDark) 0.09f else 0.06f, sidebar)
+    val sidebarAccent = get("--sidebar-accent", defaultSidebarAccent)
+    val sidebarAccentFg = ensureReadableContrast(
+        get("--sidebar-accent-foreground", sidebarFg),
+        sidebarAccent,
+        4.5f,
+    )
     val sidebarBorder = get("--sidebar-border", border)
 
     return base.copy(
@@ -448,7 +519,7 @@ fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
         popover = popover,
         primary = primary,
         primaryForeground = primaryFg,
-        primarySoft = primary.copy(alpha = if (base.isDark) 0.15f else 0.12f),
+        primarySoft = primary.copy(alpha = if (isDark) 0.15f else 0.12f),
         secondary = secondary,
         secondaryForeground = secondaryFg,
         muted = muted,
@@ -469,8 +540,15 @@ fun paletteFromPack(pack: CustomThemePack): QzyriumColors {
         sidebarAccent = sidebarAccent,
         sidebarAccentForeground = sidebarAccentFg,
         sidebarBorder = sidebarBorder,
-        globeSurface = mixColor(fg, if (base.isDark) 0.06f else 0.08f, bg),
+        globeSurface = mixColor(fg, if (isDark) 0.06f else 0.08f, bg),
+        logDebug = mutedFg,
+        logInfo = info,
+        logWarning = warning,
+        logError = destructive,
+        logDestination = ensureReadableContrast(base.logDestination, card, 3.0f),
+        logRule = ensureReadableContrast(base.logRule, card, 3.0f),
         logProxy = primary,
+        logNode = ensureReadableContrast(base.logNode, card, 3.0f),
     )
 }
 
