@@ -57,9 +57,11 @@ import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.countryCodeToFlag
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DelayBadge
+import com.qzyrium.vpn.ui.components.ProxyIconImage
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
@@ -110,6 +112,15 @@ fun ProxiesScreen(
                 g.name != "REJECT" &&
                 (state.settings.mode == RoutingMode.GLOBAL || g.name != "GLOBAL")
         }
+    }
+    val proxyPort = if (state.vpn.state == VpnConnectionState.CONNECTED) state.settings.mixedPort else null
+    val groupIconsByName = remember(state.proxyGroups) {
+        state.proxyGroups.mapNotNull { g ->
+            g.icon?.trim()?.takeIf { it.isNotEmpty() }?.let { g.name to it }
+        }.toMap()
+    }
+    val anyGroupHasIcon = remember(visibleGroups) {
+        visibleGroups.any { !it.icon.isNullOrBlank() }
     }
 
     LaunchedEffect(visibleGroups) {
@@ -291,6 +302,8 @@ fun ProxiesScreen(
                             expanded = isExpanded,
                             isTesting = isTesting,
                             isTv = isTv,
+                            proxyPort = proxyPort,
+                            showIconPlaceholder = anyGroupHasIcon,
                             onToggleExpand = {
                                 expandedGroups = if (group.name in expandedGroups) {
                                     expandedGroups - group.name
@@ -315,9 +328,13 @@ fun ProxiesScreen(
                                 rowNodes.forEach { nodeName ->
                                     val info = state.proxyNodes[nodeName]
                                     val selected = group.now == nodeName
+                                    val nodeIconUrl = info?.icon?.takeIf { it.isNotBlank() }
+                                        ?: groupIconsByName[nodeName]
                                     ProxyNodeTile(
                                         nodeName = nodeName,
                                         info = info,
+                                        iconUrl = nodeIconUrl,
+                                        proxyPort = proxyPort,
                                         selected = selected,
                                         isTv = isTv,
                                         onClick = { onSelectNode(group.name, nodeName) },
@@ -478,6 +495,8 @@ private fun ProxyGroupHeaderRow(
     expanded: Boolean,
     isTesting: Boolean,
     isTv: Boolean,
+    proxyPort: Int?,
+    showIconPlaceholder: Boolean,
     onToggleExpand: () -> Unit,
     onTestGroup: () -> Unit,
 ) {
@@ -525,7 +544,7 @@ private fun ProxyGroupHeaderRow(
                     onClick = onToggleExpand,
                 ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
                 imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
@@ -533,6 +552,15 @@ private fun ProxyGroupHeaderRow(
                 tint = if (expanded || headerFocused) c.primary else c.mutedForeground,
                 modifier = Modifier.size(20.dp),
             )
+            if (!group.icon.isNullOrBlank() || showIconPlaceholder) {
+                ProxyIconImage(
+                    iconUrl = group.icon,
+                    size = if (isTv) 36.dp else 32.dp,
+                    cornerRadius = 8.dp,
+                    proxyPort = proxyPort,
+                    showFallbackPlaceholder = showIconPlaceholder,
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -611,6 +639,8 @@ private fun ProxyGroupHeaderRow(
 private fun ProxyNodeTile(
     nodeName: String,
     info: ProxyNodeInfo?,
+    iconUrl: String?,
+    proxyPort: Int?,
     selected: Boolean,
     isTv: Boolean,
     onClick: () -> Unit,
@@ -627,9 +657,16 @@ private fun ProxyNodeTile(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (selected) {
+            if (!iconUrl.isNullOrBlank()) {
+                ProxyIconImage(
+                    iconUrl = iconUrl,
+                    size = if (isTv) 22.dp else 20.dp,
+                    cornerRadius = 5.dp,
+                    proxyPort = proxyPort,
+                )
+            } else if (selected) {
                 Box(
                     modifier = Modifier
                         .size(6.dp)

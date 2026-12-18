@@ -125,6 +125,9 @@ class MihomoApiClient(
                         val now = (obj["now"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                         val udp = (obj["udp"] as? JsonPrimitive)?.booleanOrNull ?: false
                         val hidden = (obj["hidden"] as? JsonPrimitive)?.booleanOrNull ?: false
+                        val icon = (obj["icon"] as? JsonPrimitive)?.contentOrNull
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
                         val history = obj["history"] as? JsonArray
                         val delay = ((history?.lastOrNull() as? JsonObject)?.get("delay") as? JsonPrimitive)?.intOrNull
 
@@ -134,10 +137,17 @@ class MihomoApiClient(
                                 type = type,
                                 now = now,
                                 all = all,
+                                icon = icon,
                                 hidden = hidden,
                             )
                         }
-                        nodes[name] = ProxyNodeInfo(name = name, type = type, udp = udp, delay = delay)
+                        nodes[name] = ProxyNodeInfo(
+                            name = name,
+                            type = type,
+                            udp = udp,
+                            delay = delay,
+                            icon = icon,
+                        )
                     }
 
                     // Match Desktop `crates/qzyrium-core/src/api_client.rs`:

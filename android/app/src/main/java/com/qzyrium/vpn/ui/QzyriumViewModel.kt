@@ -235,6 +235,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 val wasConnected = _uiState.value.vpn.state == VpnConnectionState.CONNECTED
                 _uiState.update { it.copy(vpn = snap) }
                 if (snap.state == VpnConnectionState.CONNECTED && !wasConnected) {
+                    ProfileLogoCache.clearFailed()
                     refreshLiveProxiesWithRetry()
                     refreshMihomoVersion()
                     if (!initialUpdateCheckSucceeded) {
@@ -1750,6 +1751,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                             ?.distinct()
                             ?: emptyList(),
+                        icon = (o["icon"] as? JsonPrimitive)?.contentOrNull
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() },
                         hidden = (o["hidden"] as? JsonPrimitive)?.booleanOrNull ?: false,
                     )
                 } ?: emptyList()
@@ -1767,6 +1771,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                                     ?: "",
                                 udp = (o["udp"] as? JsonPrimitive)?.booleanOrNull ?: false,
                                 delay = (o["delay"] as? JsonPrimitive)?.intOrNull,
+                                icon = (o["icon"] as? JsonPrimitive)?.contentOrNull
+                                    ?.trim()
+                                    ?.takeIf { it.isNotEmpty() },
                             )
                         }
                     }
@@ -1780,6 +1787,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                                     ?: "",
                                 udp = (o["udp"] as? JsonPrimitive)?.booleanOrNull ?: false,
                                 delay = (o["delay"] as? JsonPrimitive)?.intOrNull,
+                                icon = (o["icon"] as? JsonPrimitive)?.contentOrNull
+                                    ?.trim()
+                                    ?.takeIf { it.isNotEmpty() },
                             )
                         }
                     }

@@ -120,6 +120,7 @@ data class ProxyGroup(
     val type: String = "Selector",
     val now: String = "",
     val all: List<String> = emptyList(),
+    val icon: String? = null,
     val hidden: Boolean = false,
 )
 
@@ -129,6 +130,7 @@ data class ProxyNodeInfo(
     val type: String = "",
     val udp: Boolean = false,
     val delay: Int? = null,
+    val icon: String? = null,
 )
 
 @Serializable

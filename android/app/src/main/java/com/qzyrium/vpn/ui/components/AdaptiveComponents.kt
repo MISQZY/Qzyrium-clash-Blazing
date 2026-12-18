@@ -1382,3 +1382,58 @@ fun ProfileAvatar(
         )
     }
 }
+
+/**
+ * Cached remote icon for Clash proxy groups and nested-group proxy tiles
+ * (matches Desktop `crates/qzyrium-gpui/src/pages/proxies.rs` group & node icons).
+ */
+@Composable
+fun ProxyIconImage(
+    iconUrl: String?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 6.dp,
+    proxyPort: Int? = null,
+    showFallbackPlaceholder: Boolean = false,
+) {
+    val c = LocalQzyriumColors.current
+    val context = LocalContext.current
+    var bitmap by remember(iconUrl) { mutableStateOf(ProfileLogoCache.peek(iconUrl)) }
+
+    LaunchedEffect(iconUrl, proxyPort) {
+        if (!iconUrl.isNullOrBlank() && bitmap == null) {
+            bitmap = ProfileLogoCache.loadOrFetch(
+                context = context,
+                logoSource = iconUrl,
+                proxyPort = proxyPort,
+            )
+        }
+    }
+
+    val loaded = bitmap
+    if (loaded != null) {
+        Image(
+            bitmap = loaded,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius)),
+        )
+    } else if (showFallbackPlaceholder) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(c.muted.copy(alpha = 0.65f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(id = R.drawable.ic_tabler_world),
+                contentDescription = null,
+                tint = c.mutedForeground,
+                modifier = Modifier.size(size * 0.54f),
+            )
+        }
+    }
+}

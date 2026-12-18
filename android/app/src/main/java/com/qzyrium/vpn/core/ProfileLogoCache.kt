@@ -10,10 +10,13 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URI
 import java.net.UnknownHostException
 import java.security.MessageDigest
@@ -33,11 +36,16 @@ object ProfileLogoCache {
     private const val MAX_IMAGE_DIM_PX = 4096
     private const val MAX_IMAGE_PIXELS = 16_000_000L
     private const val MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 // 2 MiB
-    private const val MAX_MEMORY_ITEMS = 12
+    private const val MAX_MEMORY_ITEMS = 64
+    private const val MAX_REDIRECTS = 3
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(MAX_MEMORY_ITEMS) {}
     private val failedKeys = mutableSetOf<String>()
     private val cacheLock = Any()
+    @Volatile
+    private var cachedProxyPort: Int = -1
+    @Volatile
+    private var cachedProxyClient: OkHttpClient? = null
 
     private val safeDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
@@ -76,16 +84,48 @@ object ProfileLogoCache {
         }
     }
 
+    fun clearFailed() {
+        synchronized(cacheLock) {
+            failedKeys.clear()
+        }
+    }
+
+    private fun proxiedHttpClient(port: Int): OkHttpClient {
+        val existing = cachedProxyClient
+        if (existing != null && cachedProxyPort == port) return existing
+        return synchronized(cacheLock) {
+            val cur = cachedProxyClient
+            if (cur != null && cachedProxyPort == port) {
+                cur
+            } else {
+                val created = NetworkClients.sharedHttpClient.newBuilder()
+                    .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)))
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .callTimeout(12, TimeUnit.SECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+                cachedProxyPort = port
+                cachedProxyClient = created
+                created
+            }
+        }
+    }
+
     suspend fun loadOrFetch(
         context: Context,
         logoSource: String?,
         forceRefresh: Boolean = false,
+        proxyPort: Int? = null,
     ): ImageBitmap? = withContext(Dispatchers.IO) {
         val src = logoSource?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext null
+        val validProxyPort = proxyPort?.takeIf { it in 1024..65535 }
+        val failKey = if (validProxyPort != null) "proxy:$src" else "direct:$src"
         if (!forceRefresh) {
             synchronized(cacheLock) {
                 memoryCache.get(src)?.let { return@withContext it }
-                if (src in failedKeys) return@withContext null
+                if (failKey in failedKeys) return@withContext null
             }
         }
 
@@ -94,17 +134,18 @@ object ProfileLogoCache {
             decodeScaledBitmap(cacheFile.readBytes())?.let { bmp ->
                 val img = bmp.asImageBitmap()
                 synchronized(cacheLock) {
-                    failedKeys.remove(src)
+                    failedKeys.remove("direct:$src")
+                    failedKeys.remove("proxy:$src")
                     memoryCache.put(src, img)
                 }
                 return@withContext img
             }
         }
 
-        val rawBytes = runCatching { fetchRawBytes(src) }.getOrNull()
+        val rawBytes = runCatching { fetchRawBytes(src, validProxyPort) }.getOrNull()
         val decoded = rawBytes?.let { decodeScaledBitmap(it) }
         if (decoded == null) {
-            synchronized(cacheLock) { failedKeys.add(src) }
+            synchronized(cacheLock) { failedKeys.add(failKey) }
             return@withContext null
         }
 
@@ -127,7 +168,8 @@ object ProfileLogoCache {
 
         val img = decoded.asImageBitmap()
         synchronized(cacheLock) {
-            failedKeys.remove(src)
+            failedKeys.remove("direct:$src")
+            failedKeys.remove("proxy:$src")
             memoryCache.put(src, img)
         }
         img
@@ -142,7 +184,7 @@ object ProfileLogoCache {
         return File(dir, "$digest.png")
     }
 
-    private fun fetchRawBytes(src: String): ByteArray? {
+    private fun fetchRawBytes(src: String, proxyPort: Int?): ByteArray? {
         if (src.startsWith("data:image/", ignoreCase = true)) {
             val commaIdx = src.indexOf("base64,", ignoreCase = true)
             if (commaIdx < 0) return null
@@ -153,33 +195,76 @@ object ProfileLogoCache {
         if (!src.startsWith("https://", ignoreCase = true)) {
             return null
         }
-        val uri = runCatching { URI(src) }.getOrNull() ?: return null
-        val host = uri.host?.lowercase() ?: return null
-        if (isBlockedHost(host)) return null
-
-        val req = Request.Builder()
-            .url(src)
-            .header("User-Agent", "QzyriumClash/Android")
-            .header("Accept", "image/*,*/*;q=0.8")
-            .build()
-        return logoHttpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@use null
-            val body = resp.body ?: return@use null
-            if (body.contentLength() > MAX_DOWNLOAD_BYTES) return@use null
-            val buf = ByteArray(16 * 1024)
-            val out = ByteArrayOutputStream()
-            var total = 0
-            body.byteStream().use { input ->
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    total += n
-                    if (total > MAX_DOWNLOAD_BYTES) return@use null
-                    out.write(buf, 0, n)
-                }
-            }
-            out.toByteArray()
+        // Try direct first; if unreachable/blocked and VPN proxy is running, fall back via local Mihomo proxy.
+        val direct = runCatching { fetchHttpsWithSafeRedirects(logoHttpClient, src, checkDnsLocally = true) }.getOrNull()
+        if (direct != null) return direct
+        if (proxyPort != null) {
+            return runCatching {
+                fetchHttpsWithSafeRedirects(proxiedHttpClient(proxyPort), src, checkDnsLocally = false)
+            }.getOrNull()
         }
+        return null
+    }
+
+    private fun fetchHttpsWithSafeRedirects(
+        client: OkHttpClient,
+        initialUrl: String,
+        checkDnsLocally: Boolean,
+    ): ByteArray? {
+        var currentUrl = initialUrl
+        for (hop in 0..MAX_REDIRECTS) {
+            if (!currentUrl.startsWith("https://", ignoreCase = true)) return null
+            val uri = runCatching { URI(currentUrl) }.getOrNull() ?: return null
+            val host = uri.host?.lowercase() ?: return null
+            if (isBlockedHostSyntax(host)) return null
+            if (checkDnsLocally && isBlockedHost(host)) return null
+
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "QzyriumClash/Android")
+                .header("Accept", "image/*,*/*;q=0.8")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code in setOf(301, 302, 303, 307, 308)) {
+                    val loc = resp.header("Location")?.trim() ?: return null
+                    val resolved = runCatching { uri.resolve(loc).toString() }.getOrNull() ?: return null
+                    currentUrl = resolved
+                    return@use
+                }
+                if (!resp.isSuccessful) return null
+                val body = resp.body ?: return null
+                if (body.contentLength() > MAX_DOWNLOAD_BYTES) return null
+                val buf = ByteArray(16 * 1024)
+                val out = ByteArrayOutputStream()
+                var total = 0
+                body.byteStream().use { input ->
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > MAX_DOWNLOAD_BYTES) return null
+                        out.write(buf, 0, n)
+                    }
+                }
+                return out.toByteArray()
+            }
+        }
+        return null
+    }
+
+    private fun isBlockedHostSyntax(host: String): Boolean {
+        if (host.isBlank() || host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
+            return true
+        }
+        val cleaned = host.trim('[', ']')
+        if (cleaned == "127.0.0.1" || cleaned == "::1" || cleaned == "0.0.0.0") return true
+        // Reject raw private/loopback IP literals even when routing through proxy
+        val isIpLiteral = cleaned.all { it.isDigit() || it == '.' } || cleaned.contains(':')
+        if (isIpLiteral) {
+            val addr = runCatching { InetAddress.getByName(cleaned) }.getOrNull() ?: return true
+            return isBlockedAddress(addr)
+        }
+        return false
     }
 
     private fun isBlockedHost(host: String): Boolean {
