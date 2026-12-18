@@ -1121,13 +1121,13 @@ impl Render for ProfileConfigPageView {
                             .child(cx.t("networksettings", "discard"))))
                     .child(div().id("pc-save").px(px(16.)).h(px(32.)).flex().items_center().gap(px(6.))
                         .rounded(px(8.)).text_xs().font_semibold()
-                        .when(dirty && !busy, |el| el.bg(gpui::rgb(0x23a55a)).text_color(gpui::white())
-                            .cursor_pointer().hover(|el| el.bg(gpui::rgb(0x1f9250)))
+                        .when(dirty && !busy, |el| el.bg(p.primary).text_color(p.primary_foreground)
+                            .cursor_pointer().hover(move |el| el.bg(p.primary.opacity(0.88)))
                             .on_click(cx.listener(move |this, _, _, cx| this.save_current_tab(tab, cx))))
                         .when(!dirty || busy, |el| el.bg(p.secondary).text_color(p.secondary_foreground).opacity(0.5))
                         .child(if busy {
                             crate::components::rotating_icon("saving-button", "loader-circle", px(14.), p.secondary_foreground).into_any_element()
-                        } else { lucide_icon("save", px(14.), if dirty {gpui::white()} else {p.secondary_foreground}).into_any_element() })
+                        } else { lucide_icon("save", px(14.), if dirty {p.primary_foreground} else {p.secondary_foreground}).into_any_element() })
                         .child(cx.t("networksettings", if busy { "saving" } else { "saveChanges" })));
                 let wrapper = div().flex().justify_center().w_full().flex_shrink_0();
                 if crate::components::reduced_motion() {

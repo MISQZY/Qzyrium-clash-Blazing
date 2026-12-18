@@ -63,6 +63,7 @@ pub struct QzyriumPalette {
     pub destructive_foreground: Hsla,
     pub success: Hsla,
     pub warning: Hsla,
+    pub warning_foreground: Hsla,
     pub info: Hsla,
     pub border: Hsla,
     pub input: Hsla,
@@ -194,15 +195,43 @@ pub fn ensure_readable_contrast(fg: Hsla, bg: Hsla, min_ratio: f32) -> Hsla {
     if contrast_ratio(fg, bg) >= min_ratio {
         return fg;
     }
-    let bg_lum = relative_luminance(bg);
-    let target = if bg_lum < 0.5 {
-        Rgba { r: 0.96, g: 0.98, b: 0.97, a: 1.0 }.into()
+    let light_target: Hsla = Rgba { r: 0.97, g: 0.98, b: 0.98, a: 1.0 }.into();
+    let dark_target: Hsla = Rgba { r: 0.07, g: 0.09, b: 0.08, a: 1.0 }.into();
+    // Pick whichever extreme actually gives higher WCAG contrast against `bg`
+    // (true luminance crossover is ~0.179, NOT 0.5).
+    let target = if contrast_ratio(light_target, bg) >= contrast_ratio(dark_target, bg) {
+        light_target
     } else {
-        Rgba { r: 0.08, g: 0.10, b: 0.09, a: 1.0 }.into()
+        dark_target
     };
-    for step in 1..=10 {
-        let candidate = mix_hsla(target, step as f32 * 0.1, fg);
+    for step in 1..=20 {
+        let candidate = mix_hsla(target, step as f32 * 0.05, fg);
         if contrast_ratio(candidate, bg) >= min_ratio {
+            return candidate;
+        }
+    }
+    target
+}
+
+/// Adjust `fg` just enough so it satisfies `min_ratio` contrast on BOTH `bg1` and `bg2`.
+pub fn ensure_readable_on_surfaces(fg: Hsla, bg1: Hsla, bg2: Hsla, min_ratio: f32) -> Hsla {
+    if contrast_ratio(fg, bg1) >= min_ratio && contrast_ratio(fg, bg2) >= min_ratio {
+        return fg;
+    }
+    let light_target: Hsla = Rgba { r: 0.97, g: 0.98, b: 0.98, a: 1.0 }.into();
+    let dark_target: Hsla = Rgba { r: 0.07, g: 0.09, b: 0.08, a: 1.0 }.into();
+    let light_min = contrast_ratio(light_target, bg1).min(contrast_ratio(light_target, bg2));
+    let dark_min = contrast_ratio(dark_target, bg1).min(contrast_ratio(dark_target, bg2));
+    let target = if light_min >= dark_min {
+        light_target
+    } else {
+        dark_target
+    };
+    for step in 1..=20 {
+        let candidate = mix_hsla(target, step as f32 * 0.05, fg);
+        if contrast_ratio(candidate, bg1) >= min_ratio
+            && contrast_ratio(candidate, bg2) >= min_ratio
+        {
             return candidate;
         }
     }
@@ -387,15 +416,17 @@ impl QzyriumPalette {
     pub fn light() -> Self {
         let background = oklch(0.975, 0.002, 160.0, 1.0);
         let foreground = oklch(0.17, 0.004, 160.0, 1.0);
-        let primary = oklch(0.6, 0.19, 149.0, 1.0);
+        let primary = oklch(0.51, 0.16, 149.0, 1.0);
         let transparent = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into();
         let card = oklch(0.995, 0.001, 160.0, 1.0);
         let border = oklch(0.91, 0.003, 160.0, 1.0);
-        let info = oklch(0.60, 0.18, 250.0, 1.0);
-        let success = oklch(0.58, 0.11, 178.0, 1.0);
-        let warning = oklch(0.68, 0.15, 62.0, 1.0);
-        let destructive = oklch(0.577, 0.215, 27.0, 1.0);
+        let info = oklch(0.55, 0.18, 250.0, 1.0);
+        let success = oklch(0.52, 0.12, 172.0, 1.0);
+        let warning = oklch(0.60, 0.16, 62.0, 1.0);
+        let warning_fg = ensure_readable_contrast(oklch(0.14, 0.02, 62.0, 1.0), warning, 4.5);
+        let destructive = oklch(0.55, 0.215, 27.0, 1.0);
         let muted_fg = oklch(0.40, 0.005, 160.0, 1.0);
+        let primary_fg = ensure_readable_contrast(oklch(0.99, 0.01, 149.0, 1.0), primary, 4.5);
 
         Self {
             id: "light".into(),
@@ -408,7 +439,7 @@ impl QzyriumPalette {
             popover: card,
             popover_foreground: foreground,
             primary,
-            primary_foreground: oklch(0.99, 0.01, 149.0, 1.0),
+            primary_foreground: primary_fg,
             glow: mix_hsla(primary, 0.35, transparent),
             glow_bg: mix_hsla(primary, 0.07, transparent),
             glow_secondary: mix_hsla(primary, 0.07, transparent),
@@ -419,9 +450,10 @@ impl QzyriumPalette {
             accent: oklch(0.95, 0.03, 149.0, 1.0),
             accent_foreground: oklch(0.36, 0.1, 149.0, 1.0),
             destructive,
-            destructive_foreground: oklch(0.99, 0.005, 27.0, 1.0),
+            destructive_foreground: ensure_readable_contrast(oklch(0.99, 0.005, 27.0, 1.0), destructive, 4.5),
             success,
             warning,
+            warning_foreground: warning_fg,
             info,
             border,
             input: border,
@@ -429,7 +461,7 @@ impl QzyriumPalette {
             sidebar: oklch(0.985, 0.0015, 160.0, 1.0),
             sidebar_foreground: foreground,
             sidebar_primary: primary,
-            sidebar_primary_foreground: oklch(0.99, 0.01, 149.0, 1.0),
+            sidebar_primary_foreground: primary_fg,
             sidebar_accent: oklch(0.935, 0.003, 160.0, 1.0),
             sidebar_accent_foreground: foreground,
             sidebar_border: border,
@@ -469,6 +501,7 @@ impl QzyriumPalette {
         let info = oklch(0.70, 0.18, 250.0, 1.0);
         let success = oklch(0.76, 0.11, 178.0, 1.0);
         let warning = oklch(0.8, 0.15, 75.0, 1.0);
+        let warning_fg = ensure_readable_contrast(oklch(0.14, 0.02, 75.0, 1.0), warning, 4.5);
         let destructive = oklch(0.7, 0.18, 22.0, 1.0);
 
         Self {
@@ -496,6 +529,7 @@ impl QzyriumPalette {
             destructive_foreground: oklch(0.12, 0.02, 22.0, 1.0),
             success,
             warning,
+            warning_foreground: warning_fg,
             info,
             border,
             input: oklch(1.0, 0.0, 0.0, 0.12),
@@ -540,6 +574,7 @@ impl QzyriumPalette {
         };
         base.id = pack.id.clone();
         base.name = pack.name.clone();
+        let is_dark = base.mode == ThemeModeKind::Dark;
 
         let get = |k: &str, def: Hsla| -> Hsla {
             pack.colors
@@ -549,35 +584,141 @@ impl QzyriumPalette {
         };
 
         base.background = get("--background", base.background);
-        base.foreground = ensure_readable_contrast(get("--foreground", base.foreground), base.background, 4.5);
         base.card = get("--card", base.card);
-        base.card_foreground = ensure_readable_contrast(get("--card-foreground", base.foreground), base.card, 4.5);
         base.popover = get("--popover", base.card);
-        base.popover_foreground = ensure_readable_contrast(get("--popover-foreground", base.foreground), base.popover, 4.5);
-        base.primary = get("--primary", base.primary);
-        base.primary_foreground = ensure_readable_contrast(get("--primary-foreground", base.primary_foreground), base.primary, 4.5);
-        base.secondary = get("--secondary", base.secondary);
-        base.secondary_foreground = ensure_readable_contrast(get("--secondary-foreground", base.secondary_foreground), base.secondary, 4.5);
-        base.muted = get("--muted", base.muted);
-        base.muted_foreground = ensure_readable_contrast(get("--muted-foreground", base.muted_foreground), base.background, 3.5);
-        base.accent = get("--accent", base.accent);
-        base.accent_foreground = get("--accent-foreground", base.accent_foreground);
-        base.destructive = get("--destructive", base.destructive);
-        base.destructive_foreground = get("--destructive-foreground", base.destructive_foreground);
-        base.success = get("--success", base.success);
-        base.warning = get("--warning", base.warning);
-        base.info = get("--info", base.info);
-        base.border = get("--border", base.border);
-        base.input = get("--input", base.input);
-        base.ring = get("--ring", base.primary);
         base.sidebar = get("--sidebar", base.sidebar);
-        base.sidebar_foreground = ensure_readable_contrast(get("--sidebar-foreground", base.foreground), base.sidebar, 4.5);
-        base.sidebar_primary = get("--sidebar-primary", base.primary);
-        base.sidebar_primary_foreground = get("--sidebar-primary-foreground", base.primary_foreground);
-        base.sidebar_accent = get("--sidebar-accent", base.sidebar_accent);
-        base.sidebar_accent_foreground = get("--sidebar-accent-foreground", base.sidebar_accent_foreground);
+
+        let raw_fg = get("--foreground", base.foreground);
+        base.foreground = ensure_readable_on_surfaces(raw_fg, base.background, base.card, 4.5);
+        base.card_foreground = ensure_readable_contrast(
+            get("--card-foreground", base.foreground),
+            base.card,
+            4.5,
+        );
+        base.popover_foreground = ensure_readable_contrast(
+            get("--popover-foreground", base.foreground),
+            base.popover,
+            4.5,
+        );
+        base.foreground = ensure_readable_contrast(base.foreground, base.popover, 4.5);
+
+        let raw_primary = get("--primary", base.primary);
+        base.primary = ensure_readable_on_surfaces(raw_primary, base.card, base.background, 3.0);
+        base.primary_foreground = ensure_readable_contrast(
+            get("--primary-foreground", base.primary_foreground),
+            base.primary,
+            4.5,
+        );
+
+        let default_secondary = mix_hsla(
+            base.foreground,
+            if is_dark { 0.09 } else { 0.05 },
+            base.card,
+        );
+        base.secondary = get("--secondary", default_secondary);
+        base.secondary_foreground = ensure_readable_contrast(
+            get("--secondary-foreground", base.foreground),
+            base.secondary,
+            4.5,
+        );
+
+        let default_muted = mix_hsla(
+            base.foreground,
+            if is_dark { 0.07 } else { 0.04 },
+            base.card,
+        );
+        base.muted = get("--muted", default_muted);
+        base.muted_foreground = ensure_readable_on_surfaces(
+            get("--muted-foreground", base.muted_foreground),
+            base.background,
+            base.card,
+            3.5,
+        );
+
+        let default_accent = mix_hsla(
+            base.primary,
+            if is_dark { 0.20 } else { 0.12 },
+            base.card,
+        );
+        base.accent = get("--accent", default_accent);
+        base.accent_foreground = ensure_readable_contrast(
+            get("--accent-foreground", base.primary),
+            base.accent,
+            4.5,
+        );
+
+        let raw_destructive = get("--destructive", base.destructive);
+        base.destructive =
+            ensure_readable_on_surfaces(raw_destructive, base.card, base.background, 3.0);
+        base.destructive_foreground = ensure_readable_contrast(
+            get("--destructive-foreground", base.destructive_foreground),
+            base.destructive,
+            4.5,
+        );
+
+        base.success = ensure_readable_on_surfaces(
+            get("--success", base.success),
+            base.card,
+            base.background,
+            3.0,
+        );
+        base.warning = ensure_readable_on_surfaces(
+            get("--warning", base.warning),
+            base.card,
+            base.background,
+            3.0,
+        );
+        base.warning_foreground = ensure_readable_contrast(
+            get("--warning-foreground", base.warning_foreground),
+            base.warning,
+            4.5,
+        );
+        base.info = ensure_readable_on_surfaces(
+            get("--info", base.info),
+            base.card,
+            base.background,
+            3.0,
+        );
+
+        base.border = get("--border", base.border);
+        base.input = get("--input", base.border);
+        base.ring = get("--ring", base.primary);
+
+        base.sidebar_foreground = ensure_readable_contrast(
+            get("--sidebar-foreground", base.foreground),
+            base.sidebar,
+            4.5,
+        );
+        base.sidebar_primary =
+            ensure_readable_contrast(get("--sidebar-primary", base.primary), base.sidebar, 3.0);
+        base.sidebar_primary_foreground = ensure_readable_contrast(
+            get("--sidebar-primary-foreground", base.primary_foreground),
+            base.sidebar_primary,
+            4.5,
+        );
+        let default_sidebar_accent = mix_hsla(
+            base.sidebar_foreground,
+            if is_dark { 0.09 } else { 0.06 },
+            base.sidebar,
+        );
+        base.sidebar_accent = get("--sidebar-accent", default_sidebar_accent);
+        base.sidebar_accent_foreground = ensure_readable_contrast(
+            get("--sidebar-accent-foreground", base.sidebar_foreground),
+            base.sidebar_accent,
+            4.5,
+        );
         base.sidebar_border = get("--sidebar-border", base.border);
+
+        base.log_debug = base.muted_foreground;
+        base.log_info = base.info;
+        base.log_warning = base.warning;
+        base.log_error = base.destructive;
+        base.log_arrow = base.muted_foreground;
         base.log_proxy = base.primary;
+        base.log_destination = ensure_readable_contrast(base.log_destination, base.card, 3.0);
+        base.log_rule = ensure_readable_contrast(base.log_rule, base.card, 3.0);
+        base.log_source = ensure_readable_contrast(base.log_source, base.card, 3.0);
+        base.log_node = ensure_readable_contrast(base.log_node, base.card, 3.0);
 
         if let Some(r_str) = pack.colors.get("--radius") {
             if let Ok(r) = r_str.trim().trim_end_matches("px").trim().parse::<f32>() {
@@ -588,7 +729,6 @@ impl QzyriumPalette {
         }
 
         let transparent = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }.into();
-        let is_dark = base.mode == ThemeModeKind::Dark;
         base.glow = mix_hsla(base.primary, if is_dark { 0.45 } else { 0.35 }, transparent);
         base.glow_bg = mix_hsla(base.primary, if is_dark { 0.12 } else { 0.07 }, transparent);
         base.glow_secondary = mix_hsla(base.primary, if is_dark { 0.14 } else { 0.07 }, transparent);
@@ -649,8 +789,11 @@ impl QzyriumPalette {
         theme.background = p.background;
         theme.foreground = p.foreground;
         theme.border = p.border;
+        theme.window_border = p.border;
         theme.input = p.input;
         theme.ring = p.ring;
+        theme.caret = p.primary;
+        theme.selection = p.primary.opacity(0.28);
         theme.primary = p.primary;
         theme.primary_foreground = p.primary_foreground;
         theme.primary_hover = p.primary.opacity(0.9);
@@ -668,10 +811,31 @@ impl QzyriumPalette {
         theme.danger_hover = p.destructive.opacity(0.9);
         theme.danger_active = p.destructive.opacity(0.8);
         theme.success = p.success;
+        theme.success_foreground = ensure_readable_contrast(p.primary_foreground, p.success, 4.5);
         theme.warning = p.warning;
+        theme.warning_foreground = p.warning_foreground;
         theme.info = p.info;
+        theme.info_foreground = ensure_readable_contrast(p.primary_foreground, p.info, 4.5);
         theme.popover = p.popover;
         theme.popover_foreground = p.popover_foreground;
+        theme.colors.list = p.card;
+        theme.list_head = p.muted;
+        theme.list_even = mix_hsla(p.muted, 0.35, p.card);
+        theme.list_hover = p.muted;
+        theme.list_active = p.accent;
+        theme.list_active_border = p.primary.opacity(0.5);
+        theme.link = p.primary;
+        theme.link_hover = p.primary.opacity(0.85);
+        theme.link_active = p.primary.opacity(0.75);
+        theme.tab_bar = p.muted;
+        theme.tab = gpui::transparent_black();
+        theme.tab_foreground = p.muted_foreground;
+        theme.tab_active = p.card;
+        theme.tab_active_foreground = p.foreground;
+        theme.switch = p.muted;
+        theme.switch_thumb = p.card;
+        theme.progress_bar = p.primary;
+        theme.skeleton = p.muted;
         theme.sidebar = p.sidebar;
         theme.sidebar_foreground = p.sidebar_foreground;
         theme.sidebar_primary = p.sidebar_primary;

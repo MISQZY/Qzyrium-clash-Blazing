@@ -716,7 +716,7 @@ impl Render for ProxiesPageView {
                                             div()
                                                     .id(("proxy-grp-row", idx))
                                                     .w_full()
-                                                    .when(!*expanded || *empty, |row| row.pb(px(20.0)))
+                                                    .when(!*expanded || *empty, |row| row.pb(px(10.0)))
                                                     .child(
                                                         div()
                                                             .id(SharedString::from(format!(
@@ -1001,7 +1001,7 @@ impl Render for ProxiesPageView {
                                             div()
                                                 .id(("proxy-pair-row", idx))
                                                 .w_full()
-                                                .when(*last, |row| row.pb(px(20.0)))
+                                                .when(*last, |row| row.pb(px(10.0)))
                                                 .child(
                                                     div().w_full().bg(p_list.card)
                                                         .border_l_1().border_r_1().border_color(p_list.border.opacity(0.7))
@@ -1010,8 +1010,8 @@ impl Render for ProxiesPageView {
                                                             div().w_full().opacity(*opacity)
                                                                 .bg(p_list.background.opacity(0.3))
                                                                 .when(*last, |row| row.rounded_bl(px(12.)).rounded_br(px(12.)))
-                                                                .px(px(16.)).pt(px(if *first { 16. } else { 0. }))
-                                                                .pb(px(if *last { 24. } else { 8. }))
+                                                                .px(px(14.)).pt(px(if *first { 10. } else { 0. }))
+                                                                .pb(px(if *last { 12. } else { 6. }))
                                                                 .flex()
                                                                 .child(
                                                                     div()

@@ -539,7 +539,7 @@ impl SettingsPageView {
             .p(page_spacing(window).0)
             .flex()
             .flex_col()
-            .gap(page_spacing(window).1)
+            .gap(px(10.0))
             // Page Header: 20px h1 left + outline Reset Section button right (exact Electron NetworkSettingsPage.tsx)
             .child(
                 div()
@@ -777,7 +777,7 @@ impl SettingsPageView {
                                         .text_xs()
                                         .font_medium()
                                         .whitespace_nowrap()
-                                        .text_color(gpui::black())
+                                        .text_color(p.warning_foreground)
                                         .cursor_pointer()
                                         .on_click(move |_, _, cx| {
                                             st_admin.update(cx, |s, cx| s.restart_as_admin(cx));
@@ -970,34 +970,44 @@ impl SettingsPageView {
                     ];
                     themes.extend(custom_themes);
 
-                    div().flex().flex_col().gap(px(8.))
-                        .child(setting_row(&p, cx.t("networksettings", "language"), cx.t("networksettings", "languageHint"),
-                            settings_select("set-lang", selected_loc.map(|id| format!("custom:{id}")).unwrap_or(lang),
-                                languages, move |val, cx| {
-                                    st_lang.update(cx, |s, cx| {
-                                        let id = val.strip_prefix("custom:");
-                                        let base = s.custom_localizations.iter().find(|pack| Some(pack.id.as_str()) == id)
-                                            .map(|pack| pack.base_language.as_str()).unwrap_or(&val);
-                                        let mut next = s.settings.clone();
-                                        next["general"]["language"] = json!(base);
-                                        next["general"]["customLocalization"] = json!(id);
-                                        let patch = json!({"general":{"language":base, "customLocalization":id}});
-                                        s.apply_settings_snapshot(&next, appearance, cx);
-                                        s.save_settings_patch(patch, cx);
-                                    });
-                                })))
-                        .child(setting_row(&p, cx.t("networksettings", "themeLabel"),
-                            cx.t("networksettings", "followYourSystemThemeOrChooseOneExplicitly"),
-                            settings_select("set-theme", theme_pref.clone(), themes, move |val, cx| {
-                                st_theme.update(cx, |s, cx| {
-                                    let mut next = s.settings.clone();
-                                    next["general"]["theme"] = json!(val);
-                                    s.apply_settings_snapshot(&next, appearance, cx);
-                                    s.save_settings_patch(json!({"general":{"theme":val}}), cx);
-                                });
-                            })))
-                        .child(this.pack_manager(false, appearance, cx))
-                        .child(this.pack_manager(true, appearance, cx))
+                    div().flex().flex_col().gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(setting_row(&p, cx.t("networksettings", "language"), cx.t("networksettings", "languageHint"),
+                                    settings_select("set-lang", selected_loc.map(|id| format!("custom:{id}")).unwrap_or(lang),
+                                        languages, move |val, cx| {
+                                            st_lang.update(cx, |s, cx| {
+                                                let id = val.strip_prefix("custom:");
+                                                let base = s.custom_localizations.iter().find(|pack| Some(pack.id.as_str()) == id)
+                                                    .map(|pack| pack.base_language.as_str()).unwrap_or(&val);
+                                                let mut next = s.settings.clone();
+                                                next["general"]["language"] = json!(base);
+                                                next["general"]["customLocalization"] = json!(id);
+                                                let patch = json!({"general":{"language":base, "customLocalization":id}});
+                                                s.apply_settings_snapshot(&next, appearance, cx);
+                                                s.save_settings_patch(patch, cx);
+                                            });
+                                        })))
+                                .child(this.pack_manager(false, appearance, cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(setting_row(&p, cx.t("networksettings", "themeLabel"),
+                                    cx.t("networksettings", "followYourSystemThemeOrChooseOneExplicitly"),
+                                    settings_select("set-theme", theme_pref.clone(), themes, move |val, cx| {
+                                        st_theme.update(cx, |s, cx| {
+                                            let mut next = s.settings.clone();
+                                            next["general"]["theme"] = json!(val);
+                                            s.apply_settings_snapshot(&next, appearance, cx);
+                                            s.save_settings_patch(json!({"general":{"theme":val}}), cx);
+                                        });
+                                    })))
+                                .child(this.pack_manager(true, appearance, cx)),
+                        )
                         // Sidebar Position
                         .child(setting_row(
                             &p,
@@ -2309,7 +2319,7 @@ impl SettingsPageView {
         let host = s.settings["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1").to_owned();
         let disabled = tun_en || s.busy;
 
-        let (pad, gap) = page_spacing(window);
+        let (pad, _gap) = page_spacing(window);
         div()
             .size_full()
             .flex()
@@ -2323,7 +2333,7 @@ impl SettingsPageView {
                     .p(pad)
                     .flex()
                     .flex_col()
-                    .gap(gap)
+                    .gap(px(12.0))
                     .child(subpage_header(&p, cx.t("networksettings", "systemProxy"), cx.t("networksettings", "backToSettings"), move |cx| {
                         st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
                     }))
@@ -2485,7 +2495,7 @@ impl SettingsPageView {
         let topts_eim = topts.clone();
         let topts_icmp = topts.clone();
 
-        let (pad, gap) = page_spacing(window);
+        let (pad, _gap) = page_spacing(window);
         div()
             .size_full()
             .flex()
@@ -2499,7 +2509,7 @@ impl SettingsPageView {
                     .p(pad)
                     .flex()
                     .flex_col()
-                    .gap(gap)
+                    .gap(px(12.0))
             .child(subpage_header(&p, cx.t("networksettings", "tUNInterface"), cx.t("networksettings", "backToSettings"), move |cx| {
                 st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
             }))
@@ -2551,7 +2561,7 @@ impl SettingsPageView {
                                 .text_xs()
                                 .font_medium()
                                 .whitespace_nowrap()
-                                .text_color(gpui::black())
+                                .text_color(p.warning_foreground)
                                 .cursor_pointer()
                                 .on_click(move |_, _, cx| st_admin.update(cx, |s, cx| s.restart_as_admin(cx)))
                                 .child(cx.t("common", "restartAsAdministrator")),
@@ -2789,7 +2799,7 @@ impl SettingsPageView {
         let kopts_tc = kopts.clone();
         let kopts_fp = kopts.clone();
 
-        let (pad, gap) = page_spacing(window);
+        let (pad, _gap) = page_spacing(window);
         div()
             .size_full()
             .flex()
@@ -2803,7 +2813,7 @@ impl SettingsPageView {
                     .p(pad)
                     .flex()
                     .flex_col()
-                    .gap(gap)
+                    .gap(px(12.0))
             .child(subpage_header(&p, cx.t("networksettings", "mihomoCore"), cx.t("networksettings", "backToSettings"), move |cx| {
                 st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
             }))
@@ -3329,13 +3339,34 @@ impl SettingsPageView {
         };
         let open = self.expanded_groups.contains(key);
         let p = cx.palette().clone();
-        let card = div()
+        let (count, active_theme_id, active_loc_id) = {
+            let st = self.state.read(cx);
+            let cnt = if themes {
+                st.custom_themes.len()
+            } else {
+                st.custom_localizations.len()
+            };
+            let cur_theme = st.settings["general"]["theme"]
+                .as_str()
+                .unwrap_or("dark")
+                .to_string();
+            let cur_loc = st.settings["general"]["customLocalization"]
+                .as_str()
+                .map(String::from);
+            (cnt, cur_theme, cur_loc)
+        };
+        let container = div()
             .flex()
             .flex_col()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(p.border.opacity(0.6))
-            .bg(p.muted.opacity(0.2))
+            .ml(px(12.))
+            .pl(px(12.))
+            .mb(px(4.))
+            .border_l_2()
+            .border_color(if open {
+                p.primary.opacity(0.45)
+            } else {
+                p.border.opacity(0.75)
+            })
             .text_xs()
             .text_color(p.muted_foreground)
             .child(
@@ -3344,16 +3375,39 @@ impl SettingsPageView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .p(px(12.))
+                    .py(px(5.))
+                    .px(px(6.))
+                    .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(move |el| el.text_color(p.foreground))
+                    .hover(move |el| {
+                        el.bg(crate::theme::mix_hsla(p.muted, 0.45, p.card))
+                            .text_color(p.foreground)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.expanded_groups.remove(key) {
                             this.expanded_groups.insert(key);
                         }
                         cx.notify();
                     }))
-                    .child(cx.t("networksettings", key))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(cx.t("networksettings", key))
+                            .when(count > 0, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(999.))
+                                        .bg(p.muted)
+                                        .text_size(px(10.))
+                                        .text_color(p.muted_foreground)
+                                        .child(count.to_string()),
+                                )
+                            }),
+                    )
                     .child(lucide_icon(
                         if open { "chevron-down" } else { "chevron-right" },
                         px(14.),
@@ -3361,7 +3415,7 @@ impl SettingsPageView {
                     )),
             );
         if !open {
-            return card;
+            return container;
         }
 
         let mut actions = div().flex().flex_wrap().gap(px(8.));
@@ -3380,7 +3434,7 @@ impl SettingsPageView {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(30.))
+                    .h(px(28.))
                     .px(px(10.))
                     .rounded(px(6.))
                     .bg(p.card)
@@ -3399,7 +3453,7 @@ impl SettingsPageView {
                     })
                     .child(lucide_icon(
                         if upload { "upload" } else { "download" },
-                        px(14.),
+                        px(13.),
                         p.foreground,
                     ))
                     .child(cx.t("networksettings", label)),
@@ -3408,9 +3462,10 @@ impl SettingsPageView {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .px(px(12.))
-            .pb(px(12.))
+            .gap(px(8.))
+            .pt(px(6.))
+            .pb(px(4.))
+            .px(px(6.))
             .when(!themes, |el| {
                 el.child(
                     div()
@@ -3422,50 +3477,86 @@ impl SettingsPageView {
         let state = self.state.read(cx);
         let mut list = div()
             .id(SharedString::from(format!("{key}-list")))
-            .max_h(px(192.))
+            .max_h(px(220.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(6.));
-        let row = |id: &str, name: &str, detail: gpui::Div| {
-            let state = self.state.clone();
-            let id = id.to_owned();
+            .gap(px(5.));
+        let row = |id: &str, name: &str, active: bool, base_lang: Option<String>, detail: gpui::Div| {
+            let state_sel = self.state.clone();
+            let state_del = self.state.clone();
+            let id_sel = id.to_owned();
+            let id_del = id.to_owned();
             let prompt = cx.t_args("networksettings", "deleteConfirm", &[("name", name)]);
+            let p_row = p.clone();
             div()
+                .id(SharedString::from(format!("select-{key}-{id}")))
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(8.))
-                .px(px(12.))
-                .py(px(6.))
-                .bg(p.card)
+                .px(px(10.))
+                .py(px(5.))
+                .bg(if active {
+                    crate::theme::mix_hsla(p.primary, 0.14, p.card)
+                } else {
+                    p.card
+                })
                 .rounded(px(6.))
                 .border_1()
-                .border_color(p.border)
+                .border_color(if active {
+                    p.primary.opacity(0.6)
+                } else {
+                    p.border
+                })
+                .cursor_pointer()
+                .hover(move |el| {
+                    el.bg(crate::theme::mix_hsla(p_row.muted, 0.65, p_row.card))
+                })
+                .on_click(move |_, _, cx| {
+                    state_sel.update(cx, |s, cx| {
+                        let mut next = s.settings.clone();
+                        if themes {
+                            next["general"]["theme"] = json!(id_sel);
+                            s.apply_settings_snapshot(&next, appearance, cx);
+                            s.save_settings_patch(json!({ "general": { "theme": id_sel } }), cx);
+                        } else {
+                            let base = base_lang.as_deref().unwrap_or("ru");
+                            next["general"]["language"] = json!(base);
+                            next["general"]["customLocalization"] = json!(id_sel);
+                            let patch = json!({ "general": { "language": base, "customLocalization": id_sel } });
+                            s.apply_settings_snapshot(&next, appearance, cx);
+                            s.save_settings_patch(patch, cx);
+                        }
+                    });
+                })
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.))
                         .truncate()
-                        .text_color(p.foreground)
+                        .font_medium()
+                        .text_color(if active { p.primary } else { p.foreground })
                         .child(name.to_owned()),
                 )
                 .child(detail)
                 .child(
                     div()
                         .id(SharedString::from(format!("delete-{key}-{id}")))
-                        .p(px(5.))
+                        .p(px(4.))
+                        .rounded(px(4.))
                         .cursor_pointer()
-                        .hover(move |el| el.bg(p.destructive.opacity(0.1)))
+                        .hover(move |el| el.bg(p.destructive.opacity(0.15)))
                         .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
                             if !themes {
-                                state.update(cx, |s, cx| {
-                                    s.delete_custom_localization(id.clone(), appearance, cx);
+                                state_del.update(cx, |s, cx| {
+                                    s.delete_custom_localization(id_del.clone(), appearance, cx);
                                 });
                                 return;
                             }
-                            let st = state.clone();
-                            let id_del = id.clone();
+                            let st = state_del.clone();
+                            let id_for_del = id_del.clone();
                             let prompt_c = prompt.clone();
                             let tokio_rt = st.read(cx).services.tokio.clone();
                             cx.spawn(async move |cx| {
@@ -3481,13 +3572,13 @@ impl SettingsPageView {
                                     .unwrap_or(false);
                                 if confirmed {
                                     st.update(cx, |s, cx| {
-                                        s.delete_custom_theme(id_del, appearance, cx);
+                                        s.delete_custom_theme(id_for_del, appearance, cx);
                                     });
                                 }
                             })
                             .detach();
                         })
-                        .child(lucide_icon("trash", px(14.), p.destructive)),
+                        .child(lucide_icon("trash", px(13.), p.destructive)),
                 )
         };
         if themes && !state.custom_themes.is_empty() {
@@ -3503,7 +3594,8 @@ impl SettingsPageView {
                             .border_color(p.border)
                     }),
                 );
-                list = list.child(row(&theme.id, &theme.name, preview));
+                let is_active = active_theme_id == theme.id;
+                list = list.child(row(&theme.id, &theme.name, is_active, None, preview));
             }
             body = body.child(list);
         } else if !themes && !state.custom_localizations.is_empty() {
@@ -3513,15 +3605,18 @@ impl SettingsPageView {
                 } else {
                     &loc.locale
                 };
+                let is_active = active_loc_id.as_deref() == Some(loc.id.as_str());
                 list = list.child(row(
                     &loc.id,
                     &loc.name,
+                    is_active,
+                    Some(loc.base_language.clone()),
                     div().text_size(px(10.)).child(locale.clone()),
                 ));
             }
             body = body.child(list);
         }
-        card.child(body)
+        container.child(body)
     }
 
     fn render_group_card<E: IntoElement>(
@@ -3570,12 +3665,12 @@ impl SettingsPageView {
                     .child(lucide_icon(if open { "chevron-down" } else { "chevron-right" },
                         px(16.0), p.muted_foreground))
             });
-        let card = div().flex_shrink_0().rounded(px(12.0)).p(px(20.0))
+        let card = div().flex_shrink_0().rounded(px(12.0)).px(px(18.0)).py(px(16.0))
             .bg(p.card).border_1().border_color(p.border).flex().flex_col().child(header);
         if !open {
             return card;
         }
-        let body = div().mt(px(12.0)).child(content(self, cx));
+        let body = div().mt(px(10.0)).child(content(self, cx));
         if collapsible && !crate::components::reduced_motion() {
             card.child(body.with_animation(
                 SharedString::from(format!("settings-reveal-{key}")),
@@ -4079,7 +4174,7 @@ fn settings_select<T: AsRef<str> + Clone + 'static>(
     let on_change = Rc::new(on_change);
     Button::new(id).xsmall().w(px(220.)).h(px(32.)).px(px(10.)).outline().dropdown_caret(true)
         .label(label).dropdown_menu(move |mut menu, _, _| {
-            menu = menu.min_w(px(220.));
+            menu = menu.min_w(px(220.)).max_h(px(340.)).scrollable(true);
             for (value, label) in &items {
                 let value = value.clone();
                 let on_change = on_change.clone();
