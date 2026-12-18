@@ -231,7 +231,11 @@ pub fn install(
                                     }
                                 }
                                 s.push_toast(
-                                    format!("{} — {}", cx.t("networksettings", "shortcutsGroup"), key),
+                                    cx.t_args(
+                                        "networksettings",
+                                        "shortcutRegisterFailed",
+                                        &[("shortcut", &key)],
+                                    ),
                                     ToastKind::Error,
                                     cx,
                                 );

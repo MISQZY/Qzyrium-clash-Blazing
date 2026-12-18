@@ -171,5 +171,20 @@
   "profileYamlSaved": "Profile YAML saved",
   "updatedSubscriptionsCount": "Updated {count} subscription(s)",
   "updatedSubscriptionsPartial": "Updated {ok}, failed {failed}",
-  "minutesShort": "{count} min"
+  "minutesShort": "{count} min",
+  "errProfileNotFound": "Profile not found.",
+  "errOnlyRemoteUpdatable": "Only remote profiles can be updated via URL.",
+  "errProfileAlreadyUpdating": "This profile is already updating.",
+  "errSubscriptionChanged": "Subscription changed during update.",
+  "errProxyPortUnavailable": "Proxy update was requested, but the local proxy port is unavailable.",
+  "errTooManyRedirects": "Too many redirects while fetching subscription.",
+  "errInsecureRedirect": "Refused insecure HTTPS-to-HTTP redirect.",
+  "errSubscriptionTooLarge": "Subscription response exceeds the 15 MiB size limit.",
+  "errUrlMissingHost": "URL is missing a hostname.",
+  "errUrlLocalhostBlocked": "Localhost URLs are blocked.",
+  "errUrlPrivateIpBlocked": "Loopback, private, and link-local IP URLs are blocked.",
+  "errNoSupportedConfig": "No supported proxy URIs or Clash configuration found.",
+  "errInvalidProfileYaml": "Profile YAML must be a non-empty mapping.",
+  "errDuplicateProfileId": "Duplicate profile ID.",
+  "errEmptyUrl": "URL cannot be empty."
 }

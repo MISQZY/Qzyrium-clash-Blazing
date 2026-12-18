@@ -171,5 +171,20 @@
   "profileYamlSaved": "Файл профиля сохранён",
   "updatedSubscriptionsCount": "Обновлено подписок: {count}",
   "updatedSubscriptionsPartial": "Обновлено: {ok}, ошибок: {failed}",
-  "minutesShort": "{count} мин."
+  "minutesShort": "{count} мин.",
+  "errProfileNotFound": "Профиль не найден.",
+  "errOnlyRemoteUpdatable": "Обновлять по ссылке можно только удалённые профили.",
+  "errProfileAlreadyUpdating": "Этот профиль уже обновляется.",
+  "errSubscriptionChanged": "Подписка изменилась во время обновления.",
+  "errProxyPortUnavailable": "Запрошено обновление через прокси, но локальный порт прокси недоступен.",
+  "errTooManyRedirects": "Слишком много перенаправлений при загрузке подписки.",
+  "errInsecureRedirect": "Отклонено небезопасное перенаправление с HTTPS на HTTP.",
+  "errSubscriptionTooLarge": "Размер ответа подписки превышает лимит 15 МБ.",
+  "errUrlMissingHost": "В URL отсутствует имя хоста.",
+  "errUrlLocalhostBlocked": "Ссылки на localhost заблокированы.",
+  "errUrlPrivateIpBlocked": "Ссылки на локальные и приватные IP-адреса заблокированы.",
+  "errNoSupportedConfig": "Не найдено поддерживаемых прокси-ссылок или конфигурации Clash.",
+  "errInvalidProfileYaml": "YAML профиля должен быть непустым словарём.",
+  "errDuplicateProfileId": "Дублирующийся идентификатор профиля.",
+  "errEmptyUrl": "URL не может быть пустым."
 }
