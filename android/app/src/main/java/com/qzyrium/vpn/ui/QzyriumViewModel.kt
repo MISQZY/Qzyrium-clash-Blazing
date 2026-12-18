@@ -425,7 +425,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun showToast(message: String) {
-        _uiState.update { it.copy(toastMessage = message) }
+        val localized = NativeCore.localizeCoreError(message, isRu())
+        _uiState.update { it.copy(toastMessage = localized) }
     }
 
     fun setRoutingMode(mode: RoutingMode) {

@@ -182,9 +182,83 @@ class NativeCore {
             }
             if (ruleType.equals("MATCH", ignoreCase = true)) return true to null
             return if (payload.isBlank()) {
-                false to "Payload cannot be empty"
+                false to "Payload is required"
             } else {
                 true to null
+            }
+        }
+
+        fun localizeCoreError(raw: String, isRu: Boolean): String {
+            if (!isRu) return raw
+            val trimmed = raw.trim()
+            return when {
+                trimmed == "Payload is required" || trimmed == "Payload cannot be empty" ->
+                    "Укажите значение правила"
+                trimmed == "Payload cannot contain newlines or control characters" ->
+                    "Значение не может содержать переносы строк или управляющие символы"
+                trimmed.startsWith("Expected valid IP or CIDR suffix") ->
+                    "Ожидается корректный IP или CIDR (например, 8.8.8.8/24)"
+                trimmed.startsWith("Expected numeric ASN") ->
+                    "Ожидается числовой ASN (например, 13335)"
+                trimmed == "Expected 'tcp' or 'udp'" ->
+                    "Ожидается «tcp» или «udp»"
+                trimmed.startsWith("Expected country code") ->
+                    "Ожидается код страны (например, RU, US, CN)"
+                trimmed.startsWith("Logical rules must be wrapped in parentheses") ->
+                    "Логические правила должны быть заключены в скобки, например ((DOMAIN,example.com),(NETWORK,UDP))"
+                trimmed == "Logical rule must contain at least one clause" ->
+                    "Логическое правило должно содержать хотя бы одно условие"
+                trimmed == "NOT rule expects exactly 1 clause" ->
+                    "Правило NOT требует ровно 1 условие"
+                trimmed.endsWith("rule expects at least 2 clauses") -> {
+                    val rt = trimmed.substringBefore(" rule expects").trim()
+                    "Правило $rt требует не менее 2 условий"
+                }
+                trimmed.startsWith("Enter a hostname without protocol") ->
+                    "Введите домен без протокола, слэшей, запятых и пробелов (например, example.com)"
+                trimmed == "Domain keyword cannot contain spaces or commas" ->
+                    "Ключевое слово домена не может содержать пробелы или запятые"
+                trimmed == "Regex payload cannot contain commas" ->
+                    "Регулярное выражение не может содержать запятые"
+                trimmed.startsWith("Invalid regular expression:") ->
+                    "Некорректное регулярное выражение: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "Rule payload cannot contain commas" ->
+                    "Значение правила не может содержать запятые"
+                trimmed.startsWith("Expected CIDR notation") ->
+                    "Ожидается формат CIDR (например, 192.168.1.0/24)"
+                trimmed == "Invalid CIDR prefix length" ->
+                    "Некорректная длина префикса CIDR"
+                trimmed.startsWith("Expected IPv6 CIDR") ->
+                    "Ожидается IPv6 CIDR (например, 2620:0:2d0:200::7/32)"
+                trimmed.startsWith("Expected valid IPv4/IPv6 CIDR") ->
+                    "Ожидается корректный IPv4/IPv6 CIDR (например, 192.168.1.0/24)"
+                trimmed.startsWith("Expected integer or range") ->
+                    "Ожидается число или диапазон ${trimmed.substringAfter("range").trim()}"
+                trimmed.startsWith("Invalid range start:") ->
+                    "Некорректное начало диапазона: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Invalid range end:") ->
+                    "Некорректный конец диапазона: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Range must be within") ->
+                    "Диапазон должен быть в пределах ${trimmed.substringAfter("within").trim()}"
+                trimmed.startsWith("Invalid number:") ->
+                    "Некорректное число: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Value must be within") ->
+                    "Значение должно быть в пределах ${trimmed.substringAfter("within").trim()}"
+                trimmed.startsWith("Invalid YAML:") ->
+                    "Некорректный YAML: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "YAML must contain a 'rules:' sequence" ->
+                    "YAML должен содержать список 'rules:'"
+                trimmed == "Invalid port range" ->
+                    "Некорректный диапазон портов"
+                trimmed.startsWith("Invalid settings JSON:") ->
+                    "Некорректный JSON настроек: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Invalid settings:") ->
+                    "Некорректные настройки: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Invalid customRules JSON:") ->
+                    "Некорректный JSON пользовательских правил: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "Validation failed" ->
+                    "Ошибка проверки правила"
+                else -> raw
             }
         }
 
