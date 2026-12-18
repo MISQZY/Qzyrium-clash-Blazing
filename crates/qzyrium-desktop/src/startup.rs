@@ -10,6 +10,77 @@ fn system32_binary(name: &str) -> std::path::PathBuf {
     root.join("System32").join(name)
 }
 
+#[cfg(windows)]
+fn decode_windows_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
+    use windows::Win32::Globalization::{
+        MultiByteToWideChar, MB_ERR_INVALID_CHARS, MULTI_BYTE_TO_WIDE_CHAR_FLAGS,
+    };
+
+    if bytes.is_empty() {
+        return Some(String::new());
+    }
+    for flags in [MB_ERR_INVALID_CHARS, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0)] {
+        // SAFETY: `bytes` is a valid slice; we first query the required UTF-16 code unit count
+        // and then decode into a buffer of that exact size.
+        let len = unsafe { MultiByteToWideChar(codepage, flags, bytes, None) };
+        if len <= 0 {
+            continue;
+        }
+        let mut wide = vec![0u16; len as usize];
+        let written = unsafe { MultiByteToWideChar(codepage, flags, bytes, Some(&mut wide)) };
+        if written > 0 {
+            wide.truncate(written as usize);
+            return Some(String::from_utf16_lossy(&wide));
+        }
+    }
+    None
+}
+
+/// Decode console output from Windows utilities like `schtasks.exe`, which write localized
+/// messages in the active OEM code page (e.g. CP866 on Russian Windows) rather than UTF-8.
+#[cfg(windows)]
+fn decode_windows_console_output(bytes: &[u8]) -> String {
+    use windows::Win32::Globalization::{CP_ACP, CP_OEMCP};
+
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if bytes.is_ascii() {
+        return String::from_utf8_lossy(bytes).into_owned();
+    }
+    decode_windows_codepage(bytes, CP_OEMCP)
+        .or_else(|| std::str::from_utf8(bytes).ok().map(str::to_string))
+        .or_else(|| decode_windows_codepage(bytes, CP_ACP))
+        .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+}
+
+/// Write Task Scheduler XML as UTF-16LE with BOM to a temporary file and close the write handle
+/// before returning `TempPath`. `schtasks.exe /Create /XML` opens the XML with `FILE_SHARE_READ`
+/// only, so keeping `NamedTempFile` open causes `ERROR_SHARING_VIOLATION` on Windows.
+#[cfg(windows)]
+fn write_task_xml_temp(task_xml: &str) -> Result<tempfile::TempPath> {
+    use std::io::Write;
+
+    let mut tmp = tempfile::Builder::new().suffix(".xml").tempfile()?;
+    let mut utf16 = Vec::with_capacity(2 + task_xml.len() * 2);
+    utf16.extend_from_slice(&[0xFF, 0xFE]);
+    for unit in task_xml.encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    tmp.write_all(&utf16)?;
+    tmp.flush()?;
+    Ok(tmp.into_temp_path())
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn xml_escape(input: &str) -> String {
     input
@@ -25,7 +96,6 @@ fn xml_escape(input: &str) -> String {
 pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()> {
     #[cfg(windows)]
     {
-        use std::io::Write;
         use std::os::windows::process::CommandExt;
         use std::process::Command;
         use winreg::enums::*;
@@ -43,7 +113,7 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
         let schtasks = system32_binary("schtasks.exe");
 
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let run_key = hkcu.open_subkey_with_flags(
+        let (run_key, _) = hkcu.create_subkey_with_flags(
             r"Software\Microsoft\Windows\CurrentVersion\Run",
             KEY_SET_VALUE,
         )?;
@@ -129,30 +199,26 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
                 xml_escape(&exe_str),
                 args_xml
             );
-            let mut tmp = tempfile::Builder::new().suffix(".xml").tempfile()?;
-            // UTF-16LE with BOM for schtasks /XML
-            let mut utf16 = Vec::with_capacity(2 + task_xml.len() * 2);
-            utf16.extend_from_slice(&[0xFF, 0xFE]);
-            for unit in task_xml.encode_utf16() {
-                utf16.extend_from_slice(&unit.to_le_bytes());
-            }
-            tmp.write_all(&utf16)?;
-            tmp.flush()?;
+            let tmp_path = write_task_xml_temp(&task_xml)?;
             let out = Command::new(&schtasks)
-                .args([
-                    "/Create",
-                    "/TN",
-                    crate::PRODUCT_NAME,
-                    "/XML",
-                    &tmp.path().to_string_lossy(),
-                    "/F",
-                ])
+                .arg("/Create")
+                .arg("/TN")
+                .arg(crate::PRODUCT_NAME)
+                .arg("/XML")
+                .arg(&*tmp_path)
+                .arg("/F")
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()?;
             if out.status.success() {
                 info!("Windows elevated autostart task registered (XML)");
             } else {
-                let err = String::from_utf8_lossy(&out.stderr);
+                let stderr = decode_windows_console_output(&out.stderr);
+                let stdout = decode_windows_console_output(&out.stdout);
+                let err = if !stderr.trim().is_empty() {
+                    stderr
+                } else {
+                    stdout
+                };
                 bail!("Failed to create elevated startup task: {}", err.trim());
             }
         } else {
@@ -391,5 +457,121 @@ mod tests {
             r"c:\users\test\appdata\local\programs\qzyrium - clash (blaze)\qzyrium-vpn.exe"
         );
         assert!(args.contains("--silent"));
+    }
+
+    #[test]
+    fn decodes_cp866_schtasks_error_without_mojibake() {
+        // Exact CP866 bytes emitted by Russian Windows `schtasks.exe`:
+        // "ОШИБКА: Отказано в доступе."
+        let cp866_access_denied: &[u8] = &[
+            0x8E, 0x98, 0x88, 0x81, 0x8A, 0x80, 0x3A, 0x20, 0x8E, 0xE2, 0xAA, 0xA0, 0xA7, 0xA0,
+            0xAD, 0xAE, 0x20, 0xA2, 0x20, 0xA4, 0xAE, 0xE1, 0xE2, 0xE3, 0xAF, 0xA5, 0x2E,
+        ];
+        // Prove the old UTF-8 decoding produces U+FFFD replacement mojibake
+        assert!(String::from_utf8_lossy(cp866_access_denied).contains('\u{FFFD}'));
+        assert_eq!(
+            decode_windows_codepage(cp866_access_denied, 866).as_deref(),
+            Some("ОШИБКА: Отказано в доступе.")
+        );
+    }
+
+    #[test]
+    fn schtasks_xml_tempfile_closed_before_import() {
+        use std::io::Write;
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let schtasks = system32_binary("schtasks.exe");
+        let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+            (Ok(d), Ok(u)) if !d.is_empty() && !u.is_empty() => format!(r"{d}\{u}"),
+            (_, Ok(u)) if !u.is_empty() => u,
+            _ => return,
+        };
+        let task_name = format!("QzyriumStartupTest-{}", std::process::id());
+        let task_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT3S</Delay>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Windows\System32\cmd.exe</Command>
+      <Arguments>/c exit 0</Arguments>
+    </Exec>
+  </Actions>
+</Task>"#,
+            user = xml_escape(&user)
+        );
+
+        // 1. Reproduce the previous bug: keeping NamedTempFile open fails with sharing violation
+        let mut open_tmp = tempfile::Builder::new().suffix(".xml").tempfile().unwrap();
+        let mut utf16 = Vec::with_capacity(2 + task_xml.len() * 2);
+        utf16.extend_from_slice(&[0xFF, 0xFE]);
+        for unit in task_xml.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        open_tmp.write_all(&utf16).unwrap();
+        open_tmp.flush().unwrap();
+        let open_out = Command::new(&schtasks)
+            .arg("/Create")
+            .arg("/TN")
+            .arg(&task_name)
+            .arg("/XML")
+            .arg(open_tmp.path())
+            .arg("/F")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        assert!(
+            !open_out.status.success(),
+            "open NamedTempFile should trigger schtasks sharing violation"
+        );
+        let decoded_err = decode_windows_console_output(&open_out.stderr);
+        assert!(
+            !decoded_err.contains('\u{FFFD}') && !decoded_err.trim().is_empty(),
+            "decoded schtasks error should be readable without U+FFFD: {decoded_err:?}"
+        );
+        drop(open_tmp);
+
+        // 2. Verify the fix: write_task_xml_temp closes the handle via into_temp_path()
+        let closed_path = write_task_xml_temp(&task_xml).unwrap();
+        let closed_out = Command::new(&schtasks)
+            .arg("/Create")
+            .arg("/TN")
+            .arg(&task_name)
+            .arg("/XML")
+            .arg(&*closed_path)
+            .arg("/F")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        // Clean up the sandbox task regardless of assertion outcome
+        let _ = Command::new(&schtasks)
+            .args(["/Delete", "/TN", &task_name, "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        assert!(
+            closed_out.status.success(),
+            "closed TempPath XML should succeed in schtasks: stderr={:?}, stdout={:?}",
+            decode_windows_console_output(&closed_out.stderr),
+            decode_windows_console_output(&closed_out.stdout)
+        );
     }
 }
