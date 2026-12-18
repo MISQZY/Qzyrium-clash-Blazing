@@ -362,18 +362,25 @@ impl MihomoSupervisor {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    let level = detect_log_level(trimmed);
+                    let (parsed_level, payload) =
+                        qzyrium_core::log_format::parse_mihomo_log_line(trimmed);
+                    if payload.is_empty() {
+                        continue;
+                    }
+                    let level = parsed_level
+                        .map(str::to_string)
+                        .unwrap_or_else(|| detect_log_level(trimmed));
                     if level == "error" {
                         if let Ok(mut buf) = err_buf.lock() {
                             if buf.len() >= 16 {
                                 buf.remove(0);
                             }
-                            buf.push(trimmed.to_string());
+                            buf.push(payload.clone());
                         }
                     }
                     let _ = tx.send(LogMessage {
                         log_type: level,
-                        payload: trimmed.to_string(),
+                        payload,
                         time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
                         source: LogSource::Mihomo,
                         timestamp_ms: chrono::Utc::now().timestamp_millis(),
@@ -392,16 +399,23 @@ impl MihomoSupervisor {
                     if trimmed.is_empty() {
                         continue;
                     }
+                    let (parsed_level, payload) =
+                        qzyrium_core::log_format::parse_mihomo_log_line(trimmed);
+                    if payload.is_empty() {
+                        continue;
+                    }
                     if let Ok(mut buf) = err_buf.lock() {
                         if buf.len() >= 16 {
                             buf.remove(0);
                         }
-                        buf.push(trimmed.to_string());
+                        buf.push(payload.clone());
                     }
-                    let level = detect_log_level(trimmed);
+                    let level = parsed_level
+                        .map(str::to_string)
+                        .unwrap_or_else(|| detect_log_level(trimmed));
                     let _ = tx.send(LogMessage {
                         log_type: level,
-                        payload: trimmed.to_string(),
+                        payload,
                         time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
                         source: LogSource::Mihomo,
                         timestamp_ms: chrono::Utc::now().timestamp_millis(),

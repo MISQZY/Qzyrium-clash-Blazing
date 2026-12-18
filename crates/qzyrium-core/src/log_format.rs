@@ -39,6 +39,62 @@ pub fn clean_log_message(message: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// Normalize a raw Mihomo/application log level name to `"debug" | "info" | "warning" | "error"`.
+pub fn normalize_log_level(level: &str) -> &'static str {
+    match level.to_ascii_lowercase().as_str() {
+        "trace" | "debug" => "debug",
+        "warn" | "warning" => "warning",
+        "fatal" | "panic" | "error" => "error",
+        _ => "info",
+    }
+}
+
+/// Parse a raw Mihomo stdout/stderr line (`logfmt` or JSON) into `(detected_level, clean_payload)`.
+/// Mirrors `QzyriumVPN/src/shared/logs.ts:parseMihomoLog`.
+pub fn parse_mihomo_log_line(raw: &str) -> (Option<&'static str>, String) {
+    static LOGFMT_RE: OnceLock<Regex> = OnceLock::new();
+    let text = clean_log_message(raw).trim().to_string();
+    if text.is_empty() {
+        return (None, String::new());
+    }
+
+    if text.starts_with('{') {
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let level = map
+                .get("level")
+                .or_else(|| map.get("type"))
+                .and_then(|v| v.as_str())
+                .map(normalize_log_level);
+            let msg = map
+                .get("msg")
+                .or_else(|| map.get("payload"))
+                .and_then(|v| v.as_str())
+                .map(clean_log_message)
+                .unwrap_or(text);
+            return (level, msg);
+        }
+    }
+
+    let logfmt = LOGFMT_RE.get_or_init(|| {
+        Regex::new(r#"^(?:time="([^"]+)"\s+)?level=(\w+)\s+msg=("(?:[^"\\]|\\.)*"|.*)$"#)
+            .expect("valid Mihomo logfmt regex")
+    });
+    if let Some(caps) = logfmt.captures(&text) {
+        let level = caps.get(2).map(|m| normalize_log_level(m.as_str()));
+        let raw_msg = caps.get(3).map_or("", |m| m.as_str());
+        let unquoted = if raw_msg.starts_with('"') {
+            serde_json::from_str::<String>(raw_msg)
+                .unwrap_or_else(|_| raw_msg.trim_matches('"').to_string())
+        } else {
+            raw_msg.to_string()
+        };
+        return (level, clean_log_message(&unquoted));
+    }
+
+    (None, text)
+}
+
 /// Parse a Mihomo connection log line into semantic color parts with neutral brackets `()[]`.
 /// Supports both routed connections and `dial ... error:` failure lines.
 pub fn parse_connection_log_parts(message: &str) -> Option<Vec<LogMessagePart>> {
@@ -217,5 +273,32 @@ mod tests {
             clean_log_message("\x1b[32m[TCP]\x1b[0m hello\r\nworld\x07  "),
             "[TCP] hello\nworld"
         );
+    }
+
+    #[test]
+    fn parses_mihomo_logfmt_and_highlights_connection() {
+        let raw = r#"time="2026-12-18T21:20:49.807182900+03:00" level=info msg="[TCP] 127.0.0.1:60511(agy.exe) --> daily-cloudcode-pa.googleapis.com:443 match RuleSet(ai) using AI[🇩🇪 EU-2]""#;
+        let (lvl, msg) = parse_mihomo_log_line(raw);
+        assert_eq!(lvl, Some("info"));
+        assert_eq!(
+            msg,
+            "[TCP] 127.0.0.1:60511(agy.exe) --> daily-cloudcode-pa.googleapis.com:443 match RuleSet(ai) using AI[🇩🇪 EU-2]"
+        );
+        let parts = parse_connection_log_parts(&msg).expect("extracted msg must parse as connection log");
+        assert!(parts.iter().any(|p| p.text == "agy.exe" && p.kind == Some(ConnectionLogPartKind::Source)));
+        assert!(parts.iter().any(|p| p.text == "→" && p.kind == Some(ConnectionLogPartKind::Arrow)));
+        assert!(parts.iter().any(|p| p.text == "daily-cloudcode-pa.googleapis.com:443" && p.kind == Some(ConnectionLogPartKind::Destination)));
+        assert!(parts.iter().any(|p| p.text == "RuleSet" && p.kind == Some(ConnectionLogPartKind::Rule)));
+        assert!(parts.iter().any(|p| p.text == "AI" && p.kind == Some(ConnectionLogPartKind::Proxy)));
+        assert!(parts.iter().any(|p| p.text == "🇩🇪 EU-2" && p.kind == Some(ConnectionLogPartKind::Node)));
+    }
+
+    #[test]
+    fn parses_mihomo_json_log_line() {
+        let raw = r#"{"time":"2026-12-18T21:20:40Z","level":"warning","msg":"[TCP] mihomo --> 8.8.8.8:443 using VPN[🇩🇪 EU-2]"}"#;
+        let (lvl, msg) = parse_mihomo_log_line(raw);
+        assert_eq!(lvl, Some("warning"));
+        assert_eq!(msg, "[TCP] mihomo --> 8.8.8.8:443 using VPN[🇩🇪 EU-2]");
+        assert!(parse_connection_log_parts(&msg).is_some());
     }
 }

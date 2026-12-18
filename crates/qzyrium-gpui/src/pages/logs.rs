@@ -21,7 +21,7 @@ use gpui_component::StyledExt;
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::log_format::{
-    ConnectionLogPartKind, clean_log_message, parse_connection_log_parts,
+    ConnectionLogPartKind, clean_log_message, parse_connection_log_parts, parse_mihomo_log_line,
 };
 use qzyrium_core::{LogMessage, LogSource};
 use serde_json::json;
@@ -628,7 +628,11 @@ fn render_highlighted_payload(
     payload: &str,
     is_mihomo: bool,
 ) -> impl IntoElement {
-    let cleaned = clean_log_message(payload);
+    let cleaned = if is_mihomo {
+        parse_mihomo_log_line(payload).1
+    } else {
+        clean_log_message(payload)
+    };
     let default_color = p.foreground.opacity(0.9);
     let color_for = |kind: Option<ConnectionLogPartKind>| match kind {
         Some(ConnectionLogPartKind::Source) => p.log_source,
