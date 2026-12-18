@@ -124,6 +124,10 @@ pub struct ProfilesPageView {
     rule_create_expanded_narrow: bool,
     // Inline row editing state (mirrors original RuleEditRow)
     editing_rule_id: Option<String>,
+    edit_open_t: f32,
+    closing_edit_rule_id: Option<String>,
+    closing_edit_t: f32,
+    edit_anim_gen: u64,
     edit_rule_type: String,
     edit_rule_payload_input: Entity<InputState>,
     edit_rule_proxy: String,
@@ -220,6 +224,10 @@ impl ProfilesPageView {
             rule_list_key: None,
             rule_create_expanded_narrow: false,
             editing_rule_id: None,
+            edit_open_t: 1.0,
+            closing_edit_rule_id: None,
+            closing_edit_t: 0.0,
+            edit_anim_gen: 0,
             edit_rule_type: "DOMAIN-SUFFIX".to_string(),
             edit_rule_payload_input,
             edit_rule_proxy: "DIRECT".to_string(),
@@ -289,6 +297,10 @@ impl Render for ProfilesPageView {
             self.rule_editor_loaded_id = rule_editor_id.clone();
             self.rule_yaml_mode = false;
             self.editing_rule_id = None;
+            self.edit_open_t = 1.0;
+            self.closing_edit_rule_id = None;
+            self.closing_edit_t = 0.0;
+            self.edit_anim_gen = self.edit_anim_gen.wrapping_add(1);
             self.rule_create_expanded_narrow = false;
             self.rule_list_key = None;
             self.rule_list_state.reset(0);
@@ -2860,6 +2872,7 @@ impl ProfilesPageView {
         let s = self.state.read(cx);
         let rules = s.visual_rules.clone();
         let targets = s.rule_editor_targets.clone();
+        let emoji_rc = Rc::new(s.emoji_paths.clone());
         let rule_editor_dirty = s.rule_editor_dirty;
         let rule_editor_error = s.rule_editor_error.clone();
         let discard_confirm = self.rule_discard_confirm;
@@ -3011,6 +3024,8 @@ impl ProfilesPageView {
                                                                         cx.notify();
                                                                     });
                                                                     this.editing_rule_id = None;
+                                                                    this.closing_edit_rule_id = None;
+                                                                    this.edit_anim_gen = this.edit_anim_gen.wrapping_add(1);
                                                                     this.rule_list_key = None;
                                                                     this.rule_yaml_mode = false;
                                                                 }
@@ -3043,6 +3058,8 @@ impl ProfilesPageView {
                                                                 inp.set_value(yaml, window, cx);
                                                             });
                                                             this.editing_rule_id = None;
+                                                            this.closing_edit_rule_id = None;
+                                                            this.edit_anim_gen = this.edit_anim_gen.wrapping_add(1);
                                                             this.rule_yaml_mode = true;
                                                             cx.notify();
                                                         }
@@ -3243,8 +3260,10 @@ impl ProfilesPageView {
                                                                 ),
                                                         )
                                                     })
-                                                    // Target selector dropdown (real proxy groups + builtins)
-                                                    .child(
+                                                    // Target selector dropdown (real proxy groups + builtins, with SVG flags)
+                                                    .child({
+                                                        let emoji_btn = emoji_rc.clone();
+                                                        let emoji_menu = emoji_rc.clone();
                                                         div()
                                                             .flex()
                                                             .flex_col()
@@ -3263,7 +3282,13 @@ impl ProfilesPageView {
                                                                     .text_xs()
                                                                     .outline()
                                                                     .dropdown_caret(true)
-                                                                    .label(selected_target.clone())
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w(px(0.0))
+                                                                            .overflow_hidden()
+                                                                            .child(render_emoji_text(&selected_target, &emoji_btn, 13.0)),
+                                                                    )
                                                                     .dropdown_menu(move |mut menu, _, _| {
                                                                         menu = menu
                                                                             .min_w(px(220.0))
@@ -3271,21 +3296,30 @@ impl ProfilesPageView {
                                                                             .scrollable(true);
                                                                         for (i, t) in targets_menu.iter().enumerate() {
                                                                             let view_c = view_target.clone();
+                                                                            let t_disp = t.clone();
+                                                                            let em = emoji_menu.clone();
                                                                             menu = menu.item(
-                                                                                PopupMenuItem::new(t.clone())
-                                                                                    .checked(*t == selected_target_menu)
-                                                                                    .on_click(move |_, _, cx| {
-                                                                                        view_c.update(cx, |this, cx| {
-                                                                                            this.rule_target_idx = i;
-                                                                                            cx.notify();
-                                                                                        });
-                                                                                    }),
+                                                                                PopupMenuItem::element(move |_, _| {
+                                                                                    div()
+                                                                                        .flex()
+                                                                                        .items_center()
+                                                                                        .min_w(px(0.0))
+                                                                                        .text_xs()
+                                                                                        .child(render_emoji_text(&t_disp, &em, 13.0))
+                                                                                })
+                                                                                .checked(*t == selected_target_menu)
+                                                                                .on_click(move |_, _, cx| {
+                                                                                    view_c.update(cx, |this, cx| {
+                                                                                        this.rule_target_idx = i;
+                                                                                        cx.notify();
+                                                                                    });
+                                                                                }),
                                                                             );
                                                                         }
                                                                         menu
                                                                     }),
-                                                            ),
-                                                    )
+                                                            )
+                                                    })
                                                     // no-resolve / src switches
                                                     .when(supports_no_resolve(def.name) || supports_src(def.name), |col| {
                                                         let nr = self.rule_no_resolve;
@@ -3421,12 +3455,16 @@ impl ProfilesPageView {
                                                 let i18n_snap = cx.i18n().clone();
                                                 let p_r = p.clone();
                                                 let editing_id_snap = self.editing_rule_id.clone();
+                                                let edit_open_t_snap = self.edit_open_t;
+                                                let closing_id_snap = self.closing_edit_rule_id.clone();
+                                                let closing_t_snap = self.closing_edit_t;
                                                 let edit_type_snap = self.edit_rule_type.clone();
                                                 let edit_proxy_snap = self.edit_rule_proxy.clone();
                                                 let edit_nr_snap = self.edit_rule_no_resolve;
                                                 let edit_src_snap = self.edit_rule_src;
                                                 let edit_payload_input = self.edit_rule_payload_input.clone();
                                                 let drag_source_snap = self.rule_drag_source_idx;
+                                                let emoji_list = emoji_rc.clone();
 
                                                 div()
                                                     .id("re-rules-list-container")
@@ -3472,9 +3510,92 @@ impl ProfilesPageView {
                                                             };
                                                             let p_c = p_r.clone();
                                                             let is_editing = editing_id_snap.as_deref() == Some(r.id.as_str());
+                                                            let is_closing_edit = !is_editing
+                                                                && closing_id_snap.as_deref() == Some(r.id.as_str());
+
+                                                            if is_closing_edit {
+                                                                let t = closing_t_snap.clamp(0.0, 1.0);
+                                                                let em_row = emoji_list.clone();
+                                                                return div()
+                                                                    .id(("re-row-close", orig_idx))
+                                                                    .w_full()
+                                                                    .pb(px(5.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .w_full()
+                                                                            .h(px(36.0 + 74.0 * t))
+                                                                            .overflow_hidden()
+                                                                            .px(px(10.0))
+                                                                            .py(px(6.0 + 4.0 * t))
+                                                                            .rounded(px(8.0))
+                                                                            .border_1()
+                                                                            .border_color(crate::theme::mix_hsla(
+                                                                                p_c.primary,
+                                                                                0.65 * t,
+                                                                                p_c.border,
+                                                                            ))
+                                                                            .bg(crate::theme::mix_hsla(
+                                                                                p_c.primary,
+                                                                                0.06 * t,
+                                                                                p_c.background,
+                                                                            ))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap(px(6.0))
+                                                                            .opacity(0.65 + 0.35 * (1.0 - t))
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w(px(0.0))
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap(px(6.0))
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .flex_shrink_0()
+                                                                                            .px(px(5.0))
+                                                                                            .py(px(1.0))
+                                                                                            .rounded(px(4.0))
+                                                                                            .bg(p_c.muted)
+                                                                                            .text_size(px(10.0))
+                                                                                            .font_family("Consolas")
+                                                                                            .text_color(p_c.foreground)
+                                                                                            .child(r.rule_type.clone()),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .flex_1()
+                                                                                            .min_w(px(0.0))
+                                                                                            .text_xs()
+                                                                                            .font_family("Consolas")
+                                                                                            .text_color(p_c.foreground)
+                                                                                            .overflow_hidden()
+                                                                                            .whitespace_nowrap()
+                                                                                            .child(if r.payload.is_empty() {
+                                                                                                "—".to_string()
+                                                                                            } else {
+                                                                                                r.payload.clone()
+                                                                                            }),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .flex_shrink_0()
+                                                                                            .px(px(5.0))
+                                                                                            .py(px(1.0))
+                                                                                            .rounded(px(4.0))
+                                                                                            .bg(p_c.primary.opacity(0.14))
+                                                                                            .text_size(px(10.5))
+                                                                                            .text_color(p_c.primary)
+                                                                                            .child(render_emoji_text(&r.proxy, &em_row, 11.5)),
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                                    .into_any_element();
+                                                            }
 
                                                             if is_editing {
-                                                                // Inline Row Editor (matches original RuleEditRow.tsx)
+                                                                // Inline Row Editor (matches original RuleEditRow.tsx) with smooth open reveal
                                                                 let edit_id = r.id.clone();
                                                                 let edit_type_cur = edit_type_snap.clone();
                                                                 let edit_proxy_cur = edit_proxy_snap.clone();
@@ -3490,8 +3611,11 @@ impl ProfilesPageView {
                                                                 let targets_ed = targets_rc.clone();
                                                                 let edit_type_menu = edit_type_cur.clone();
                                                                 let edit_proxy_menu = edit_proxy_cur.clone();
+                                                                let emoji_ed_btn = emoji_list.clone();
+                                                                let emoji_ed_menu = emoji_list.clone();
                                                                 let p_save = p_c.clone();
                                                                 let p_can = p_c.clone();
+                                                                let open_t = edit_open_t_snap.clamp(0.0, 1.0);
 
                                                                 return div()
                                                                     .id(("re-row-edit", orig_idx))
@@ -3500,6 +3624,11 @@ impl ProfilesPageView {
                                                                     .child(
                                                                         div()
                                                                             .w_full()
+                                                                            .when(open_t < 0.995, |el| {
+                                                                                el.max_h(px(36.0 + 118.0 * open_t))
+                                                                                    .overflow_hidden()
+                                                                                    .opacity(0.35 + 0.65 * open_t)
+                                                                            })
                                                                             .p(px(10.0))
                                                                             .rounded(px(8.0))
                                                                             .border_2()
@@ -3570,33 +3699,47 @@ impl ProfilesPageView {
                                                                                     })
                                                                                     .child(
                                                                                         Button::new(("re-ed-target", orig_idx))
-                                                                                            .w(px(138.0))
+                                                                                            .w(px(154.0))
                                                                                             .flex_shrink_0()
                                                                                             .h(px(30.0))
                                                                                             .px(px(8.0))
                                                                                             .text_xs()
-                                                                                            .font_family("Consolas")
                                                                                             .outline()
                                                                                             .dropdown_caret(true)
-                                                                                            .label(edit_proxy_cur.clone())
+                                                                                            .child(
+                                                                                                div()
+                                                                                                    .flex_1()
+                                                                                                    .min_w(px(0.0))
+                                                                                                    .overflow_hidden()
+                                                                                                    .child(render_emoji_text(&edit_proxy_cur, &emoji_ed_btn, 12.5)),
+                                                                                            )
                                                                                             .dropdown_menu(move |mut menu, _, _| {
                                                                                                 menu = menu
-                                                                                                    .min_w(px(180.0))
+                                                                                                    .min_w(px(210.0))
                                                                                                     .max_h(px(240.0))
                                                                                                     .scrollable(true);
                                                                                                 for t in targets_ed.iter() {
                                                                                                     let v = view_p.clone();
                                                                                                     let t_val = t.clone();
+                                                                                                    let t_disp = t.clone();
+                                                                                                    let em = emoji_ed_menu.clone();
                                                                                                     menu = menu.item(
-                                                                                                        PopupMenuItem::new(t_val.clone())
-                                                                                                            .checked(t_val == edit_proxy_menu)
-                                                                                                            .on_click(move |_, _, cx| {
-                                                                                                                let chosen = t_val.clone();
-                                                                                                                v.update(cx, |this, cx| {
-                                                                                                                    this.edit_rule_proxy = chosen;
-                                                                                                                    cx.notify();
-                                                                                                                });
-                                                                                                            }),
+                                                                                                        PopupMenuItem::element(move |_, _| {
+                                                                                                            div()
+                                                                                                                .flex()
+                                                                                                                .items_center()
+                                                                                                                .min_w(px(0.0))
+                                                                                                                .text_xs()
+                                                                                                                .child(render_emoji_text(&t_disp, &em, 13.0))
+                                                                                                        })
+                                                                                                        .checked(t_val == edit_proxy_menu)
+                                                                                                        .on_click(move |_, _, cx| {
+                                                                                                            let chosen = t_val.clone();
+                                                                                                            v.update(cx, |this, cx| {
+                                                                                                                this.edit_rule_proxy = chosen;
+                                                                                                                cx.notify();
+                                                                                                            });
+                                                                                                        }),
                                                                                                     );
                                                                                                 }
                                                                                                 menu
@@ -3945,7 +4088,7 @@ impl ProfilesPageView {
                                                                                         } else {
                                                                                             p_c.primary
                                                                                         })
-                                                                                        .child(crate::components::flag_text(&r.proxy)),
+                                                                                        .child(render_emoji_text(&r.proxy, &emoji_list, 11.5)),
                                                                                 ),
                                                                         )
                                                                         .child(
@@ -4329,6 +4472,116 @@ impl ProfilesPageView {
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
     }
 
+    fn find_filtered_rule_pos(&self, rule_id: &str, cx: &App) -> Option<usize> {
+        let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
+        self.state
+            .read(cx)
+            .visual_rules
+            .iter()
+            .filter(|item| {
+                search_q.is_empty()
+                    || convert_visual_rule_to_string(item)
+                        .to_ascii_lowercase()
+                        .contains(&search_q)
+            })
+            .position(|item| item.id == rule_id)
+    }
+
+    fn animate_inline_rule_transition(
+        &mut self,
+        opening_id: Option<String>,
+        closing_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_anim_gen = self.edit_anim_gen.wrapping_add(1);
+        let gen = self.edit_anim_gen;
+
+        if crate::components::reduced_motion() {
+            self.edit_open_t = 1.0;
+            self.closing_edit_rule_id = None;
+            self.closing_edit_t = 0.0;
+            if let Some(ref id) = opening_id {
+                if let Some(p) = self.find_filtered_rule_pos(id, cx) {
+                    self.splice_rule_row(p);
+                }
+            }
+            if let Some(ref id) = closing_id {
+                if let Some(p) = self.find_filtered_rule_pos(id, cx) {
+                    self.splice_rule_row(p);
+                }
+            }
+            cx.notify();
+            return;
+        }
+
+        if opening_id.is_some() {
+            self.edit_open_t = 0.0;
+        } else {
+            self.edit_open_t = 1.0;
+        }
+        if let Some(ref cid) = closing_id {
+            self.closing_edit_rule_id = Some(cid.clone());
+            self.closing_edit_t = 1.0;
+        } else {
+            self.closing_edit_rule_id = None;
+            self.closing_edit_t = 0.0;
+        }
+
+        if let Some(ref id) = opening_id {
+            if let Some(p) = self.find_filtered_rule_pos(id, cx) {
+                self.splice_rule_row(p);
+            }
+        }
+        if let Some(ref id) = closing_id {
+            if let Some(p) = self.find_filtered_rule_pos(id, cx) {
+                self.splice_rule_row(p);
+            }
+        }
+        cx.notify();
+
+        const STEPS: u32 = 12;
+        cx.spawn(async move |this, cx| {
+            for step in 1..=STEPS {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(14))
+                    .await;
+                let linear = step as f32 / STEPS as f32;
+                let eased = 1.0 - (1.0 - linear).powi(3);
+                let finished = step == STEPS;
+                let keep = this
+                    .update(cx, |page, cx| {
+                        if page.edit_anim_gen != gen {
+                            return false;
+                        }
+                        if let Some(ref oid) = opening_id {
+                            page.edit_open_t = if finished { 1.0 } else { eased };
+                            if let Some(p) = page.find_filtered_rule_pos(oid, cx) {
+                                page.splice_rule_row(p);
+                            }
+                        }
+                        if let Some(ref cid) = closing_id {
+                            if finished {
+                                page.closing_edit_rule_id = None;
+                                page.closing_edit_t = 0.0;
+                            } else {
+                                page.closing_edit_t = (1.0 - eased).max(0.0);
+                            }
+                            if let Some(p) = page.find_filtered_rule_pos(cid, cx) {
+                                page.splice_rule_row(p);
+                            }
+                        }
+                        cx.notify();
+                        !finished
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn begin_inline_rule_edit(
         &mut self,
         rule_id: &str,
@@ -4346,27 +4599,10 @@ impl ProfilesPageView {
         else {
             return;
         };
-        // If another row was already expanded, re-measure it back to compact height
-        if let Some(prev_id) = self.editing_rule_id.as_deref() {
-            if prev_id != rule_id {
-                let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
-                let prev_pos = self
-                    .state
-                    .read(cx)
-                    .visual_rules
-                    .iter()
-                    .filter(|item| {
-                        search_q.is_empty()
-                            || convert_visual_rule_to_string(item)
-                                .to_ascii_lowercase()
-                                .contains(&search_q)
-                    })
-                    .position(|item| item.id == prev_id);
-                if let Some(pp) = prev_pos {
-                    self.splice_rule_row(pp);
-                }
-            }
-        }
+        let prev_id = self
+            .editing_rule_id
+            .clone()
+            .filter(|id| id.as_str() != rule_id);
         // Preserve existing rule proxy target even if it comes from a proxy-provider or external group
         self.state.update(cx, |s, _| {
             if !r.proxy.trim().is_empty() && !s.rule_editor_targets.iter().any(|t| t == &r.proxy) {
@@ -4379,23 +4615,27 @@ impl ProfilesPageView {
         self.edit_rule_src = r.additional_params.iter().any(|p| p.eq_ignore_ascii_case("src"));
         let is_match = r.rule_type.eq_ignore_ascii_case("MATCH");
         self.edit_rule_payload_input.update(cx, |inp, cx| inp.set_value(r.payload, window, cx));
-        self.editing_rule_id = Some(r.id);
-        self.splice_rule_row(list_pos);
+        let opened_id = r.id.clone();
+        self.editing_rule_id = Some(opened_id.clone());
+        self.animate_inline_rule_transition(Some(opened_id), prev_id, cx);
         self.rule_list_state.scroll_to_reveal_item(list_pos);
         if !is_match {
             let handle = self.edit_rule_payload_input.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
         }
-        cx.notify();
     }
 
     fn cancel_inline_rule_edit(&mut self, list_pos: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing_rule_id = None;
+        let closing_id = self.editing_rule_id.take();
         self.edit_rule_no_resolve = false;
         self.edit_rule_src = false;
         self.edit_rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
-        self.splice_rule_row(list_pos);
-        cx.notify();
+        if closing_id.is_some() {
+            self.animate_inline_rule_transition(None, closing_id, cx);
+        } else {
+            self.splice_rule_row(list_pos);
+            cx.notify();
+        }
     }
 
     fn apply_inline_rule_edit(&mut self, rule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -4428,20 +4668,6 @@ impl ProfilesPageView {
             additional_params.push("src".to_string());
         }
 
-        let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
-        let list_pos = self
-            .state
-            .read(cx)
-            .visual_rules
-            .iter()
-            .filter(|item| {
-                search_q.is_empty()
-                    || convert_visual_rule_to_string(item)
-                        .to_ascii_lowercase()
-                        .contains(&search_q)
-            })
-            .position(|item| item.id == rule_id);
-
         self.state.update(cx, |s, cx| {
             if let Some(item) = s.visual_rules.iter_mut().find(|r| r.id == rule_id) {
                 item.rule_type = rule_type_name.clone();
@@ -4458,14 +4684,11 @@ impl ProfilesPageView {
                 cx.notify();
             }
         });
-        self.editing_rule_id = None;
+        let closing_id = self.editing_rule_id.take();
         self.edit_rule_no_resolve = false;
         self.edit_rule_src = false;
         self.edit_rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
-        if let Some(pos) = list_pos {
-            self.splice_rule_row(pos);
-        }
-        cx.notify();
+        self.animate_inline_rule_transition(None, closing_id.or_else(|| Some(rule_id.to_string())), cx);
     }
 
     fn render_config_diff_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

@@ -1844,7 +1844,9 @@ impl ConnectionsPageView {
                                                     .text_color(p.muted_foreground)
                                                     .child(action_lbl),
                                             )
-                                            .child(
+                                            .child({
+                                                let emoji_btn = Rc::new(self.state.read(cx).emoji_paths.clone());
+                                                let emoji_menu = emoji_btn.clone();
                                                 Button::new("qr-action-select")
                                                     .w_full()
                                                     .h(px(34.0))
@@ -1852,7 +1854,13 @@ impl ConnectionsPageView {
                                                     .text_xs()
                                                     .outline()
                                                     .dropdown_caret(true)
-                                                    .label(cur_action_lbl)
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w(px(0.0))
+                                                            .overflow_hidden()
+                                                            .child(render_emoji_text(&cur_action_lbl, &emoji_btn, 13.0)),
+                                                    )
                                                     .dropdown_menu(move |mut menu, _, _| {
                                                         menu = menu
                                                             .min_w(px(220.0))
@@ -1860,22 +1868,31 @@ impl ConnectionsPageView {
                                                             .scrollable(true);
                                                         for (val, lbl) in &action_options {
                                                             let val_c = val.clone();
+                                                            let lbl_c = lbl.clone();
+                                                            let em = emoji_menu.clone();
                                                             let view_c = view_action.clone();
                                                             menu = menu.item(
-                                                                PopupMenuItem::new(lbl.clone())
-                                                                    .checked(*val == cur_proxy)
-                                                                    .on_click(move |_, _, cx| {
-                                                                        let next = val_c.clone();
-                                                                        view_c.update(cx, |this, cx| {
-                                                                            this.quick_rule_target_proxy = next;
-                                                                            cx.notify();
-                                                                        });
-                                                                    }),
+                                                                PopupMenuItem::element(move |_, _| {
+                                                                    div()
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .min_w(px(0.0))
+                                                                        .text_xs()
+                                                                        .child(render_emoji_text(&lbl_c, &em, 13.0))
+                                                                })
+                                                                .checked(*val == cur_proxy)
+                                                                .on_click(move |_, _, cx| {
+                                                                    let next = val_c.clone();
+                                                                    view_c.update(cx, |this, cx| {
+                                                                        this.quick_rule_target_proxy = next;
+                                                                        cx.notify();
+                                                                    });
+                                                                }),
                                                             );
                                                         }
                                                         menu
-                                                    }),
-                                            ),
+                                                    })
+                                            }),
                                     )
                                     .child(
                                         div()
