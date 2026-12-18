@@ -298,6 +298,25 @@ pub trait DesktopHooks: Send + Sync {
     ) -> BoxFuture<Option<(Option<ProxyIpInfo>, Vec<ServiceCheckResult>)>> {
         Box::pin(async { None })
     }
+    /// Validate custom rule overrides against Mihomo (`mihomo -t` quarantine loop) or locally,
+    /// returning the updated rules with `validation_error` assigned to any invalid user rule.
+    fn validate_profile_rules(
+        &self,
+        _profile_yaml: String,
+        rules: Vec<qzyrium_core::CustomRuleItem>,
+    ) -> BoxFuture<Result<Vec<qzyrium_core::CustomRuleItem>>> {
+        Box::pin(async move {
+            Ok(qzyrium_core::rule_editor::quarantine_invalid_rules_local(rules))
+        })
+    }
+    /// Validate raw profile YAML + custom rules before writing to disk.
+    fn validate_profile_yaml(
+        &self,
+        _profile_yaml: String,
+        _custom_rules: Vec<qzyrium_core::CustomRuleItem>,
+    ) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
     fn enter_core_only(&self) {}
     /// Stop core, restore system proxy, stop watchdogs, and mark the app as shutting down
     /// before spawning a self-update installer so no file locks or open windows conflict.
@@ -3136,19 +3155,50 @@ impl AppState {
         let services = self.services.clone();
         let is_active = self.profiles_ui.active_id.as_deref() == Some(profile_id.as_str());
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move { services.profiles.save_custom_rules(&profile_id, overrides).await })
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    let profile_yaml = services.profiles.get_profile_content(&profile_id).await?;
+                    let validated = services
+                        .hooks
+                        .validate_profile_rules(profile_yaml, overrides)
+                        .await?;
+                    let quarantined_count = validated
+                        .iter()
+                        .filter(|r| !r.is_deleted && r.validation_error.is_some())
+                        .count();
+                    let updated = services
+                        .profiles
+                        .save_custom_rules(&profile_id, validated)
+                        .await?;
+                    Ok::<(ProfileItem, usize), anyhow::Error>((updated, quarantined_count))
+                })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 match res {
-                    Ok(updated) => {
+                    Ok((updated, quarantined_count)) => {
+                        let merged = merge_rule_overrides(&s.visual_base_rules, &updated.custom_rules);
+                        s.visual_rules = merged;
                         if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id) {
                             *p = updated;
                         }
                         s.rule_editor_dirty = false;
+                        s.rule_editor_error = None;
                         s.finish_close("prof-rule-ed-backdrop");
-                        let msg = cx.t("profiles", "rulesSaved");
-                        s.push_toast(msg, ToastKind::Success, cx);
+                        if quarantined_count > 0 {
+                            let count_s = quarantined_count.to_string();
+                            let msg = cx.t_args(
+                                "profiles",
+                                "rulesSavedWithQuarantined",
+                                &[("count", &count_s)],
+                            );
+                            s.push_toast(msg, ToastKind::Warning, cx);
+                        } else {
+                            let msg = cx.t("profiles", "rulesSaved");
+                            s.push_toast(msg, ToastKind::Success, cx);
+                        }
                         if is_active {
                             s.reload_core_if_running(cx);
                         }

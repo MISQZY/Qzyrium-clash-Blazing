@@ -164,6 +164,7 @@
   "disabledShort": "Off",
   "subscriptionUrlRequired": "Subscription URL is required",
   "rulesSaved": "Rules saved",
+  "rulesSavedWithQuarantined": "Rules saved ({count} invalid rule(s) disabled)",
   "profileAdded": "Added: {name}",
   "profileUpdated": "Updated: {name}",
   "profileDeleted": "Profile deleted",

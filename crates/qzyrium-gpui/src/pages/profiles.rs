@@ -121,6 +121,7 @@ pub struct ProfilesPageView {
     rule_search_input: Entity<InputState>,
     rule_list_scroll: UniformListScrollHandle,
     editing_rule_id: Option<String>,
+    editing_rule_unknown_type: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -193,6 +194,7 @@ impl ProfilesPageView {
             rule_search_input,
             rule_list_scroll: UniformListScrollHandle::new(),
             editing_rule_id: None,
+            editing_rule_unknown_type: None,
             _subs: vec![sub, sub_rule_search],
         }
     }
@@ -253,6 +255,7 @@ impl Render for ProfilesPageView {
             self.rule_editor_loaded_id = rule_editor_id.clone();
             self.rule_yaml_mode = false;
             self.editing_rule_id = None;
+            self.editing_rule_unknown_type = None;
             self.rule_target_idx = 0;
             self.rule_no_resolve = false;
             self.rule_src = false;
@@ -271,6 +274,7 @@ impl Render for ProfilesPageView {
                 .any(|r| r.id == *edit_id)
             {
                 self.editing_rule_id = None;
+                self.editing_rule_unknown_type = None;
             }
         }
 
@@ -2879,6 +2883,7 @@ impl ProfilesPageView {
                                                                         cx.notify();
                                                                     });
                                                                     this.editing_rule_id = None;
+                                                                    this.editing_rule_unknown_type = None;
                                                                     this.rule_yaml_mode = false;
                                                                 }
                                                                 Err(e) => {
@@ -2909,6 +2914,7 @@ impl ProfilesPageView {
                                                                 inp.set_value(yaml, window, cx);
                                                             });
                                                             this.editing_rule_id = None;
+                                                            this.editing_rule_unknown_type = None;
                                                             this.rule_yaml_mode = true;
                                                             cx.notify();
                                                         }
@@ -2981,7 +2987,11 @@ impl ProfilesPageView {
                                                             .font_family("Consolas")
                                                             .outline()
                                                             .dropdown_caret(true)
-                                                            .label(def.name)
+                                                            .label(
+                                                                self.editing_rule_unknown_type
+                                                                    .clone()
+                                                                    .unwrap_or_else(|| def.name.to_string()),
+                                                            )
                                                             .dropdown_menu(move |mut menu, _, _| {
                                                                 menu = menu
                                                                     .min_w(px(286.0))
@@ -2995,6 +3005,7 @@ impl ProfilesPageView {
                                                                             .on_click(move |_, _, cx| {
                                                                                 view_c.update(cx, |this, cx| {
                                                                                     this.rule_type_idx = i;
+                                                                                    this.editing_rule_unknown_type = None;
                                                                                     if !supports_no_resolve(d.name) {
                                                                                         this.rule_no_resolve = false;
                                                                                     }
@@ -3229,6 +3240,7 @@ impl ProfilesPageView {
                                                                 .cursor_pointer()
                                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                                     this.editing_rule_id = None;
+                                                                    this.editing_rule_unknown_type = None;
                                                                     this.rule_no_resolve = false;
                                                                     this.rule_src = false;
                                                                     this.rule_payload_input.update(cx, |i, cx| i.set_value("", window, cx));
@@ -3397,7 +3409,7 @@ impl ProfilesPageView {
                                                                                 div()
                                                                                     .flex_1()
                                                                                     .min_w(px(0.0))
-                                                                                    .when(!is_enabled && !is_del, |el| el.opacity(0.5))
+                                                                                    .when((!is_enabled || val_err.is_some()) && !is_del, |el| el.opacity(0.55))
                                                                                     .flex()
                                                                                     .items_center()
                                                                                     .gap(px(6.0))
@@ -3596,6 +3608,7 @@ impl ProfilesPageView {
                                                                                                     let _ = page_del.update(cx, |page, cx| {
                                                                                                         if page.editing_rule_id.as_deref() == Some(rule_id_del.as_str()) {
                                                                                                             page.editing_rule_id = None;
+                                                                                                            page.editing_rule_unknown_type = None;
                                                                                                             page.rule_payload_input.update(cx, |i, cx| i.set_value("", window, cx));
                                                                                                             cx.notify();
                                                                                                         }
@@ -3680,16 +3693,6 @@ impl ProfilesPageView {
                                                     let base = this.state.read(cx).visual_base_rules.clone();
                                                     match parse_yaml_to_visual_rules(&yaml, &base) {
                                                         Ok(parsed) => {
-                                                            if let Some(bad) = parsed
-                                                                .iter()
-                                                                .find(|r| !r.is_deleted && r.enabled && r.validation_error.is_some())
-                                                            {
-                                                                let err_msg = bad.validation_error.clone().unwrap_or_default();
-                                                                st_save.update(cx, |s, cx| {
-                                                                    s.push_toast(err_msg, ToastKind::Error, cx);
-                                                                });
-                                                                return;
-                                                            }
                                                             st_save.update(cx, |s, cx| {
                                                                 s.visual_rules = parsed;
                                                                 s.save_profile_visual_rules(cx);
@@ -3785,6 +3788,9 @@ impl ProfilesPageView {
         };
         if let Some(ti) = RULE_DEFINITIONS.iter().position(|d| d.name.eq_ignore_ascii_case(&r.rule_type)) {
             self.rule_type_idx = ti;
+            self.editing_rule_unknown_type = None;
+        } else {
+            self.editing_rule_unknown_type = Some(r.rule_type.clone());
         }
         // Preserve existing rule proxy target even if it comes from a proxy-provider or external group
         let target_idx = self.state.update(cx, |s, _| {
@@ -3807,14 +3813,21 @@ impl ProfilesPageView {
 
     fn apply_visual_rule_edit(&mut self, rule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let def = &RULE_DEFINITIONS[self.rule_type_idx % RULE_DEFINITIONS.len()];
-        let payload = if def.name == "MATCH" {
+        let rule_type_name = self
+            .editing_rule_unknown_type
+            .clone()
+            .unwrap_or_else(|| def.name.to_string());
+        let is_match = rule_type_name.eq_ignore_ascii_case("MATCH");
+        let payload = if is_match {
             String::new()
         } else {
             self.rule_payload_input.read(cx).value().trim().to_string()
         };
-        if let Err(err) = validate_rule_payload(def.name, &payload) {
-            self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
-            return;
+        if self.editing_rule_unknown_type.is_none() {
+            if let Err(err) = validate_rule_payload(&rule_type_name, &payload) {
+                self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+                return;
+            }
         }
         let targets = self.state.read(cx).rule_editor_targets.clone();
         let proxy = targets
@@ -3826,15 +3839,15 @@ impl ProfilesPageView {
             return;
         }
         let mut additional_params = Vec::new();
-        if self.rule_no_resolve && supports_no_resolve(def.name) {
+        if self.rule_no_resolve && supports_no_resolve(&rule_type_name) {
             additional_params.push("no-resolve".to_string());
         }
-        if self.rule_src && supports_src(def.name) {
+        if self.rule_src && supports_src(&rule_type_name) {
             additional_params.push("src".to_string());
         }
         self.state.update(cx, |s, cx| {
             if let Some(item) = s.visual_rules.iter_mut().find(|r| r.id == rule_id) {
-                item.rule_type = def.name.to_string();
+                item.rule_type = rule_type_name.clone();
                 item.payload = payload;
                 item.proxy = proxy;
                 item.additional_params = additional_params;
@@ -3849,6 +3862,7 @@ impl ProfilesPageView {
             }
         });
         self.editing_rule_id = None;
+        self.editing_rule_unknown_type = None;
         self.rule_no_resolve = false;
         self.rule_src = false;
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));

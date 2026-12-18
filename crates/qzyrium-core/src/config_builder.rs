@@ -1,5 +1,5 @@
 use crate::models::{CustomRuleItem, EffectiveCoreSummary};
-use crate::rule_editor::resolve_effective_rules;
+use crate::rule_editor::resolve_effective_rules_with_ids;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value as Json};
 
@@ -225,6 +225,24 @@ impl ActiveConfigBuilder {
         profile_yaml: &str,
         custom_rules: &[CustomRuleItem],
     ) -> Result<(String, EffectiveCoreSummary)> {
+        let (rendered, effective, _) = self.render_internal(profile_yaml, custom_rules)?;
+        Ok((rendered, effective))
+    }
+
+    pub fn render_with_rule_ids(
+        &self,
+        profile_yaml: &str,
+        custom_rules: &[CustomRuleItem],
+    ) -> Result<(String, Vec<Option<String>>)> {
+        let (rendered, _, rule_ids) = self.render_internal(profile_yaml, custom_rules)?;
+        Ok((rendered, rule_ids))
+    }
+
+    fn render_internal(
+        &self,
+        profile_yaml: &str,
+        custom_rules: &[CustomRuleItem],
+    ) -> Result<(String, EffectiveCoreSummary, Vec<Option<String>>)> {
         let mut doc = Self::parse_profile(profile_yaml)?;
         let kernel = &self.settings["kernel"];
         let profile_mixed = doc
@@ -395,20 +413,23 @@ impl ActiveConfigBuilder {
             doc["geodata-mode"] = json!(false);
         }
 
-        // Apply custom rules non-destructively
-        if !custom_rules.is_empty() {
-            let base_rules: Vec<String> = doc
-                .get("rules")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let merged = resolve_effective_rules(&base_rules, custom_rules);
+        // Apply custom rules non-destructively and preserve per-index custom rule ID attribution
+        let base_rules: Vec<String> = doc
+            .get("rules")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rule_ids = if !custom_rules.is_empty() {
+            let (merged, ids) = resolve_effective_rules_with_ids(&base_rules, custom_rules);
             doc["rules"] = json!(merged);
-        }
+            ids
+        } else {
+            vec![None; base_rules.len()]
+        };
 
         // Apply Resources section override if present (strict allowlist so security fields cannot be overridden)
         if let Some(res_obj) = kernel.get("resources").and_then(|v| v.as_object()) {
@@ -714,7 +735,7 @@ impl ActiveConfigBuilder {
         }
 
         let rendered = serde_yaml::to_string(&doc)?;
-        Ok((rendered, effective))
+        Ok((rendered, effective, rule_ids))
     }
 }
 

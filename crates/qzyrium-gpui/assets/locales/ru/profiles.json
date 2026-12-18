@@ -164,6 +164,7 @@
   "disabledShort": "Выкл.",
   "subscriptionUrlRequired": "Укажите ссылку на подписку",
   "rulesSaved": "Правила сохранены",
+  "rulesSavedWithQuarantined": "Правила сохранены (отключено с ошибкой: {count})",
   "profileAdded": "Добавлен профиль: {name}",
   "profileUpdated": "Обновлён профиль: {name}",
   "profileDeleted": "Профиль удалён",

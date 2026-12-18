@@ -1,8 +1,13 @@
 use crate::models::CustomRuleItem;
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RuleTypeDef {
@@ -757,6 +762,7 @@ pub fn to_custom_rules(rule_items: &[VisualRuleItem]) -> Vec<CustomRuleItem> {
             && !rule.is_deleted
             && replacement_rule.is_none()
             && rule.enabled
+            && rule.validation_error.is_none()
         {
             continue;
         }
@@ -792,10 +798,15 @@ pub fn to_custom_rules(rule_items: &[VisualRuleItem]) -> Vec<CustomRuleItem> {
     out
 }
 
-/// Resolve final Mihomo `rules:` string array from base YAML rules + custom overrides.
-pub fn resolve_effective_rules(base_rules: &[String], overrides: &[CustomRuleItem]) -> Vec<String> {
+/// Resolve final Mihomo `rules:` string array from base YAML rules + custom overrides,
+/// returning both the emitted rule strings and a parallel `Vec<Option<String>>` mapping each
+/// effective rule index back to its `CustomRuleItem.id` (`None` for untouched base rules).
+pub fn resolve_effective_rules_with_ids(
+    base_rules: &[String],
+    overrides: &[CustomRuleItem],
+) -> (Vec<String>, Vec<Option<String>>) {
     if overrides.is_empty() {
-        return base_rules.to_vec();
+        return (base_rules.to_vec(), vec![None; base_rules.len()]);
     }
     let mut counts: HashMap<&str, usize> = HashMap::with_capacity(base_rules.len());
     let base_visual: Vec<VisualRuleItem> = base_rules
@@ -815,49 +826,230 @@ pub fn resolve_effective_rules(base_rules: &[String], overrides: &[CustomRuleIte
         })
         .collect();
 
-    merge_rule_overrides(&base_visual, overrides)
-        .into_iter()
-        .filter(|r| {
-            if r.is_deleted || !r.enabled || r.validation_error.is_some() {
-                return false;
+    let merged = merge_rule_overrides(&base_visual, overrides);
+    let mut rules_out = Vec::with_capacity(merged.len());
+    let mut ids_out = Vec::with_capacity(merged.len());
+
+    for mut r in merged {
+        if r.is_deleted || !r.enabled || r.validation_error.is_some() {
+            continue;
+        }
+        let rendered = convert_visual_rule_to_string(&r);
+        let is_replaced_base = r
+            .source_rule
+            .as_deref()
+            .is_some_and(|src| canonical_rule_string(src) != rendered);
+        if r.is_custom || is_replaced_base {
+            if validate_visual_rule(&r).is_err() {
+                continue;
             }
-            let is_replaced_base = r
-                .source_rule
-                .as_deref()
-                .is_some_and(|src| canonical_rule_string(src) != convert_visual_rule_to_string(r));
-            if r.is_custom || is_replaced_base {
-                if validate_visual_rule(r).is_err() {
-                    return false;
+            rules_out.push(rendered);
+            ids_out.push(Some(r.id));
+        } else {
+            rules_out.push(r.source_rule.take().unwrap_or(rendered));
+            ids_out.push(None);
+        }
+    }
+
+    (rules_out, ids_out)
+}
+
+/// Resolve final Mihomo `rules:` string array from base YAML rules + custom overrides.
+pub fn resolve_effective_rules(base_rules: &[String], overrides: &[CustomRuleItem]) -> Vec<String> {
+    resolve_effective_rules_with_ids(base_rules, overrides).0
+}
+
+/// Quarantine locally-invalid custom/replaced rules by assigning `validation_error`,
+/// while clearing stale `validation_error` on valid enabled rules so repaired rules recover.
+pub fn quarantine_invalid_rules_local(mut rules: Vec<CustomRuleItem>) -> Vec<CustomRuleItem> {
+    for r in &mut rules {
+        if r.is_deleted || !r.enabled {
+            continue;
+        }
+        let is_custom_or_replaced = r.source_rule.is_none() || r.replacement_rule.is_some();
+        if !is_custom_or_replaced {
+            r.validation_error = None;
+            continue;
+        }
+        let vis = if let Some(ref repl) = r.replacement_rule {
+            parse_rule_string_with_id(repl, false, r.id.clone())
+        } else {
+            VisualRuleItem {
+                id: r.id.clone(),
+                rule_type: r.rule_type.clone(),
+                payload: r.payload.clone(),
+                proxy: r.proxy.clone(),
+                additional_params: r.additional_params.clone(),
+                position: r.position.clone(),
+                is_custom: true,
+                is_deleted: false,
+                offset: r.offset,
+                source_rule: r.source_rule.clone(),
+                source_occurrence: r.source_occurrence,
+                is_moved: false,
+                enabled: true,
+                validation_error: None,
+            }
+        };
+        r.validation_error = validate_visual_rule(&vis).err();
+    }
+    rules
+}
+
+/// Parse a `rules[N]` error from Mihomo `-t` output.
+pub fn parse_mihomo_rule_error(output: &str) -> Option<(usize, String)> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)rules\[(\d+)\]([^\r\n]*)").expect("valid rule error regex")
+    });
+    for line in output.lines() {
+        if let Some(caps) = re.captures(line) {
+            if let Ok(idx) = caps[1].parse::<usize>() {
+                let tail = caps
+                    .get(2)
+                    .map(|m| m.as_str().trim())
+                    .unwrap_or("")
+                    .trim_end_matches('"')
+                    .trim_start_matches(':')
+                    .trim();
+                let detail = if tail.is_empty() {
+                    format!("rules[{}] validation failed", idx)
+                } else {
+                    tail.to_string()
+                };
+                return Some((idx, detail));
+            }
+        }
+    }
+    None
+}
+
+struct TempValidateFileGuard(PathBuf);
+
+impl Drop for TempValidateFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Validate custom rules against Mihomo (`mihomo -t`) in a quarantine loop:
+/// 1. Locally validates enabled custom/replaced rules first (quarantining syntax/type errors).
+/// 2. Iteratively runs `mihomo -t` on the synthesized config; if Mihomo reports a `rules[N]`
+///    error pointing to a user-owned rule, assigns `validation_error` to that rule and retries
+///    so valid rules still apply and the faulty rule is safely preserved in quarantine.
+/// 3. Base-profile, provider, timeout, or non-rule Mihomo failures remain fatal errors.
+pub async fn validate_rules_with_mihomo(
+    builder: &crate::config_builder::ActiveConfigBuilder,
+    profile_yaml: &str,
+    rules: Vec<CustomRuleItem>,
+    mihomo_binary: &Path,
+    run_dir: &Path,
+) -> Result<Vec<CustomRuleItem>> {
+    let mut rules = quarantine_invalid_rules_local(rules);
+    if !mihomo_binary.exists() {
+        return Ok(rules);
+    }
+
+    tokio::fs::create_dir_all(run_dir)
+        .await
+        .with_context(|| format!("Failed to create validation directory {:?}", run_dir))?;
+
+    let temp_path = run_dir.join(format!(".validate-{}.yaml", uuid::Uuid::new_v4()));
+    let _guard = TempValidateFileGuard(temp_path.clone());
+
+    let max_iters = rules.len().saturating_add(2);
+    let mut quarantined_ids: HashSet<String> = HashSet::new();
+
+    for _ in 0..max_iters {
+        let (rendered, rule_ids) = builder.render_with_rule_ids(profile_yaml, &rules)?;
+        tokio::fs::write(&temp_path, rendered.as_bytes())
+            .await
+            .context("Failed to write temporary validation config")?;
+
+        let mut cmd = tokio::process::Command::new(mihomo_binary);
+        cmd.kill_on_drop(true);
+        cmd.arg("-t")
+            .arg("-d")
+            .arg(run_dir)
+            .arg("-f")
+            .arg(&temp_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("Failed to spawn Mihomo validator {:?}", mihomo_binary))?;
+        let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+            .await
+            .map_err(|_| anyhow::anyhow!("Mihomo config validation timed out after 15s"))?
+            .context("Failed to wait for Mihomo validation process")?;
+
+        if output.status.success() {
+            return Ok(rules);
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let combined = format!("{}\n{}", stdout, stderr);
+
+        if let Some((rule_idx, detail)) = parse_mihomo_rule_error(&combined) {
+            if let Some(Some(rule_id)) = rule_ids.get(rule_idx) {
+                if quarantined_ids.insert(rule_id.clone()) {
+                    if let Some(target) = rules.iter_mut().find(|r| r.id == *rule_id) {
+                        target.validation_error = Some(detail);
+                        continue;
+                    }
                 }
             }
-            true
-        })
-        .map(|mut r| {
-            let rendered = convert_visual_rule_to_string(&r);
-            let is_replaced_base = r
-                .source_rule
-                .as_deref()
-                .is_some_and(|src| canonical_rule_string(src) != rendered);
-            if !r.is_custom && !is_replaced_base {
-                r.source_rule.take().unwrap_or(rendered)
-            } else {
-                rendered
-            }
-        })
-        .collect()
+            bail!("Base profile rule error: {}", detail);
+        }
+
+        let summary = combined
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .rev()
+            .find(|l| {
+                let low = l.to_ascii_lowercase();
+                low.contains("fatal") || low.contains("error") || low.contains("failed")
+            })
+            .or_else(|| combined.lines().map(str::trim).filter(|l| !l.is_empty()).last())
+            .unwrap_or("Mihomo config test failed");
+        bail!("Mihomo config validation failed: {}", summary);
+    }
+
+    bail!("Rule validation exceeded maximum quarantine iterations")
 }
 
 /// Serialize visual rules to editable YAML (`rules:` array, plus optional `disabled:` list).
+/// Quarantined rules (`validation_error.is_some()`) are emitted into `disabled:` as metadata
+/// objects so their `enabled` state and error details survive YAML round-trips cleanly.
 pub fn serialize_rules_to_yaml(rules: &[VisualRuleItem]) -> String {
     let active: Vec<String> = rules
         .iter()
-        .filter(|r| !r.is_deleted && r.enabled)
+        .filter(|r| !r.is_deleted && r.enabled && r.validation_error.is_none())
         .map(convert_visual_rule_to_string)
         .collect();
-    let disabled: Vec<String> = rules
+    let disabled: Vec<Value> = rules
         .iter()
-        .filter(|r| !r.is_deleted && !r.enabled)
-        .map(convert_visual_rule_to_string)
+        .filter(|r| !r.is_deleted && (!r.enabled || r.validation_error.is_some()))
+        .map(|r| {
+            let rule_str = convert_visual_rule_to_string(r);
+            if let Some(ref err) = r.validation_error {
+                serde_json::json!({
+                    "rule": rule_str,
+                    "enabled": r.enabled,
+                    "validationError": err,
+                })
+            } else {
+                Value::String(rule_str)
+            }
+        })
         .collect();
     if disabled.is_empty() {
         serde_yaml::to_string(&serde_json::json!({ "rules": active })).unwrap_or_default()
@@ -900,15 +1092,57 @@ fn lis_positions(seq: &[usize]) -> HashSet<usize> {
     keep
 }
 
-fn read_yaml_string_list(arr: &[Value], field_name: &str) -> Result<Vec<String>, String> {
+#[derive(Debug, Clone)]
+struct ParsedYamlRuleEntry {
+    rule: String,
+    enabled: Option<bool>,
+    validation_error: Option<String>,
+}
+
+fn read_yaml_rule_entries(arr: &[Value], field_name: &str) -> Result<Vec<ParsedYamlRuleEntry>, String> {
     let mut out = Vec::with_capacity(arr.len());
     for entry in arr {
-        let Some(s) = entry.as_str() else {
-            return Err(format!("Invalid YAML: '{}' entries must be strings", field_name));
-        };
-        let trimmed = s.trim();
-        if !trimmed.is_empty() {
-            out.push(trimmed.to_string());
+        match entry {
+            Value::String(s) => {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    out.push(ParsedYamlRuleEntry {
+                        rule: trimmed.to_string(),
+                        enabled: None,
+                        validation_error: None,
+                    });
+                }
+            }
+            Value::Object(map) => {
+                let Some(rule_str) = map.get("rule").and_then(|v| v.as_str()).map(str::trim) else {
+                    return Err(format!(
+                        "Invalid YAML: '{}' object entries must contain a string 'rule' field",
+                        field_name
+                    ));
+                };
+                if rule_str.is_empty() {
+                    continue;
+                }
+                let enabled = map.get("enabled").and_then(|v| v.as_bool());
+                let validation_error = map
+                    .get("validationError")
+                    .or_else(|| map.get("validation_error"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                out.push(ParsedYamlRuleEntry {
+                    rule: rule_str.to_string(),
+                    enabled,
+                    validation_error,
+                });
+            }
+            _ => {
+                return Err(format!(
+                    "Invalid YAML: '{}' entries must be strings or rule objects",
+                    field_name
+                ));
+            }
         }
     }
     Ok(out)
@@ -916,7 +1150,8 @@ fn read_yaml_string_list(arr: &[Value], field_name: &str) -> Result<Vec<String>,
 
 /// Parse edited YAML text back into visual rules while matching against original base rules.
 /// Accepts flat `rules:` (with optional `disabled:`) / sequence as well as classic override
-/// format (`prepend`/`append`/`delete`/`disabled`).
+/// format (`prepend`/`append`/`delete`/`disabled`), supporting both plain rule strings and
+/// `{ rule, enabled, validationError }` metadata objects.
 pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]) -> Result<Vec<VisualRuleItem>, String> {
     let doc: Value = crate::config_builder::parse_yaml_to_json(yaml_text)
         .map_err(|e| format!("Invalid YAML: {}", e))?;
@@ -928,32 +1163,46 @@ pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]
             || doc.get("delete").is_some()
             || doc.get("disabled").is_some())
     {
-        let read_list = |key: &str| -> Result<Vec<String>, String> {
+        let read_entries = |key: &str| -> Result<Vec<ParsedYamlRuleEntry>, String> {
             match doc.get(key) {
                 None | Some(Value::Null) => Ok(Vec::new()),
-                Some(Value::Array(arr)) => read_yaml_string_list(arr, key),
+                Some(Value::Array(arr)) => read_yaml_rule_entries(arr, key),
                 Some(_) => Err(format!("Invalid YAML: '{}' must be a sequence", key)),
             }
         };
-        let prepend = read_list("prepend")?;
-        let append = read_list("append")?;
-        let deleted: HashSet<String> = read_list("delete")?
+        let prepend = read_entries("prepend")?;
+        let append = read_entries("append")?;
+        let deleted: HashSet<String> = read_entries("delete")?
             .into_iter()
-            .map(|s| canonical_rule_string(&s))
+            .map(|e| canonical_rule_string(&e.rule))
             .collect();
-        let disabled: HashSet<String> = read_list("disabled")?
-            .into_iter()
-            .map(|s| canonical_rule_string(&s))
-            .collect();
+        let disabled_entries = read_entries("disabled")?;
+        let mut disabled_map: HashMap<String, ParsedYamlRuleEntry> = HashMap::new();
+        for e in &disabled_entries {
+            disabled_map.insert(canonical_rule_string(&e.rule), e.clone());
+        }
 
         let mut out: Vec<VisualRuleItem> = Vec::new();
-        for line in prepend {
-            let mut item = parse_rule_string(&line, true);
+        let mut consumed_disabled: HashSet<String> = HashSet::new();
+        for entry in prepend {
+            let canon = canonical_rule_string(&entry.rule);
+            let mut item = parse_rule_string(&entry.rule, true);
             item.position = Some("top".to_string());
-            if disabled.contains(&canonical_rule_string(&line)) {
-                item.enabled = false;
+            if let Some(dis) = disabled_map.get(&canon) {
+                consumed_disabled.insert(canon);
+                item.enabled = dis.enabled.unwrap_or(dis.validation_error.is_some());
+                item.validation_error = dis
+                    .validation_error
+                    .clone()
+                    .or_else(|| validate_visual_rule(&item).err());
+            } else {
+                if let Some(en) = entry.enabled {
+                    item.enabled = en;
+                }
+                item.validation_error = entry
+                    .validation_error
+                    .or_else(|| validate_visual_rule(&item).err());
             }
-            item.validation_error = validate_visual_rule(&item).err();
             out.push(item);
         }
         let mut match_tail = Vec::new();
@@ -967,8 +1216,10 @@ pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]
             if deleted.contains(&canon) {
                 item.is_deleted = true;
             }
-            if disabled.contains(&canon) {
-                item.enabled = false;
+            if let Some(dis) = disabled_map.get(&canon) {
+                consumed_disabled.insert(canon);
+                item.enabled = dis.enabled.unwrap_or(dis.validation_error.is_some());
+                item.validation_error = dis.validation_error.clone();
             }
             if item.rule_type.eq_ignore_ascii_case("MATCH") {
                 match_tail.push(item);
@@ -976,36 +1227,61 @@ pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]
                 out.push(item);
             }
         }
-        for line in append {
-            let mut item = parse_rule_string(&line, true);
+        for entry in append {
+            let canon = canonical_rule_string(&entry.rule);
+            let mut item = parse_rule_string(&entry.rule, true);
             item.position = Some("bottom".to_string());
-            if disabled.contains(&canonical_rule_string(&line)) {
-                item.enabled = false;
+            if let Some(dis) = disabled_map.get(&canon) {
+                consumed_disabled.insert(canon);
+                item.enabled = dis.enabled.unwrap_or(dis.validation_error.is_some());
+                item.validation_error = dis
+                    .validation_error
+                    .clone()
+                    .or_else(|| validate_visual_rule(&item).err());
+            } else {
+                if let Some(en) = entry.enabled {
+                    item.enabled = en;
+                }
+                item.validation_error = entry
+                    .validation_error
+                    .or_else(|| validate_visual_rule(&item).err());
             }
-            item.validation_error = validate_visual_rule(&item).err();
+            out.push(item);
+        }
+        for entry in disabled_entries {
+            let canon = canonical_rule_string(&entry.rule);
+            if consumed_disabled.contains(&canon) {
+                continue;
+            }
+            let mut item = parse_rule_string(&entry.rule, true);
+            item.position = Some("top".to_string());
+            item.enabled = entry.enabled.unwrap_or(entry.validation_error.is_some());
+            item.validation_error = entry
+                .validation_error
+                .or_else(|| validate_visual_rule(&item).err());
             out.push(item);
         }
         out.extend(match_tail);
         return Ok(out);
     }
 
-    let lines: Vec<String> = if let Some(val) = doc.get("rules") {
+    let entries: Vec<ParsedYamlRuleEntry> = if let Some(val) = doc.get("rules") {
         if val.is_null() {
             Vec::new()
         } else if let Some(arr) = val.as_array() {
-            read_yaml_string_list(arr, "rules")?
+            read_yaml_rule_entries(arr, "rules")?
         } else {
             return Err("YAML must contain a 'rules:' sequence".to_string());
         }
     } else if let Some(arr) = doc.as_array() {
-        read_yaml_string_list(arr, "rules")?
+        read_yaml_rule_entries(arr, "rules")?
     } else {
         return Err("YAML must contain a 'rules:' sequence".to_string());
     };
 
-    let disabled_lines: Vec<String> = match doc.get("disabled") {
+    let disabled_entries: Vec<ParsedYamlRuleEntry> = match doc.get("disabled") {
         None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(arr)) => read_yaml_string_list(arr, "disabled")?,
+        Some(Value::Array(arr)) => read_yaml_rule_entries(arr, "disabled")?,
         Some(_) => return Err("Invalid YAML: 'disabled' must be a sequence".to_string()),
     };
 
@@ -1021,28 +1297,32 @@ pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]
     }
 
     let mut matched_ids = HashSet::new();
-    let mut out = Vec::with_capacity(lines.len() + disabled_lines.len());
+    let mut out = Vec::with_capacity(entries.len() + disabled_entries.len());
     // Track (out_index, base_orig_index) for matched base rules to detect YAML reordering via LIS.
     let mut matched_order: Vec<(usize, usize)> = Vec::new();
 
-    for line in lines {
-        let canon = canonical_rule_string(&line);
+    for entry in entries {
+        let canon = canonical_rule_string(&entry.rule);
         if let Some(list) = base_lookup.get_mut(&canon) {
             if !list.is_empty() {
                 let (base_idx, base_item) = list.remove(0);
                 let mut matched = base_item.clone();
                 matched.is_deleted = false;
-                matched.enabled = true;
+                matched.enabled = entry.enabled.unwrap_or(true);
                 matched.is_moved = false;
+                matched.validation_error = entry.validation_error;
                 matched_ids.insert((matched.source_rule.clone(), matched.source_occurrence));
                 matched_order.push((out.len(), base_idx));
                 out.push(matched);
                 continue;
             }
         }
-        let mut custom = parse_rule_string(&line, true);
+        let mut custom = parse_rule_string(&entry.rule, true);
         custom.position = Some("top".to_string());
-        custom.validation_error = validate_visual_rule(&custom).err();
+        custom.enabled = entry.enabled.unwrap_or(true);
+        custom.validation_error = entry
+            .validation_error
+            .or_else(|| validate_visual_rule(&custom).err());
         out.push(custom);
     }
 
@@ -1055,24 +1335,30 @@ pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]
         }
     }
 
-    // Restore disabled rules without converting them into deleted rules.
-    for line in disabled_lines {
-        let canon = canonical_rule_string(&line);
+    // Restore disabled & quarantined rules without converting them into deleted rules.
+    for entry in disabled_entries {
+        let canon = canonical_rule_string(&entry.rule);
+        let restored_enabled = entry
+            .enabled
+            .unwrap_or_else(|| entry.validation_error.is_some());
         if let Some(list) = base_lookup.get_mut(&canon) {
             if !list.is_empty() {
                 let (_, base_item) = list.remove(0);
                 let mut matched = base_item.clone();
                 matched.is_deleted = false;
-                matched.enabled = false;
+                matched.enabled = restored_enabled;
+                matched.validation_error = entry.validation_error;
                 matched_ids.insert((matched.source_rule.clone(), matched.source_occurrence));
                 out.push(matched);
                 continue;
             }
         }
-        let mut custom = parse_rule_string(&line, true);
+        let mut custom = parse_rule_string(&entry.rule, true);
         custom.position = Some("top".to_string());
-        custom.enabled = false;
-        custom.validation_error = validate_visual_rule(&custom).err();
+        custom.enabled = restored_enabled;
+        custom.validation_error = entry
+            .validation_error
+            .or_else(|| validate_visual_rule(&custom).err());
         out.push(custom);
     }
 

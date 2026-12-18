@@ -772,6 +772,38 @@ impl DesktopHooks for DesktopBridgeHooks {
         })
     }
 
+    fn validate_profile_rules(
+        &self,
+        profile_yaml: String,
+        rules: Vec<qzyrium_core::CustomRuleItem>,
+    ) -> BoxFuture<Result<Vec<qzyrium_core::CustomRuleItem>>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let s = this.settings.get_value().await;
+            let builder = ActiveConfigBuilder::from_settings(s);
+            let binary = this.supervisor.binary_path().await;
+            if binary.exists() {
+                let run_dir_c = this.run_dir.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    qzyrium_desktop::process_manager::install_geo_resources(&run_dir_c);
+                })
+                .await;
+                qzyrium_core::rule_editor::validate_rules_with_mihomo(
+                    &builder,
+                    &profile_yaml,
+                    rules,
+                    &binary,
+                    &this.run_dir,
+                )
+                .await
+            } else {
+                Ok(qzyrium_core::rule_editor::quarantine_invalid_rules_local(
+                    rules,
+                ))
+            }
+        })
+    }
+
     fn enter_core_only(&self) {
         let _ = self.core_only_tx.send(());
     }

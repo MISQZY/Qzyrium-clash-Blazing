@@ -813,3 +813,228 @@ async fn test_rules_and_yaml_audit_regressions() {
     assert_eq!(updated.custom_rules.len(), 1);
     assert_eq!(updated.custom_rules[0].payload, "one.example");
 }
+
+#[tokio::test]
+async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
+    use qzyrium_core::rule_editor::{
+        parse_base_rules_from_yaml, parse_mihomo_rule_error, parse_yaml_to_visual_rules,
+        quarantine_invalid_rules_local, serialize_rules_to_yaml, validate_rules_with_mihomo,
+        VisualRuleItem,
+    };
+
+    // 1. parse_mihomo_rule_error parses typical Mihomo fatal output
+    let parsed_err = parse_mihomo_rule_error(
+        r#"time="2026-01-01" level=fatal msg="Parse config error: rules[2] [DOMAIN,a.com,NO-SUCH-GROUP] error: proxy [NO-SUCH-GROUP] not found""#,
+    );
+    assert!(parsed_err.is_some());
+    let (err_idx, err_detail) = parsed_err.unwrap();
+    assert_eq!(err_idx, 2);
+    assert!(err_detail.contains("NO-SUCH-GROUP"), "got: {}", err_detail);
+
+    // 2. render_with_rule_ids maps custom/replaced rules to Some(id) and untouched base rules to None
+    let profile_yaml = "proxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n      - DIRECT\nrules:\n  - DOMAIN,base.example,DIRECT\n  - MATCH,PROXY\n";
+    let settings = serde_json::json!({
+        "kernel": {
+            "mixedPort": 7895,
+            "controllerPort": 9095,
+            "mode": "rule",
+            "logLevel": "info",
+            "tun": { "enable": false }
+        }
+    });
+    let builder = ActiveConfigBuilder::from_settings(settings);
+    let custom_rules = vec![
+        CustomRuleItem {
+            id: "c-valid".into(),
+            rule_type: "DOMAIN".into(),
+            payload: "custom.example".into(),
+            proxy: "DIRECT".into(),
+            position: Some("top".into()),
+            offset: Some(0),
+            enabled: true,
+            ..Default::default()
+        },
+        CustomRuleItem {
+            id: "c-missing-group".into(),
+            rule_type: "DOMAIN".into(),
+            payload: "broken-group.example".into(),
+            proxy: "MISSING-GROUP".into(),
+            position: Some("top".into()),
+            offset: Some(1),
+            enabled: true,
+            ..Default::default()
+        },
+    ];
+    let (_rendered, rule_ids) = builder
+        .render_with_rule_ids(profile_yaml, &custom_rules)
+        .expect("render_with_rule_ids");
+    assert_eq!(
+        rule_ids,
+        vec![
+            Some("c-valid".to_string()),
+            Some("c-missing-group".to_string()),
+            None,
+            None
+        ]
+    );
+
+    // 3. Local quarantine catches unknown types & bad payloads, and clears when fixed
+    let local_q = quarantine_invalid_rules_local(vec![
+        CustomRuleItem {
+            id: "bad-type".into(),
+            rule_type: "INVALID-RULE-TYPE".into(),
+            payload: "x.com".into(),
+            proxy: "DIRECT".into(),
+            enabled: true,
+            ..Default::default()
+        },
+        CustomRuleItem {
+            id: "good".into(),
+            rule_type: "DOMAIN".into(),
+            payload: "good.example".into(),
+            proxy: "DIRECT".into(),
+            enabled: true,
+            validation_error: Some("stale error".into()),
+            ..Default::default()
+        },
+    ]);
+    assert!(local_q[0].validation_error.is_some());
+    assert!(local_q[1].validation_error.is_none());
+
+    // 4. YAML disabled: metadata round-trip preserves quarantined rule + error + enabled flag
+    let base = parse_base_rules_from_yaml(profile_yaml);
+    let mut visual = base.clone();
+    visual.insert(
+        0,
+        VisualRuleItem {
+            id: "q1".into(),
+            rule_type: "DOMAIN".into(),
+            payload: "broken-group.example".into(),
+            proxy: "MISSING-GROUP".into(),
+            additional_params: vec![],
+            position: Some("top".into()),
+            is_custom: true,
+            is_deleted: false,
+            offset: Some(0),
+            source_rule: None,
+            source_occurrence: None,
+            is_moved: false,
+            enabled: true,
+            validation_error: Some("proxy [MISSING-GROUP] not found".into()),
+        },
+    );
+    let yaml_out = serialize_rules_to_yaml(&visual);
+    assert!(yaml_out.contains("validationError"));
+    assert!(yaml_out.contains("MISSING-GROUP"));
+    let parsed_back = parse_yaml_to_visual_rules(&yaml_out, &base).expect("round-trip quarantined yaml");
+    let q_back = parsed_back
+        .iter()
+        .find(|r| r.payload == "broken-group.example")
+        .expect("quarantined rule preserved");
+    assert!(q_back.enabled, "quarantined rule keeps enabled=true");
+    assert_eq!(
+        q_back.validation_error.as_deref(),
+        Some("proxy [MISSING-GROUP] not found")
+    );
+
+    // 5. Full mihomo -t quarantine loop (runs when bundled resources/sidecar/mihomo(.exe) exists)
+    let bin_name = if cfg!(windows) { "mihomo.exe" } else { "mihomo" };
+    let candidate_bins = [
+        std::path::PathBuf::from("resources/sidecar").join(bin_name),
+        std::path::PathBuf::from("../../resources/sidecar").join(bin_name),
+    ];
+    if let Some(mihomo_bin) = candidate_bins.into_iter().find(|p| p.exists()) {
+        let dir = tempdir().unwrap();
+        let input_rules = vec![
+            CustomRuleItem {
+                id: "valid-rule".into(),
+                rule_type: "DOMAIN".into(),
+                payload: "good.example".into(),
+                proxy: "DIRECT".into(),
+                position: Some("top".into()),
+                offset: Some(0),
+                enabled: true,
+                ..Default::default()
+            },
+            CustomRuleItem {
+                id: "bad-group".into(),
+                rule_type: "DOMAIN".into(),
+                payload: "badgroup.example".into(),
+                proxy: "MISSING-GROUP".into(),
+                position: Some("top".into()),
+                offset: Some(1),
+                enabled: true,
+                ..Default::default()
+            },
+            CustomRuleItem {
+                id: "bad-type".into(),
+                rule_type: "INVALID-RULE-TYPE".into(),
+                payload: "badtype.example".into(),
+                proxy: "DIRECT".into(),
+                position: Some("top".into()),
+                offset: Some(2),
+                enabled: true,
+                ..Default::default()
+            },
+        ];
+
+        let validated = validate_rules_with_mihomo(
+            &builder,
+            profile_yaml,
+            input_rules,
+            &mihomo_bin,
+            dir.path(),
+        )
+        .await
+        .expect("quarantine should succeed by marking bad rules");
+
+        assert!(validated[0].validation_error.is_none(), "valid rule stays active");
+        assert!(
+            validated[1]
+                .validation_error
+                .as_deref()
+                .is_some_and(|e| e.contains("MISSING-GROUP")),
+            "missing-group rule should be quarantined by mihomo -t: {:?}",
+            validated[1].validation_error
+        );
+        assert!(
+            validated[2].validation_error.is_some(),
+            "invalid rule type should be quarantined"
+        );
+
+        // Ensure temp .validate-*.yaml file was cleaned up
+        let leftover: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".validate-"))
+            .collect();
+        assert!(leftover.is_empty(), "temp validation file must be cleaned up");
+
+        // Recovery: fixing bad-group to PROXY clears its validation_error
+        let mut repaired = validated.clone();
+        repaired[1].proxy = "PROXY".into();
+        repaired[2].rule_type = "DOMAIN".into();
+        let recovered = validate_rules_with_mihomo(
+            &builder,
+            profile_yaml,
+            repaired,
+            &mihomo_bin,
+            dir.path(),
+        )
+        .await
+        .expect("repaired rules should pass");
+        assert!(recovered.iter().all(|r| r.validation_error.is_none()));
+
+        // Base profile error must remain fatal
+        let broken_profile = "proxies: []\nrules:\n  - DOMAIN,base.example,NO-SUCH-BASE-GROUP\n  - MATCH,DIRECT\n";
+        let base_err = validate_rules_with_mihomo(
+            &builder,
+            broken_profile,
+            vec![recovered[0].clone()],
+            &mihomo_bin,
+            dir.path(),
+        )
+        .await;
+        assert!(base_err.is_err(), "invalid base profile rule must fail fatally");
+    }
+}
