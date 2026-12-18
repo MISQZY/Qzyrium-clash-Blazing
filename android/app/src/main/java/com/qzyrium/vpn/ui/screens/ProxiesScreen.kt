@@ -385,7 +385,7 @@ fun ProxiesScreen(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
-                        text = if (flag.isNotEmpty()) "$flag ${ip.ip}" else ip.ip,
+                        text = ip.ip,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace,
                         color = c.primary,
