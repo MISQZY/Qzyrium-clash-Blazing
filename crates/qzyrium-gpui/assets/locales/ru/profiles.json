@@ -59,6 +59,7 @@
   "active": "Активен",
   "activating": "Активация…",
   "addFailed": "Не удалось добавить профиль: {error}",
+  "addRule": "Добавить правило",
   "addRuleAppend": "В конец",
   "addRulePrepend": "В начало",
   "addSubscription": "Добавить подписку",

@@ -12,11 +12,11 @@ use crate::state::{AppState, ToastKind};
 use crate::components::{page_heading, page_spacing};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Animation, AnimationExt,
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ObjectFit,
+    Animation, AnimationExt, App, AppContext, Context, DragMoveEvent, Entity, Focusable,
+    InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ObjectFit,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, UniformListScrollHandle, Window, deferred, div, img, prelude::FluentBuilder as _,
-    px, uniform_list,
+    Subscription, UniformListScrollHandle, Window, deferred, div, img, list,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::StyledExt;
 use gpui_component::button::Button;
@@ -119,9 +119,20 @@ pub struct ProfilesPageView {
     rule_no_resolve: bool,
     rule_src: bool,
     rule_search_input: Entity<InputState>,
-    rule_list_scroll: UniformListScrollHandle,
+    rule_list_state: ListState,
+    rule_list_key: Option<(usize, String)>,
+    rule_create_expanded_narrow: bool,
+    // Inline row editing state (mirrors original RuleEditRow)
     editing_rule_id: Option<String>,
-    editing_rule_unknown_type: Option<String>,
+    edit_rule_type: String,
+    edit_rule_payload_input: Entity<InputState>,
+    edit_rule_proxy: String,
+    edit_rule_no_resolve: bool,
+    edit_rule_src: bool,
+    // Drag-and-drop visual + edge auto-scroll state
+    rule_drag_source_idx: Option<usize>,
+    rule_drag_scroll_speed: f32,
+    rule_drag_scroll_running: bool,
     rule_discard_confirm: bool,
     _subs: Vec<Subscription>,
 }
@@ -141,7 +152,8 @@ impl ProfilesPageView {
         let info_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("1440"));
         let info_ua_input = cx.new(|cx| InputState::new(window, cx).placeholder("clash.meta/qzyrium"));
         let rule_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
-        let rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph));
+        let rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph.clone()));
+        let edit_rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph));
         let rule_search_input = cx.new(|cx| InputState::new(window, cx).placeholder(search_ph));
         let sub = cx.observe(&state, |_, _, cx| cx.notify());
         let sub_rule_search = cx.subscribe(&rule_search_input, |_, _, event: &InputEvent, cx| {
@@ -149,6 +161,17 @@ impl ProfilesPageView {
                 cx.notify();
             }
         });
+        let sub_edit_enter = cx.subscribe_in(
+            &edit_rule_payload_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    if let Some(edit_id) = this.editing_rule_id.clone() {
+                        this.apply_inline_rule_edit(&edit_id, window, cx);
+                    }
+                }
+            },
+        );
 
         Self {
             state,
@@ -193,11 +216,20 @@ impl ProfilesPageView {
             rule_no_resolve: false,
             rule_src: false,
             rule_search_input,
-            rule_list_scroll: UniformListScrollHandle::new(),
+            rule_list_state: ListState::new(0, ListAlignment::Top, px(160.0)),
+            rule_list_key: None,
+            rule_create_expanded_narrow: false,
             editing_rule_id: None,
-            editing_rule_unknown_type: None,
+            edit_rule_type: "DOMAIN-SUFFIX".to_string(),
+            edit_rule_payload_input,
+            edit_rule_proxy: "DIRECT".to_string(),
+            edit_rule_no_resolve: false,
+            edit_rule_src: false,
+            rule_drag_source_idx: None,
+            rule_drag_scroll_speed: 0.0,
+            rule_drag_scroll_running: false,
             rule_discard_confirm: false,
-            _subs: vec![sub, sub_rule_search],
+            _subs: vec![sub, sub_rule_search, sub_edit_enter],
         }
     }
 }
@@ -257,16 +289,25 @@ impl Render for ProfilesPageView {
             self.rule_editor_loaded_id = rule_editor_id.clone();
             self.rule_yaml_mode = false;
             self.editing_rule_id = None;
-            self.editing_rule_unknown_type = None;
+            self.rule_create_expanded_narrow = false;
+            self.rule_list_key = None;
+            self.rule_list_state.reset(0);
+            self.rule_drag_source_idx = None;
+            self.rule_drag_scroll_speed = 0.0;
             self.rule_discard_confirm = false;
             self.rule_target_idx = 0;
             self.rule_no_resolve = false;
             self.rule_src = false;
             self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.edit_rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
             self.rule_search_input.update(cx, |inp, cx| inp.set_value("", window, cx));
             if rule_editor_id.is_none() {
                 self.rule_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
             }
+        }
+        if !cx.has_active_drag() && (self.rule_drag_source_idx.is_some() || self.rule_drag_scroll_speed != 0.0) {
+            self.rule_drag_source_idx = None;
+            self.rule_drag_scroll_speed = 0.0;
         }
         if let Some(ref edit_id) = self.editing_rule_id {
             if !self
@@ -277,7 +318,6 @@ impl Render for ProfilesPageView {
                 .any(|r| r.id == *edit_id)
             {
                 self.editing_rule_id = None;
-                self.editing_rule_unknown_type = None;
             }
         }
 
@@ -2811,6 +2851,12 @@ impl ProfilesPageView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
+        let vw = window.viewport_size().width;
+        let vh = window.viewport_size().height;
+        let is_narrow = vw < px(860.0);
+        let left_panel_w = if vw < px(1040.0) { px(264.0) } else { px(304.0) };
+        let dialog_pad = if is_narrow { px(12.0) } else { px(18.0) };
+
         let s = self.state.read(cx);
         let rules = s.visual_rules.clone();
         let targets = s.rule_editor_targets.clone();
@@ -2828,19 +2874,42 @@ impl ProfilesPageView {
         let custom_count = rules.iter().filter(|r| r.is_custom && !r.is_deleted).count();
         let deleted_count = rules.iter().filter(|r| r.is_deleted).count();
 
+        let filtered_indices: Vec<usize> = rules
+            .iter()
+            .enumerate()
+            .filter_map(|(orig_idx, r)| {
+                if search_q.is_empty()
+                    || convert_visual_rule_to_string(r)
+                        .to_ascii_lowercase()
+                        .contains(&search_q)
+                {
+                    Some(orig_idx)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let list_len = filtered_indices.len();
+        let new_list_key = (list_len, search_q.clone());
+        if self.rule_list_key.as_ref() != Some(&new_list_key) {
+            self.rule_list_state.reset(list_len);
+            self.rule_list_key = Some(new_list_key);
+        }
+
         let st_err_clear = self.state.clone();
         let st_save = self.state.clone();
         let view_type = cx.entity().clone();
         let view_target = cx.entity().clone();
+        let create_expanded = !is_narrow || self.rule_create_expanded_narrow;
 
         modal_backdrop("prof-rule-ed-backdrop", self.state.read(cx).closing_dialog,
                 div()
-                    .w((window.viewport_size().width * 0.96).min(px(1152.0)))
+                    .w((vw - px(16.0)).max(px(280.0)).min(px(1152.0)))
                     .max_w_full()
-                    .h(window.viewport_size().height * 0.92)
+                    .h((vh - px(16.0)).max(px(300.0)).min(vh * 0.94))
                     .max_h_full()
                     .overflow_hidden()
-                    .p(px(if window.viewport_size().width < px(640.) { 16. } else { 20. }))
+                    .p(dialog_pad)
                     .rounded(px(12.0))
                     .bg(p.card)
                     .border_1()
@@ -2848,29 +2917,30 @@ impl ProfilesPageView {
                     .shadow_lg()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    // Header + Visual / YAML mode switcher
+                    .gap(px(10.0))
+                    // Header + Visual / YAML mode switcher (wraps cleanly on narrow screens)
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .gap(px(12.0))
+                            .gap(px(8.0))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.0))
+                                    .min_w(px(160.0))
                                     .overflow_hidden()
                                     .flex()
                                     .items_center()
-                                    .gap(px(10.0))
+                                    .gap(px(8.0))
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w(px(0.0))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
-                                            .text_base()
+                                            .text_sm()
                                             .font_semibold()
                                             .text_color(p.foreground)
                                             .child(crate::components::flag_text(&format!("{} — {}", cx.t("profiles", "editRules"), profile_name))),
@@ -2909,7 +2979,7 @@ impl ProfilesPageView {
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(px(6.0))
                                     .child(
                                         div()
                                             .flex()
@@ -2921,7 +2991,7 @@ impl ProfilesPageView {
                                             .child(
                                                 div()
                                                     .id("re-mode-visual")
-                                                    .px(px(10.0))
+                                                    .px(px(8.0))
                                                     .py(px(4.0))
                                                     .rounded(px(5.0))
                                                     .text_xs()
@@ -2941,7 +3011,7 @@ impl ProfilesPageView {
                                                                         cx.notify();
                                                                     });
                                                                     this.editing_rule_id = None;
-                                                                    this.editing_rule_unknown_type = None;
+                                                                    this.rule_list_key = None;
                                                                     this.rule_yaml_mode = false;
                                                                 }
                                                                 Err(e) => {
@@ -2958,10 +3028,11 @@ impl ProfilesPageView {
                                             .child(
                                                 div()
                                                     .id("re-mode-yaml")
-                                                    .px(px(10.0))
+                                                    .px(px(8.0))
                                                     .py(px(4.0))
                                                     .rounded(px(5.0))
                                                     .text_xs()
+                                                    .whitespace_nowrap()
                                                     .cursor_pointer()
                                                     .when(yaml_mode, |b| b.bg(p.card).font_medium().text_color(p.primary))
                                                     .when(!yaml_mode, |b| b.text_color(p.muted_foreground))
@@ -2972,7 +3043,6 @@ impl ProfilesPageView {
                                                                 inp.set_value(yaml, window, cx);
                                                             });
                                                             this.editing_rule_id = None;
-                                                            this.editing_rule_unknown_type = None;
                                                             this.rule_yaml_mode = true;
                                                             cx.notify();
                                                         }
@@ -3038,325 +3108,294 @@ impl ProfilesPageView {
                                 ),
                         )
                     })
-                    // Main body: Visual Two-Pane OR YAML Editor
+                    // Main body: Responsive Visual (two-pane wide / stacked narrow) OR YAML Editor
                     .child(
                         div()
                             .flex_1()
                             .min_h(px(0.0))
                             .flex()
-                            .gap(px(14.0))
                             .when(yaml_mode, |body| {
                                 body.child(div().flex_1().h_full().child(Editor::new(&self.rule_yaml_input).h_full()))
                             })
                             .when(!yaml_mode, |body| {
                                 let targets_menu = targets.clone();
                                 let selected_target_menu = selected_target.clone();
+                                let p_h1 = p.clone();
+                                let p_h2 = p.clone();
+                                let p_tog = p.clone();
                                 body
-                                    // Left Create Panel (320px, compact card hugging its form fields)
+                                    .when(is_narrow, |b| b.flex_col().gap(px(8.0)))
+                                    .when(!is_narrow, |b| b.flex_row().gap(px(14.0)))
+                                    // Create Rule Panel (left column on wide screens, collapsible bar on narrow screens)
                                     .child(
                                         div()
                                             .id("re-left-create-panel")
-                                            .w(px(320.0))
-                                            .flex_shrink_0()
-                                            .self_start()
-                                            .p(px(16.0))
+                                            .when(!is_narrow, |el| el.w(left_panel_w).flex_shrink_0().self_start().p(px(14.0)))
+                                            .when(is_narrow, |el| el.w_full().flex_shrink_0().p(px(10.0)))
                                             .rounded(px(10.0))
                                             .bg(p.background)
                                             .border_1()
                                             .border_color(p.border)
                                             .flex()
                                             .flex_col()
-                                            .gap(px(12.0))
-                                            // Rule Type selector (all 33 types)
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap(px(5.0))
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(p.muted_foreground)
-                                                            .child(cx.t("profiles", "ruleType")),
-                                                    )
-                                                    .child(
-                                                        Button::new("re-type-select")
-                                                            .w_full()
-                                                            .h(px(34.0))
-                                                            .px(px(10.0))
-                                                            .text_xs()
-                                                            .font_family("Consolas")
-                                                            .outline()
-                                                            .dropdown_caret(true)
-                                                            .label(
-                                                                self.editing_rule_unknown_type
-                                                                    .clone()
-                                                                    .unwrap_or_else(|| def.name.to_string()),
-                                                            )
-                                                            .dropdown_menu(move |mut menu, _, _| {
-                                                                menu = menu
-                                                                    .min_w(px(286.0))
-                                                                    .max_h(px(260.0))
-                                                                    .scrollable(true);
-                                                                for (i, d) in RULE_DEFINITIONS.iter().enumerate() {
-                                                                    let view_c = view_type.clone();
-                                                                    menu = menu.item(
-                                                                        PopupMenuItem::new(d.name)
-                                                                            .checked(i == cur_type_idx)
-                                                                            .on_click(move |_, _, cx| {
-                                                                                view_c.update(cx, |this, cx| {
-                                                                                    this.rule_type_idx = i;
-                                                                                    this.editing_rule_unknown_type = None;
-                                                                                    if !supports_no_resolve(d.name) {
-                                                                                        this.rule_no_resolve = false;
-                                                                                    }
-                                                                                    if !supports_src(d.name) {
-                                                                                        this.rule_src = false;
-                                                                                    }
-                                                                                    cx.notify();
-                                                                                });
-                                                                            }),
-                                                                    );
-                                                                }
-                                                                menu
-                                                            }),
-                                                    ),
-                                            )
-                                            // Payload input
-                                            .when(def.name != "MATCH", |col| {
+                                            .gap(px(10.0))
+                                            .when(is_narrow, |col| {
                                                 col.child(
                                                     div()
+                                                        .id("re-toggle-create-narrow")
                                                         .flex()
-                                                        .flex_col()
-                                                        .gap(px(5.0))
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.rule_create_expanded_narrow = !this.rule_create_expanded_narrow;
+                                                            cx.notify();
+                                                        }))
                                                         .child(
                                                             div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(6.0))
                                                                 .text_xs()
-                                                                .text_color(p.muted_foreground)
-                                                                .child(format!("{} ({})", cx.t("profiles", "payload"), def.example)),
+                                                                .font_medium()
+                                                                .text_color(p_tog.foreground)
+                                                                .child(lucide_icon("plus", px(13.0), p_tog.primary))
+                                                                .child(cx.t("profiles", "addRule")),
                                                         )
-                                                        .child(
-                                                            Input::new(&self.rule_payload_input)
-                                                                .text_xs()
-                                                                .py(px(4.0))
-                                                                .min_h(px(34.0))
-                                                                .flex_shrink_0(),
-                                                        ),
+                                                        .child(lucide_icon(
+                                                            if create_expanded { "chevron-up" } else { "chevron-down" },
+                                                            px(14.0),
+                                                            p_tog.muted_foreground,
+                                                        )),
                                                 )
                                             })
-                                            // Target selector dropdown (real proxy groups + builtins)
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap(px(5.0))
+                                            .when(create_expanded, |col| {
+                                                col
+                                                    // Rule Type selector (all 33 types)
                                                     .child(
                                                         div()
-                                                            .text_xs()
-                                                            .text_color(p.muted_foreground)
-                                                            .child(cx.t("profiles", "proxyTarget")),
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap(px(4.0))
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(p.muted_foreground)
+                                                                    .child(cx.t("profiles", "ruleType")),
+                                                            )
+                                                            .child(
+                                                                Button::new("re-type-select")
+                                                                    .w_full()
+                                                                    .h(px(32.0))
+                                                                    .px(px(10.0))
+                                                                    .text_xs()
+                                                                    .font_family("Consolas")
+                                                                    .outline()
+                                                                    .dropdown_caret(true)
+                                                                    .label(def.name)
+                                                                    .dropdown_menu(move |mut menu, _, _| {
+                                                                        menu = menu
+                                                                            .min_w(px(220.0))
+                                                                            .max_h(px(260.0))
+                                                                            .scrollable(true);
+                                                                        for (i, d) in RULE_DEFINITIONS.iter().enumerate() {
+                                                                            let view_c = view_type.clone();
+                                                                            menu = menu.item(
+                                                                                PopupMenuItem::new(d.name)
+                                                                                    .checked(i == cur_type_idx)
+                                                                                    .on_click(move |_, _, cx| {
+                                                                                        view_c.update(cx, |this, cx| {
+                                                                                            this.rule_type_idx = i;
+                                                                                            if !supports_no_resolve(d.name) {
+                                                                                                this.rule_no_resolve = false;
+                                                                                            }
+                                                                                            if !supports_src(d.name) {
+                                                                                                this.rule_src = false;
+                                                                                            }
+                                                                                            cx.notify();
+                                                                                        });
+                                                                                    }),
+                                                                            );
+                                                                        }
+                                                                        menu
+                                                                    }),
+                                                            ),
                                                     )
+                                                    // Payload input
+                                                    .when(def.name != "MATCH", |col| {
+                                                        col.child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap(px(4.0))
+                                                                .child(
+                                                                    div()
+                                                                        .text_xs()
+                                                                        .text_color(p.muted_foreground)
+                                                                        .child(format!("{} ({})", cx.t("profiles", "payload"), def.example)),
+                                                                )
+                                                                .child(
+                                                                    Input::new(&self.rule_payload_input)
+                                                                        .text_xs()
+                                                                        .py(px(4.0))
+                                                                        .min_h(px(32.0))
+                                                                        .flex_shrink_0(),
+                                                                ),
+                                                        )
+                                                    })
+                                                    // Target selector dropdown (real proxy groups + builtins)
                                                     .child(
-                                                        Button::new("re-target-select")
-                                                            .w_full()
-                                                            .h(px(34.0))
-                                                            .px(px(10.0))
-                                                            .text_xs()
-                                                            .outline()
-                                                            .dropdown_caret(true)
-                                                            .label(selected_target.clone())
-                                                            .dropdown_menu(move |mut menu, _, _| {
-                                                                menu = menu
-                                                                    .min_w(px(286.0))
-                                                                    .max_h(px(260.0))
-                                                                    .scrollable(true);
-                                                                for (i, t) in targets_menu.iter().enumerate() {
-                                                                    let view_c = view_target.clone();
-                                                                    menu = menu.item(
-                                                                        PopupMenuItem::new(t.clone())
-                                                                            .checked(*t == selected_target_menu)
-                                                                            .on_click(move |_, _, cx| {
-                                                                                view_c.update(cx, |this, cx| {
-                                                                                    this.rule_target_idx = i;
-                                                                                    cx.notify();
-                                                                                });
-                                                                            }),
-                                                                    );
-                                                                }
-                                                                menu
-                                                            }),
-                                                    ),
-                                            )
-                                            // no-resolve / src switches
-                                            .when(supports_no_resolve(def.name) || supports_src(def.name), |col| {
-                                                let nr = self.rule_no_resolve;
-                                                let sr = self.rule_src;
-                                                col.child(
-                                                    div()
-                                                        .flex()
-                                                        .flex_wrap()
-                                                        .gap(px(6.0))
-                                                        .when(supports_no_resolve(def.name), |r| {
-                                                            r.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap(px(4.0))
+                                                            .child(
                                                                 div()
-                                                                    .id("re-no-resolve")
-                                                                    .px(px(9.0))
-                                                                    .py(px(5.0))
-                                                                    .rounded(px(6.0))
-                                                                    .bg(if nr { p.primary.opacity(0.15) } else { p.card })
-                                                                    .border_1()
-                                                                    .border_color(if nr { p.primary } else { p.border })
-                                                                    .text_size(px(11.0))
-                                                                    .text_color(if nr { p.primary } else { p.muted_foreground })
-                                                                    .cursor_pointer()
-                                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                                        this.rule_no_resolve = !this.rule_no_resolve;
-                                                                        cx.notify();
-                                                                    }))
-                                                                    .child(cx.t("profiles", "noResolve")),
+                                                                    .text_xs()
+                                                                    .text_color(p.muted_foreground)
+                                                                    .child(cx.t("profiles", "proxyTarget")),
                                                             )
-                                                        })
-                                                        .when(supports_src(def.name), |r| {
-                                                            r.child(
+                                                            .child(
+                                                                Button::new("re-target-select")
+                                                                    .w_full()
+                                                                    .h(px(32.0))
+                                                                    .px(px(10.0))
+                                                                    .text_xs()
+                                                                    .outline()
+                                                                    .dropdown_caret(true)
+                                                                    .label(selected_target.clone())
+                                                                    .dropdown_menu(move |mut menu, _, _| {
+                                                                        menu = menu
+                                                                            .min_w(px(220.0))
+                                                                            .max_h(px(260.0))
+                                                                            .scrollable(true);
+                                                                        for (i, t) in targets_menu.iter().enumerate() {
+                                                                            let view_c = view_target.clone();
+                                                                            menu = menu.item(
+                                                                                PopupMenuItem::new(t.clone())
+                                                                                    .checked(*t == selected_target_menu)
+                                                                                    .on_click(move |_, _, cx| {
+                                                                                        view_c.update(cx, |this, cx| {
+                                                                                            this.rule_target_idx = i;
+                                                                                            cx.notify();
+                                                                                        });
+                                                                                    }),
+                                                                            );
+                                                                        }
+                                                                        menu
+                                                                    }),
+                                                            ),
+                                                    )
+                                                    // no-resolve / src switches
+                                                    .when(supports_no_resolve(def.name) || supports_src(def.name), |col| {
+                                                        let nr = self.rule_no_resolve;
+                                                        let sr = self.rule_src;
+                                                        col.child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_wrap()
+                                                                .gap(px(6.0))
+                                                                .when(supports_no_resolve(def.name), |r| {
+                                                                    r.child(
+                                                                        div()
+                                                                            .id("re-no-resolve")
+                                                                            .px(px(9.0))
+                                                                            .py(px(4.0))
+                                                                            .rounded(px(6.0))
+                                                                            .bg(if nr { p.primary.opacity(0.15) } else { p.card })
+                                                                            .border_1()
+                                                                            .border_color(if nr { p.primary } else { p.border })
+                                                                            .text_size(px(11.0))
+                                                                            .text_color(if nr { p.primary } else { p.muted_foreground })
+                                                                            .cursor_pointer()
+                                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                                this.rule_no_resolve = !this.rule_no_resolve;
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child(cx.t("profiles", "noResolve")),
+                                                                    )
+                                                                })
+                                                                .when(supports_src(def.name), |r| {
+                                                                    r.child(
+                                                                        div()
+                                                                            .id("re-src")
+                                                                            .px(px(9.0))
+                                                                            .py(px(4.0))
+                                                                            .rounded(px(6.0))
+                                                                            .bg(if sr { p.primary.opacity(0.15) } else { p.card })
+                                                                            .border_1()
+                                                                            .border_color(if sr { p.primary } else { p.border })
+                                                                            .text_size(px(11.0))
+                                                                            .text_color(if sr { p.primary } else { p.muted_foreground })
+                                                                            .cursor_pointer()
+                                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                                this.rule_src = !this.rule_src;
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child(cx.t("profiles", "src")),
+                                                                    )
+                                                                }),
+                                                        )
+                                                    })
+                                                    // Prepend & Append buttons
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .gap(px(8.0))
+                                                            .pt(px(8.0))
+                                                            .border_t_1()
+                                                            .border_color(p.border.opacity(0.6))
+                                                            .child(
                                                                 div()
-                                                                    .id("re-src")
-                                                                    .px(px(9.0))
-                                                                    .py(px(5.0))
-                                                                    .rounded(px(6.0))
-                                                                    .bg(if sr { p.primary.opacity(0.15) } else { p.card })
-                                                                    .border_1()
-                                                                    .border_color(if sr { p.primary } else { p.border })
-                                                                    .text_size(px(11.0))
-                                                                    .text_color(if sr { p.primary } else { p.muted_foreground })
+                                                                    .id("re-add-prepend")
+                                                                    .flex_1()
+                                                                    .h(px(32.0))
+                                                                    .rounded(px(7.0))
+                                                                    .bg(p.primary)
+                                                                    .hover(move |st| st.bg(p_h1.primary.opacity(0.88)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .text_xs()
+                                                                    .font_medium()
+                                                                    .text_color(p.primary_foreground)
                                                                     .cursor_pointer()
-                                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                                        this.rule_src = !this.rule_src;
-                                                                        cx.notify();
+                                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                                        this.insert_new_visual_rule("top", window, cx);
                                                                     }))
-                                                                    .child(cx.t("profiles", "src")),
+                                                                    .child(cx.t("profiles", "addRulePrepend")),
                                                             )
-                                                        }),
-                                                )
-                                            })
-                                            // Prepend & Append buttons (or Save Edit / Cancel when editing an existing rule)
-                                            .when(self.editing_rule_id.is_none(), |form| {
-                                                let p_h1 = p.clone();
-                                                let p_h2 = p.clone();
-                                                form.child(
-                                                    div()
-                                                        .flex()
-                                                        .gap(px(8.0))
-                                                        .pt(px(12.0))
-                                                        .border_t_1()
-                                                        .border_color(p.border.opacity(0.6))
-                                                        .child(
-                                                            div()
-                                                                .id("re-add-prepend")
-                                                                .flex_1()
-                                                                .h(px(34.0))
-                                                                .rounded(px(7.0))
-                                                                .bg(p.primary)
-                                                                .hover(move |st| st.bg(p_h1.primary.opacity(0.88)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .text_xs()
-                                                                .font_medium()
-                                                                .text_color(p.primary_foreground)
-                                                                .cursor_pointer()
-                                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                                    this.insert_new_visual_rule("top", window, cx);
-                                                                }))
-                                                                .child(cx.t("profiles", "addRulePrepend")),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id("re-add-append")
-                                                                .flex_1()
-                                                                .h(px(34.0))
-                                                                .rounded(px(7.0))
-                                                                .bg(p.muted)
-                                                                .border_1()
-                                                                .border_color(p.border)
-                                                                .hover(move |st| st.bg(crate::theme::mix_hsla(p_h2.foreground, 0.08, p_h2.muted)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .text_xs()
-                                                                .font_medium()
-                                                                .text_color(p.foreground)
-                                                                .cursor_pointer()
-                                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                                    this.insert_new_visual_rule("bottom", window, cx);
-                                                                }))
-                                                                .child(cx.t("profiles", "addRuleAppend")),
-                                                        ),
-                                                )
-                                            })
-                                            .when_some(self.editing_rule_id.clone(), |form, edit_id| {
-                                                let p_h1 = p.clone();
-                                                let p_h2 = p.clone();
-                                                form.child(
-                                                    div()
-                                                        .flex()
-                                                        .gap(px(8.0))
-                                                        .pt(px(12.0))
-                                                        .border_t_1()
-                                                        .border_color(p.border.opacity(0.6))
-                                                        .child(
-                                                            div()
-                                                                .id("re-save-edit")
-                                                                .flex_1()
-                                                                .h(px(34.0))
-                                                                .rounded(px(7.0))
-                                                                .bg(p.primary)
-                                                                .hover(move |st| st.bg(p_h1.primary.opacity(0.88)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .text_xs()
-                                                                .font_medium()
-                                                                .text_color(p.primary_foreground)
-                                                                .cursor_pointer()
-                                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                                    this.apply_visual_rule_edit(&edit_id, window, cx);
-                                                                }))
-                                                                .child(cx.t("common", "save")),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .id("re-cancel-edit")
-                                                                .px(px(14.0))
-                                                                .h(px(34.0))
-                                                                .rounded(px(7.0))
-                                                                .bg(p.muted)
-                                                                .border_1()
-                                                                .border_color(p.border)
-                                                                .hover(move |st| st.bg(crate::theme::mix_hsla(p_h2.foreground, 0.08, p_h2.muted)))
-                                                                .flex()
-                                                                .items_center()
-                                                                .justify_center()
-                                                                .text_xs()
-                                                                .text_color(p.foreground)
-                                                                .cursor_pointer()
-                                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                                    this.editing_rule_id = None;
-                                                                    this.editing_rule_unknown_type = None;
-                                                                    this.rule_no_resolve = false;
-                                                                    this.rule_src = false;
-                                                                    this.rule_payload_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                                                    cx.notify();
-                                                                }))
-                                                                .child(cx.t("profiles", "cancel")),
-                                                        ),
-                                                )
+                                                            .child(
+                                                                div()
+                                                                    .id("re-add-append")
+                                                                    .flex_1()
+                                                                    .h(px(32.0))
+                                                                    .rounded(px(7.0))
+                                                                    .bg(p.muted)
+                                                                    .border_1()
+                                                                    .border_color(p.border)
+                                                                    .hover(move |st| st.bg(crate::theme::mix_hsla(p_h2.foreground, 0.08, p_h2.muted)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .text_xs()
+                                                                    .font_medium()
+                                                                    .text_color(p.foreground)
+                                                                    .cursor_pointer()
+                                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                                        this.insert_new_visual_rule("bottom", window, cx);
+                                                                    }))
+                                                                    .child(cx.t("profiles", "addRuleAppend")),
+                                                            ),
+                                                    )
                                             }),
                                     )
-                                    // Right Rule List Panel
+                                    // Rule List Panel (full width on narrow screens, flex_1 on wide screens)
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w(px(0.0))
+                                            .min_h(px(0.0))
                                             .flex()
                                             .flex_col()
                                             .gap(px(8.0))
@@ -3364,51 +3403,317 @@ impl ProfilesPageView {
                                                 Input::new(&self.rule_search_input)
                                                     .text_xs()
                                                     .py(px(4.0))
-                                                    .min_h(px(34.0))
+                                                    .min_h(px(32.0))
                                                     .flex_shrink_0(),
                                             )
                                             .child({
-                                                let filtered_indices: Vec<usize> = rules
-                                                    .iter()
-                                                    .enumerate()
-                                                    .filter_map(|(orig_idx, r)| {
-                                                        if search_q.is_empty()
-                                                            || convert_visual_rule_to_string(r)
-                                                                .to_ascii_lowercase()
-                                                                .contains(&search_q)
-                                                        {
-                                                            Some(orig_idx)
-                                                        } else {
-                                                            None
-                                                        }
-                                                    })
-                                                    .collect();
                                                 let rules_rc = Rc::new(rules.clone());
                                                 let idx_rc = Rc::new(filtered_indices);
-                                                let list_len = idx_rc.len();
+                                                let targets_rc = Rc::new(targets.clone());
                                                 let st_list = self.state.clone();
-                                                let page_weak = cx.entity().downgrade();
+                                                let page_entity = cx.entity().clone();
+                                                let page_weak = page_entity.downgrade();
                                                 let invalid_tip = cx.t("profiles", "ruleValidationError");
+                                                let cancel_lbl = cx.t("profiles", "cancel");
+                                                let save_lbl = cx.t("common", "save");
+                                                let no_resolve_lbl = cx.t("profiles", "noResolve");
+                                                let src_lbl = cx.t("profiles", "src");
                                                 let i18n_snap = cx.i18n().clone();
                                                 let p_r = p.clone();
+                                                let editing_id_snap = self.editing_rule_id.clone();
+                                                let edit_type_snap = self.edit_rule_type.clone();
+                                                let edit_proxy_snap = self.edit_rule_proxy.clone();
+                                                let edit_nr_snap = self.edit_rule_no_resolve;
+                                                let edit_src_snap = self.edit_rule_src;
+                                                let edit_payload_input = self.edit_rule_payload_input.clone();
+                                                let drag_source_snap = self.rule_drag_source_idx;
 
                                                 div()
+                                                    .id("re-rules-list-container")
                                                     .relative()
                                                     .flex_1()
                                                     .min_h(px(0.0))
                                                     .w_full()
                                                     .overflow_hidden()
+                                                    .on_drag_move::<DraggedRule>(cx.listener(
+                                                        |this, event: &DragMoveEvent<DraggedRule>, _, cx| {
+                                                            let drag_idx = event.drag(cx).index;
+                                                            if this.rule_drag_source_idx != Some(drag_idx) {
+                                                                this.rule_drag_source_idx = Some(drag_idx);
+                                                                cx.notify();
+                                                            }
+                                                            let y = event.event.position.y;
+                                                            let top = event.bounds.top();
+                                                            let bottom = event.bounds.bottom();
+                                                            const EDGE: f32 = 52.0;
+                                                            let speed = if y < top + px(EDGE) {
+                                                                let ratio = ((top + px(EDGE) - y) / px(EDGE)).clamp(0.2, 1.5);
+                                                                -14.0 * ratio
+                                                            } else if y > bottom - px(EDGE) {
+                                                                let ratio = ((y - (bottom - px(EDGE))) / px(EDGE)).clamp(0.2, 1.5);
+                                                                14.0 * ratio
+                                                            } else {
+                                                                0.0
+                                                            };
+                                                            this.rule_drag_scroll_speed = speed;
+                                                            if speed != 0.0 {
+                                                                this.step_rule_drag_scroll(cx);
+                                                                this.ensure_rule_drag_scroll_loop(cx);
+                                                            }
+                                                        },
+                                                    ))
                                                     .child(
-                                                        uniform_list("re-rules-list", list_len, move |range, _, _| {
-                                                        let mut items_out = Vec::with_capacity(range.len());
-                                                        for pos in range {
+                                                        list(self.rule_list_state.clone(), move |pos, _, _| {
                                                             let Some(&orig_idx) = idx_rc.get(pos) else {
-                                                                continue;
+                                                                return div().into_any_element();
                                                             };
                                                             let Some(r) = rules_rc.get(orig_idx) else {
-                                                                continue;
+                                                                return div().into_any_element();
                                                             };
-                                                            let prev_orig_idx = pos.checked_sub(1).and_then(|p| idx_rc.get(p).copied());
+                                                            let p_c = p_r.clone();
+                                                            let is_editing = editing_id_snap.as_deref() == Some(r.id.as_str());
+
+                                                            if is_editing {
+                                                                // Inline Row Editor (matches original RuleEditRow.tsx)
+                                                                let edit_id = r.id.clone();
+                                                                let edit_type_cur = edit_type_snap.clone();
+                                                                let edit_proxy_cur = edit_proxy_snap.clone();
+                                                                let is_match = edit_type_cur.eq_ignore_ascii_case("MATCH");
+                                                                let show_nr = supports_no_resolve(&edit_type_cur);
+                                                                let show_src = supports_src(&edit_type_cur);
+                                                                let view_t = page_entity.clone();
+                                                                let view_p = page_entity.clone();
+                                                                let view_nr = page_entity.clone();
+                                                                let view_sr = page_entity.clone();
+                                                                let view_cancel = page_entity.clone();
+                                                                let view_save = page_entity.clone();
+                                                                let targets_ed = targets_rc.clone();
+                                                                let edit_type_menu = edit_type_cur.clone();
+                                                                let edit_proxy_menu = edit_proxy_cur.clone();
+                                                                let p_save = p_c.clone();
+                                                                let p_can = p_c.clone();
+
+                                                                return div()
+                                                                    .id(("re-row-edit", orig_idx))
+                                                                    .w_full()
+                                                                    .pb(px(6.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .w_full()
+                                                                            .p(px(10.0))
+                                                                            .rounded(px(8.0))
+                                                                            .border_2()
+                                                                            .border_color(p_c.primary.opacity(0.65))
+                                                                            .bg(p_c.primary.opacity(0.06))
+                                                                            .flex()
+                                                                            .flex_col()
+                                                                            .gap(px(8.0))
+                                                                            // Row 1: Type + Payload + Proxy Target
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .flex_wrap()
+                                                                                    .items_center()
+                                                                                    .gap(px(6.0))
+                                                                                    .child(
+                                                                                        Button::new(("re-ed-type", orig_idx))
+                                                                                            .w(px(142.0))
+                                                                                            .flex_shrink_0()
+                                                                                            .h(px(30.0))
+                                                                                            .px(px(8.0))
+                                                                                            .text_xs()
+                                                                                            .font_family("Consolas")
+                                                                                            .outline()
+                                                                                            .dropdown_caret(true)
+                                                                                            .label(edit_type_cur.clone())
+                                                                                            .dropdown_menu(move |mut menu, _, _| {
+                                                                                                menu = menu
+                                                                                                    .min_w(px(200.0))
+                                                                                                    .max_h(px(240.0))
+                                                                                                    .scrollable(true);
+                                                                                                for d in RULE_DEFINITIONS.iter() {
+                                                                                                    let v = view_t.clone();
+                                                                                                    let name = d.name;
+                                                                                                    menu = menu.item(
+                                                                                                        PopupMenuItem::new(name)
+                                                                                                            .checked(edit_type_menu.eq_ignore_ascii_case(name))
+                                                                                                            .on_click(move |_, _, cx| {
+                                                                                                                v.update(cx, |this, cx| {
+                                                                                                                    this.edit_rule_type = name.to_string();
+                                                                                                                    if !supports_no_resolve(name) {
+                                                                                                                        this.edit_rule_no_resolve = false;
+                                                                                                                    }
+                                                                                                                    if !supports_src(name) {
+                                                                                                                        this.edit_rule_src = false;
+                                                                                                                    }
+                                                                                                                    this.splice_rule_row(pos);
+                                                                                                                    cx.notify();
+                                                                                                                });
+                                                                                                            }),
+                                                                                                    );
+                                                                                                }
+                                                                                                menu
+                                                                                            }),
+                                                                                    )
+                                                                                    .when(!is_match, |row| {
+                                                                                        row.child(
+                                                                                            div()
+                                                                                                .flex_1()
+                                                                                                .min_w(px(130.0))
+                                                                                                .child(
+                                                                                                    Input::new(&edit_payload_input)
+                                                                                                        .text_xs()
+                                                                                                        .py(px(3.0))
+                                                                                                        .min_h(px(30.0)),
+                                                                                                ),
+                                                                                        )
+                                                                                    })
+                                                                                    .child(
+                                                                                        Button::new(("re-ed-target", orig_idx))
+                                                                                            .w(px(138.0))
+                                                                                            .flex_shrink_0()
+                                                                                            .h(px(30.0))
+                                                                                            .px(px(8.0))
+                                                                                            .text_xs()
+                                                                                            .font_family("Consolas")
+                                                                                            .outline()
+                                                                                            .dropdown_caret(true)
+                                                                                            .label(edit_proxy_cur.clone())
+                                                                                            .dropdown_menu(move |mut menu, _, _| {
+                                                                                                menu = menu
+                                                                                                    .min_w(px(180.0))
+                                                                                                    .max_h(px(240.0))
+                                                                                                    .scrollable(true);
+                                                                                                for t in targets_ed.iter() {
+                                                                                                    let v = view_p.clone();
+                                                                                                    let t_val = t.clone();
+                                                                                                    menu = menu.item(
+                                                                                                        PopupMenuItem::new(t_val.clone())
+                                                                                                            .checked(t_val == edit_proxy_menu)
+                                                                                                            .on_click(move |_, _, cx| {
+                                                                                                                let chosen = t_val.clone();
+                                                                                                                v.update(cx, |this, cx| {
+                                                                                                                    this.edit_rule_proxy = chosen;
+                                                                                                                    cx.notify();
+                                                                                                                });
+                                                                                                            }),
+                                                                                                    );
+                                                                                                }
+                                                                                                menu
+                                                                                            }),
+                                                                                    ),
+                                                                            )
+                                                                            // Row 2: Params switches + Cancel / Save
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .flex_wrap()
+                                                                                    .items_center()
+                                                                                    .justify_between()
+                                                                                    .gap(px(8.0))
+                                                                                    .pt(px(6.0))
+                                                                                    .border_t_1()
+                                                                                    .border_color(p_c.border.opacity(0.45))
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .flex()
+                                                                                            .flex_wrap()
+                                                                                            .items_center()
+                                                                                            .gap(px(6.0))
+                                                                                            .when(show_nr, |bar| {
+                                                                                                bar.child(
+                                                                                                    div()
+                                                                                                        .id(("re-ed-nr", orig_idx))
+                                                                                                        .px(px(8.0))
+                                                                                                        .py(px(3.0))
+                                                                                                        .rounded(px(5.0))
+                                                                                                        .bg(if edit_nr_snap { p_c.primary.opacity(0.16) } else { p_c.card })
+                                                                                                        .border_1()
+                                                                                                        .border_color(if edit_nr_snap { p_c.primary } else { p_c.border })
+                                                                                                        .text_size(px(10.5))
+                                                                                                        .text_color(if edit_nr_snap { p_c.primary } else { p_c.muted_foreground })
+                                                                                                        .cursor_pointer()
+                                                                                                        .on_click(move |_, _, cx| {
+                                                                                                            view_nr.update(cx, |this, cx| {
+                                                                                                                this.edit_rule_no_resolve = !this.edit_rule_no_resolve;
+                                                                                                                cx.notify();
+                                                                                                            });
+                                                                                                        })
+                                                                                                        .child(no_resolve_lbl.clone()),
+                                                                                                )
+                                                                                            })
+                                                                                            .when(show_src, |bar| {
+                                                                                                bar.child(
+                                                                                                    div()
+                                                                                                        .id(("re-ed-src", orig_idx))
+                                                                                                        .px(px(8.0))
+                                                                                                        .py(px(3.0))
+                                                                                                        .rounded(px(5.0))
+                                                                                                        .bg(if edit_src_snap { p_c.primary.opacity(0.16) } else { p_c.card })
+                                                                                                        .border_1()
+                                                                                                        .border_color(if edit_src_snap { p_c.primary } else { p_c.border })
+                                                                                                        .text_size(px(10.5))
+                                                                                                        .text_color(if edit_src_snap { p_c.primary } else { p_c.muted_foreground })
+                                                                                                        .cursor_pointer()
+                                                                                                        .on_click(move |_, _, cx| {
+                                                                                                            view_sr.update(cx, |this, cx| {
+                                                                                                                this.edit_rule_src = !this.edit_rule_src;
+                                                                                                                cx.notify();
+                                                                                                            });
+                                                                                                        })
+                                                                                                        .child(src_lbl.clone()),
+                                                                                                )
+                                                                                            }),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .flex()
+                                                                                            .items_center()
+                                                                                            .gap(px(6.0))
+                                                                                            .child(
+                                                                                                div()
+                                                                                                    .id(("re-ed-cancel", orig_idx))
+                                                                                                    .px(px(10.0))
+                                                                                                    .py(px(4.0))
+                                                                                                    .rounded(px(6.0))
+                                                                                                    .bg(p_can.muted)
+                                                                                                    .text_xs()
+                                                                                                    .text_color(p_can.foreground)
+                                                                                                    .cursor_pointer()
+                                                                                                    .on_click(move |_, window, cx| {
+                                                                                                        view_cancel.update(cx, |this, cx| {
+                                                                                                            this.cancel_inline_rule_edit(pos, window, cx);
+                                                                                                        });
+                                                                                                    })
+                                                                                                    .child(cancel_lbl.clone()),
+                                                                                            )
+                                                                                            .child(
+                                                                                                div()
+                                                                                                    .id(("re-ed-save", orig_idx))
+                                                                                                    .px(px(12.0))
+                                                                                                    .py(px(4.0))
+                                                                                                    .rounded(px(6.0))
+                                                                                                    .bg(p_save.primary)
+                                                                                                    .text_xs()
+                                                                                                    .font_medium()
+                                                                                                    .text_color(p_save.primary_foreground)
+                                                                                                    .cursor_pointer()
+                                                                                                    .on_click(move |_, window, cx| {
+                                                                                                        let id_c = edit_id.clone();
+                                                                                                        view_save.update(cx, |this, cx| {
+                                                                                                            this.apply_inline_rule_edit(&id_c, window, cx);
+                                                                                                        });
+                                                                                                    })
+                                                                                                    .child(save_lbl.clone()),
+                                                                                            ),
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                                    .into_any_element();
+                                                            }
+
+                                                            // Normal Rule Row (click to inline-edit, drag to reorder with clean rounded drop target)
+                                                            let prev_orig_idx = pos.checked_sub(1).and_then(|i| idx_rc.get(i).copied());
                                                             let next_orig_idx = idx_rc.get(pos + 1).copied();
                                                             let st_up = st_list.clone();
                                                             let st_dn = st_list.clone();
@@ -3417,332 +3722,372 @@ impl ProfilesPageView {
                                                             let st_drop = st_list.clone();
                                                             let page_ed = page_weak.clone();
                                                             let page_del = page_weak.clone();
+                                                            let page_drop = page_weak.clone();
                                                             let rule_id_ed = r.id.clone();
                                                             let rule_id_del = r.id.clone();
                                                             let is_del = r.is_deleted;
                                                             let is_cust = r.is_custom;
                                                             let is_enabled = r.enabled;
+                                                            let is_drag_source = drag_source_snap == Some(orig_idx);
                                                             let extra_params = r.additional_params.clone();
                                                             let val_err = r.validation_error.as_deref().map(|e| {
                                                                 crate::error_i18n::localize_error_message(e, &i18n_snap)
                                                             });
                                                             let inv_tip_c = invalid_tip.clone();
-                                                            let p_c = p_r.clone();
-                                                            let drag_label = SharedString::from(convert_visual_rule_to_string(r));
+                                                            let full_rule_str = convert_visual_rule_to_string(r);
+                                                            let drag_label = SharedString::from(full_rule_str.clone());
+                                                            let payload_long = r.payload.len() > 26;
+                                                            let payload_tip = SharedString::from(r.payload.clone());
                                                             let drop_border = p_c.primary;
-                                                            let drop_bg = p_c.primary.opacity(0.14);
+                                                            let drop_bg = crate::theme::mix_hsla(p_c.primary, 0.16, p_c.card);
+                                                            let row_hover_border = p_c.primary.opacity(0.45);
+                                                            let row_hover_bg = crate::theme::mix_hsla(p_c.muted, 0.35, p_c.background);
 
-                                                            items_out.push(
-                                                                div()
-                                                                    .id(("re-row", orig_idx))
-                                                                    .w_full()
-                                                                    .h(px(40.0))
-                                                                    .pb(px(5.0))
-                                                                    .cursor_grab()
-                                                                    .on_drag(
-                                                                        DraggedRule {
-                                                                            index: orig_idx,
-                                                                            label: drag_label,
-                                                                        },
-                                                                        |drag, _, _, cx| {
-                                                                            cx.new(|_| DraggedRulePreview(drag.label.clone()))
-                                                                        },
-                                                                    )
-                                                                    .drag_over::<DraggedRule>(move |style, _, _, _| {
-                                                                        style.border_t_2().border_color(drop_border).bg(drop_bg)
-                                                                    })
-                                                                    .on_drop::<DraggedRule>(move |drag, _, cx| {
-                                                                        let from = drag.index;
-                                                                        let to = orig_idx;
-                                                                        let insert_idx = if from < to { to.saturating_sub(1) } else { to };
-                                                                        if from == insert_idx {
-                                                                            return;
-                                                                        }
-                                                                        st_drop.update(cx, |s, cx| {
-                                                                            let len = s.visual_rules.len();
-                                                                            if from < len && insert_idx < len {
-                                                                                let mut moved = s.visual_rules.remove(from);
-                                                                                moved.is_moved = true;
-                                                                                if moved.source_rule.is_none() {
-                                                                                    let match_idx = s
-                                                                                        .visual_rules
-                                                                                        .iter()
-                                                                                        .rposition(|r| r.rule_type.eq_ignore_ascii_case("MATCH"))
-                                                                                        .unwrap_or(s.visual_rules.len());
-                                                                                    if insert_idx >= match_idx {
-                                                                                        moved.position = Some("bottom".to_string());
-                                                                                    } else {
-                                                                                        moved.position = Some("top".to_string());
-                                                                                    }
-                                                                                }
-                                                                                s.visual_rules.insert(insert_idx, moved);
-                                                                                s.rule_editor_dirty = true;
-                                                                                cx.notify();
+                                                            div()
+                                                                .id(("re-row", orig_idx))
+                                                                .w_full()
+                                                                .pb(px(5.0))
+                                                                .child(
+                                                                    div()
+                                                                        .id(("re-card", orig_idx))
+                                                                        .w_full()
+                                                                        .min_h(px(36.0))
+                                                                        .px(px(8.0))
+                                                                        .py(px(5.0))
+                                                                        .rounded(px(8.0))
+                                                                        .bg(if is_del {
+                                                                            p_c.destructive.opacity(0.06)
+                                                                        } else if is_cust && val_err.is_none() && is_enabled {
+                                                                            p_c.success.opacity(0.07)
+                                                                        } else {
+                                                                            p_c.background
+                                                                        })
+                                                                        .border_1()
+                                                                        .border_color(if is_del {
+                                                                            p_c.destructive.opacity(0.3)
+                                                                        } else if is_cust && val_err.is_none() && is_enabled {
+                                                                            p_c.success.opacity(0.3)
+                                                                        } else {
+                                                                            p_c.border
+                                                                        })
+                                                                        .when(is_drag_source, |el| el.opacity(0.35))
+                                                                        .when(!is_del, |el| {
+                                                                            el.cursor_pointer()
+                                                                                .hover(move |st| {
+                                                                                    st.border_color(row_hover_border).bg(row_hover_bg)
+                                                                                })
+                                                                                .on_click(move |_, window, cx| {
+                                                                                    let _ = page_ed.update(cx, |page, cx| {
+                                                                                        page.begin_inline_rule_edit(&rule_id_ed, pos, window, cx);
+                                                                                    });
+                                                                                })
+                                                                                .on_drag(
+                                                                                    DraggedRule {
+                                                                                        index: orig_idx,
+                                                                                        label: drag_label,
+                                                                                    },
+                                                                                    |drag, _, _, cx| {
+                                                                                        cx.new(|_| DraggedRulePreview(drag.label.clone()))
+                                                                                    },
+                                                                                )
+                                                                        })
+                                                                        .drag_over::<DraggedRule>(move |style, _, _, _| {
+                                                                            style.border_color(drop_border).bg(drop_bg)
+                                                                        })
+                                                                        .on_drop::<DraggedRule>(move |drag, _, cx| {
+                                                                            let _ = page_drop.update(cx, |page, _| {
+                                                                                page.rule_drag_source_idx = None;
+                                                                                page.rule_drag_scroll_speed = 0.0;
+                                                                            });
+                                                                            let from = drag.index;
+                                                                            let to = orig_idx;
+                                                                            let insert_idx = if from < to { to.saturating_sub(1) } else { to };
+                                                                            if from == insert_idx {
+                                                                                return;
                                                                             }
-                                                                        });
-                                                                    })
-                                                                    .child(
-                                                                        div()
-                                                                            .w_full()
-                                                                            .h_full()
-                                                                            .px(px(10.0))
-                                                                            .rounded(px(8.0))
-                                                                            .bg(if is_del {
-                                                                                p_c.destructive.opacity(0.06)
-                                                                            } else if is_cust {
-                                                                                p_c.primary.opacity(0.07)
-                                                                            } else {
-                                                                                p_c.background
-                                                                            })
-                                                                            .border_1()
-                                                                            .border_color(if is_del {
-                                                                                p_c.destructive.opacity(0.3)
-                                                                            } else if is_cust {
-                                                                                p_c.primary.opacity(0.3)
-                                                                            } else {
-                                                                                p_c.border
-                                                                            })
-                                                                            .flex()
-                                                                            .items_center()
-                                                                            .justify_between()
-                                                                            .gap(px(8.0))
-                                                                            .child(
-                                                                                div()
-                                                                                    .flex_1()
-                                                                                    .min_w(px(0.0))
-                                                                                    .when((!is_enabled || val_err.is_some()) && !is_del, |el| el.opacity(0.55))
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .gap(px(6.0))
-                                                                                    .child(
+                                                                            st_drop.update(cx, |s, cx| {
+                                                                                let len = s.visual_rules.len();
+                                                                                if from < len && insert_idx < len {
+                                                                                    let mut moved = s.visual_rules.remove(from);
+                                                                                    moved.is_moved = true;
+                                                                                    if moved.source_rule.is_none() {
+                                                                                        let match_idx = s
+                                                                                            .visual_rules
+                                                                                            .iter()
+                                                                                            .rposition(|r| r.rule_type.eq_ignore_ascii_case("MATCH"))
+                                                                                            .unwrap_or(s.visual_rules.len());
+                                                                                        if insert_idx >= match_idx {
+                                                                                            moved.position = Some("bottom".to_string());
+                                                                                        } else {
+                                                                                            moved.position = Some("top".to_string());
+                                                                                        }
+                                                                                    }
+                                                                                    s.visual_rules.insert(insert_idx, moved);
+                                                                                    s.rule_editor_dirty = true;
+                                                                                    cx.notify();
+                                                                                }
+                                                                            });
+                                                                        })
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_between()
+                                                                        .gap(px(6.0))
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w(px(0.0))
+                                                                                .when((!is_enabled || val_err.is_some()) && !is_del, |el| el.opacity(0.55))
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .gap(px(5.0))
+                                                                                .child(
+                                                                                    div()
+                                                                                        .flex_shrink_0()
+                                                                                        .cursor_grab()
+                                                                                        .text_size(px(11.0))
+                                                                                        .text_color(p_c.muted_foreground.opacity(0.55))
+                                                                                        .child("⋮⋮"),
+                                                                                )
+                                                                                .child(
+                                                                                    div()
+                                                                                        .flex_shrink_0()
+                                                                                        .px(px(5.0))
+                                                                                        .py(px(1.0))
+                                                                                        .rounded(px(4.0))
+                                                                                        .bg(if is_cust && val_err.is_none() && is_enabled {
+                                                                                            p_c.success.opacity(0.16)
+                                                                                        } else {
+                                                                                            p_c.muted
+                                                                                        })
+                                                                                        .text_size(px(10.0))
+                                                                                        .font_family("Consolas")
+                                                                                        .text_color(if is_cust && val_err.is_none() && is_enabled {
+                                                                                            p_c.success
+                                                                                        } else {
+                                                                                            p_c.foreground
+                                                                                        })
+                                                                                        .child(r.rule_type.clone()),
+                                                                                )
+                                                                                .child(
+                                                                                    div()
+                                                                                        .id(("re-pl", orig_idx))
+                                                                                        .flex_1()
+                                                                                        .min_w(px(0.0))
+                                                                                        .text_xs()
+                                                                                        .font_family("Consolas")
+                                                                                        .text_color(if is_del {
+                                                                                            p_c.muted_foreground.opacity(0.5)
+                                                                                        } else {
+                                                                                            p_c.foreground
+                                                                                        })
+                                                                                        .overflow_hidden()
+                                                                                        .whitespace_nowrap()
+                                                                                        .when(payload_long, |el| el.tooltip(app_tooltip(payload_tip)))
+                                                                                        .child(if r.payload.is_empty() {
+                                                                                            "—".to_string()
+                                                                                        } else {
+                                                                                            r.payload.clone()
+                                                                                        }),
+                                                                                )
+                                                                                .when_some(val_err, |row, err_txt| {
+                                                                                    let tip = format!("{inv_tip_c} ({err_txt})");
+                                                                                    row.child(
                                                                                         div()
-                                                                                            .flex_shrink_0()
-                                                                                            .text_size(px(11.0))
-                                                                                            .text_color(p_c.muted_foreground.opacity(0.6))
-                                                                                            .child("⋮⋮"),
-                                                                                    )
-                                                                                    .child(
-                                                                                        div()
-                                                                                            .px(px(6.0))
-                                                                                            .py(px(1.0))
-                                                                                            .rounded(px(4.0))
-                                                                                            .bg(p_c.muted)
-                                                                                            .text_size(px(10.0))
-                                                                                            .font_family("Consolas")
-                                                                                            .text_color(p_c.foreground)
-                                                                                            .child(r.rule_type.clone()),
-                                                                                    )
-                                                                                    .child(
-                                                                                        div()
-                                                                                            .flex_1()
-                                                                                            .min_w(px(0.0))
-                                                                                            .text_xs()
-                                                                                            .font_family("Consolas")
-                                                                                            .text_color(if is_del {
-                                                                                                p_c.muted_foreground.opacity(0.5)
-                                                                                            } else {
-                                                                                                p_c.foreground
-                                                                                            })
-                                                                                            .overflow_hidden()
-                                                                                            .whitespace_nowrap()
-                                                                                            .child(if r.payload.is_empty() {
-                                                                                                "—".to_string()
-                                                                                            } else {
-                                                                                                r.payload.clone()
-                                                                                            }),
-                                                                                    )
-                                                                                    .when_some(val_err, |row, err_txt| {
-                                                                                        let tip = format!("{inv_tip_c} ({err_txt})");
-                                                                                        row.child(
-                                                                                            div()
-                                                                                                .id(("re-err", orig_idx))
-                                                                                                .px(px(5.0))
-                                                                                                .py(px(1.0))
-                                                                                                .rounded(px(4.0))
-                                                                                                .bg(p_c.destructive.opacity(0.18))
-                                                                                                .text_size(px(10.0))
-                                                                                                .text_color(p_c.destructive)
-                                                                                                .tooltip(app_tooltip(tip))
-                                                                                                .child("!"),
-                                                                                        )
-                                                                                    })
-                                                                                    .children(extra_params.into_iter().filter(|p| !p.is_empty()).map(|param| {
-                                                                                        div()
+                                                                                            .id(("re-err", orig_idx))
                                                                                             .flex_shrink_0()
                                                                                             .px(px(5.0))
                                                                                             .py(px(1.0))
                                                                                             .rounded(px(4.0))
-                                                                                            .bg(p_c.muted.opacity(0.85))
-                                                                                            .text_size(px(9.5))
-                                                                                            .font_family("Consolas")
-                                                                                            .text_color(p_c.muted_foreground)
-                                                                                            .child(param)
-                                                                                    }))
-                                                                                    .child(
+                                                                                            .bg(p_c.destructive.opacity(0.18))
+                                                                                            .text_size(px(10.0))
+                                                                                            .text_color(p_c.destructive)
+                                                                                            .tooltip(app_tooltip(tip))
+                                                                                            .child("!"),
+                                                                                    )
+                                                                                })
+                                                                                .children(extra_params.into_iter().filter(|p| !p.is_empty()).map(|param| {
+                                                                                    div()
+                                                                                        .flex_shrink_0()
+                                                                                        .px(px(4.0))
+                                                                                        .py(px(1.0))
+                                                                                        .rounded(px(4.0))
+                                                                                        .bg(p_c.muted.opacity(0.85))
+                                                                                        .text_size(px(9.5))
+                                                                                        .font_family("Consolas")
+                                                                                        .text_color(p_c.muted_foreground)
+                                                                                        .child(param)
+                                                                                }))
+                                                                                .child(
+                                                                                    div()
+                                                                                        .flex_shrink_0()
+                                                                                        .max_w(px(110.0))
+                                                                                        .overflow_hidden()
+                                                                                        .whitespace_nowrap()
+                                                                                        .px(px(5.0))
+                                                                                        .py(px(1.0))
+                                                                                        .rounded(px(4.0))
+                                                                                        .bg(if r.proxy.eq_ignore_ascii_case("DIRECT") {
+                                                                                            p_c.muted
+                                                                                        } else if r.proxy.eq_ignore_ascii_case("REJECT")
+                                                                                            || r.proxy.eq_ignore_ascii_case("REJECT-DROP")
+                                                                                        {
+                                                                                            p_c.destructive.opacity(0.15)
+                                                                                        } else {
+                                                                                            p_c.primary.opacity(0.14)
+                                                                                        })
+                                                                                        .text_size(px(10.5))
+                                                                                        .text_color(if r.proxy.eq_ignore_ascii_case("DIRECT") {
+                                                                                            p_c.muted_foreground
+                                                                                        } else if r.proxy.eq_ignore_ascii_case("REJECT")
+                                                                                            || r.proxy.eq_ignore_ascii_case("REJECT-DROP")
+                                                                                        {
+                                                                                            p_c.destructive
+                                                                                        } else {
+                                                                                            p_c.primary
+                                                                                        })
+                                                                                        .child(crate::components::flag_text(&r.proxy)),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_shrink_0()
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .gap(px(2.0))
+                                                                                .child({
+                                                                                    let p_h = p_c.clone();
+                                                                                    div()
+                                                                                        .id(("re-tog", orig_idx))
+                                                                                        .p(px(4.0))
+                                                                                        .rounded(px(4.0))
+                                                                                        .cursor_pointer()
+                                                                                        .hover(move |st| st.bg(p_h.muted))
+                                                                                        .on_click(move |_, _, cx| {
+                                                                                            cx.stop_propagation();
+                                                                                            st_en.update(cx, |s, cx| {
+                                                                                                if let Some(item) = s.visual_rules.get_mut(orig_idx) {
+                                                                                                    item.enabled = !item.enabled;
+                                                                                                    s.rule_editor_dirty = true;
+                                                                                                    cx.notify();
+                                                                                                }
+                                                                                            });
+                                                                                        })
+                                                                                        .child(lucide_icon(
+                                                                                            if is_enabled { "eye" } else { "eye-off" },
+                                                                                            px(12.0),
+                                                                                            if is_enabled { p_c.muted_foreground } else { p_c.warning },
+                                                                                        ))
+                                                                                })
+                                                                                .when_some(prev_orig_idx, |row, target_idx| {
+                                                                                    let p_h = p_c.clone();
+                                                                                    row.child(
                                                                                         div()
-                                                                                            .px(px(6.0))
-                                                                                            .py(px(1.0))
-                                                                                            .rounded(px(4.0))
-                                                                                            .bg(p_c.primary.opacity(0.14))
-                                                                                            .text_size(px(10.5))
-                                                                                            .text_color(p_c.primary)
-                                                                                            .child(crate::components::flag_text(&r.proxy)),
-                                                                                    ),
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .flex()
-                                                                                    .items_center()
-                                                                                    .gap(px(3.0))
-                                                                                    .child({
-                                                                                        let p_h = p_c.clone();
-                                                                                        div()
-                                                                                            .id(("re-tog", orig_idx))
+                                                                                            .id(("re-up", orig_idx))
                                                                                             .p(px(4.0))
                                                                                             .rounded(px(4.0))
                                                                                             .cursor_pointer()
                                                                                             .hover(move |st| st.bg(p_h.muted))
                                                                                             .on_click(move |_, _, cx| {
-                                                                                                st_en.update(cx, |s, cx| {
-                                                                                                    if let Some(item) = s.visual_rules.get_mut(orig_idx) {
-                                                                                                        item.enabled = !item.enabled;
-                                                                                                        s.rule_editor_dirty = true;
-                                                                                                        cx.notify();
-                                                                                                    }
-                                                                                                });
-                                                                                            })
-                                                                                            .child(lucide_icon(
-                                                                                                if is_enabled { "eye" } else { "eye-off" },
-                                                                                                px(12.0),
-                                                                                                if is_enabled { p_c.muted_foreground } else { p_c.warning },
-                                                                                            ))
-                                                                                    })
-                                                                                    .child({
-                                                                                        let p_h = p_c.clone();
-                                                                                        div()
-                                                                                            .id(("re-edit", orig_idx))
-                                                                                            .p(px(4.0))
-                                                                                            .rounded(px(4.0))
-                                                                                            .cursor_pointer()
-                                                                                            .hover(move |st| st.bg(p_h.muted))
-                                                                                            .on_click(move |_, window, cx| {
-                                                                                                let _ = page_ed.update(cx, |page, cx| {
-                                                                                                    page.begin_visual_rule_edit(&rule_id_ed, window, cx);
-                                                                                                });
-                                                                                            })
-                                                                                            .child(lucide_icon("pencil", px(12.0), p_c.muted_foreground))
-                                                                                    })
-                                                                                    .when_some(prev_orig_idx, |row, target_idx| {
-                                                                                        let p_h = p_c.clone();
-                                                                                        row.child(
-                                                                                            div()
-                                                                                                .id(("re-up", orig_idx))
-                                                                                                .p(px(4.0))
-                                                                                                .rounded(px(4.0))
-                                                                                                .cursor_pointer()
-                                                                                                .hover(move |st| st.bg(p_h.muted))
-                                                                                                .on_click(move |_, _, cx| {
-                                                                                                    st_up.update(cx, |s, cx| {
-                                                                                                        if orig_idx < s.visual_rules.len() && target_idx < s.visual_rules.len() {
-                                                                                                            s.visual_rules.swap(orig_idx, target_idx);
-                                                                                                            s.visual_rules[target_idx].is_moved = true;
-                                                                                                            if orig_idx.abs_diff(target_idx) > 1 {
-                                                                                                                s.visual_rules[orig_idx].is_moved = true;
-                                                                                                            }
-                                                                                                            s.rule_editor_dirty = true;
-                                                                                                            cx.notify();
-                                                                                                        }
-                                                                                                    });
-                                                                                                })
-                                                                                                .child(lucide_icon("arrow-up", px(12.0), p_c.muted_foreground)),
-                                                                                        )
-                                                                                    })
-                                                                                    .when_some(next_orig_idx, |row, target_idx| {
-                                                                                        let p_h = p_c.clone();
-                                                                                        row.child(
-                                                                                            div()
-                                                                                                .id(("re-dn", orig_idx))
-                                                                                                .p(px(4.0))
-                                                                                                .rounded(px(4.0))
-                                                                                                .cursor_pointer()
-                                                                                                .hover(move |st| st.bg(p_h.muted))
-                                                                                                .on_click(move |_, _, cx| {
-                                                                                                    st_dn.update(cx, |s, cx| {
-                                                                                                        if orig_idx < s.visual_rules.len() && target_idx < s.visual_rules.len() {
-                                                                                                            s.visual_rules.swap(orig_idx, target_idx);
-                                                                                                            s.visual_rules[target_idx].is_moved = true;
-                                                                                                            if orig_idx.abs_diff(target_idx) > 1 {
-                                                                                                                s.visual_rules[orig_idx].is_moved = true;
-                                                                                                            }
-                                                                                                            s.rule_editor_dirty = true;
-                                                                                                            cx.notify();
-                                                                                                        }
-                                                                                                    });
-                                                                                                })
-                                                                                                .child(lucide_icon("arrow-down", px(12.0), p_c.muted_foreground)),
-                                                                                        )
-                                                                                    })
-                                                                                    .child({
-                                                                                        let p_h = p_c.clone();
-                                                                                        div()
-                                                                                            .id(("re-del", orig_idx))
-                                                                                            .p(px(4.0))
-                                                                                            .rounded(px(4.0))
-                                                                                            .cursor_pointer()
-                                                                                            .hover(move |st| st.bg(p_h.muted))
-                                                                                            .on_click(move |_, window, cx| {
-                                                                                                let mut removed_or_deleted = false;
-                                                                                                st_del.update(cx, |s, cx| {
-                                                                                                    if let Some(pos) = s.visual_rules.iter().position(|x| x.id == rule_id_del) {
-                                                                                                        if s.visual_rules[pos].is_custom && s.visual_rules[pos].source_rule.is_none() {
-                                                                                                            s.visual_rules.remove(pos);
-                                                                                                            removed_or_deleted = true;
-                                                                                                        } else {
-                                                                                                            s.visual_rules[pos].is_deleted = !s.visual_rules[pos].is_deleted;
-                                                                                                            removed_or_deleted = s.visual_rules[pos].is_deleted;
+                                                                                                cx.stop_propagation();
+                                                                                                st_up.update(cx, |s, cx| {
+                                                                                                    if orig_idx < s.visual_rules.len() && target_idx < s.visual_rules.len() {
+                                                                                                        s.visual_rules.swap(orig_idx, target_idx);
+                                                                                                        s.visual_rules[target_idx].is_moved = true;
+                                                                                                        if orig_idx.abs_diff(target_idx) > 1 {
+                                                                                                            s.visual_rules[orig_idx].is_moved = true;
                                                                                                         }
                                                                                                         s.rule_editor_dirty = true;
                                                                                                         cx.notify();
                                                                                                     }
                                                                                                 });
-                                                                                                if removed_or_deleted {
-                                                                                                    let _ = page_del.update(cx, |page, cx| {
-                                                                                                        if page.editing_rule_id.as_deref() == Some(rule_id_del.as_str()) {
-                                                                                                            page.editing_rule_id = None;
-                                                                                                            page.editing_rule_unknown_type = None;
-                                                                                                            page.rule_payload_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                                                                                            cx.notify();
+                                                                                            })
+                                                                                            .child(lucide_icon("arrow-up", px(12.0), p_c.muted_foreground)),
+                                                                                    )
+                                                                                })
+                                                                                .when_some(next_orig_idx, |row, target_idx| {
+                                                                                    let p_h = p_c.clone();
+                                                                                    row.child(
+                                                                                        div()
+                                                                                            .id(("re-dn", orig_idx))
+                                                                                            .p(px(4.0))
+                                                                                            .rounded(px(4.0))
+                                                                                            .cursor_pointer()
+                                                                                            .hover(move |st| st.bg(p_h.muted))
+                                                                                            .on_click(move |_, _, cx| {
+                                                                                                cx.stop_propagation();
+                                                                                                st_dn.update(cx, |s, cx| {
+                                                                                                    if orig_idx < s.visual_rules.len() && target_idx < s.visual_rules.len() {
+                                                                                                        s.visual_rules.swap(orig_idx, target_idx);
+                                                                                                        s.visual_rules[target_idx].is_moved = true;
+                                                                                                        if orig_idx.abs_diff(target_idx) > 1 {
+                                                                                                            s.visual_rules[orig_idx].is_moved = true;
                                                                                                         }
-                                                                                                    });
+                                                                                                        s.rule_editor_dirty = true;
+                                                                                                        cx.notify();
+                                                                                                    }
+                                                                                                });
+                                                                                            })
+                                                                                            .child(lucide_icon("arrow-down", px(12.0), p_c.muted_foreground)),
+                                                                                    )
+                                                                                })
+                                                                                .child({
+                                                                                    let p_h = p_c.clone();
+                                                                                    div()
+                                                                                        .id(("re-del", orig_idx))
+                                                                                        .p(px(4.0))
+                                                                                        .rounded(px(4.0))
+                                                                                        .cursor_pointer()
+                                                                                        .hover(move |st| st.bg(p_h.muted))
+                                                                                        .on_click(move |_, window, cx| {
+                                                                                            cx.stop_propagation();
+                                                                                            let mut removed_or_deleted = false;
+                                                                                            st_del.update(cx, |s, cx| {
+                                                                                                if let Some(p_idx) = s.visual_rules.iter().position(|x| x.id == rule_id_del) {
+                                                                                                    if s.visual_rules[p_idx].is_custom && s.visual_rules[p_idx].source_rule.is_none() {
+                                                                                                        s.visual_rules.remove(p_idx);
+                                                                                                        removed_or_deleted = true;
+                                                                                                    } else {
+                                                                                                        s.visual_rules[p_idx].is_deleted = !s.visual_rules[p_idx].is_deleted;
+                                                                                                        removed_or_deleted = s.visual_rules[p_idx].is_deleted;
+                                                                                                    }
+                                                                                                    s.rule_editor_dirty = true;
+                                                                                                    cx.notify();
                                                                                                 }
-                                                                                            })
-                                                                                            .child(lucide_icon(
-                                                                                                if is_del { "undo-2" } else { "trash" },
-                                                                                                px(12.0),
-                                                                                                if is_del { p_c.primary } else { p_c.destructive },
-                                                                                            ))
-                                                                                    }),
-                                                                            ),
-                                                                    ),
-                                                            );
-                                                        }
-                                                        items_out
-                                                    })
-                                                    .track_scroll(&self.rule_list_scroll)
-                                                    .size_full()
-                                                    .pr(px(10.0)),
+                                                                                            });
+                                                                                            if removed_or_deleted {
+                                                                                                let _ = page_del.update(cx, |page, cx| {
+                                                                                                    if page.editing_rule_id.as_deref() == Some(rule_id_del.as_str()) {
+                                                                                                        page.cancel_inline_rule_edit(pos, window, cx);
+                                                                                                    }
+                                                                                                });
+                                                                                            }
+                                                                                        })
+                                                                                        .child(lucide_icon(
+                                                                                            if is_del { "undo-2" } else { "trash" },
+                                                                                            px(12.0),
+                                                                                            if is_del { p_c.primary } else { p_c.destructive },
+                                                                                        ))
+                                                                                }),
+                                                                        ),
+                                                                )
+                                                                .into_any_element()
+                                                        })
+                                                        .size_full()
+                                                        .pr(px(12.0)),
                                                     )
-                                                    .vertical_scrollbar(&self.rule_list_scroll)
+                                                    .vertical_scrollbar(&self.rule_list_state)
                                             }),
                                     )
                             }),
                     )
-                    // Footer
+                    // Footer (wraps cleanly on narrow screens)
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
+                            .gap(px(8.0))
                             .pt(px(8.0))
                             .border_t_1()
                             .border_color(p.border)
@@ -3759,6 +4104,7 @@ impl ProfilesPageView {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(8.0))
                                     .when(discard_confirm, |bar| {
@@ -3869,6 +4215,60 @@ impl ProfilesPageView {
             )
     }
 
+    fn splice_rule_row(&mut self, pos: usize) {
+        if pos < self.rule_list_state.item_count() {
+            self.rule_list_state.splice(pos..pos + 1, 1);
+        }
+    }
+
+    fn step_rule_drag_scroll(&mut self, cx: &mut Context<Self>) -> bool {
+        if !cx.has_active_drag() || self.rule_drag_scroll_speed.abs() < 0.1 {
+            self.rule_drag_scroll_speed = 0.0;
+            self.rule_drag_source_idx = None;
+            return false;
+        }
+        let cur = -self.rule_list_state.scroll_px_offset_for_scrollbar().y;
+        let max = self.rule_list_state.max_offset_for_scrollbar().y;
+        let delta = px(self.rule_drag_scroll_speed);
+        let clamped = if delta > px(0.0) {
+            delta.min((max - cur).max(px(0.0)))
+        } else {
+            delta.max(-cur.max(px(0.0)))
+        };
+        if clamped != px(0.0) {
+            self.rule_list_state.scroll_by(clamped);
+            cx.notify();
+        }
+        true
+    }
+
+    fn ensure_rule_drag_scroll_loop(&mut self, cx: &mut Context<Self>) {
+        if self.rule_drag_scroll_running {
+            return;
+        }
+        self.rule_drag_scroll_running = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+                let keep_going = this
+                    .update(cx, |page, cx| {
+                        let cont = page.step_rule_drag_scroll(cx);
+                        if !cont {
+                            page.rule_drag_scroll_running = false;
+                        }
+                        cont
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn insert_new_visual_rule(&mut self, position: &str, window: &mut Window, cx: &mut Context<Self>) {
         let def = RULE_DEFINITIONS[self.rule_type_idx % RULE_DEFINITIONS.len()];
         let payload = if def.name == "MATCH" {
@@ -3929,7 +4329,13 @@ impl ProfilesPageView {
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
     }
 
-    fn begin_visual_rule_edit(&mut self, rule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin_inline_rule_edit(
+        &mut self,
+        rule_id: &str,
+        list_pos: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(r) = self
             .state
             .read(cx)
@@ -3940,65 +4346,102 @@ impl ProfilesPageView {
         else {
             return;
         };
-        if let Some(ti) = RULE_DEFINITIONS.iter().position(|d| d.name.eq_ignore_ascii_case(&r.rule_type)) {
-            self.rule_type_idx = ti;
-            self.editing_rule_unknown_type = None;
-        } else {
-            self.editing_rule_unknown_type = Some(r.rule_type.clone());
+        // If another row was already expanded, re-measure it back to compact height
+        if let Some(prev_id) = self.editing_rule_id.as_deref() {
+            if prev_id != rule_id {
+                let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
+                let prev_pos = self
+                    .state
+                    .read(cx)
+                    .visual_rules
+                    .iter()
+                    .filter(|item| {
+                        search_q.is_empty()
+                            || convert_visual_rule_to_string(item)
+                                .to_ascii_lowercase()
+                                .contains(&search_q)
+                    })
+                    .position(|item| item.id == prev_id);
+                if let Some(pp) = prev_pos {
+                    self.splice_rule_row(pp);
+                }
+            }
         }
         // Preserve existing rule proxy target even if it comes from a proxy-provider or external group
-        let target_idx = self.state.update(cx, |s, _| {
-            if let Some(pi) = s.rule_editor_targets.iter().position(|t| t == &r.proxy) {
-                pi
-            } else if !r.proxy.trim().is_empty() {
+        self.state.update(cx, |s, _| {
+            if !r.proxy.trim().is_empty() && !s.rule_editor_targets.iter().any(|t| t == &r.proxy) {
                 s.rule_editor_targets.push(r.proxy.clone());
-                s.rule_editor_targets.len() - 1
-            } else {
-                0
             }
         });
-        self.rule_target_idx = target_idx;
-        self.rule_no_resolve = r.additional_params.iter().any(|p| p.eq_ignore_ascii_case("no-resolve"));
-        self.rule_src = r.additional_params.iter().any(|p| p.eq_ignore_ascii_case("src"));
-        self.rule_payload_input.update(cx, |inp, cx| inp.set_value(r.payload, window, cx));
+        self.edit_rule_type = r.rule_type.clone();
+        self.edit_rule_proxy = r.proxy.clone();
+        self.edit_rule_no_resolve = r.additional_params.iter().any(|p| p.eq_ignore_ascii_case("no-resolve"));
+        self.edit_rule_src = r.additional_params.iter().any(|p| p.eq_ignore_ascii_case("src"));
+        let is_match = r.rule_type.eq_ignore_ascii_case("MATCH");
+        self.edit_rule_payload_input.update(cx, |inp, cx| inp.set_value(r.payload, window, cx));
         self.editing_rule_id = Some(r.id);
+        self.splice_rule_row(list_pos);
+        self.rule_list_state.scroll_to_reveal_item(list_pos);
+        if !is_match {
+            let handle = self.edit_rule_payload_input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
         cx.notify();
     }
 
-    fn apply_visual_rule_edit(&mut self, rule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let def = &RULE_DEFINITIONS[self.rule_type_idx % RULE_DEFINITIONS.len()];
-        let rule_type_name = self
-            .editing_rule_unknown_type
-            .clone()
-            .unwrap_or_else(|| def.name.to_string());
+    fn cancel_inline_rule_edit(&mut self, list_pos: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_rule_id = None;
+        self.edit_rule_no_resolve = false;
+        self.edit_rule_src = false;
+        self.edit_rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+        self.splice_rule_row(list_pos);
+        cx.notify();
+    }
+
+    fn apply_inline_rule_edit(&mut self, rule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let rule_type_name = self.edit_rule_type.trim().to_string();
+        let is_known_type = RULE_DEFINITIONS
+            .iter()
+            .any(|d| d.name.eq_ignore_ascii_case(&rule_type_name));
         let is_match = rule_type_name.eq_ignore_ascii_case("MATCH");
         let payload = if is_match {
             String::new()
         } else {
-            self.rule_payload_input.read(cx).value().trim().to_string()
+            self.edit_rule_payload_input.read(cx).value().trim().to_string()
         };
-        if self.editing_rule_unknown_type.is_none() {
+        if is_known_type {
             if let Err(err) = validate_rule_payload(&rule_type_name, &payload) {
                 self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
                 return;
             }
         }
-        let targets = self.state.read(cx).rule_editor_targets.clone();
-        let proxy = targets
-            .get(self.rule_target_idx % targets.len().max(1))
-            .cloned()
-            .unwrap_or_else(|| "DIRECT".to_string());
+        let proxy = self.edit_rule_proxy.trim().to_string();
         if let Err(err) = validate_rule_proxy(&proxy) {
             self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
             return;
         }
         let mut additional_params = Vec::new();
-        if self.rule_no_resolve && supports_no_resolve(&rule_type_name) {
+        if self.edit_rule_no_resolve && supports_no_resolve(&rule_type_name) {
             additional_params.push("no-resolve".to_string());
         }
-        if self.rule_src && supports_src(&rule_type_name) {
+        if self.edit_rule_src && supports_src(&rule_type_name) {
             additional_params.push("src".to_string());
         }
+
+        let search_q = self.rule_search_input.read(cx).value().trim().to_ascii_lowercase();
+        let list_pos = self
+            .state
+            .read(cx)
+            .visual_rules
+            .iter()
+            .filter(|item| {
+                search_q.is_empty()
+                    || convert_visual_rule_to_string(item)
+                        .to_ascii_lowercase()
+                        .contains(&search_q)
+            })
+            .position(|item| item.id == rule_id);
+
         self.state.update(cx, |s, cx| {
             if let Some(item) = s.visual_rules.iter_mut().find(|r| r.id == rule_id) {
                 item.rule_type = rule_type_name.clone();
@@ -4016,10 +4459,13 @@ impl ProfilesPageView {
             }
         });
         self.editing_rule_id = None;
-        self.editing_rule_unknown_type = None;
-        self.rule_no_resolve = false;
-        self.rule_src = false;
-        self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+        self.edit_rule_no_resolve = false;
+        self.edit_rule_src = false;
+        self.edit_rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+        if let Some(pos) = list_pos {
+            self.splice_rule_row(pos);
+        }
+        cx.notify();
     }
 
     fn render_config_diff_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

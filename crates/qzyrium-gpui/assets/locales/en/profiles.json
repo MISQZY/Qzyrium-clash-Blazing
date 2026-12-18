@@ -59,6 +59,7 @@
   "active": "Active",
   "activating": "Activating…",
   "addFailed": "Failed to add profile: {error}",
+  "addRule": "Add Rule",
   "addRuleAppend": "Append",
   "addRulePrepend": "Prepend",
   "addSubscription": "Add Subscription",
