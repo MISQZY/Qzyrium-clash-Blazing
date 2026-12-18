@@ -1,6 +1,7 @@
 //! Dashboard layout and breakpoints follow Electron DashboardPage.tsx and overview.css.
 
 use crate::components::globe::GlobeView;
+use crate::components::power_button::{PowerButtonVisual, neumorphic_power_button};
 use crate::components::{app_tooltip, lucide_icon, render_emoji_text, tour_target_probe};
 use crate::format::{format_bytes_locale, format_duration, format_speed_locale};
 use crate::i18n::ActiveI18n;
@@ -101,7 +102,8 @@ pub fn render_dashboard(
     let support_url = active_profile
         .as_ref()
         .and_then(|prof| prof.support_url.clone());
-    let dense_panel = is_unprotected || announce.is_some();
+    // `announce` only lives inside the control column in Lite mode; in Globe mode it sits in the page header.
+    let dense_panel = is_unprotected || (lite_mode && announce.is_some());
 
     let responsive = |normal, short, smallest| {
         if tiny || (compact && dense_panel) {
@@ -114,15 +116,12 @@ pub fn render_dashboard(
     };
     let section_padding = responsive(if narrow { 14.0 } else { 16.0 }, 12.0, 10.0);
     let duration_size = responsive(24.0, if dense_panel { 18.0 } else { 20.0 }, 16.0);
-    let icon_size = responsive(48.0, if dense_panel { 32.0 } else { 36.0 }, 26.0);
     let power_size = if tiny || (dense_panel && compact) {
-        64.0
-    } else if dense_panel {
-        88.0
-    } else if compact {
-        96.0
+        84.0
+    } else if dense_panel || compact {
+        112.0
     } else {
-        128.0
+        136.0
     };
     let animate = window.is_window_active() && !crate::components::reduced_motion();
 
@@ -212,25 +211,14 @@ pub fn render_dashboard(
     let settings_entity = state_entity.clone();
     let support_entity = state_entity.clone();
 
-    // Exact Electron 4-state Power Button styling from `components.css`
-    let (power_bg, power_fg, power_border, status_color) = if switching {
-        (
-            mix_hsla(p.primary, 0.12, p.card),
-            p.primary,
-            mix_hsla(p.primary, 0.60, p.border),
-            p.primary,
-        )
+    let (power_state, status_color) = if switching {
+        (PowerButtonVisual::Switching { was_running: running }, p.primary)
     } else if is_error {
-        (
-            mix_hsla(p.destructive, 0.10, p.card),
-            p.destructive,
-            mix_hsla(p.destructive, 0.60, p.border),
-            p.destructive,
-        )
+        (PowerButtonVisual::Error, p.destructive)
     } else if running {
-        (p.primary, p.primary_foreground, p.primary, p.primary)
+        (PowerButtonVisual::Running, p.primary)
     } else {
-        (p.muted, p.muted_foreground, p.border, p.muted_foreground)
+        (PowerButtonVisual::Stopped, p.muted_foreground)
     };
 
     let map_note_text: Option<String> = match globe_note.as_deref() {
@@ -261,90 +249,29 @@ pub fn render_dashboard(
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(responsive(12.0, if dense_panel { 6.0 } else { 8.0 }, 4.0)))
-                .pt(px(responsive(18.0, if dense_panel { 10.0 } else { 12.0 }, 6.0)))
-                .pb(px(responsive(14.0, if dense_panel { 8.0 } else { 10.0 }, 4.0)))
+                .gap(px(responsive(14.0, if dense_panel { 8.0 } else { 10.0 }, 6.0)))
+                .pt(px(responsive(22.0, if dense_panel { 12.0 } else { 14.0 }, 8.0)))
+                .pb(px(responsive(16.0, if dense_panel { 10.0 } else { 12.0 }, 6.0)))
                 .px(px(responsive(if narrow { 16.0 } else { 20.0 }, 14.0, 12.0)))
                 .child(
                     div()
                         .min_h(px(20.0))
                         .text_sm()
-                        .font_medium()
+                        .font_semibold()
                         .text_color(status_color)
                         .child(status_label),
                 )
-                .child(
-                    div()
-                        .id("overview-power-btn")
-                        .relative()
-                        .size(px(power_size))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(power_border)
-                        .bg(power_bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(tour_target_probe("connect", tour_open))
-                        .cursor(if switching {
-                            gpui::CursorStyle::OperationNotAllowed
-                        } else {
-                            gpui::CursorStyle::PointingHand
-                        })
-                        .when(running && !switching, |el| {
-                            el.group("power-btn").child(
-                                div()
-                                    .absolute()
-                                    .inset(px(-7.0))
-                                    .rounded_full()
-                                    .border_2()
-                                    .border_color(p.primary.opacity(0.45))
-                                    .group_hover("power-btn", move |s| {
-                                        s.inset(px(-9.0)).border_color(p.primary.opacity(0.9))
-                                    }),
-                            )
-                        })
-                        .when(switching, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .inset(px(-5.0))
-                                    .rounded_full()
-                                    .border(px(4.0))
-                                    .border_color(p.primary.opacity(0.08)),
-                            )
-                        })
-                        .when(!switching, |el| {
-                            let hover_bg = if running {
-                                mix_hsla(p.primary, 0.82, p.primary_foreground)
-                            } else {
-                                mix_hsla(p.primary, 0.10, p.muted)
-                            };
-                            el.hover(move |st| st.bg(hover_bg).border_color(p.primary).top(px(-1.0)))
-                                .active(|st| st.top(px(1.0)))
-                        })
-                        .on_click(move |_, _, cx| {
-                            toggle_entity.update(cx, |state, cx| state.toggle_kernel(cx));
-                        })
-                        .child(if switching && animate {
-                            crate::components::directed_rotating_icon(
-                                "power-spin",
-                                "loader-circle",
-                                gpui::px(icon_size),
-                                power_fg,
-                                running,
-                            )
-                            .into_any_element()
-                        } else {
-                            lucide_icon(
-                                if switching { "loader-circle" } else { "power" },
-                                px(icon_size),
-                                power_fg,
-                            )
-                            .into_any_element()
-                        }),
-                )
+                .child(neumorphic_power_button(
+                    "overview-power-btn",
+                    power_size,
+                    power_state,
+                    animate,
+                    &p,
+                    Some(tour_target_probe("connect", tour_open).into_any_element()),
+                    move |_, cx| {
+                        toggle_entity.update(cx, |state, cx| state.toggle_kernel(cx));
+                    },
+                ))
                 // 24px normal-weight monospace duration; invisible when stopped (matches Electron)
                 .child(
                     div()

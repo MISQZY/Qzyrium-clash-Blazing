@@ -1,4 +1,5 @@
 pub mod globe;
+pub mod power_button;
 pub mod process_icon;
 pub mod sidebar;
 pub mod titlebar;

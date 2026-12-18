@@ -1,12 +1,13 @@
 //! Exact 1-to-1 port of Electron `TrayPopup.tsx` + `tray-popup-position.ts` (304×256, 10px radius).
 
 use gpui::prelude::*;
-use gpui::{div, px, Context, Entity, Render, SharedString, Window};
+use gpui::{Context, Entity, Render, SharedString, Window, div, px};
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{Disableable, Sizable};
 use qzyrium_core::{is_vpn_actively_routed, VpnStatusKind};
-use qzyrium_gpui::components::{lucide_icon, render_emoji_text};
+use qzyrium_gpui::components::power_button::{PowerButtonVisual, neumorphic_power_button};
+use qzyrium_gpui::components::{lucide_icon, reduced_motion, render_emoji_text};
 use qzyrium_gpui::format::format_speed_locale;
 use qzyrium_gpui::i18n::ActiveI18n;
 use qzyrium_gpui::theme::{ActiveQzyriumPalette, QzyriumPalette};
@@ -14,7 +15,7 @@ use qzyrium_gpui::{AppState, CoreState, TunnelMode};
 use std::sync::Arc;
 
 pub const TRAY_POPUP_WIDTH: f32 = 304.0;
-pub const TRAY_POPUP_HEIGHT: f32 = 256.0;
+pub const TRAY_POPUP_HEIGHT: f32 = 262.0;
 pub const TRAY_POPUP_RADIUS: f32 = 10.0;
 const POPUP_MARGIN: f32 = 8.0;
 
@@ -241,19 +242,16 @@ impl Render for TrayPopupView {
             _ => (p.muted_foreground.opacity(0.65), cx.t("common", "vpnOff")),
         };
 
-        // Power button colors matching Electron `.core-power-button`
-        let (pwr_bg, pwr_border, pwr_fg) = if busy {
-            (p.warning.opacity(0.16), p.warning.opacity(0.55), p.warning)
+        let power_visual = if busy {
+            PowerButtonVisual::Switching {
+                was_running: running,
+            }
         } else if s.core_status == CoreState::Error {
-            (
-                p.destructive.opacity(0.16),
-                p.destructive.opacity(0.55),
-                p.destructive,
-            )
+            PowerButtonVisual::Error
         } else if running {
-            (p.success.opacity(0.18), p.success.opacity(0.65), p.success)
+            PowerButtonVisual::Running
         } else {
-            (p.muted.opacity(0.6), p.border, p.foreground)
+            PowerButtonVisual::Stopped
         };
 
         // Primary selectable proxy group (matching Electron getSelectableProxyGroups)
@@ -287,7 +285,6 @@ impl Render for TrayPopupView {
         let open_cb = self.on_open_main.clone();
         let close_cb = self.on_close_popup.clone();
 
-        let p_pwr_h = p.clone();
         let p_open_h = p.clone();
         let p_rst_h = p.clone();
         let p_quit_h = p.clone();
@@ -352,28 +349,17 @@ impl Render for TrayPopupView {
                                             .child(status_text),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .id("tray-popup-power")
-                                    .size(px(32.0))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .bg(pwr_bg)
-                                    .border_1()
-                                    .border_color(pwr_border)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(!busy, |el| {
-                                        el.cursor_pointer()
-                                            .hover(move |st| st.bg(p_pwr_h.primary.opacity(0.22)))
-                                            .on_click(move |_, _, cx| {
-                                                st_power.update(cx, |s, cx| s.toggle_kernel(cx));
-                                            })
-                                    })
-                                    .when(busy, |el| el.opacity(0.65))
-                                    .child(lucide_icon("power", px(15.0), pwr_fg)),
-                            ),
+                            .child(neumorphic_power_button(
+                                "tray-popup-power",
+                                34.0,
+                                power_visual,
+                                !reduced_motion(),
+                                &p,
+                                None,
+                                move |_, cx| {
+                                    st_power.update(cx, |s, cx| s.toggle_kernel(cx));
+                                },
+                            )),
                     )
                     // Divided Download / Upload speed bar (matching Electron `<dl className="grid-cols-2 divide-x">`)
                     .child(
