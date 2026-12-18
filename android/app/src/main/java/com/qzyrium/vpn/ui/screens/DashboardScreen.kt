@@ -167,7 +167,7 @@ fun DashboardScreen(
                         )
                         Text(
                             text = prof.name,
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             color = c.mutedForeground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -482,7 +482,7 @@ private fun CollapsedControlBar(
         ) {
             Text(
                 text = statusLabel,
-                fontSize = 14.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = statusColor,
                 maxLines = 1,
@@ -495,7 +495,7 @@ private fun CollapsedControlBar(
                     SessionDurationText(
                         connected = true,
                         connectedSinceMs = state.vpn.connectedSinceMs,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                     )
                     CollapsedTrafficSpeedText()
                 }
@@ -513,7 +513,7 @@ private fun CollapsedControlBar(
                         )
                         Text(
                             text = activeProfile.name,
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                             color = c.mutedForeground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -522,7 +522,7 @@ private fun CollapsedControlBar(
                 } else {
                     Text(
                         text = tr("Потяните вверх для деталей", "Pull up for details"),
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         color = c.mutedForeground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -612,7 +612,7 @@ private fun DesktopControlPanelBody(
         ) {
             Text(
                 text = statusLabel,
-                fontSize = 14.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = statusColor,
                 maxLines = 1,
@@ -629,7 +629,7 @@ private fun DesktopControlPanelBody(
             SessionDurationText(
                 connected = running,
                 connectedSinceMs = state.vpn.connectedSinceMs,
-                fontSize = if (compact) 19.sp else 22.sp,
+                fontSize = if (compact) 21.sp else 24.sp,
                 inactiveAlpha = 0.18f,
             )
         }
@@ -644,7 +644,7 @@ private fun DesktopControlPanelBody(
         ) {
             Text(
                 text = tr("Трафик сессии", "Session traffic"),
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = c.mutedForeground,
                 maxLines = 1,
@@ -704,7 +704,7 @@ private fun DesktopControlPanelBody(
                         )
                         Text(
                             text = active.name,
-                            fontSize = 13.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
                             color = c.foreground,
                             maxLines = 1,
@@ -713,7 +713,7 @@ private fun DesktopControlPanelBody(
                     }
                     Text(
                         text = if (state.settings.enableTun) "TUN" else ":${state.settings.mixedPort}",
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
                         color = c.primary,
                         maxLines = 1,
@@ -725,7 +725,7 @@ private fun DesktopControlPanelBody(
             } else {
                 Text(
                     text = tr("Профиль подписки не добавлен", "No subscription profile"),
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = c.mutedForeground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -748,7 +748,7 @@ private fun CollapsedTrafficSpeedText() {
     val traffic by VpnIpcClient.traffic.collectAsStateWithLifecycle()
     Text(
         text = "· ↓ ${formatSpeed(traffic.down)} ↑ ${formatSpeed(traffic.up)}",
-        fontSize = 11.sp,
+        fontSize = 13.sp,
         fontFamily = FontFamily.Monospace,
         color = c.mutedForeground,
         maxLines = 1,
@@ -791,7 +791,7 @@ private fun TvHeroTrafficStats(connected: Boolean) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "↓ ${formatBytes(if (connected) traffic.sessionDownload else 0L)}",
-                fontSize = 14.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = c.foreground,
                 maxLines = 1,
@@ -799,7 +799,7 @@ private fun TvHeroTrafficStats(connected: Boolean) {
             )
             Text(
                 text = formatSpeed(if (connected) traffic.down else 0L),
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -808,7 +808,7 @@ private fun TvHeroTrafficStats(connected: Boolean) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = "↑ ${formatBytes(if (connected) traffic.sessionUpload else 0L)}",
-                fontSize = 14.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = c.foreground,
                 maxLines = 1,
@@ -816,7 +816,7 @@ private fun TvHeroTrafficStats(connected: Boolean) {
             )
             Text(
                 text = formatSpeed(if (connected) traffic.up else 0L),
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -851,7 +851,7 @@ private fun TrafficColumn(
             )
             Text(
                 text = label,
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
                 softWrap = false,
@@ -859,7 +859,7 @@ private fun TrafficColumn(
         }
         Text(
             text = totalText,
-            fontSize = 17.sp,
+            fontSize = 19.sp,
             fontWeight = FontWeight.Medium,
             color = c.foreground,
             maxLines = 1,
@@ -868,7 +868,7 @@ private fun TrafficColumn(
         )
         Text(
             text = speedText,
-            fontSize = 11.sp,
+            fontSize = 13.sp,
             color = c.mutedForeground,
             maxLines = 1,
             softWrap = false,
@@ -909,7 +909,7 @@ private fun PanelRouteSelectorRow(
         )
         Text(
             text = if (groupName.isNotBlank()) "$groupName · $nodeName" else nodeName,
-            fontSize = 12.sp,
+            fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
             color = c.foreground,
             maxLines = 1,
@@ -999,7 +999,7 @@ private fun TvDashboardLayout(
                 }
                 Text(
                     text = activeProfile?.name ?: tr("Нет профиля", "No profile"),
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = if (activeProfile != null) c.primary else c.mutedForeground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1064,7 +1064,7 @@ private fun TvDashboardLayout(
                         ) {
                             Text(
                                 text = statusLabel,
-                                fontSize = 18.sp,
+                                fontSize = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = statusColor,
                                 maxLines = 1,
@@ -1073,7 +1073,7 @@ private fun TvDashboardLayout(
                             SessionDurationText(
                                 connected = connected,
                                 connectedSinceMs = state.vpn.connectedSinceMs,
-                                fontSize = 24.sp,
+                                fontSize = 26.sp,
                                 inactiveAlpha = 0.25f,
                             )
                             Spacer(Modifier.height(4.dp))
@@ -1180,7 +1180,7 @@ private fun TvQuickActionTile(
                 ) {
                     Text(
                         text = title,
-                        fontSize = 14.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.foreground,
                         maxLines = 1,
@@ -1194,7 +1194,7 @@ private fun TvQuickActionTile(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = subtitle,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = if (highlight) c.primary else c.mutedForeground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

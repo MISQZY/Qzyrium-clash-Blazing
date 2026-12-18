@@ -241,13 +241,13 @@ fun ProfilesScreen(
                                 QrCodeCanvas(content = lanUrl, size = 160.dp)
                                 Text(
                                     text = tr("Импорт по Wi-Fi", "Import over Wi-Fi"),
-                                    fontSize = 14.sp,
+                                    fontSize = 16.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = c.foreground,
                                 )
                                 Text(
                                     text = lanUrl,
-                                    fontSize = 13.sp,
+                                    fontSize = 15.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = c.primary,
                                     maxLines = 1,
@@ -272,7 +272,7 @@ fun ProfilesScreen(
                                 ) {
                                     Text(
                                         text = tr("Импорт по Wi-Fi", "Import over Wi-Fi"),
-                                        fontSize = 16.sp,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = c.foreground,
                                     )
@@ -281,12 +281,12 @@ fun ProfilesScreen(
                                             "Отсканируйте QR-код с телефона или откройте адрес в той же сети Wi-Fi:",
                                             "Scan this QR code from your phone or open the address on the same Wi-Fi:",
                                         ),
-                                        fontSize = 13.sp,
+                                        fontSize = 15.sp,
                                         color = c.mutedForeground,
                                     )
                                     Text(
                                         text = lanUrl,
-                                        fontSize = 14.sp,
+                                        fontSize = 16.sp,
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.SemiBold,
                                         color = c.primary,
@@ -471,7 +471,7 @@ fun ProfilesScreen(
                 ) {
                     Text(
                         text = tr("Отправлять HWID устройства", "Send device HWID"),
-                        fontSize = 13.sp,
+                        fontSize = 15.sp,
                         color = c.mutedForeground,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -497,7 +497,7 @@ fun ProfilesScreen(
             addDialogError?.let { errText ->
                 Text(
                     text = errText,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = c.destructive,
                 )
             }
@@ -616,7 +616,7 @@ private fun CleanProfileCard(
                 ) {
                     Text(
                         text = profile.name,
-                        fontSize = if (isTv) 17.sp else 16.sp,
+                        fontSize = if (isTv) 19.sp else 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.foreground,
                         maxLines = 1,
@@ -624,7 +624,7 @@ private fun CleanProfileCard(
                     )
                     Text(
                         text = hostSubtitle ?: tr("Локальный файл", "Local file"),
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
                         color = c.mutedForeground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -654,7 +654,7 @@ private fun CleanProfileCard(
                             ) {
                                 if (!isActive) {
                                     DropdownMenuItem(
-                                        text = { Text(tr("Выбрать", "Select"), color = c.foreground, fontSize = 13.sp) },
+                                        text = { Text(tr("Выбрать", "Select"), color = c.foreground, fontSize = 15.sp) },
                                         leadingIcon = {
                                             Icon(Icons.Rounded.Check, contentDescription = null, tint = c.primary, modifier = Modifier.size(18.dp))
                                         },
@@ -666,7 +666,7 @@ private fun CleanProfileCard(
                                 }
                                 if (isRemote) {
                                     DropdownMenuItem(
-                                        text = { Text(tr("Обновить", "Update"), color = c.foreground, fontSize = 13.sp) },
+                                        text = { Text(tr("Обновить", "Update"), color = c.foreground, fontSize = 15.sp) },
                                         leadingIcon = {
                                             Icon(Icons.Rounded.Refresh, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
                                         },
@@ -677,7 +677,7 @@ private fun CleanProfileCard(
                                     )
                                 }
                                 DropdownMenuItem(
-                                    text = { Text(tr("Редактировать YAML", "Edit YAML"), color = c.foreground, fontSize = 13.sp) },
+                                    text = { Text(tr("Редактировать YAML", "Edit YAML"), color = c.foreground, fontSize = 15.sp) },
                                     leadingIcon = {
                                         Icon(Icons.Rounded.Code, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
                                     },
@@ -687,7 +687,7 @@ private fun CleanProfileCard(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(tr("Удалить", "Delete"), color = c.destructive, fontSize = 13.sp) },
+                                    text = { Text(tr("Удалить", "Delete"), color = c.destructive, fontSize = 15.sp) },
                                     leadingIcon = {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = c.destructive, modifier = Modifier.size(18.dp))
                                     },
@@ -726,7 +726,7 @@ private fun CleanProfileCard(
                         )
                         Text(
                             text = tr("Активный", "Active"),
-                            fontSize = 13.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = c.primary,
                         )
@@ -740,14 +740,14 @@ private fun CleanProfileCard(
                 } else {
                     Text(
                         text = tr("Нажмите OK для действий", "Press OK for actions"),
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
                         color = c.mutedForeground,
                     )
                 }
 
                 Text(
                     text = updatedLabel,
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
                     color = c.mutedForeground,
                     maxLines = 1,
@@ -792,12 +792,12 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
             ) {
                 Text(
                     text = tr("Осталось", "Remaining"),
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     color = c.mutedForeground,
                 )
                 Text(
                     text = if (hasTotal) formatBytes(remainingBytes) else tr("Безлимит", "Unlimited"),
-                    fontSize = 14.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (hasTotal) c.foreground else c.primary,
                     maxLines = 1,
@@ -810,12 +810,12 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
             ) {
                 Text(
                     text = tr("Срок", "Expires"),
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     color = c.mutedForeground,
                 )
                 Text(
                     text = daysText,
-                    fontSize = 14.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = daysColor,
                     maxLines = 1,
@@ -829,7 +829,7 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
             ) {
                 Text(
                     text = tr("Использовано", "Used"),
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     color = c.mutedForeground,
                 )
                 Text(
@@ -838,7 +838,7 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
                     } else {
                         "0 B"
                     },
-                    fontSize = 14.sp,
+                    fontSize = 16.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Medium,
                     color = c.foreground,

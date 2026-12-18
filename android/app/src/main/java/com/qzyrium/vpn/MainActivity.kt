@@ -556,7 +556,7 @@ private fun AdaptiveQzyriumShell(
                                 ) {
                                     Text(
                                         text = tr(ru, en),
-                                        fontSize = 13.sp,
+                                        fontSize = 15.sp,
                                         fontWeight = if (activeSub) FontWeight.SemiBold else FontWeight.Medium,
                                         color = if (activeSub) c.foreground else c.mutedForeground,
                                         maxLines = 1,
@@ -849,7 +849,7 @@ private fun DesktopSidebar(
             if (showLabels) {
                 Text(
                     text = "Qzyrium Clash",
-                    fontSize = 14.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = c.sidebarForeground,
                     maxLines = 1,
@@ -911,7 +911,7 @@ private fun DesktopSidebar(
                 if (showLabels) {
                     Text(
                         text = "v$updateVersion",
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.primary,
                         maxLines = 1,
@@ -951,7 +951,7 @@ private fun DesktopSidebar(
                     VpnStatusDot(state = vpnState)
                     Text(
                         text = statusText,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         color = c.mutedForeground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1027,7 +1027,7 @@ private fun DesktopSidebarNavRow(
         if (showLabel) {
             Text(
                 text = tr(item.labelRu, item.labelEn),
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected || focused) c.foreground else c.mutedForeground,
                 maxLines = 1,
@@ -1081,7 +1081,7 @@ private fun PhoneDesktopTopBar(
                 )
                 Text(
                     text = "Qzyrium",
-                    fontSize = 15.sp,
+                    fontSize = 17.sp,
                     fontFamily = ScienceGothicFontFamily,
                     fontWeight = FontWeight.SemiBold,
                     color = c.foreground,
@@ -1091,7 +1091,7 @@ private fun PhoneDesktopTopBar(
                 VpnStatusDot(state = vpnState)
                 Text(
                     text = statusText,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = c.mutedForeground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1121,7 +1121,7 @@ private fun PhoneDesktopTopBar(
                         )
                         Text(
                             text = "v$updateVersion",
-                            fontSize = 11.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = c.primary,
                             maxLines = 1,
@@ -1196,7 +1196,7 @@ private fun PhoneDesktopBottomBar(
                     }
                     Text(
                         text = tr(item.labelRu, item.labelEn),
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (selected) c.primary else c.mutedForeground,
                         maxLines = 1,

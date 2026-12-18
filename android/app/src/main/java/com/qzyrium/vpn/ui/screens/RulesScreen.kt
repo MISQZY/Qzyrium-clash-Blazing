@@ -354,7 +354,7 @@ fun RulesScreen(
                                     "All traffic connects directly bypassing VPN servers.",
                                 )
                             },
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             color = c.mutedForeground,
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
@@ -490,7 +490,7 @@ fun RulesScreen(
                                     "Нажмите «Добавить», чтобы пустить нужный сайт или IP напрямую, через VPN или заблокировать.",
                                     "Tap 'Add' to route any domain or IP directly, through VPN, or block it.",
                                 ),
-                                fontSize = 12.sp,
+                                fontSize = 14.sp,
                                 color = c.mutedForeground,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
@@ -584,7 +584,7 @@ fun RulesScreen(
                             Text(
                                 text = "${r.type}${if (r.payload.isNotBlank()) ", ${r.payload}" else ""}",
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
+                                fontSize = 14.sp,
                                 color = c.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -592,7 +592,7 @@ fun RulesScreen(
                             )
                             Text(
                                 text = r.proxy,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.SemiBold,
                                 color = when (r.proxy.uppercase()) {
@@ -611,7 +611,7 @@ fun RulesScreen(
                                     "Показаны первые ${filteredLiveRules.size} из $totalMatching правил",
                                     "Showing first ${filteredLiveRules.size} of $totalMatching rules",
                                 ),
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 color = c.mutedForeground,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             )
@@ -663,7 +663,7 @@ fun RulesScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
             siteError?.let { err ->
-                Text(text = err, fontSize = 12.sp, color = c.destructive)
+                Text(text = err, fontSize = 14.sp, color = c.destructive)
             }
             QzyriumSectionLabel(title = tr("ДЕЙСТВИЕ", "ACTION"))
             QzyriumSegmentedControl(
@@ -691,7 +691,7 @@ fun RulesScreen(
                     "Поддомены учитываются автоматически (например, google.com включает *.google.com).",
                     "Subdomains are matched automatically (e.g. google.com includes *.google.com).",
                 ),
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 color = c.mutedForeground,
             )
         }
@@ -764,7 +764,7 @@ fun SplitTunnelAppsDialog(
         ) {
             Text(
                 text = tr("Системные приложения", "Show system apps"),
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = c.mutedForeground,
                 modifier = Modifier.weight(1f).padding(end = 8.dp),
             )
@@ -774,13 +774,13 @@ fun SplitTunnelAppsDialog(
         if (state.loadingInstalledApps && state.installedApps.isEmpty()) {
             Text(
                 text = tr("Список приложений загружается…", "Loading installed apps…"),
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = c.mutedForeground,
             )
         } else if (visibleApps.isEmpty()) {
             Text(
                 text = tr("Приложения не найдены", "No matching apps found"),
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = c.mutedForeground,
             )
         } else {
@@ -819,7 +819,7 @@ fun SplitTunnelAppsDialog(
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text(
                                 text = app.label,
-                                fontSize = 13.sp,
+                                fontSize = 15.sp,
                                 fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (checked) c.primary else c.foreground,
                                 maxLines = 1,
@@ -827,7 +827,7 @@ fun SplitTunnelAppsDialog(
                             )
                             Text(
                                 text = app.packageName,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = c.mutedForeground,
                                 maxLines = 1,
@@ -893,7 +893,7 @@ private fun PresetListRow(
             ) {
                 Text(
                     text = tr(preset.titleRu, preset.titleEn),
-                    fontSize = 14.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Medium,
                     color = c.foreground,
                     maxLines = 1,
@@ -902,7 +902,7 @@ private fun PresetListRow(
                 )
                 Text(
                     text = "· $actionLabel",
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = if (enabled) actionColor else c.mutedForeground,
                     maxLines = 1,
@@ -910,7 +910,7 @@ private fun PresetListRow(
             }
             Text(
                 text = tr(preset.descRu, preset.descEn),
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -961,7 +961,7 @@ private fun CustomSiteListRow(
         ) {
             Text(
                 text = item.payload.ifBlank { item.type },
-                fontSize = 13.sp,
+                fontSize = 15.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Medium,
                 color = if (item.enabled) c.foreground else c.mutedForeground,
@@ -970,7 +970,7 @@ private fun CustomSiteListRow(
             )
             Text(
                 text = "$actionLabel · ${if (item.enabled) tr("Вкл", "On") else tr("Выкл", "Off")}",
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 color = if (item.enabled) actionColor else c.mutedForeground,
             )
         }

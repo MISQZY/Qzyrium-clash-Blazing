@@ -112,7 +112,7 @@ fun LogsScreen(
             if (isPhone) {
                 Text(
                     text = subtitleText,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = c.mutedForeground,
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
@@ -199,13 +199,13 @@ fun LogsScreen(
                             Text(
                                 text = entry.time,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 color = c.mutedForeground,
                             )
                             Text(
                                 text = lvlBadge,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = lvlColor,
                             )
@@ -238,7 +238,8 @@ fun LogsScreen(
                             Text(
                                 text = highlightedPayload,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
                                 color = c.foreground,
                                 modifier = Modifier.weight(1f),
                             )

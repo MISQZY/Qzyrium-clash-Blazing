@@ -133,7 +133,7 @@ fun QzyriumSectionLabel(
     ) {
         Text(
             text = title,
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = c.mutedForeground,
             letterSpacing = 0.3.sp,
@@ -199,7 +199,7 @@ fun QzyriumEmptyState(
         }
         Text(
             text = title,
-            fontSize = 14.sp,
+            fontSize = 16.sp,
             fontWeight = FontWeight.Medium,
             color = c.foreground,
             textAlign = TextAlign.Center,
@@ -207,7 +207,7 @@ fun QzyriumEmptyState(
         if (!subtitle.isNullOrBlank()) {
             Text(
                 text = subtitle,
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = c.mutedForeground,
                 textAlign = TextAlign.Center,
             )
@@ -334,12 +334,12 @@ fun QzyriumSegmentedControl(
                         onFocusChange = { focused = it },
                         onClick = { onSelect(idx) },
                     )
-                    .padding(vertical = if (isTv) 9.dp else 7.dp, horizontal = 8.dp),
+                    .padding(vertical = if (isTv) 10.dp else 8.dp, horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
-                    fontSize = if (isTv) 13.sp else 12.sp,
+                    fontSize = if (isTv) 15.sp else 13.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = fg,
                     maxLines = 1,
@@ -367,7 +367,7 @@ fun QzyriumSearchBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(42.dp)
+            .height(46.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(c.card)
             .then(
@@ -390,7 +390,7 @@ fun QzyriumSearchBar(
             if (value.isEmpty()) {
                 Text(
                     text = placeholder,
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     color = c.mutedForeground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -402,7 +402,7 @@ fun QzyriumSearchBar(
                 singleLine = true,
                 textStyle = TextStyle(
                     color = c.foreground,
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     fontFamily = FontFamily.SansSerif,
                 ),
                 cursorBrush = SolidColor(c.primary),
@@ -467,7 +467,7 @@ fun QzyriumModalDialog(
                 ) {
                     Text(
                         text = title,
-                        fontSize = if (isTv) 17.sp else 16.sp,
+                        fontSize = if (isTv) 19.sp else 18.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.foreground,
                         maxLines = 1,
@@ -640,7 +640,7 @@ fun QzyriumFocusableChip(
         }
         Text(
             text = label,
-            fontSize = if (isTv) 13.sp else 12.sp,
+            fontSize = if (isTv) 15.sp else 14.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             color = fgColor,
             maxLines = 1,
@@ -1133,14 +1133,14 @@ fun DesktopTextField(
         keyboardOptions = keyboardOptions,
         textStyle = TextStyle(
             color = c.foreground,
-            fontSize = 13.sp,
+            fontSize = 15.sp,
             fontFamily = if (monospace) FontFamily.Monospace else FontFamily.SansSerif,
         ),
         placeholder = placeholder?.let {
-            { Text(it, color = c.mutedForeground, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            { Text(it, color = c.mutedForeground, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         },
         label = label?.let {
-            { Text(it, color = c.mutedForeground, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            { Text(it, color = c.mutedForeground, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         },
         shape = RoundedCornerShape(10.dp),
         colors = OutlinedTextFieldDefaults.colors(
@@ -1176,7 +1176,7 @@ fun SubscriptionUsageBar(
         ) {
             Text(
                 text = tr("Использовано трафика", "Traffic used"),
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
             )
@@ -1186,7 +1186,7 @@ fun SubscriptionUsageBar(
                 } else {
                     tr("Безлимит", "Unlimited")
                 },
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 fontFamily = FontFamily.Monospace,
                 color = if (usage.total > 0) c.mutedForeground else barColor,
                 maxLines = 1,
@@ -1228,7 +1228,7 @@ fun QrCodeCanvas(
                 .background(Color.White),
             contentAlignment = Alignment.Center,
         ) {
-            Text(content, color = Color.Black, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+            Text(content, color = Color.Black, fontSize = 14.sp, modifier = Modifier.padding(12.dp))
         }
         return
     }
@@ -1269,7 +1269,7 @@ fun DelayBadge(delayMs: Int?) {
     }
     Text(
         text = text,
-        fontSize = 11.sp,
+        fontSize = 13.sp,
         fontFamily = FontFamily.Monospace,
         fontWeight = FontWeight.Medium,
         color = color,
@@ -1289,7 +1289,7 @@ fun SectionTitle(
     Column(modifier = modifier) {
         Text(
             text = title,
-            fontSize = if (isTv) 22.sp else 20.sp,
+            fontSize = if (isTv) 24.sp else 22.sp,
             fontFamily = ScienceGothicFontFamily,
             fontWeight = FontWeight.SemiBold,
             color = c.foreground,
@@ -1300,7 +1300,7 @@ fun SectionTitle(
             Spacer(Modifier.height(2.dp))
             Text(
                 text = subtitle,
-                fontSize = 12.sp,
+                fontSize = 14.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

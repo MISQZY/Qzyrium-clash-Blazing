@@ -109,7 +109,7 @@ fun ConnectionsScreen(
             if (isPhone) {
                 Text(
                     text = "${filtered.size} · ↓ ${formatBytes(state.connectionsDownloadTotal)}  ↑ ${formatBytes(state.connectionsUploadTotal)}",
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     fontFamily = FontFamily.Monospace,
                     color = c.mutedForeground,
                     maxLines = 1,
@@ -212,7 +212,7 @@ fun ConnectionsScreen(
                             Text(
                                 text = endpoint,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 13.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = c.foreground,
                                 maxLines = 1,
@@ -221,14 +221,14 @@ fun ConnectionsScreen(
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = chainText,
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 color = c.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "${conn.rule} · ↓ ${formatBytes(conn.download)} ↑ ${formatBytes(conn.upload)}",
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 color = c.mutedForeground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -263,7 +263,7 @@ fun ConnectionsScreen(
                     "Все текущие активные сессии (${state.connections.size}) будут разорваны.",
                     "All ${state.connections.size} active connections will be terminated.",
                 ),
-                fontSize = 13.sp,
+                fontSize = 15.sp,
                 color = c.mutedForeground,
             )
         }
@@ -307,7 +307,7 @@ fun ConnectionsScreen(
             Text(
                 text = payloadVal,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 14.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = c.primary,
             )

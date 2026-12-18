@@ -113,7 +113,7 @@ fun QrScannerDialog(
                         "Для сканирования QR-кода подписки требуется доступ к камере.",
                         "Camera permission is required to scan a subscription QR code.",
                     ),
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     color = c.mutedForeground,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -139,7 +139,7 @@ fun QrScannerDialog(
             } else if (cameraError != null) {
                 Text(
                     text = cameraError.orEmpty(),
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     color = c.destructive,
                 )
             } else {
@@ -282,7 +282,7 @@ fun QrScannerDialog(
                         "Наведите камеру на QR-код подписки, URI-ссылки или экран Android TV.",
                         "Point the camera at a subscription QR, proxy URI, or Android TV screen.",
                     ),
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     color = c.mutedForeground,
                 )
             }

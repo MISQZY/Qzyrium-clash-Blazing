@@ -350,17 +350,17 @@ fun ProxiesScreen(
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,
                     color = c.primary,
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                 )
                 if (ip.isp.isNotBlank()) {
-                    Text(ip.isp, fontSize = 12.sp, color = c.mutedForeground)
+                    Text(ip.isp, fontSize = 14.sp, color = c.mutedForeground)
                 }
             }
             if (state.serviceCheckRunning) {
                 Text(
                     text = tr("Проверяем доступность сервисов…", "Checking streaming & AI services…"),
                     color = c.mutedForeground,
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                 )
             } else {
                 for (res in state.serviceCheckResults) {
@@ -371,7 +371,7 @@ fun ProxiesScreen(
                     ) {
                         Text(
                             text = res.name,
-                            fontSize = 13.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
                             color = c.foreground,
                             maxLines = 1,
@@ -380,7 +380,7 @@ fun ProxiesScreen(
                         )
                         Text(
                             text = "${res.statusText} (${res.latencyMs} ms)",
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             fontFamily = FontFamily.Monospace,
                             color = if (res.available) c.primary else c.destructive,
                             maxLines = 1,
@@ -468,7 +468,7 @@ private fun ProxyGroupHeaderRow(
                 ) {
                     Text(
                         text = group.name,
-                        fontSize = if (isTv) 16.sp else 15.sp,
+                        fontSize = if (isTv) 18.sp else 17.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.foreground,
                         maxLines = 1,
@@ -477,7 +477,7 @@ private fun ProxyGroupHeaderRow(
                     )
                     Text(
                         text = group.type,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         color = c.mutedForeground,
                         maxLines = 1,
                     )
@@ -495,7 +495,7 @@ private fun ProxyGroupHeaderRow(
                         )
                         Text(
                             text = group.now,
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = c.primary,
                             maxLines = 1,
@@ -504,13 +504,13 @@ private fun ProxyGroupHeaderRow(
                         )
                         Text(
                             text = "·",
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             color = c.mutedForeground,
                         )
                     }
                     Text(
                         text = "$visibleCount ${tr("узл.", "nodes")}",
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
                         color = c.mutedForeground,
                         maxLines = 1,
                     )
@@ -564,7 +564,7 @@ private fun ProxyNodeTile(
             }
             Text(
                 text = nodeName,
-                fontSize = if (isTv) 14.sp else 13.sp,
+                fontSize = if (isTv) 16.sp else 15.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) c.primary else c.foreground,
                 maxLines = 1,
@@ -582,7 +582,7 @@ private fun ProxyNodeTile(
                     append(info?.type?.ifBlank { "Proxy" } ?: "Proxy")
                     if (info?.udp == true) append(" · UDP")
                 },
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

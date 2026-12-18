@@ -202,14 +202,14 @@ fun SettingsScreen(
                                 ) {
                                     Text(
                                         text = tr("Ядро Mihomo", "Mihomo Core"),
-                                        fontSize = 14.sp,
+                                        fontSize = 16.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = c.foreground,
                                         maxLines = 1,
                                     )
                                     Text(
                                         text = if (NativeCore.isLoaded) "JNI" else tr("Резерв", "Fallback"),
-                                        fontSize = 10.sp,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = c.mutedForeground,
                                         modifier = Modifier
@@ -220,7 +220,7 @@ fun SettingsScreen(
                                 }
                                 Text(
                                     text = coreLabel,
-                                    fontSize = 12.sp,
+                                    fontSize = 14.sp,
                                     fontFamily = FontFamily.Monospace,
                                     color = c.mutedForeground,
                                     maxLines = 1,
@@ -230,7 +230,7 @@ fun SettingsScreen(
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 text = "${tr("ядро", "core")} ${state.coreVersion.ifBlank { "…" }} · Mixed :${s.mixedPort}",
-                                fontSize = 11.sp,
+                                fontSize = 13.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = c.mutedForeground.copy(alpha = 0.8f),
                                 maxLines = 1,
@@ -270,7 +270,7 @@ fun SettingsScreen(
                             "Local HTTP/SOCKS5 proxy only on 127.0.0.1:${s.mixedPort} (Split-Tunnel & IPv6 TUN do not apply).",
                         )
                     },
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     color = c.mutedForeground,
                 )
             }
@@ -338,7 +338,7 @@ fun SettingsScreen(
                     ) {
                         Text(
                             text = tr("Пользовательские темы", "Custom themes"),
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (customThemesExpanded || headerFocused) c.foreground else c.mutedForeground,
                         )
@@ -390,7 +390,7 @@ fun SettingsScreen(
                                         "На Android TV выберите установленную тему ниже.",
                                         "On Android TV, select an installed custom theme below.",
                                     ),
-                                    fontSize = 11.sp,
+                                    fontSize = 13.sp,
                                     color = c.mutedForeground,
                                 )
                             }
@@ -401,7 +401,7 @@ fun SettingsScreen(
                                         "Пользовательские темы ещё не загружены. Импортируйте JSON-файл темы из десктопной версии.",
                                         "No custom themes installed yet. Upload a desktop theme JSON file.",
                                     ),
-                                    fontSize = 11.sp,
+                                    fontSize = 13.sp,
                                     color = c.mutedForeground,
                                 )
                             } else {
@@ -445,7 +445,7 @@ fun SettingsScreen(
                                             ) {
                                                 Text(
                                                     text = pack.name,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 14.sp,
                                                     fontWeight = FontWeight.Medium,
                                                     color = if (isActive || rowFocused) c.primary else c.foreground,
                                                     maxLines = 1,
@@ -453,7 +453,7 @@ fun SettingsScreen(
                                                 )
                                                 Text(
                                                     text = "${pack.id} · $modeLbl",
-                                                    fontSize = 10.sp,
+                                                    fontSize = 12.sp,
                                                     color = c.mutedForeground,
                                                     maxLines = 1,
                                                 )
@@ -589,7 +589,7 @@ fun SettingsScreen(
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "Mixed :${s.mixedPort} · Controller :${s.controllerPort} · ${s.userAgent}",
-                                fontSize = 12.sp,
+                                fontSize = 14.sp,
                                 color = c.mutedForeground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -597,7 +597,7 @@ fun SettingsScreen(
                         }
                         Text(
                             text = tr("Изменить", "Edit"),
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = c.primary,
                         )
@@ -733,7 +733,7 @@ fun SettingsScreen(
                             "Applies only in TUN mode (currently in Proxy mode).",
                         )
                     },
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     color = c.mutedForeground,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -885,9 +885,9 @@ fun SettingsScreen(
             )
             Text(
                 text = notes,
-                fontSize = 13.sp,
+                fontSize = 15.sp,
                 color = c.foreground,
-                lineHeight = 20.sp,
+                lineHeight = 22.sp,
             )
         }
     }
@@ -940,7 +940,7 @@ private fun AppVersionBannerCard(
                     )
                     Text(
                         text = tr("Версия приложения", "App Version"),
-                        fontSize = 14.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.foreground,
                         maxLines = 1,
@@ -949,7 +949,7 @@ private fun AppVersionBannerCard(
                 }
                 Text(
                     text = "Blaze",
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = c.primary,
                     modifier = Modifier
@@ -966,7 +966,7 @@ private fun AppVersionBannerCard(
             ) {
                 Text(
                     text = "v$appVersion",
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     fontFamily = FontFamily.Monospace,
                     color = c.mutedForeground,
                 )
@@ -989,7 +989,7 @@ private fun AppVersionBannerCard(
                 ) {
                     Text(
                         text = tr("Доступно обновление v$updateVersion", "Update v$updateVersion available"),
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = c.success,
                         modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -1050,7 +1050,7 @@ private fun DesktopSelectSettingRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isTv) 42.dp else 38.dp)
+                    .height(if (isTv) 46.dp else 42.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
                         if (focused && isTv) mixColor(c.primary, 0.14f, c.muted) else c.muted.copy(alpha = 0.58f),
@@ -1069,7 +1069,7 @@ private fun DesktopSelectSettingRow(
             ) {
                 Text(
                     text = selectedLabel,
-                    fontSize = if (isTv) 13.sp else 12.sp,
+                    fontSize = if (isTv) 15.sp else 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = c.foreground,
                     maxLines = 1,
@@ -1110,7 +1110,7 @@ private fun DesktopSelectSettingRow(
                                     }
                                     Text(
                                         text = label,
-                                        fontSize = 13.sp,
+                                        fontSize = 15.sp,
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (isSelected) c.primary else c.foreground,
                                     )
@@ -1152,7 +1152,7 @@ private fun DesktopSelectSettingRow(
                     ) {
                         Text(
                             text = label,
-                            fontSize = 15.sp,
+                            fontSize = 17.sp,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (isSelected) c.primary else c.foreground,
                         )
@@ -1173,8 +1173,8 @@ private fun DesktopSelectSettingRow(
     if (isPhone) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Column {
-                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.foreground)
-                Text(hint, fontSize = 11.sp, color = c.mutedForeground)
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = c.foreground)
+                Text(hint, fontSize = 13.sp, color = c.mutedForeground)
             }
             dropdownBox(Modifier.fillMaxWidth())
         }
@@ -1185,8 +1185,8 @@ private fun DesktopSelectSettingRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp)) {
-                Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = c.foreground)
-                Text(hint, fontSize = 11.sp, color = c.mutedForeground)
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = c.foreground)
+                Text(hint, fontSize = 13.sp, color = c.mutedForeground)
             }
             dropdownBox(Modifier.width(220.dp))
         }
@@ -1213,7 +1213,7 @@ private fun SettingsSectionHeader(
         )
         Text(
             text = title,
-            fontSize = 13.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = c.foreground,
             maxLines = 1,
@@ -1252,7 +1252,7 @@ private fun SettingsToggleRow(
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(
                 text = title,
-                fontSize = 13.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
                 color = c.foreground,
                 maxLines = 1,
@@ -1260,7 +1260,7 @@ private fun SettingsToggleRow(
             )
             Text(
                 text = description,
-                fontSize = 11.sp,
+                fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

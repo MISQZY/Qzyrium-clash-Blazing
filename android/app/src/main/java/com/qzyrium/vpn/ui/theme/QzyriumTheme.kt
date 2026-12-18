@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.data.CustomThemePack
@@ -58,14 +59,14 @@ val QzyriumTypography = Typography(
     headlineMedium = BaseTypography.headlineMedium.copy(fontFamily = ScienceGothicFontFamily),
     headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = ScienceGothicFontFamily),
     titleLarge = BaseTypography.titleLarge.copy(fontFamily = ScienceGothicFontFamily),
-    titleMedium = BaseTypography.titleMedium.copy(fontFamily = FontFamily.SansSerif),
-    titleSmall = BaseTypography.titleSmall.copy(fontFamily = FontFamily.SansSerif),
-    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = FontFamily.SansSerif),
-    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = FontFamily.SansSerif),
-    bodySmall = BaseTypography.bodySmall.copy(fontFamily = FontFamily.SansSerif),
-    labelLarge = BaseTypography.labelLarge.copy(fontFamily = FontFamily.SansSerif),
-    labelMedium = BaseTypography.labelMedium.copy(fontFamily = FontFamily.SansSerif),
-    labelSmall = BaseTypography.labelSmall.copy(fontFamily = FontFamily.SansSerif),
+    titleMedium = BaseTypography.titleMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 17.sp),
+    titleSmall = BaseTypography.titleSmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 15.sp),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 16.sp),
+    bodyMedium = BaseTypography.bodyMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 15.sp),
+    bodySmall = BaseTypography.bodySmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 13.sp),
+    labelLarge = BaseTypography.labelLarge.copy(fontFamily = FontFamily.SansSerif, fontSize = 14.sp),
+    labelMedium = BaseTypography.labelMedium.copy(fontFamily = FontFamily.SansSerif, fontSize = 13.sp),
+    labelSmall = BaseTypography.labelSmall.copy(fontFamily = FontFamily.SansSerif, fontSize = 12.sp),
 )
 
 /**
