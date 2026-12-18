@@ -77,6 +77,7 @@ import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DelayBadge
 import com.qzyrium.vpn.ui.components.DesktopPowerButton
 import com.qzyrium.vpn.ui.components.ProfileAvatar
+import com.qzyrium.vpn.ui.components.ProxyIconImage
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumGlobe
@@ -127,6 +128,16 @@ fun DashboardScreen(
     }
     val selectedNodeName = primaryGroup?.now?.takeIf { it.isNotBlank() }
     val selectedNodeDelay = selectedNodeName?.let { state.proxyNodes[it]?.delay }
+    val groupIconsByName = remember(state.proxyGroups) {
+        state.proxyGroups.mapNotNull { g ->
+            g.icon?.trim()?.takeIf { it.isNotEmpty() }?.let { g.name to it }
+        }.toMap()
+    }
+    val primaryGroupIcon = primaryGroup?.icon?.takeIf { it.isNotBlank() }
+    val selectedNodeIcon = selectedNodeName?.let { node ->
+        state.proxyNodes[node]?.icon?.takeIf { it.isNotBlank() } ?: groupIconsByName[node]
+    }
+    val proxyPort = if (connected) state.settings.mixedPort else null
 
     if (isTv) {
         TvDashboardLayout(
@@ -211,8 +222,11 @@ fun DashboardScreen(
                         state = state,
                         connected = connected,
                         primaryGroupName = primaryGroup?.name.orEmpty(),
+                        primaryGroupIcon = primaryGroupIcon,
                         selectedNodeName = selectedNodeName,
+                        selectedNodeIcon = selectedNodeIcon,
                         selectedNodeDelay = selectedNodeDelay,
+                        proxyPort = proxyPort,
                         powerFocusRequester = powerFocusRequester,
                         onToggleVpn = onToggleVpn,
                         onNavigate = onNavigate,
@@ -382,8 +396,11 @@ fun DashboardScreen(
                             state = state,
                             connected = connected,
                             primaryGroupName = primaryGroup?.name.orEmpty(),
+                            primaryGroupIcon = primaryGroupIcon,
                             selectedNodeName = selectedNodeName,
+                            selectedNodeIcon = selectedNodeIcon,
                             selectedNodeDelay = selectedNodeDelay,
+                            proxyPort = proxyPort,
                             powerFocusRequester = powerFocusRequester,
                             onToggleVpn = onToggleVpn,
                             onNavigate = onNavigate,
@@ -559,8 +576,11 @@ private fun DesktopControlPanelCard(
     state: QzyriumUiState,
     connected: Boolean,
     primaryGroupName: String,
+    primaryGroupIcon: String?,
     selectedNodeName: String?,
+    selectedNodeIcon: String?,
     selectedNodeDelay: Int?,
+    proxyPort: Int?,
     powerFocusRequester: FocusRequester,
     onToggleVpn: () -> Unit,
     onNavigate: (NavDestination) -> Unit,
@@ -577,8 +597,11 @@ private fun DesktopControlPanelCard(
             state = state,
             connected = connected,
             primaryGroupName = primaryGroupName,
+            primaryGroupIcon = primaryGroupIcon,
             selectedNodeName = selectedNodeName,
+            selectedNodeIcon = selectedNodeIcon,
             selectedNodeDelay = selectedNodeDelay,
+            proxyPort = proxyPort,
             powerFocusRequester = powerFocusRequester,
             onToggleVpn = onToggleVpn,
             onNavigate = onNavigate,
@@ -592,8 +615,11 @@ private fun DesktopControlPanelBody(
     state: QzyriumUiState,
     connected: Boolean,
     primaryGroupName: String,
+    primaryGroupIcon: String?,
     selectedNodeName: String?,
+    selectedNodeIcon: String?,
     selectedNodeDelay: Int?,
+    proxyPort: Int?,
     powerFocusRequester: FocusRequester,
     onToggleVpn: () -> Unit,
     onNavigate: (NavDestination) -> Unit,
@@ -678,7 +704,10 @@ private fun DesktopControlPanelBody(
             ) {
                 PanelRouteSelectorRow(
                     groupName = primaryGroupName,
+                    groupIcon = primaryGroupIcon,
                     nodeName = selectedNodeName,
+                    nodeIcon = selectedNodeIcon,
+                    proxyPort = proxyPort,
                     delayMs = selectedNodeDelay,
                     onClick = { onNavigate(NavDestination.PROXIES) },
                 )
@@ -895,7 +924,10 @@ private fun TrafficColumn(
 @Composable
 private fun PanelRouteSelectorRow(
     groupName: String,
+    groupIcon: String?,
     nodeName: String,
+    nodeIcon: String?,
+    proxyPort: Int?,
     delayMs: Int?,
     onClick: () -> Unit,
 ) {
@@ -915,15 +947,52 @@ private fun PanelRouteSelectorRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = if (groupName.isNotBlank()) "$groupName · $nodeName" else nodeName,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = c.foreground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Row(
             modifier = Modifier.weight(1f),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (groupName.isNotBlank()) {
+                if (!groupIcon.isNullOrBlank()) {
+                    ProxyIconImage(
+                        iconUrl = groupIcon,
+                        size = 18.dp,
+                        cornerRadius = 4.dp,
+                        proxyPort = proxyPort,
+                    )
+                }
+                Text(
+                    text = groupName,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = c.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "·",
+                    fontSize = 14.sp,
+                    color = c.mutedForeground,
+                )
+            }
+            if (!nodeIcon.isNullOrBlank()) {
+                ProxyIconImage(
+                    iconUrl = nodeIcon,
+                    size = 18.dp,
+                    cornerRadius = 4.dp,
+                    proxyPort = proxyPort,
+                )
+            }
+            Text(
+                text = nodeName,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = c.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
         if (delayMs != null) {
             DelayBadge(delayMs = delayMs)
         }
