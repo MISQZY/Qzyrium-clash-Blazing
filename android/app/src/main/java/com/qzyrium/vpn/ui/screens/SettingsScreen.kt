@@ -406,7 +406,7 @@ fun SettingsScreen(
                             val tileShape = RoundedCornerShape(12.dp)
                             Column(
                                 modifier = Modifier
-                                    .width(if (isTv) 92.dp else 80.dp)
+                                    .width(if (isTv) 100.dp else 88.dp)
                                     .clip(tileShape)
                                     .background(
                                         when {
@@ -460,15 +460,23 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
-                                Text(
-                                    text = tr(style.labelRu, style.labelEn),
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected || tileFocused) c.primary else c.mutedForeground,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(30.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = tr(style.labelRu, style.labelEn),
+                                        fontSize = 12.sp,
+                                        lineHeight = 14.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected || tileFocused) c.primary else c.mutedForeground,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
