@@ -19,8 +19,9 @@ VIAddVersionKey /LANG=1033 "CompanyName" "MISQZY"
 VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (C) MISQZY"
-SetCompressor /SOLID lzma
+SetCompressor lzma
 Var CheckBundle
+Var IsUpdate
 
 !ifdef SETUP
   !include "MUI2.nsh"
@@ -43,9 +44,17 @@ Var CheckBundle
 Function .onInit
   ${GetParameters} $R0
   StrCpy $CheckBundle 0
-  StrCmp $R0 "/CHECKBUNDLE" 0 +3
+  StrCpy $IsUpdate 0
+  StrCmp $R0 "/CHECKBUNDLE" 0 check_update_flag
     SetSilent silent
     StrCpy $CheckBundle 1
+    Goto init_done
+  check_update_flag:
+  ${GetOptions} $R0 "/UPDATE" $R1
+  IfErrors init_done
+    SetSilent silent
+    StrCpy $IsUpdate 1
+  init_done:
 FunctionEnd
 
 Section
@@ -62,35 +71,63 @@ Section
   !ifdef SETUP
     StrCmp $CheckBundle 1 extract_payload
     ; Wait briefly for a graceful in-app shutdown during self-update so running binaries unlock cleanly.
+    ; If the application is still open (e.g. manual upgrade over a running window/tray), close it cleanly
+    ; instead of aborting with a lock conflict.
     StrCpy $R1 0
+    StrCpy $R2 0
     wait_unlock_loop:
       IfFileExists "$INSTDIR\${APP_EXE}" 0 check_mihomo_lock
       ClearErrors
       FileOpen $1 "$INSTDIR\${APP_EXE}" a
-      IfErrors wait_unlock_sleep
+      IfErrors handle_file_lock
       FileClose $1
     check_mihomo_lock:
       IfFileExists "$INSTDIR\resources\sidecar\mihomo.exe" 0 check_service_lock
       ClearErrors
       FileOpen $1 "$INSTDIR\resources\sidecar\mihomo.exe" a
-      IfErrors wait_unlock_sleep
+      IfErrors handle_file_lock
       FileClose $1
     check_service_lock:
       IfFileExists "$INSTDIR\qzyrium-service.exe" 0 check_legacy_lock
       ClearErrors
       FileOpen $1 "$INSTDIR\qzyrium-service.exe" a
-      IfErrors wait_unlock_sleep
+      IfErrors handle_file_lock
       FileClose $1
     check_legacy_lock:
       IfFileExists "$INSTDIR\qzyrium-vpn.exe" 0 extract_payload
       ClearErrors
       FileOpen $1 "$INSTDIR\qzyrium-vpn.exe" a
-      IfErrors wait_unlock_sleep
+      IfErrors handle_file_lock
       FileClose $1
       Goto extract_payload
-    wait_unlock_sleep:
+    handle_file_lock:
       IntOp $R1 $R1 + 1
-      IntCmp $R1 16 lock_abort 0 lock_abort
+      ; After 2 seconds of waiting for graceful exit, send polite WM_CLOSE first.
+      IntCmp $R1 4 0 try_polite_close try_polite_close
+      Sleep 500
+      Goto wait_unlock_loop
+    try_polite_close:
+      IntCmp $R2 0 0 try_force_close try_force_close
+      StrCpy $R2 1
+      nsExec::ExecToStack 'taskkill /IM "${APP_EXE}"'
+      nsExec::ExecToStack 'taskkill /IM "qzyrium-vpn.exe"'
+      Sleep 1000
+      Goto wait_unlock_loop
+    try_force_close:
+      IntCmp $R2 1 0 check_lock_timeout check_lock_timeout
+      IntCmp $R1 8 0 wait_before_force wait_before_force
+      StrCpy $R2 2
+      nsExec::ExecToStack 'taskkill /F /IM "${APP_EXE}"'
+      nsExec::ExecToStack 'taskkill /F /IM "qzyrium-vpn.exe"'
+      nsExec::ExecToStack 'taskkill /F /IM "mihomo.exe"'
+      nsExec::ExecToStack 'sc stop QzyriumTunService'
+      Sleep 1000
+      Goto wait_unlock_loop
+    wait_before_force:
+      Sleep 500
+      Goto wait_unlock_loop
+    check_lock_timeout:
+      IntCmp $R1 20 lock_abort 0 lock_abort
       Sleep 500
       Goto wait_unlock_loop
     lock_abort:
@@ -119,6 +156,8 @@ Section
     WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" '"$INSTDIR\${APP_EXE}"'
     WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+    StrCmp $IsUpdate 1 0 done
+      Exec '"$INSTDIR\${APP_EXE}"'
   !else
     ClearErrors
     ExecWait '"$INSTDIR\${APP_EXE}" --portable $R0' $0
