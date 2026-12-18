@@ -245,3 +245,94 @@ fn test_check_app_update_unsupported_target_inside_tokio_runtime() {
     let parsed: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(parsed["ok"], false);
 }
+
+#[test]
+fn test_mobile_rule_editor_and_error_reporting_ffi() {
+    use qzyrium_mobile::android::{
+        bridge_build_config_with_settings_result, bridge_collect_proxy_groups_from_yaml,
+        bridge_merge_rule_overrides, bridge_parse_base_rules_from_yaml,
+        bridge_parse_yaml_to_visual_rules, bridge_resolve_effective_rules_checked,
+        bridge_serialize_rules_to_yaml, bridge_to_custom_rules, bridge_validate_rule,
+    };
+    use qzyrium_mobile::{
+        qzyrium_build_config_with_settings_result, qzyrium_collect_proxy_groups_from_yaml,
+        qzyrium_merge_rule_overrides, qzyrium_parse_base_rules_from_yaml,
+        qzyrium_parse_yaml_to_visual_rules, qzyrium_resolve_effective_rules_checked,
+        qzyrium_serialize_rules_to_yaml, qzyrium_to_custom_rules,
+    };
+
+    // Validation catches empty/unknown rule types and supports SUB-RULE
+    let empty_rt: Value = serde_json::from_str(&bridge_validate_rule("", "foo")).unwrap();
+    assert_eq!(empty_rt["valid"], false);
+    let sub_ok: Value =
+        serde_json::from_str(&bridge_validate_rule("SUB-RULE", "(NETWORK,tcp)")).unwrap();
+    assert_eq!(sub_ok["valid"], true);
+
+    // Checked resolve_effective_rules reports malformed JSON instead of silently dropping rules
+    let bad_custom: Value =
+        serde_json::from_str(&bridge_resolve_effective_rules_checked(r#"["MATCH,DIRECT"]"#, "not-json"))
+            .unwrap();
+    assert_eq!(bad_custom["ok"], false);
+    assert!(bad_custom["error"].as_str().unwrap().contains("customRules"));
+
+    // Checked build_config reports YAML/rule errors explicitly
+    let bad_cfg: Value =
+        serde_json::from_str(&bridge_build_config_with_settings_result("", "", "[]")).unwrap();
+    assert_eq!(bad_cfg["ok"], false);
+    assert!(!bad_cfg["error"].as_str().unwrap().is_empty());
+
+    // Full visual <-> YAML rule editor round-trip via mobile bridge + C-ABI
+    let profile_yaml = "proxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [DIRECT]\nrules:\n  - DOMAIN-SUFFIX, google.com, PROXY\n  - MATCH, PROXY\n";
+    let base_json = bridge_parse_base_rules_from_yaml(profile_yaml);
+    let custom_json = r#"[{"type":"DOMAIN","payload":"example.org","proxy":"DIRECT","position":"top","offset":0,"enabled":true}]"#;
+    let merged: Value =
+        serde_json::from_str(&bridge_merge_rule_overrides(&base_json, custom_json)).unwrap();
+    assert_eq!(merged["ok"], true);
+    let merged_rules_json = serde_json::to_string(&merged["rules"]).unwrap();
+
+    let yaml_out: Value =
+        serde_json::from_str(&bridge_serialize_rules_to_yaml(&merged_rules_json)).unwrap();
+    assert_eq!(yaml_out["ok"], true);
+    let yaml_str = yaml_out["yaml"].as_str().unwrap();
+    assert!(yaml_str.contains("DOMAIN,example.org,DIRECT"));
+
+    let reparsed: Value =
+        serde_json::from_str(&bridge_parse_yaml_to_visual_rules(yaml_str, &base_json)).unwrap();
+    assert_eq!(reparsed["ok"], true);
+    let reparsed_json = serde_json::to_string(&reparsed["rules"]).unwrap();
+
+    let back_custom: Value = serde_json::from_str(&bridge_to_custom_rules(&reparsed_json)).unwrap();
+    assert_eq!(back_custom["ok"], true);
+    assert_eq!(back_custom["rules"].as_array().unwrap().len(), 1);
+
+    let groups: Vec<String> =
+        serde_json::from_str(&bridge_collect_proxy_groups_from_yaml(profile_yaml)).unwrap();
+    assert!(groups.contains(&"PROXY".to_string()));
+    assert!(groups.contains(&"GLOBAL".to_string()));
+
+    // C-ABI smoke check for new exports + null safety
+    let yaml_c = CString::new(profile_yaml).unwrap();
+    unsafe {
+        let p_base = qzyrium_parse_base_rules_from_yaml(yaml_c.as_ptr());
+        assert!(!p_base.is_null());
+        qzyrium_free_string(p_base);
+
+        let p_grp = qzyrium_collect_proxy_groups_from_yaml(yaml_c.as_ptr());
+        assert!(!p_grp.is_null());
+        qzyrium_free_string(p_grp);
+
+        for ptr_res in [
+            qzyrium_build_config_with_settings_result(ptr::null(), ptr::null(), ptr::null()),
+            qzyrium_resolve_effective_rules_checked(ptr::null(), ptr::null()),
+            qzyrium_merge_rule_overrides(ptr::null(), ptr::null()),
+            qzyrium_to_custom_rules(ptr::null()),
+            qzyrium_serialize_rules_to_yaml(ptr::null()),
+            qzyrium_parse_yaml_to_visual_rules(ptr::null(), ptr::null()),
+        ] {
+            assert!(!ptr_res.is_null());
+            let parsed: Value = serde_json::from_str(CStr::from_ptr(ptr_res).to_str().unwrap()).unwrap();
+            assert!(parsed.get("ok").is_some());
+            qzyrium_free_string(ptr_res);
+        }
+    }
+}

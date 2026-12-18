@@ -11,7 +11,11 @@ use qzyrium_core::log_format::{
     parse_connection_log_parts, parse_mihomo_log_line, ConnectionLogPartKind,
 };
 use qzyrium_core::models::{GlobePoint, ProxyGroup, ProxyNode, VpnMode};
-use qzyrium_core::rule_editor::{resolve_effective_rules, validate_rule_payload};
+use qzyrium_core::rule_editor::{
+    collect_proxy_groups_from_yaml, merge_rule_overrides, parse_base_rules_from_yaml,
+    parse_yaml_to_visual_rules, resolve_effective_rules, serialize_rules_to_yaml, to_custom_rules,
+    validate_rule_payload, VisualRuleItem,
+};
 use qzyrium_core::updater::{check_app_update_isolated, AppReleaseTarget, AppUpdateStatus};
 use qzyrium_core::{convert_subscription, ActiveConfigBuilder, CustomRuleItem};
 use serde_json::{json, Value};
@@ -81,6 +85,25 @@ pub fn bridge_build_config_with_settings(
         .map_err(|e| e.to_string())
 }
 
+pub fn bridge_build_config_with_settings_result(
+    profile_yaml: &str,
+    settings_json: &str,
+    custom_rules_json: &str,
+) -> String {
+    match bridge_build_config_with_settings(profile_yaml, settings_json, custom_rules_json) {
+        Ok(yaml) => serde_json::to_string(&json!({
+            "ok": true,
+            "yaml": yaml,
+        }))
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"Serialization failed"}"#.to_string()),
+        Err(err) => serde_json::to_string(&json!({
+            "ok": false,
+            "error": err,
+        }))
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"Config build failed"}"#.to_string()),
+    }
+}
+
 pub fn bridge_parse_offline_proxies(
     profile_yaml: &str,
     run_dir: &str,
@@ -124,10 +147,187 @@ pub fn bridge_validate_rule(rule_type: &str, payload: &str) -> String {
 }
 
 pub fn bridge_resolve_effective_rules(base_rules_json: &str, custom_rules_json: &str) -> String {
-    let base: Vec<String> = serde_json::from_str(base_rules_json).unwrap_or_default();
-    let custom: Vec<CustomRuleItem> = serde_json::from_str(custom_rules_json).unwrap_or_default();
+    let base: Vec<String> = if base_rules_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(base_rules_json).unwrap_or_default()
+    };
+    let custom: Vec<CustomRuleItem> = if custom_rules_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(custom_rules_json).unwrap_or_default()
+    };
     let effective = resolve_effective_rules(&base, &custom);
     serde_json::to_string(&effective).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn bridge_resolve_effective_rules_checked(
+    base_rules_json: &str,
+    custom_rules_json: &str,
+) -> String {
+    let base: Vec<String> = if base_rules_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(base_rules_json) {
+            Ok(v) => v,
+            Err(e) => {
+                return serde_json::to_string(&json!({
+                    "ok": false,
+                    "error": format!("Invalid baseRules JSON: {e}"),
+                }))
+                .unwrap_or_else(|_| r#"{"ok":false,"error":"Invalid baseRules JSON"}"#.to_string());
+            }
+        }
+    };
+    let custom: Vec<CustomRuleItem> = if custom_rules_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(custom_rules_json) {
+            Ok(v) => v,
+            Err(e) => {
+                return serde_json::to_string(&json!({
+                    "ok": false,
+                    "error": format!("Invalid customRules JSON: {e}"),
+                }))
+                .unwrap_or_else(|_| {
+                    r#"{"ok":false,"error":"Invalid customRules JSON"}"#.to_string()
+                });
+            }
+        }
+    };
+    let effective = resolve_effective_rules(&base, &custom);
+    serde_json::to_string(&json!({
+        "ok": true,
+        "rules": effective,
+    }))
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"Serialization failed"}"#.to_string())
+}
+
+pub fn bridge_parse_base_rules_from_yaml(profile_yaml: &str) -> String {
+    let rules = parse_base_rules_from_yaml(profile_yaml);
+    serde_json::to_string(&rules).unwrap_or_else(|_| "[]".to_string())
+}
+
+pub fn bridge_merge_rule_overrides(base_rules_json: &str, custom_rules_json: &str) -> String {
+    let base: Vec<VisualRuleItem> = if base_rules_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(base_rules_json) {
+            Ok(v) => v,
+            Err(e) => {
+                return serde_json::to_string(&json!({
+                    "ok": false,
+                    "error": format!("Invalid baseRules JSON: {e}"),
+                }))
+                .unwrap_or_else(|_| r#"{"ok":false,"error":"Invalid baseRules JSON"}"#.to_string());
+            }
+        }
+    };
+    let overrides: Vec<CustomRuleItem> = if custom_rules_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(custom_rules_json) {
+            Ok(v) => v,
+            Err(e) => {
+                return serde_json::to_string(&json!({
+                    "ok": false,
+                    "error": format!("Invalid customRules JSON: {e}"),
+                }))
+                .unwrap_or_else(|_| {
+                    r#"{"ok":false,"error":"Invalid customRules JSON"}"#.to_string()
+                });
+            }
+        }
+    };
+    let merged = merge_rule_overrides(&base, &overrides);
+    serde_json::to_string(&json!({
+        "ok": true,
+        "rules": merged,
+    }))
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"Serialization failed"}"#.to_string())
+}
+
+pub fn bridge_to_custom_rules(visual_rules_json: &str) -> String {
+    let rules: Vec<VisualRuleItem> = if visual_rules_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(visual_rules_json) {
+            Ok(v) => v,
+            Err(e) => {
+                return serde_json::to_string(&json!({
+                    "ok": false,
+                    "error": format!("Invalid visualRules JSON: {e}"),
+                }))
+                .unwrap_or_else(|_| {
+                    r#"{"ok":false,"error":"Invalid visualRules JSON"}"#.to_string()
+                });
+            }
+        }
+    };
+    let overrides = to_custom_rules(&rules);
+    serde_json::to_string(&json!({
+        "ok": true,
+        "rules": overrides,
+    }))
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"Serialization failed"}"#.to_string())
+}
+
+pub fn bridge_serialize_rules_to_yaml(visual_rules_json: &str) -> String {
+    let rules: Vec<VisualRuleItem> = if visual_rules_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(visual_rules_json) {
+            Ok(v) => v,
+            Err(e) => {
+                return serde_json::to_string(&json!({
+                    "ok": false,
+                    "error": format!("Invalid visualRules JSON: {e}"),
+                }))
+                .unwrap_or_else(|_| {
+                    r#"{"ok":false,"error":"Invalid visualRules JSON"}"#.to_string()
+                });
+            }
+        }
+    };
+    serde_json::to_string(&json!({
+        "ok": true,
+        "yaml": serialize_rules_to_yaml(&rules),
+    }))
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"Serialization failed"}"#.to_string())
+}
+
+pub fn bridge_parse_yaml_to_visual_rules(yaml_text: &str, base_rules_json: &str) -> String {
+    let base: Vec<VisualRuleItem> = if base_rules_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        match serde_json::from_str(base_rules_json) {
+            Ok(v) => v,
+            Err(e) => {
+                return serde_json::to_string(&json!({
+                    "ok": false,
+                    "error": format!("Invalid baseRules JSON: {e}"),
+                }))
+                .unwrap_or_else(|_| r#"{"ok":false,"error":"Invalid baseRules JSON"}"#.to_string());
+            }
+        }
+    };
+    match parse_yaml_to_visual_rules(yaml_text, &base) {
+        Ok(rules) => serde_json::to_string(&json!({
+            "ok": true,
+            "rules": rules,
+        }))
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"Serialization failed"}"#.to_string()),
+        Err(err) => serde_json::to_string(&json!({
+            "ok": false,
+            "error": err,
+        }))
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"Invalid YAML"}"#.to_string()),
+    }
+}
+
+pub fn bridge_collect_proxy_groups_from_yaml(profile_yaml: &str) -> String {
+    let groups = collect_proxy_groups_from_yaml(profile_yaml);
+    serde_json::to_string(&groups).unwrap_or_else(|_| "[]".to_string())
 }
 
 pub fn bridge_core_version() -> &'static str {
@@ -740,6 +940,191 @@ pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_resolveGlobeLocati
             mode_opt.as_deref().unwrap_or("rule"),
             core_running != 0,
         );
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_buildConfigWithSettingsResult(
+    mut env: JNIEnv,
+    _: JClass,
+    profile_yaml: JString,
+    settings_json: JString,
+    custom_rules_json: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(yaml_opt) = jstr_checked(&mut env, &profile_yaml) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(settings_opt) = jstr_checked(&mut env, &settings_json) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(rules_opt) = jstr_checked(&mut env, &custom_rules_json) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_build_config_with_settings_result(
+            yaml_opt.as_deref().unwrap_or(""),
+            settings_opt.as_deref().unwrap_or(""),
+            rules_opt.as_deref().unwrap_or(""),
+        );
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_resolveEffectiveRulesChecked(
+    mut env: JNIEnv,
+    _: JClass,
+    base_rules_json: JString,
+    custom_rules_json: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(base_opt) = jstr_checked(&mut env, &base_rules_json) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(custom_opt) = jstr_checked(&mut env, &custom_rules_json) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_resolve_effective_rules_checked(
+            base_opt.as_deref().unwrap_or(""),
+            custom_opt.as_deref().unwrap_or(""),
+        );
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_parseBaseRulesFromYaml(
+    mut env: JNIEnv,
+    _: JClass,
+    profile_yaml: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(yaml_opt) = jstr_checked(&mut env, &profile_yaml) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_parse_base_rules_from_yaml(yaml_opt.as_deref().unwrap_or(""));
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_mergeRuleOverrides(
+    mut env: JNIEnv,
+    _: JClass,
+    base_rules_json: JString,
+    custom_rules_json: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(base_opt) = jstr_checked(&mut env, &base_rules_json) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(custom_opt) = jstr_checked(&mut env, &custom_rules_json) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_merge_rule_overrides(
+            base_opt.as_deref().unwrap_or(""),
+            custom_opt.as_deref().unwrap_or(""),
+        );
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_toCustomRules(
+    mut env: JNIEnv,
+    _: JClass,
+    visual_rules_json: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(vis_opt) = jstr_checked(&mut env, &visual_rules_json) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_to_custom_rules(vis_opt.as_deref().unwrap_or(""));
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_serializeRulesToYaml(
+    mut env: JNIEnv,
+    _: JClass,
+    visual_rules_json: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(vis_opt) = jstr_checked(&mut env, &visual_rules_json) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_serialize_rules_to_yaml(vis_opt.as_deref().unwrap_or(""));
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_parseYamlToVisualRules(
+    mut env: JNIEnv,
+    _: JClass,
+    yaml_text: JString,
+    base_rules_json: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(yaml_opt) = jstr_checked(&mut env, &yaml_text) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(base_opt) = jstr_checked(&mut env, &base_rules_json) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_parse_yaml_to_visual_rules(
+            yaml_opt.as_deref().unwrap_or(""),
+            base_opt.as_deref().unwrap_or(""),
+        );
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_collectProxyGroupsFromYaml(
+    mut env: JNIEnv,
+    _: JClass,
+    profile_yaml: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(yaml_opt) = jstr_checked(&mut env, &profile_yaml) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_collect_proxy_groups_from_yaml(yaml_opt.as_deref().unwrap_or(""));
         to_jstring(&mut env, &res)
     }))
     .unwrap_or(std::ptr::null_mut())
