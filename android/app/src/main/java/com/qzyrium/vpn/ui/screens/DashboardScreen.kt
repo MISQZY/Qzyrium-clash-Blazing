@@ -622,7 +622,7 @@ private fun DesktopControlPanelBody(
             DesktopPowerButton(
                 state = state.vpn.state,
                 onClick = onToggleVpn,
-                size = if (compact) 98.dp else 116.dp,
+                size = if (compact) 110.dp else 132.dp,
                 modifier = Modifier.focusRequester(powerFocusRequester),
             )
 
@@ -1054,7 +1054,7 @@ private fun TvDashboardLayout(
                         DesktopPowerButton(
                             state = state.vpn.state,
                             onClick = onToggleVpn,
-                            size = 104.dp,
+                            size = 112.dp,
                             modifier = Modifier.focusRequester(powerFocusRequester),
                         )
 

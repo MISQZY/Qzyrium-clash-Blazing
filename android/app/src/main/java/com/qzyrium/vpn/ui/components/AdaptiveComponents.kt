@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -36,9 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -59,14 +58,20 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -90,6 +95,11 @@ import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
 
 /**
  * Unified Touch + Android TV D-Pad interactive modifier.
@@ -641,14 +651,17 @@ fun QzyriumFocusableChip(
 }
 
 /**
- * Exact Desktop 4-state Power Button ported 1-to-1 from `crates/qzyrium-gpui/src/pages/dashboard.rs`.
+ * Flat-integrated glowing 4-state Power Button ported 1-to-1 from Desktop
+ * `crates/qzyrium-gpui/src/components/power_button.rs`:
+ * matte surface matching `c.card`, quiet border, tapered top-left neon rim arc,
+ * and bold round-capped power symbol drawn directly on Canvas.
  */
 @Composable
 fun DesktopPowerButton(
     state: VpnConnectionState,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 124.dp,
+    size: Dp = 128.dp,
 ) {
     val c = LocalQzyriumColors.current
     var focused by remember { mutableStateOf(false) }
@@ -656,38 +669,30 @@ fun DesktopPowerButton(
     val switching = state == VpnConnectionState.CONNECTING
     val isError = state == VpnConnectionState.ERROR
 
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            switching -> mixColor(c.primary, 0.12f, c.card)
-            isError -> mixColor(c.destructive, 0.10f, c.card)
-            running -> c.primary
-            focused -> mixColor(c.primary, 0.14f, c.muted)
-            else -> c.card
+    val accent = if (isError) c.destructive else c.primary
+    val baseFace = if (isError) {
+        mixColor(accent, 0.06f, mixColor(c.muted, 0.35f, c.card))
+    } else {
+        mixColor(c.muted, if (c.isDark) 0.42f else 0.32f, c.card)
+    }
+
+    val faceBg by animateColorAsState(
+        targetValue = if (focused && !switching) {
+            mixColor(accent, if (c.isDark) 0.09f else 0.07f, baseFace)
+        } else {
+            baseFace
         },
         animationSpec = tween(200),
-        label = "powerBg",
+        label = "powerFaceBg",
     )
-    val fgColor by animateColorAsState(
-        targetValue = when {
-            switching -> c.primary
-            isError -> c.destructive
-            running -> c.primaryForeground
-            focused -> c.foreground
-            else -> c.mutedForeground
+    val rimBorder by animateColorAsState(
+        targetValue = if (focused && !switching) {
+            mixColor(accent, 0.25f, c.border)
+        } else {
+            c.border.copy(alpha = if (c.isDark) 0.70f else 0.85f)
         },
         animationSpec = tween(200),
-        label = "powerFg",
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            focused -> c.primary
-            switching -> mixColor(c.primary, 0.60f, c.border)
-            isError -> mixColor(c.destructive, 0.60f, c.border)
-            running -> c.primary
-            else -> c.border.copy(alpha = 0.5f)
-        },
-        animationSpec = tween(200),
-        label = "powerBorder",
+        label = "powerRimBorder",
     )
 
     val spinAngle = if (switching) {
@@ -696,7 +701,7 @@ fun DesktopPowerButton(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1000, easing = LinearEasing),
+                animation = tween(950, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart,
             ),
             label = "spinAngle",
@@ -706,47 +711,236 @@ fun DesktopPowerButton(
         0f
     }
 
+    val outerGlowAlpha = when (state) {
+        VpnConnectionState.CONNECTED -> if (focused) 0.34f else 0.24f
+        VpnConnectionState.ERROR -> if (focused) 0.32f else 0.22f
+        VpnConnectionState.CONNECTING -> 0.18f
+        VpnConnectionState.DISCONNECTED -> if (focused) (if (c.isDark) 0.22f else 0.16f) else 0f
+    }
+    val toggleDesc = tr("Переключить VPN", "Toggle VPN")
+    val buttonSize = size
+
     Box(
-        modifier = modifier.size(size + 18.dp),
+        modifier = modifier.size(buttonSize + 20.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (running || focused) {
-            Box(
-                modifier = Modifier
-                    .size(size + 14.dp)
-                    .clip(CircleShape)
-                    .border(
-                        width = if (focused) 2.5.dp else 2.dp,
-                        color = if (running && focused) c.foreground.copy(alpha = 0.9f) else c.primary.copy(alpha = if (focused) 0.9f else 0.45f),
-                        shape = CircleShape,
-                    ),
-            )
-        } else if (switching) {
-            Box(
-                modifier = Modifier
-                    .size(size + 10.dp)
-                    .clip(CircleShape)
-                    .border(4.dp, c.primary.copy(alpha = 0.14f), CircleShape),
-            )
+        if (outerGlowAlpha > 0.005f || focused) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = this.size.width * 0.5f
+                val cy = this.size.height * 0.5f
+                val outerRadius = min(this.size.width, this.size.height) * 0.5f
+                val btnRadius = buttonSize.toPx() * 0.5f
+
+                if (outerGlowAlpha > 0.005f) {
+                    val glowShift = btnRadius * 0.14f
+                    val glowCenter = Offset(cx - glowShift, cy - glowShift)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to accent.copy(alpha = outerGlowAlpha),
+                            0.62f to accent.copy(alpha = outerGlowAlpha * 0.42f),
+                            1.0f to Color.Transparent,
+                            center = glowCenter,
+                            radius = outerRadius,
+                        ),
+                        radius = outerRadius,
+                        center = glowCenter,
+                    )
+                }
+
+                if (focused) {
+                    drawCircle(
+                        color = if (running) c.foreground.copy(alpha = 0.85f) else accent.copy(alpha = 0.90f),
+                        radius = btnRadius + 4.dp.toPx(),
+                        center = Offset(cx, cy),
+                        style = Stroke(width = 2.dp.toPx()),
+                    )
+                }
+            }
         }
 
         Box(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(bgColor)
-                .border(1.dp, borderColor, CircleShape)
-                .dpadClickable(onFocusChange = { focused = it }, onClick = onClick),
+                .background(faceBg)
+                .border(1.dp, rimBorder, CircleShape)
+                .semantics {
+                    contentDescription = toggleDesc
+                    role = Role.Button
+                }
+                .dpadClickable(
+                    enabled = !switching,
+                    onFocusChange = { focused = it },
+                    onClick = onClick,
+                ),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = if (switching) Icons.Rounded.Sync else Icons.Rounded.PowerSettingsNew,
-                contentDescription = tr("Переключить VPN", "Toggle VPN"),
-                tint = fgColor,
-                modifier = Modifier
-                    .size(size * 0.375f)
-                    .graphicsLayer { rotationZ = spinAngle },
-            )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val d = min(this.size.width, this.size.height)
+                if (d <= 2f) return@Canvas
+                val cx = this.size.width * 0.5f
+                val cy = this.size.height * 0.5f
+                val radius = d * 0.5f
+
+                // 1. Tapered top-left neon rim arc (148° -> 312°, peaking at 230° top-left)
+                val arcColor: Color
+                val coreAlpha: Float
+                val bloomAlpha: Float
+                when (state) {
+                    VpnConnectionState.CONNECTED -> {
+                        arcColor = accent
+                        coreAlpha = 1.0f
+                        bloomAlpha = if (focused) 1.0f else 0.92f
+                    }
+                    VpnConnectionState.ERROR -> {
+                        arcColor = accent
+                        coreAlpha = if (focused) 1.0f else 0.95f
+                        bloomAlpha = if (focused) 0.95f else 0.85f
+                    }
+                    VpnConnectionState.CONNECTING -> {
+                        arcColor = accent
+                        coreAlpha = 0.78f
+                        bloomAlpha = 0.70f
+                    }
+                    VpnConnectionState.DISCONNECTED -> {
+                        if (focused) {
+                            arcColor = accent
+                            coreAlpha = 0.82f
+                            bloomAlpha = 0.65f
+                        } else {
+                            arcColor = c.foreground
+                            coreAlpha = if (c.isDark) 0.14f else 0.12f
+                            bloomAlpha = 0.0f
+                        }
+                    }
+                }
+
+                val arcRadius = (radius - (d * 0.014f).coerceAtLeast(1.0f)).coerceAtLeast(2.0f)
+                val startRad = (148.0 * PI / 180.0).toFloat()
+                val endRad = (312.0 * PI / 180.0).toFloat()
+                val steps = if (d >= 120f) 44 else 28
+                val stepAngle = (endRad - startRad) / steps.toFloat()
+
+                for (i in 0 until steps) {
+                    val t = (i + 0.5f) / steps.toFloat()
+                    val bell = sin(PI * t).toFloat().coerceAtLeast(0f).pow(1.65f)
+                    if (bell < 0.02f) continue
+
+                    val a0 = startRad + i * stepAngle
+                    val a1 = a0 + stepAngle * 1.14f
+                    val p0 = Offset(cx + arcRadius * cos(a0), cy + arcRadius * sin(a0))
+                    val p1 = Offset(cx + arcRadius * cos(a1), cy + arcRadius * sin(a1))
+
+                    if (bloomAlpha > 0.01f) {
+                        val bloomR = (arcRadius - (d * 0.015f).coerceAtLeast(0.8f)).coerceAtLeast(1.0f)
+                        val bp0 = Offset(cx + bloomR * cos(a0), cy + bloomR * sin(a0))
+                        val bp1 = Offset(cx + bloomR * cos(a1), cy + bloomR * sin(a1))
+                        drawLine(
+                            color = arcColor.copy(alpha = bell * bloomAlpha * 0.18f),
+                            start = bp0,
+                            end = bp1,
+                            strokeWidth = (d * 0.072f).coerceAtLeast(3.2f),
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = arcColor.copy(alpha = bell * bloomAlpha * 0.48f),
+                            start = p0,
+                            end = p1,
+                            strokeWidth = (d * 0.036f).coerceAtLeast(2.0f),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+
+                    val coreW = (d * 0.021f).coerceAtLeast(1.3f) * (0.45f + 0.55f * bell)
+                    val coreCol = if (bloomAlpha > 0.01f) {
+                        mixColor(Color.White, (if (c.isDark) 0.52f else 0.30f) * bell, arcColor)
+                    } else {
+                        arcColor
+                    }
+                    drawLine(
+                        color = coreCol.copy(alpha = bell * coreAlpha),
+                        start = p0,
+                        end = p1,
+                        strokeWidth = coreW,
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                // 2. Center glyph: rotating loader arc while switching, bold round-capped power symbol otherwise
+                val iconR = d * 0.21f
+                val iconSw = (d * 0.056f).coerceAtLeast(2.4f)
+
+                if (switching) {
+                    val spinTopLeft = Offset(cx - iconR, cy - iconR)
+                    val spinSize = Size(iconR * 2f, iconR * 2f)
+                    drawArc(
+                        color = accent.copy(alpha = 0.22f),
+                        startAngle = spinAngle,
+                        sweepAngle = 265f,
+                        useCenter = false,
+                        topLeft = spinTopLeft,
+                        size = spinSize,
+                        style = Stroke(width = iconSw * 1.8f, cap = StrokeCap.Round),
+                    )
+                    drawArc(
+                        color = accent,
+                        startAngle = spinAngle,
+                        sweepAngle = 265f,
+                        useCenter = false,
+                        topLeft = spinTopLeft,
+                        size = spinSize,
+                        style = Stroke(width = iconSw, cap = StrokeCap.Round),
+                    )
+                    return@Canvas
+                }
+
+                val iconColor: Color
+                val iconGlow: Float
+                when (state) {
+                    VpnConnectionState.CONNECTED -> {
+                        iconColor = if (focused) mixColor(Color.White, 0.12f, accent) else accent
+                        iconGlow = if (focused) 0.24f else 0.18f
+                    }
+                    VpnConnectionState.ERROR -> {
+                        iconColor = accent
+                        iconGlow = if (focused) 0.22f else 0.16f
+                    }
+                    else -> {
+                        if (focused) {
+                            iconColor = accent
+                            iconGlow = 0.16f
+                        } else {
+                            iconColor = mixColor(c.foreground, 0.30f, c.mutedForeground)
+                            iconGlow = 0.0f
+                        }
+                    }
+                }
+
+                fun drawPowerGlyph(strokeWidth: Float, color: Color) {
+                    drawArc(
+                        color = color,
+                        startAngle = -50f,
+                        sweepAngle = 280f,
+                        useCenter = false,
+                        topLeft = Offset(cx - iconR, cy - iconR),
+                        size = Size(iconR * 2f, iconR * 2f),
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+                    )
+                    drawLine(
+                        color = color,
+                        start = Offset(cx, cy - iconR * 1.14f),
+                        end = Offset(cx, cy - iconR * 0.08f),
+                        strokeWidth = strokeWidth,
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                if (iconGlow > 0.01f) {
+                    drawPowerGlyph(iconSw * 2.0f, accent.copy(alpha = iconGlow * 0.42f))
+                    drawPowerGlyph(iconSw * 1.4f, accent.copy(alpha = iconGlow * 0.60f))
+                }
+                drawPowerGlyph(iconSw, iconColor)
+            }
         }
     }
 }
