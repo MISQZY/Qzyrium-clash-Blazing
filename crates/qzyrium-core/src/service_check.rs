@@ -490,7 +490,7 @@ pub async fn run_service_checks_isolated(
         bail!("Mihomo binary not found for isolated service check");
     }
     let cleaned_yaml = profile_yaml.strip_prefix('\u{feff}').unwrap_or(profile_yaml);
-    let mut doc: Value = serde_yaml::from_str(cleaned_yaml)
+    let mut doc: Value = crate::config_builder::parse_yaml_to_json(cleaned_yaml)
         .context("Invalid active profile YAML for isolated service check")?;
     let Some(map) = doc.as_object_mut() else {
         bail!("Profile YAML must be a mapping");

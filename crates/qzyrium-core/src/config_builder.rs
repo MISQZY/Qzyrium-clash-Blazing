@@ -48,6 +48,61 @@ const ALLOWED_KERNEL_RESOURCE_KEYS: &[&str] = &[
     "rule-providers",
 ];
 
+/// Parse YAML into `serde_json::Value` after stripping UTF-8 BOM, expanding YAML
+/// merge keys (`<<: *anchor`), and converting non-string mapping keys to strings.
+pub fn parse_yaml_to_json(raw: &str) -> Result<Json> {
+    let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut doc: serde_yaml::Value = serde_yaml::from_str(cleaned)?;
+    doc.apply_merge()?;
+    Ok(yaml_value_to_json(doc))
+}
+
+fn yaml_key_to_string(key: serde_yaml::Value) -> String {
+    match key {
+        serde_yaml::Value::String(s) => s,
+        serde_yaml::Value::Bool(b) => b.to_string(),
+        serde_yaml::Value::Number(n) => n.to_string(),
+        serde_yaml::Value::Null => "null".to_string(),
+        serde_yaml::Value::Tagged(tagged) => yaml_key_to_string(tagged.value),
+        other => serde_yaml::to_string(&other)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+    }
+}
+
+fn yaml_value_to_json(val: serde_yaml::Value) -> Json {
+    match val {
+        serde_yaml::Value::Null => Json::Null,
+        serde_yaml::Value::Bool(b) => Json::Bool(b),
+        serde_yaml::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Json::Number(i.into())
+            } else if let Some(u) = n.as_u64() {
+                Json::Number(u.into())
+            } else if let Some(f) = n.as_f64() {
+                serde_json::Number::from_f64(f)
+                    .map(Json::Number)
+                    .unwrap_or(Json::Null)
+            } else {
+                Json::Null
+            }
+        }
+        serde_yaml::Value::String(s) => Json::String(s),
+        serde_yaml::Value::Sequence(seq) => {
+            Json::Array(seq.into_iter().map(yaml_value_to_json).collect())
+        }
+        serde_yaml::Value::Mapping(map) => {
+            let mut obj = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                obj.insert(yaml_key_to_string(k), yaml_value_to_json(v));
+            }
+            Json::Object(obj)
+        }
+        serde_yaml::Value::Tagged(tagged) => yaml_value_to_json(tagged.value),
+    }
+}
+
 pub struct ActiveConfigBuilder {
     settings: Json,
 }
@@ -91,7 +146,7 @@ impl ActiveConfigBuilder {
         if cleaned.trim().is_empty() {
             bail!("Profile YAML is empty");
         }
-        let doc: Json = serde_yaml::from_str(cleaned).context("Invalid profile YAML")?;
+        let doc = parse_yaml_to_json(cleaned).context("Invalid profile YAML")?;
         if !doc.is_object() {
             bail!("Profile YAML must be a mapping");
         }
@@ -161,11 +216,20 @@ impl ActiveConfigBuilder {
     }
 
     pub fn render_with_rules(&self, profile_yaml: &str, custom_rules: &[CustomRuleItem]) -> Result<String> {
+        self.render_with_rules_and_effective(profile_yaml, custom_rules)
+            .map(|(rendered, _)| rendered)
+    }
+
+    pub fn render_with_rules_and_effective(
+        &self,
+        profile_yaml: &str,
+        custom_rules: &[CustomRuleItem],
+    ) -> Result<(String, EffectiveCoreSummary)> {
         let mut doc = Self::parse_profile(profile_yaml)?;
         let kernel = &self.settings["kernel"];
         let profile_mixed = doc
             .get("mixed-port")
-            .and_then(|v| v.as_u64())
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
             .and_then(|p| u16::try_from(p).ok())
             .filter(|&p| p > 0);
         let profile_log = doc.get("log-level").and_then(|v| v.as_str());
@@ -650,7 +714,7 @@ impl ActiveConfigBuilder {
         }
 
         let rendered = serde_yaml::to_string(&doc)?;
-        Ok(rendered)
+        Ok((rendered, effective))
     }
 }
 

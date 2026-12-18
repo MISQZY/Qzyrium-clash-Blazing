@@ -649,3 +649,167 @@ rules:
         .await
         .is_ok());
 }
+
+#[tokio::test]
+async fn test_rules_and_yaml_audit_regressions() {
+    use qzyrium_core::rule_editor::{
+        collect_proxy_groups_from_yaml, merge_rule_overrides, parse_base_rules_from_yaml,
+        parse_rule_string, parse_yaml_to_visual_rules, resolve_effective_rules,
+        serialize_rules_to_yaml, to_custom_rules, validate_rule_payload,
+    };
+    use qzyrium_core::{ActiveConfigBuilder, AddProfileDto, CustomRuleItem, ProfileManager, RuleItem};
+
+    // 1. YAML merge keys (<<: *anchor), non-string keys, and UTF-8 BOM
+    let anchored_yaml = "\u{feff}base-rp: &rp\n  type: http\n  behavior: domain\n  interval: 86400\nproxies: []\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n      - DIRECT\nsub-rules:\n  my-sub:\n    - DOMAIN,sub.example.com,DIRECT\nrule-providers:\n  ads:\n    <<: *rp\n    url: https://raw.githubusercontent.com/example/ads.yaml\nhosts:\n  80: 127.0.0.1\nrules:\n  - DOMAIN-SUFFIX, google.com, PROXY\n  - domain, example.org, DIRECT\n  - MATCH, PROXY\n";
+
+    let base_rules = parse_base_rules_from_yaml(anchored_yaml);
+    assert_eq!(base_rules.len(), 3, "BOM + non-string keys YAML must parse base rules");
+    let targets = collect_proxy_groups_from_yaml(anchored_yaml);
+    assert!(targets.contains(&"PROXY".to_string()));
+    assert!(targets.contains(&"my-sub".to_string()));
+    assert!(targets.contains(&"GLOBAL".to_string()));
+
+    let mut settings = qzyrium_core::settings::default_app_config_json();
+    settings["kernel"]["mirrorRuleProviders"] = json!(true);
+    settings["kernel"]["coreDownloadMirror"] = json!("https://mirror.example");
+    let (rendered, eff) = ActiveConfigBuilder::from_settings(settings)
+        .render_with_rules_and_effective(anchored_yaml, &[])
+        .expect("render YAML with merge keys and non-string keys");
+    assert_eq!(eff.mixed_port, 7895);
+    let parsed_doc = qzyrium_core::parse_yaml_to_json(&rendered).expect("reparse rendered");
+    assert_eq!(parsed_doc["rule-providers"]["ads"]["type"], "http");
+    assert_eq!(parsed_doc["rule-providers"]["ads"]["behavior"], "domain");
+    assert!(parsed_doc["rule-providers"]["ads"].get("<<").is_none());
+    assert_eq!(
+        parsed_doc["rule-providers"]["ads"]["url"],
+        "https://mirror.example/https://raw.githubusercontent.com/example/ads.yaml"
+    );
+
+    // 2. Canonical source_rule matching: spaces/casing produce 0 false overrides on save & YAML round-trip
+    assert!(to_custom_rules(&base_rules).is_empty());
+    let yaml_rt = serialize_rules_to_yaml(&base_rules);
+    let reparsed = parse_yaml_to_visual_rules(&yaml_rt, &base_rules).expect("round-trip");
+    assert_eq!(reparsed.len(), 3);
+    assert!(reparsed.iter().all(|r| !r.is_custom && !r.is_deleted));
+    assert!(to_custom_rules(&reparsed).is_empty());
+
+    // 3. Reordering base rules in YAML mode persists via is_moved -> to_custom_rules -> merge
+    let reordered_yaml = "rules:\n  - DOMAIN,example.org,DIRECT\n  - DOMAIN-SUFFIX,google.com,PROXY\n  - MATCH,PROXY\n";
+    let reordered_vis = parse_yaml_to_visual_rules(reordered_yaml, &base_rules).expect("reordered");
+    let reorder_overrides = to_custom_rules(&reordered_vis);
+    assert!(!reorder_overrides.is_empty(), "YAML reorder must generate move overrides");
+    let merged_back = merge_rule_overrides(&base_rules, &reorder_overrides);
+    assert_eq!(merged_back[0].payload, "example.org");
+    assert_eq!(merged_back[1].payload, "google.com");
+
+    // 4. Disabled rules survive Visual -> YAML -> Visual round-trip without turning into deleted
+    let mut with_disabled = base_rules.clone();
+    with_disabled[0].enabled = false;
+    let mut disabled_custom = parse_rule_string("DOMAIN,custom.test,REJECT", true);
+    disabled_custom.enabled = false;
+    with_disabled.insert(0, disabled_custom);
+    let yaml_with_disabled = serialize_rules_to_yaml(&with_disabled);
+    assert!(yaml_with_disabled.contains("disabled:"));
+    let restored = parse_yaml_to_visual_rules(&yaml_with_disabled, &base_rules).expect("restore disabled");
+    assert!(restored.iter().any(|r| r.payload == "google.com" && !r.enabled && !r.is_deleted));
+    assert!(restored.iter().any(|r| r.payload == "custom.test" && r.is_custom && !r.enabled && !r.is_deleted));
+
+    // 5. Invalid rules entered in YAML mode get validation_error set
+    let bad_yaml = "rules:\n  - IP-CIDR,not-an-ip,DIRECT\n  - MATCH,PROXY\n";
+    let bad_vis = parse_yaml_to_visual_rules(bad_yaml, &base_rules).expect("parse with invalid rule");
+    assert!(bad_vis[0].validation_error.is_some());
+
+    // 6. SUB-RULE, logical rules, ports, IP-SUFFIX, unknown types, unmatched `(` in regex
+    assert!(validate_rule_payload("SUB-RULE", "(NETWORK,tcp)").is_ok());
+    assert!(validate_rule_payload("SUB-RULE", "NETWORK,tcp").is_err());
+    assert!(validate_rule_payload("AND", "((DOMAIN,a.com),(NETWORK,UDP))").is_ok());
+    assert!(validate_rule_payload("AND", "(DOMAIN,a.com),(NETWORK,UDP)").is_err());
+    assert!(validate_rule_payload("AND", "((DOMAIN,a.com),(NETWORK,icmp))").is_err());
+    assert!(validate_rule_payload("DST-PORT", "[80/443]").is_err());
+    assert!(validate_rule_payload("DST-PORT", "0").is_err());
+    assert!(validate_rule_payload("DST-PORT", "80/443/8000-8080").is_ok());
+    assert!(validate_rule_payload("IP-SUFFIX", "8.8.8.8").is_err());
+    assert!(validate_rule_payload("IP-SUFFIX", "8.8.8.8/24").is_ok());
+    assert!(validate_rule_payload("", "foo").is_err());
+    assert!(validate_rule_payload("UNKNOWN-TYPE", "foo").is_err());
+    assert!(validate_rule_payload("DOMAIN", "bad\thost.com").is_err());
+
+    let parsed_regex = parse_rule_string(r"DOMAIN-REGEX,foo\(bar,PROXY", true);
+    assert_eq!(parsed_regex.payload, r"foo\(bar");
+    assert_eq!(parsed_regex.proxy, "PROXY");
+
+    // 7. SUB-RULE survives resolve_effective_rules; invalid replacement_rule & bad params are dropped
+    let eff_rules = resolve_effective_rules(
+        &["DOMAIN,a.com,PROXY".into(), "MATCH,DIRECT".into()],
+        &[
+            CustomRuleItem {
+                id: "sub".into(),
+                rule_type: "SUB-RULE".into(),
+                payload: "(NETWORK,tcp)".into(),
+                proxy: "my-sub".into(),
+                position: Some("top".into()),
+                offset: Some(0),
+                enabled: true,
+                ..Default::default()
+            },
+            CustomRuleItem {
+                id: "bad-repl".into(),
+                rule_type: "IP-CIDR".into(),
+                payload: "invalid".into(),
+                proxy: "DIRECT".into(),
+                source_rule: Some("DOMAIN,a.com,PROXY".into()),
+                source_occurrence: Some(0),
+                replacement_rule: Some("IP-CIDR,invalid,DIRECT".into()),
+                enabled: true,
+                ..Default::default()
+            },
+            CustomRuleItem {
+                id: "bad-param".into(),
+                rule_type: "DOMAIN".into(),
+                payload: "ok.com".into(),
+                proxy: "DIRECT".into(),
+                additional_params: vec!["no-resolve".into()],
+                enabled: true,
+                ..Default::default()
+            },
+        ],
+    );
+    assert!(eff_rules.iter().any(|r| r == "SUB-RULE,(NETWORK,tcp),my-sub"));
+    assert!(!eff_rules.iter().any(|r| r.contains("invalid")));
+    assert!(!eff_rules.iter().any(|r| r.contains("ok.com")));
+
+    // 8. RuleItem tolerates null fields from Mihomo API
+    let item: RuleItem = serde_json::from_str(r#"{"type":"Match","payload":null,"proxy":null}"#)
+        .expect("nullable RuleItem");
+    assert_eq!(item.rule_type, "Match");
+    assert_eq!(item.payload, "");
+    assert_eq!(item.proxy, "");
+
+    // 9. ProfileManager::mutate_custom_rules atomic update
+    let dir = tempdir().unwrap();
+    let mgr = ProfileManager::new(dir.path());
+    let prof = mgr
+        .add_profile(AddProfileDto {
+            name: Some("MutateTest".into()),
+            profile_type: "local".into(),
+            content: Some("proxies: []\nrules:\n  - MATCH,DIRECT\n".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    mgr.mutate_custom_rules(&prof.id, |rules| {
+        rules.push(CustomRuleItem {
+            id: "r1".into(),
+            rule_type: "DOMAIN".into(),
+            payload: "one.example".into(),
+            proxy: "DIRECT".into(),
+            enabled: true,
+            ..Default::default()
+        });
+    })
+    .await
+    .unwrap();
+    let updated = mgr.get_profile_by_id(&prof.id).await.unwrap();
+    assert_eq!(updated.custom_rules.len(), 1);
+    assert_eq!(updated.custom_rules[0].payload, "one.example");
+}

@@ -23,7 +23,7 @@ pub use background::{
     background_url_cache_path, download_and_sanitize_background, import_local_background_file,
     sanitize_background_image_bytes, validate_background_url,
 };
-pub use config_builder::ActiveConfigBuilder;
+pub use config_builder::{parse_yaml_to_json, ActiveConfigBuilder};
 pub use converter::{
     compute_hwid_header, compute_subscription_health, convert_subscription, download_emoji_svg,
     download_profile_logo, emoji_cache_path, is_probable_subscription_url, logo_cache_path,

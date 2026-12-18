@@ -335,20 +335,31 @@ pub struct ConnectionsSnapshot {
     pub connections: Vec<ConnectionItem>,
 }
 
+fn null_to_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleItem {
-    #[serde(alias = "type")]
+    #[serde(alias = "type", deserialize_with = "null_to_default")]
     pub rule_type: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub payload: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub proxy: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomRuleItem {
+    #[serde(default)]
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(rename = "type", alias = "ruleType")]
     pub rule_type: String,
     #[serde(default)]
     pub payload: String,

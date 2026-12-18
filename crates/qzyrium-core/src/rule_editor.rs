@@ -49,7 +49,14 @@ pub const RULE_DEFINITIONS: &[RuleTypeDef] = &[
     RuleTypeDef { name: "MATCH", example: "MATCH", no_resolve: false, src: false, logical: false },
 ];
 
-pub const BUILTIN_PROXY_TARGETS: &[&str] = &["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"];
+pub const BUILTIN_PROXY_TARGETS: &[&str] = &[
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "COMPATIBLE",
+    "GLOBAL",
+];
 
 pub fn get_rule_def(rule_type: &str) -> Option<&'static RuleTypeDef> {
     let up = rule_type.trim().to_ascii_uppercase();
@@ -166,8 +173,39 @@ pub fn get_logical_rule_clauses(payload: &str) -> Vec<String> {
         .collect()
 }
 
+fn is_paren_payload_rule_type(rule_type: &str) -> bool {
+    matches!(
+        rule_type.trim().to_ascii_uppercase().as_str(),
+        "AND" | "OR" | "NOT" | "SUB-RULE"
+    )
+}
+
+/// Split a full rule line into fields. Only logical/SUB-RULE types use parenthesized
+/// comma-containing payloads; other types (e.g. regexes or file paths with unmatched `(`)
+/// split directly on commas so trailing targets are never swallowed.
+fn split_rule_line(input: &str) -> Vec<String> {
+    let first_comma = input.find(',');
+    let first_tok = first_comma.map(|i| input[..i].trim()).unwrap_or(input.trim());
+    let is_paren_rule = if first_tok.parse::<usize>().is_ok() {
+        if let Some(i) = first_comma {
+            let rest = &input[i + 1..];
+            let second_tok = rest.split(',').next().unwrap_or("").trim();
+            is_paren_payload_rule_type(second_tok)
+        } else {
+            false
+        }
+    } else {
+        is_paren_payload_rule_type(first_tok)
+    };
+    if is_paren_rule {
+        split_rule_fields(input)
+    } else {
+        input.split(',').map(|s| s.trim().to_string()).collect()
+    }
+}
+
 fn parse_rule_string_with_id(rule_str: &str, is_custom: bool, id: String) -> VisualRuleItem {
-    let parts = split_rule_fields(rule_str);
+    let parts = split_rule_line(rule_str);
     let (offset, rule_parts) = if parts.len() >= 3 && !parts[0].is_empty() {
         if let Ok(off) = parts[0].parse::<usize>() {
             (Some(off), &parts[1..])
@@ -248,41 +286,137 @@ pub fn parse_rule_string(rule_str: &str, is_custom: bool) -> VisualRuleItem {
 }
 
 pub fn convert_visual_rule_to_string(rule: &VisualRuleItem) -> String {
-    let mut parts = vec![rule.rule_type.clone()];
-    if rule.rule_type.eq_ignore_ascii_case("MATCH") {
-        parts.push(if rule.proxy.is_empty() { "DIRECT".to_string() } else { rule.proxy.clone() });
-    } else {
-        parts.push(rule.payload.clone());
-        parts.push(if rule.proxy.is_empty() { "DIRECT".to_string() } else { rule.proxy.clone() });
+    let rt = rule.rule_type.trim();
+    let mut parts = vec![rt.to_string()];
+    if rt.eq_ignore_ascii_case("MATCH") {
+        parts.push(if rule.proxy.trim().is_empty() {
+            "DIRECT".to_string()
+        } else {
+            rule.proxy.trim().to_string()
+        });
+        return parts.join(",");
     }
+    parts.push(rule.payload.trim().to_string());
+    parts.push(if rule.proxy.trim().is_empty() {
+        "DIRECT".to_string()
+    } else {
+        rule.proxy.trim().to_string()
+    });
     for param in &rule.additional_params {
-        if !param.is_empty() {
-            parts.push(param.clone());
+        let p = param.trim();
+        if !p.is_empty() {
+            parts.push(p.to_string());
         }
     }
     parts.join(",")
 }
 
 pub fn convert_custom_rule_to_string(rule: &CustomRuleItem) -> String {
-    let mut parts = vec![rule.rule_type.clone()];
-    if rule.rule_type.eq_ignore_ascii_case("MATCH") {
-        parts.push(if rule.proxy.is_empty() { "DIRECT".to_string() } else { rule.proxy.clone() });
-    } else {
-        parts.push(rule.payload.clone());
-        parts.push(if rule.proxy.is_empty() { "DIRECT".to_string() } else { rule.proxy.clone() });
+    let rt = rule.rule_type.trim();
+    let mut parts = vec![rt.to_string()];
+    if rt.eq_ignore_ascii_case("MATCH") {
+        parts.push(if rule.proxy.trim().is_empty() {
+            "DIRECT".to_string()
+        } else {
+            rule.proxy.trim().to_string()
+        });
+        return parts.join(",");
     }
+    parts.push(rule.payload.trim().to_string());
+    parts.push(if rule.proxy.trim().is_empty() {
+        "DIRECT".to_string()
+    } else {
+        rule.proxy.trim().to_string()
+    });
     for param in &rule.additional_params {
-        if !param.is_empty() {
-            parts.push(param.clone());
+        let p = param.trim();
+        if !p.is_empty() {
+            parts.push(p.to_string());
         }
     }
     parts.join(",")
 }
 
+/// Normalize a raw rule string (trimming field whitespace and uppercasing the rule type)
+/// so cosmetic spacing/case differences don't cause false mismatches against `source_rule`.
+pub fn canonical_rule_string(raw: &str) -> String {
+    convert_visual_rule_to_string(&parse_rule_string_with_id(raw.trim(), false, String::new()))
+}
+
+pub fn validate_rule_proxy(proxy: &str) -> Result<(), String> {
+    let trimmed = proxy.trim();
+    if trimmed.is_empty() {
+        return Err("Proxy target is required".to_string());
+    }
+    if trimmed.chars().any(|c| matches!(c, ',' | '\r' | '\n' | '\0')) {
+        return Err("Proxy target cannot contain commas or control characters".to_string());
+    }
+    Ok(())
+}
+
+pub fn validate_additional_params(rule_type: &str, params: &[String]) -> Result<(), String> {
+    for raw in params {
+        let p = raw.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if p.chars().any(|c| matches!(c, ',' | '\r' | '\n' | '\0')) {
+            return Err("Additional rule parameter contains invalid characters".to_string());
+        }
+        if p.eq_ignore_ascii_case("no-resolve") {
+            if !supports_no_resolve(rule_type) {
+                return Err(format!("Rule type {} does not support no-resolve", rule_type));
+            }
+        } else if p.eq_ignore_ascii_case("src") {
+            if !supports_src(rule_type) {
+                return Err(format!("Rule type {} does not support src", rule_type));
+            }
+        } else {
+            return Err(format!("Unsupported rule parameter: {}", p));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_visual_rule(rule: &VisualRuleItem) -> Result<(), String> {
+    validate_rule_payload(&rule.rule_type, &rule.payload)?;
+    validate_rule_proxy(&rule.proxy)?;
+    validate_additional_params(&rule.rule_type, &rule.additional_params)?;
+    Ok(())
+}
+
 /// Validate a rule payload according to its Mihomo rule type. Returns Ok(()) or an error message.
 pub fn validate_rule_payload(rule_type: &str, payload: &str) -> Result<(), String> {
+    validate_rule_payload_inner(rule_type, payload, 0)
+}
+
+fn validate_logical_clause(clause: &str, depth: usize) -> Result<(), String> {
+    if depth >= 8 {
+        return Err("Logical rule nesting is too deep".to_string());
+    }
+    let parts = split_rule_line(clause.trim());
+    if parts.len() < 2 {
+        return Err("Logical rule clause must be formatted as (TYPE,PAYLOAD)".to_string());
+    }
+    let clause_type = &parts[0];
+    let clause_payload = &parts[1];
+    validate_rule_payload_inner(clause_type, clause_payload, depth + 1)?;
+    if parts.len() > 2 {
+        validate_additional_params(clause_type, &parts[2..])?;
+    }
+    Ok(())
+}
+
+fn validate_rule_payload_inner(rule_type: &str, payload: &str, depth: usize) -> Result<(), String> {
     let rt = rule_type.trim().to_ascii_uppercase();
     let trimmed = payload.trim();
+
+    if rt.is_empty()
+        || rt.chars().any(|c| matches!(c, ',' | '\r' | '\n' | '\0'))
+        || get_rule_def(&rt).is_none()
+    {
+        return Err(format!("Unsupported rule type: {}", rule_type.trim()));
+    }
 
     if rt == "MATCH" {
         return Ok(());
@@ -296,17 +430,10 @@ pub fn validate_rule_payload(rule_type: &str, payload: &str) -> Result<(), Strin
 
     match rt.as_str() {
         "IP-CIDR" | "SRC-IP-CIDR" => validate_cidr(trimmed, false),
-        "IP-SUFFIX" | "SRC-IP-SUFFIX" => {
-            if trimmed.contains('/') {
-                validate_cidr(trimmed, false)
-            } else if trimmed.parse::<Ipv4Addr>().is_ok() || trimmed.parse::<Ipv6Addr>().is_ok() {
-                Ok(())
-            } else {
-                Err("Expected valid IP or CIDR suffix (e.g. 8.8.8.8/24)".to_string())
-            }
-        }
+        "IP-SUFFIX" | "SRC-IP-SUFFIX" => validate_cidr(trimmed, false)
+            .map_err(|_| "Expected valid IP or CIDR suffix (e.g. 8.8.8.8/24)".to_string()),
         "IP-CIDR6" => validate_cidr(trimmed, true),
-        "SRC-PORT" | "DST-PORT" | "IN-PORT" => validate_numeric_ranges(trimmed, 0, 65535),
+        "SRC-PORT" | "DST-PORT" | "IN-PORT" => validate_numeric_ranges(trimmed, 1, 65535),
         "DSCP" => {
             if trimmed == "*" {
                 Ok(())
@@ -334,8 +461,18 @@ pub fn validate_rule_payload(rule_type: &str, payload: &str) -> Result<(), Strin
                 Err("Expected country code (e.g. RU, US, CN)".to_string())
             }
         }
+        "SUB-RULE" => {
+            if !is_fully_wrapped_by_parens(trimmed) {
+                return Err("Logical rules must be wrapped in parentheses, e.g. ((DOMAIN,example.com),(NETWORK,UDP))".to_string());
+            }
+            let inner = unwrap_parens(trimmed);
+            if inner.is_empty() {
+                return Err("Logical rule must contain at least one clause".to_string());
+            }
+            validate_logical_clause(&inner, depth)
+        }
         "AND" | "OR" | "NOT" => {
-            if !trimmed.starts_with('(') || !trimmed.ends_with(')') {
+            if !is_fully_wrapped_by_parens(trimmed) {
                 return Err("Logical rules must be wrapped in parentheses, e.g. ((DOMAIN,example.com),(NETWORK,UDP))".to_string());
             }
             let clauses = get_logical_rule_clauses(trimmed);
@@ -348,13 +485,20 @@ pub fn validate_rule_payload(rule_type: &str, payload: &str) -> Result<(), Strin
             if (rt == "AND" || rt == "OR") && clauses.len() < 2 {
                 return Err(format!("{} rule expects at least 2 clauses", rt));
             }
+            for clause in &clauses {
+                validate_logical_clause(clause, depth)?;
+            }
             Ok(())
         }
         "DOMAIN" | "DOMAIN-SUFFIX" => {
-            if trimmed.contains(' ')
+            if trimmed.chars().any(char::is_whitespace)
                 || trimmed.contains("://")
                 || trimmed.contains(',')
                 || trimmed.contains('/')
+                || trimmed.contains(':')
+                || trimmed.starts_with('.')
+                || trimmed.ends_with('.')
+                || trimmed.contains("..")
             {
                 Err("Enter a hostname without protocol, slashes, commas, or spaces (e.g. example.com)".to_string())
             } else {
@@ -411,11 +555,10 @@ fn validate_cidr(input: &str, ipv6_only: bool) -> Result<(), String> {
 }
 
 fn validate_numeric_ranges(input: &str, min: u64, max: u64) -> Result<(), String> {
-    let inner = input
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(input);
-    for part in inner.split('/') {
+    if input.contains('[') || input.contains(']') {
+        return Err(format!("Expected integer or range ({}-{})", min, max));
+    }
+    for part in input.split('/') {
         let p = part.trim();
         if p.is_empty() {
             return Err(format!("Expected integer or range ({}-{})", min, max));
@@ -438,7 +581,7 @@ fn validate_numeric_ranges(input: &str, min: u64, max: u64) -> Result<(), String
 
 /// Build base VisualRuleItems from raw profile YAML rules list (tracking sourceRule + occurrence).
 pub fn parse_base_rules_from_yaml(profile_yaml: &str) -> Vec<VisualRuleItem> {
-    let Ok(doc) = serde_yaml::from_str::<Value>(profile_yaml) else {
+    let Ok(doc) = crate::config_builder::parse_yaml_to_json(profile_yaml) else {
         return Vec::new();
     };
     let Some(arr) = doc.get("rules").and_then(|v| v.as_array()) else {
@@ -606,7 +749,7 @@ pub fn to_custom_rules(rule_items: &[VisualRuleItem]) -> Vec<CustomRuleItem> {
     for (index, rule) in rule_items.iter().enumerate() {
         let rendered = convert_visual_rule_to_string(rule);
         let replacement_rule = match &rule.source_rule {
-            Some(src) if src != &rendered => Some(rendered),
+            Some(src) if canonical_rule_string(src) != rendered => Some(rendered),
             _ => None,
         };
         if rule.source_rule.is_some()
@@ -678,42 +821,105 @@ pub fn resolve_effective_rules(base_rules: &[String], overrides: &[CustomRuleIte
             if r.is_deleted || !r.enabled || r.validation_error.is_some() {
                 return false;
             }
-            if r.is_custom {
-                if validate_rule_payload(&r.rule_type, &r.payload).is_err() {
-                    return false;
-                }
-                if r.proxy.chars().any(|c| matches!(c, ',' | '\r' | '\n' | '\0')) {
+            let is_replaced_base = r
+                .source_rule
+                .as_deref()
+                .is_some_and(|src| canonical_rule_string(src) != convert_visual_rule_to_string(r));
+            if r.is_custom || is_replaced_base {
+                if validate_visual_rule(r).is_err() {
                     return false;
                 }
             }
             true
         })
         .map(|mut r| {
-            if !r.is_custom && !r.is_moved {
-                r.source_rule
-                    .take()
-                    .unwrap_or_else(|| convert_visual_rule_to_string(&r))
+            let rendered = convert_visual_rule_to_string(&r);
+            let is_replaced_base = r
+                .source_rule
+                .as_deref()
+                .is_some_and(|src| canonical_rule_string(src) != rendered);
+            if !r.is_custom && !is_replaced_base {
+                r.source_rule.take().unwrap_or(rendered)
             } else {
-                convert_visual_rule_to_string(&r)
+                rendered
             }
         })
         .collect()
 }
 
-/// Serialize visual rules to editable YAML (`rules:` array).
+/// Serialize visual rules to editable YAML (`rules:` array, plus optional `disabled:` list).
 pub fn serialize_rules_to_yaml(rules: &[VisualRuleItem]) -> String {
     let active: Vec<String> = rules
         .iter()
         .filter(|r| !r.is_deleted && r.enabled)
         .map(convert_visual_rule_to_string)
         .collect();
-    serde_yaml::to_string(&serde_json::json!({ "rules": active })).unwrap_or_default()
+    let disabled: Vec<String> = rules
+        .iter()
+        .filter(|r| !r.is_deleted && !r.enabled)
+        .map(convert_visual_rule_to_string)
+        .collect();
+    if disabled.is_empty() {
+        serde_yaml::to_string(&serde_json::json!({ "rules": active })).unwrap_or_default()
+    } else {
+        serde_yaml::to_string(&serde_json::json!({ "rules": active, "disabled": disabled }))
+            .unwrap_or_default()
+    }
+}
+
+/// Compute indices (into `seq`) that form a Longest Increasing Subsequence.
+fn lis_positions(seq: &[usize]) -> HashSet<usize> {
+    if seq.is_empty() {
+        return HashSet::new();
+    }
+    let n = seq.len();
+    let mut tails: Vec<usize> = Vec::new();
+    let mut tail_idx: Vec<usize> = Vec::new();
+    let mut prev: Vec<Option<usize>> = vec![None; n];
+
+    for (i, &val) in seq.iter().enumerate() {
+        let pos = tails.partition_point(|&x| x < val);
+        if pos > 0 {
+            prev[i] = Some(tail_idx[pos - 1]);
+        }
+        if pos == tails.len() {
+            tails.push(val);
+            tail_idx.push(i);
+        } else {
+            tails[pos] = val;
+            tail_idx[pos] = i;
+        }
+    }
+
+    let mut keep = HashSet::new();
+    let mut cur = tail_idx.last().copied();
+    while let Some(idx) = cur {
+        keep.insert(idx);
+        cur = prev[idx];
+    }
+    keep
+}
+
+fn read_yaml_string_list(arr: &[Value], field_name: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let Some(s) = entry.as_str() else {
+            return Err(format!("Invalid YAML: '{}' entries must be strings", field_name));
+        };
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
+    }
+    Ok(out)
 }
 
 /// Parse edited YAML text back into visual rules while matching against original base rules.
-/// Accepts flat `rules:` / sequence as well as classic override format (`prepend`/`append`/`delete`/`disabled`).
+/// Accepts flat `rules:` (with optional `disabled:`) / sequence as well as classic override
+/// format (`prepend`/`append`/`delete`/`disabled`).
 pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]) -> Result<Vec<VisualRuleItem>, String> {
-    let doc: Value = serde_yaml::from_str(yaml_text).map_err(|e| format!("Invalid YAML: {}", e))?;
+    let doc: Value = crate::config_builder::parse_yaml_to_json(yaml_text)
+        .map_err(|e| format!("Invalid YAML: {}", e))?;
 
     if doc.get("rules").is_none()
         && !doc.is_array()
@@ -722,42 +928,46 @@ pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]
             || doc.get("delete").is_some()
             || doc.get("disabled").is_some())
     {
-        let read_list = |key: &str| -> Vec<String> {
-            doc.get(key)
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default()
+        let read_list = |key: &str| -> Result<Vec<String>, String> {
+            match doc.get(key) {
+                None | Some(Value::Null) => Ok(Vec::new()),
+                Some(Value::Array(arr)) => read_yaml_string_list(arr, key),
+                Some(_) => Err(format!("Invalid YAML: '{}' must be a sequence", key)),
+            }
         };
-        let prepend = read_list("prepend");
-        let append = read_list("append");
-        let deleted: HashSet<String> = read_list("delete").into_iter().collect();
-        let disabled: HashSet<String> = read_list("disabled").into_iter().collect();
+        let prepend = read_list("prepend")?;
+        let append = read_list("append")?;
+        let deleted: HashSet<String> = read_list("delete")?
+            .into_iter()
+            .map(|s| canonical_rule_string(&s))
+            .collect();
+        let disabled: HashSet<String> = read_list("disabled")?
+            .into_iter()
+            .map(|s| canonical_rule_string(&s))
+            .collect();
 
         let mut out: Vec<VisualRuleItem> = Vec::new();
         for line in prepend {
             let mut item = parse_rule_string(&line, true);
             item.position = Some("top".to_string());
-            if disabled.contains(&line) {
+            if disabled.contains(&canonical_rule_string(&line)) {
                 item.enabled = false;
             }
+            item.validation_error = validate_visual_rule(&item).err();
             out.push(item);
         }
         let mut match_tail = Vec::new();
         for b in base_rules {
             let mut item = b.clone();
-            let raw = item
+            let canon = item
                 .source_rule
-                .clone()
+                .as_deref()
+                .map(canonical_rule_string)
                 .unwrap_or_else(|| convert_visual_rule_to_string(&item));
-            if deleted.contains(&raw) {
+            if deleted.contains(&canon) {
                 item.is_deleted = true;
             }
-            if disabled.contains(&raw) {
+            if disabled.contains(&canon) {
                 item.enabled = false;
             }
             if item.rule_type.eq_ignore_ascii_case("MATCH") {
@@ -769,42 +979,91 @@ pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]
         for line in append {
             let mut item = parse_rule_string(&line, true);
             item.position = Some("bottom".to_string());
-            if disabled.contains(&line) {
+            if disabled.contains(&canonical_rule_string(&line)) {
                 item.enabled = false;
             }
+            item.validation_error = validate_visual_rule(&item).err();
             out.push(item);
         }
         out.extend(match_tail);
         return Ok(out);
     }
 
-    let lines: Vec<String> = if let Some(arr) = doc.get("rules").and_then(|v| v.as_array()) {
-        arr.iter()
-            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-            .filter(|s| !s.is_empty())
-            .collect()
+    let lines: Vec<String> = if let Some(val) = doc.get("rules") {
+        if val.is_null() {
+            Vec::new()
+        } else if let Some(arr) = val.as_array() {
+            read_yaml_string_list(arr, "rules")?
+        } else {
+            return Err("YAML must contain a 'rules:' sequence".to_string());
+        }
     } else if let Some(arr) = doc.as_array() {
-        arr.iter()
-            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-            .filter(|s| !s.is_empty())
-            .collect()
+        read_yaml_string_list(arr, "rules")?
     } else {
         return Err("YAML must contain a 'rules:' sequence".to_string());
     };
 
-    let mut base_lookup: HashMap<String, Vec<&VisualRuleItem>> = HashMap::new();
-    for b in base_rules {
+    let disabled_lines: Vec<String> = match doc.get("disabled") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(arr)) => read_yaml_string_list(arr, "disabled")?,
+        Some(_) => return Err("Invalid YAML: 'disabled' must be a sequence".to_string()),
+    };
+
+    // Match base rules by canonical rule string so whitespace/casing differences don't orphan them.
+    let mut base_lookup: HashMap<String, Vec<(usize, &VisualRuleItem)>> = HashMap::new();
+    for (orig_idx, b) in base_rules.iter().enumerate() {
         if let Some(ref src) = b.source_rule {
-            base_lookup.entry(src.clone()).or_default().push(b);
+            base_lookup
+                .entry(canonical_rule_string(src))
+                .or_default()
+                .push((orig_idx, b));
         }
     }
 
     let mut matched_ids = HashSet::new();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(lines.len() + disabled_lines.len());
+    // Track (out_index, base_orig_index) for matched base rules to detect YAML reordering via LIS.
+    let mut matched_order: Vec<(usize, usize)> = Vec::new();
+
     for line in lines {
-        if let Some(list) = base_lookup.get_mut(&line) {
+        let canon = canonical_rule_string(&line);
+        if let Some(list) = base_lookup.get_mut(&canon) {
             if !list.is_empty() {
-                let matched = list.remove(0).clone();
+                let (base_idx, base_item) = list.remove(0);
+                let mut matched = base_item.clone();
+                matched.is_deleted = false;
+                matched.enabled = true;
+                matched.is_moved = false;
+                matched_ids.insert((matched.source_rule.clone(), matched.source_occurrence));
+                matched_order.push((out.len(), base_idx));
+                out.push(matched);
+                continue;
+            }
+        }
+        let mut custom = parse_rule_string(&line, true);
+        custom.position = Some("top".to_string());
+        custom.validation_error = validate_visual_rule(&custom).err();
+        out.push(custom);
+    }
+
+    // Mark base rules whose relative order changed in YAML as `is_moved = true` so `to_custom_rules` preserves it.
+    let base_seq: Vec<usize> = matched_order.iter().map(|(_, bi)| *bi).collect();
+    let lis = lis_positions(&base_seq);
+    for (seq_pos, (out_idx, _)) in matched_order.iter().enumerate() {
+        if !lis.contains(&seq_pos) {
+            out[*out_idx].is_moved = true;
+        }
+    }
+
+    // Restore disabled rules without converting them into deleted rules.
+    for line in disabled_lines {
+        let canon = canonical_rule_string(&line);
+        if let Some(list) = base_lookup.get_mut(&canon) {
+            if !list.is_empty() {
+                let (_, base_item) = list.remove(0);
+                let mut matched = base_item.clone();
+                matched.is_deleted = false;
+                matched.enabled = false;
                 matched_ids.insert((matched.source_rule.clone(), matched.source_occurrence));
                 out.push(matched);
                 continue;
@@ -812,6 +1071,8 @@ pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]
         }
         let mut custom = parse_rule_string(&line, true);
         custom.position = Some("top".to_string());
+        custom.enabled = false;
+        custom.validation_error = validate_visual_rule(&custom).err();
         out.push(custom);
     }
 
@@ -828,12 +1089,12 @@ pub fn parse_yaml_to_visual_rules(yaml_text: &str, base_rules: &[VisualRuleItem]
     Ok(out)
 }
 
-/// Collect available proxy target names from profile YAML (`proxy-groups` + `proxies` + builtins).
+/// Collect available proxy target names from profile YAML (`proxy-groups` + `proxies` + `sub-rules` + builtins).
 pub fn collect_proxy_groups_from_yaml(profile_yaml: &str) -> Vec<String> {
     let mut groups: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    if let Ok(doc) = serde_yaml::from_str::<Value>(profile_yaml) {
+    if let Ok(doc) = crate::config_builder::parse_yaml_to_json(profile_yaml) {
         for key in ["proxy-groups", "proxies"] {
             if let Some(arr) = doc.get(key).and_then(|v| v.as_array()) {
                 for item in arr {
@@ -842,6 +1103,13 @@ pub fn collect_proxy_groups_from_yaml(profile_yaml: &str) -> Vec<String> {
                             groups.push(name.to_string());
                         }
                     }
+                }
+            }
+        }
+        if let Some(sub_rules) = doc.get("sub-rules").and_then(|v| v.as_object()) {
+            for name in sub_rules.keys() {
+                if !name.is_empty() && seen.insert(name.clone()) {
+                    groups.push(name.clone());
                 }
             }
         }

@@ -394,6 +394,17 @@ impl ProfileManager {
         id: &str,
         rules: Vec<CustomRuleItem>,
     ) -> Result<ProfileItem> {
+        self.mutate_custom_rules(id, |existing| {
+            *existing = rules;
+        })
+        .await
+    }
+
+    /// Atomically read-modify-write a profile's `custom_rules` under the profiles mutex.
+    pub async fn mutate_custom_rules<F>(&self, id: &str, mutator: F) -> Result<ProfileItem>
+    where
+        F: FnOnce(&mut Vec<CustomRuleItem>),
+    {
         ensure_safe_identifier(id)?;
         let mut lock = self.profiles.lock().await;
         let mut next = lock.clone();
@@ -401,7 +412,7 @@ impl ProfileManager {
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| anyhow::anyhow!("Profile not found: {}", id))?;
-        profile.custom_rules = rules;
+        mutator(&mut profile.custom_rules);
         let cloned = profile.clone();
         self.save_profiles_locked(&next)?;
         *lock = next;
@@ -799,7 +810,9 @@ fn validate_profile_ids(list: &[ProfileItem]) -> Result<()> {
 
 pub(crate) fn validate_yaml(text: &str) -> Result<()> {
     let cleaned = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let doc: serde_yaml::Value = serde_yaml::from_str(cleaned).context("Invalid profile YAML")?;
+    let mut doc: serde_yaml::Value =
+        serde_yaml::from_str(cleaned).context("Invalid profile YAML")?;
+    doc.apply_merge().context("Invalid profile YAML")?;
     if !doc.is_mapping() {
         bail!("Profile YAML must be a non-empty document with a mapping");
     }

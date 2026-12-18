@@ -706,7 +706,7 @@ pub fn parse_proxy_uri(raw: &str) -> Option<Value> {
 }
 
 fn is_clash_yaml(content: &str) -> bool {
-    let Ok(Value::Object(parsed)) = serde_yaml::from_str::<Value>(content) else {
+    let Ok(Value::Object(parsed)) = crate::config_builder::parse_yaml_to_json(content) else {
         return false;
     };
     [
@@ -1382,7 +1382,7 @@ pub fn parse_offline_proxies(
     selected: &HashMap<String, String>,
 ) -> (Vec<ProxyGroup>, Vec<ProxyNode>) {
     let cleaned = yaml_str.strip_prefix('\u{feff}').unwrap_or(yaml_str);
-    let Ok(root) = serde_yaml::from_str::<Value>(cleaned) else {
+    let Ok(root) = crate::config_builder::parse_yaml_to_json(cleaned) else {
         return (Vec::new(), Vec::new());
     };
     let Some(root_obj) = root.as_object() else {
@@ -1489,7 +1489,9 @@ pub fn parse_offline_proxies(
                             if let Ok(meta) = std::fs::metadata(&candidate) {
                                 if meta.len() <= 8 * 1024 * 1024 {
                                     if let Ok(raw) = std::fs::read_to_string(&candidate) {
-                                        if let Ok(parsed) = serde_yaml::from_str::<Value>(&raw) {
+                                        if let Ok(parsed) =
+                                            crate::config_builder::parse_yaml_to_json(&raw)
+                                        {
                                             if let Some(arr) =
                                                 parsed.get("proxies").and_then(|v| v.as_array())
                                             {
