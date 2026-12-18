@@ -1,16 +1,20 @@
 package com.qzyrium.vpn.ui.screens
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -120,6 +124,10 @@ fun SettingsScreen(
 
     var showAppPicker by remember { mutableStateOf(false) }
     var customThemesExpanded by remember { mutableStateOf(false) }
+    var networkExpanded by remember { mutableStateOf(false) }
+    var dnsSnifferExpanded by remember { mutableStateOf(false) }
+    var corePortsExpanded by remember { mutableStateOf(false) }
+    var resourcesExpanded by remember { mutableStateOf(false) }
     var showPasteThemeDialog by remember { mutableStateOf(false) }
     var showTvPortsDialog by remember { mutableStateOf(false) }
     var showWhatsNewDialog by remember { mutableStateOf(false) }
@@ -157,132 +165,22 @@ fun SettingsScreen(
             SectionTitle(title = tr("Настройки", "Settings"))
         }
 
-        // 0. Exact Desktop App Version (+ Mihomo Core Version 50/50 on TV/Tablet) Banner (`settings.rs:1854-2062`)
+        // 0. App Version Banner (clean for everyday users; technical core details live in the collapsible Core group below)
         item(key = "settings-version") {
-            val coreLabel = state.mihomoVersion ?: "Mihomo · ${if (hevAvailable) "hev-socks5" else "TUN"}"
-
-            if (isPhone) {
-                AppVersionBannerCard(
-                    appVersion = BuildConfig.VERSION_NAME,
-                    checking = state.checkingAppUpdate,
-                    downloading = state.downloadingAppUpdate,
-                    downloadProgress = state.appUpdateDownloadProgress,
-                    updateVersion = state.appUpdateVersion,
-                    updateUrl = state.appUpdateUrl,
-                    onOpenWhatsNew = { showWhatsNewDialog = true },
-                    onCheckUpdate = onCheckAppUpdate,
-                    onDownloadUpdate = onDownloadAppUpdate,
-                )
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    AppVersionBannerCard(
-                        appVersion = BuildConfig.VERSION_NAME,
-                        checking = state.checkingAppUpdate,
-                        downloading = state.downloadingAppUpdate,
-                        downloadProgress = state.appUpdateDownloadProgress,
-                        updateVersion = state.appUpdateVersion,
-                        updateUrl = state.appUpdateUrl,
-                        onOpenWhatsNew = { showWhatsNewDialog = true },
-                        onCheckUpdate = onCheckAppUpdate,
-                        onDownloadUpdate = onDownloadAppUpdate,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                    QzyriumFocusableCard(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        contentPadding = 16.dp,
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = tr("Ядро Mihomo", "Mihomo Core"),
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = c.foreground,
-                                        maxLines = 1,
-                                    )
-                                    Text(
-                                        text = if (NativeCore.isLoaded) "JNI" else tr("Резерв", "Fallback"),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = c.mutedForeground,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(c.muted)
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                                Text(
-                                    text = coreLabel,
-                                    fontSize = 14.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = c.mutedForeground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = "${tr("ядро", "core")} ${state.coreVersion.ifBlank { "…" }} · Mixed :${s.mixedPort}",
-                                fontSize = 13.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = c.mutedForeground.copy(alpha = 0.8f),
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
+            AppVersionBannerCard(
+                appVersion = BuildConfig.VERSION_NAME,
+                checking = state.checkingAppUpdate,
+                downloading = state.downloadingAppUpdate,
+                downloadProgress = state.appUpdateDownloadProgress,
+                updateVersion = state.appUpdateVersion,
+                updateUrl = state.appUpdateUrl,
+                onOpenWhatsNew = { showWhatsNewDialog = true },
+                onCheckUpdate = onCheckAppUpdate,
+                onDownloadUpdate = onDownloadAppUpdate,
+            )
         }
 
-        // 1. Connection Mode (`TUN` vs `Proxy`)
-        item(key = "settings-conn-mode") {
-            val proxyLbl = tr("Прокси", "Proxy")
-            val connModeOptions = remember(proxyLbl) { listOf("TUN", proxyLbl) }
-            QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
-                SettingsSectionHeader(
-                    iconRes = R.drawable.ic_tabler_device_desktop_cog,
-                    title = tr("Режим подключения", "Connection Mode"),
-                )
-                Spacer(Modifier.height(10.dp))
-                QzyriumSegmentedControl(
-                    options = connModeOptions,
-                    selectedIndex = if (s.enableTun) 0 else 1,
-                    onSelect = { onSetTun(it == 0) },
-                    accentSelected = true,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = if (s.enableTun) {
-                        tr(
-                            "Системный VPN-туннель перехватывает трафик выбранных приложений автоматически.",
-                            "System VPN tunnel intercepts traffic from selected apps automatically.",
-                        )
-                    } else {
-                        tr(
-                            "Только локальный HTTP/SOCKS5 прокси на 127.0.0.1:${s.mixedPort} (Split-Tunnel и IPv6 TUN не применяются).",
-                            "Local HTTP/SOCKS5 proxy only on 127.0.0.1:${s.mixedPort} (Split-Tunnel & IPv6 TUN do not apply).",
-                        )
-                    },
-                    fontSize = 13.sp,
-                    color = c.mutedForeground,
-                )
-            }
-        }
-
-        // 2. Exact Desktop Interface Card (`settings.rs` lines 903-950 & 3086-3215)
+        // 1. Interface Card (always expanded like Desktop `interface` group)
         item(key = "settings-interface") {
             QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
                 SettingsSectionHeader(
@@ -578,31 +476,14 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Desktop Network & System switches card
-        item(key = "settings-network") {
+        // 2. Startup Card (always expanded like Desktop `startup` group)
+        item(key = "settings-startup") {
             QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
                 SettingsSectionHeader(
-                    iconRes = R.drawable.ic_tabler_network,
-                    title = tr("Сеть и запуск", "Network & Startup"),
+                    iconRes = R.drawable.ic_tabler_device_desktop_cog,
+                    title = tr("Запуск", "Startup"),
                 )
                 Spacer(Modifier.height(6.dp))
-                SettingsToggleRow(
-                    title = "IPv6",
-                    description = tr("Маршрутизация IPv6 внутри VPN-туннеля.", "Route IPv6 packets inside VPN tunnel."),
-                    checked = s.ipv6,
-                    onToggle = { onSetIpv6(!s.ipv6) },
-                )
-                Spacer(Modifier.height(4.dp))
-                SettingsToggleRow(
-                    title = tr("Доступ по LAN (Allow LAN)", "Allow LAN Proxy"),
-                    description = tr(
-                        "Разрешить устройствам в Wi-Fi доступ к прокси :${s.mixedPort}.",
-                        "Allow LAN devices to connect to local proxy :${s.mixedPort}.",
-                    ),
-                    checked = s.allowLan,
-                    onToggle = { onSetAllowLan(!s.allowLan) },
-                )
-                Spacer(Modifier.height(4.dp))
                 SettingsToggleRow(
                     title = tr("Автоподключение при загрузке", "Auto-connect on Boot"),
                     description = tr(
@@ -624,199 +505,7 @@ fun SettingsScreen(
             }
         }
 
-        // 4. DNS & Sniffer card
-        item {
-            QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
-                SettingsSectionHeader(
-                    iconRes = R.drawable.ic_tabler_world_search,
-                    title = tr("DNS и Sniffer", "DNS & Sniffer"),
-                )
-                Spacer(Modifier.height(6.dp))
-                SettingsToggleRow(
-                    title = tr("Переопределять DNS (127.0.0.1:1053)", "Override DNS (127.0.0.1:1053)"),
-                    description = tr("Использовать встроенный DNS Mihomo.", "Use Mihomo built-in DNS resolver."),
-                    checked = s.dnsOverrideEnabled,
-                    onToggle = { onSetDnsOverride(!s.dnsOverrideEnabled) },
-                )
-                if (s.dnsOverrideEnabled) {
-                    Spacer(Modifier.height(4.dp))
-                    SettingsToggleRow(
-                        title = tr("Режим Fake-IP", "Fake-IP Mode"),
-                        description = tr("Рекомендуется для TUN-режима.", "Recommended for TUN mode."),
-                        checked = s.dnsFakeIp,
-                        onToggle = { onSetDnsFakeIp(!s.dnsFakeIp) },
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                SettingsToggleRow(
-                    title = tr("Переопределять Sniffer", "Override Sniffer"),
-                    description = tr("Переопределение параметров TLS/HTTP sniffer.", "Override TLS/HTTP domain sniffer."),
-                    checked = s.snifferOverrideEnabled,
-                    onToggle = { onSetSnifferOverride(!s.snifferOverrideEnabled) },
-                )
-                if (s.snifferOverrideEnabled) {
-                    Spacer(Modifier.height(4.dp))
-                    SettingsToggleRow(
-                        title = tr("Включить Sniffer (TLS/HTTP)", "Enable Sniffer (TLS/HTTP)"),
-                        description = tr("Определять домены по SNI/Host.", "Detect domains via SNI/Host headers."),
-                        checked = s.snifferEnabled,
-                        onToggle = { onSetSnifferEnabled(!s.snifferEnabled) },
-                    )
-                }
-            }
-        }
-
-        // 5. Mihomo Core Ports & Testing (TV uses clean modal trigger so D-Pad never gets trapped in text inputs!)
-        item(key = "settings-ports") {
-            if (isTv) {
-                QzyriumFocusableCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        mixedPortText = s.mixedPort.toString()
-                        ctrlPortText = s.controllerPort.toString()
-                        delayUrlText = s.delayTestUrl
-                        uaText = s.userAgent
-                        showTvPortsDialog = true
-                    },
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            SettingsSectionHeader(
-                                iconRes = R.drawable.ic_tabler_cpu,
-                                title = tr("Ядро Mihomo и порты", "Mihomo Core & Ports"),
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "Mixed :${s.mixedPort} · Controller :${s.controllerPort} · ${s.userAgent}",
-                                fontSize = 14.sp,
-                                color = c.mutedForeground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text(
-                            text = tr("Изменить", "Edit"),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = c.primary,
-                        )
-                    }
-                }
-            } else {
-                QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
-                    SettingsSectionHeader(
-                        iconRes = R.drawable.ic_tabler_cpu,
-                        title = tr("Ядро Mihomo и порты", "Mihomo Core & Ports"),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DesktopTextField(
-                            value = mixedPortText,
-                            onValueChange = { mixedPortText = it.filter(Char::isDigit).take(5) },
-                            label = tr("Порт прокси (Mixed)", "Mixed Port"),
-                            monospace = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                        DesktopTextField(
-                            value = ctrlPortText,
-                            onValueChange = { ctrlPortText = it.filter(Char::isDigit).take(5) },
-                            label = tr("Порт API (Controller)", "Controller Port"),
-                            monospace = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    DesktopTextField(
-                        value = delayUrlText,
-                        onValueChange = { delayUrlText = it },
-                        label = tr("URL теста задержки", "Delay Test URL"),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    DesktopTextField(
-                        value = uaText,
-                        onValueChange = { uaText = it },
-                        label = "User-Agent",
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    QzyriumFocusableChip(
-                        label = tr("Сохранить параметры", "Save Network Settings"),
-                        active = true,
-                        onClick = {
-                            onSaveNetworkPorts(
-                                mixedPortText.toIntOrNull() ?: -1,
-                                ctrlPortText.toIntOrNull() ?: -1,
-                                delayUrlText,
-                                uaText,
-                            )
-                        },
-                    )
-                }
-            }
-        }
-
-        // 6. Resources (GeoIP / GeoSite) & Backup
-        item(key = "settings-resources") {
-            QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
-                SettingsSectionHeader(
-                    iconRes = R.drawable.ic_tabler_database,
-                    title = tr("Ресурсы и резервные копии", "Resources & Backup"),
-                )
-                Spacer(Modifier.height(10.dp))
-                val geoBusy = state.downloadingGeo
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    item(key = "geo-mmdb") {
-                        QzyriumFocusableChip(
-                            label = if (state.downloadingGeoTarget == "geoip") "Country.mmdb…" else "Country.mmdb",
-                            active = state.downloadingGeoTarget == "geoip",
-                            onClick = { if (!geoBusy) onDownloadGeo("geoip") },
-                        )
-                    }
-                    item(key = "geo-ip") {
-                        QzyriumFocusableChip(
-                            label = if (state.downloadingGeoTarget == "geoip-dat") "geoip.dat…" else "geoip.dat",
-                            active = state.downloadingGeoTarget == "geoip-dat",
-                            onClick = { if (!geoBusy) onDownloadGeo("geoip-dat") },
-                        )
-                    }
-                    item(key = "geo-site") {
-                        QzyriumFocusableChip(
-                            label = if (state.downloadingGeoTarget == "geosite") "geosite.dat…" else "geosite.dat",
-                            active = state.downloadingGeoTarget == "geosite",
-                            onClick = { if (!geoBusy) onDownloadGeo("geosite") },
-                        )
-                    }
-                }
-                if (!isTv) {
-                    Spacer(Modifier.height(8.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        item(key = "backup-export") {
-                            QzyriumFocusableChip(
-                                label = tr("Экспорт бэкапа", "Export Backup"),
-                                active = true,
-                                onClick = onExportBackup,
-                            )
-                        }
-                        item(key = "backup-import") {
-                            QzyriumFocusableChip(
-                                label = tr("Восстановить", "Restore"),
-                                active = false,
-                                onClick = onImportBackup,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 7. Split Tunneling (reuses unified searchable / TV-friendly SplitTunnelAppsDialog)
+        // 3. Split Tunneling (everyday user feature)
         item(key = "settings-split-tunnel") {
             QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
                 SettingsSectionHeader(
@@ -875,6 +564,289 @@ fun SettingsScreen(
                             showAppPicker = true
                         },
                     )
+                }
+            }
+        }
+
+        // --- Collapsible Technical Groups (collapsed by default like Desktop `settings.rs`) ---
+
+        // 4. Collapsible: Connection Mode & Network
+        item(key = "settings-network-collapsible") {
+            val proxyLbl = tr("Прокси", "Proxy")
+            val connModeOptions = remember(proxyLbl) { listOf("TUN", proxyLbl) }
+            val modeText = if (s.enableTun) "TUN" else "$proxyLbl :${s.mixedPort}"
+            val netSummary = buildString {
+                append(modeText)
+                if (s.ipv6) append(" · IPv6")
+                if (s.allowLan) append(" · LAN")
+            }
+            CollapsibleSettingsGroupCard(
+                iconRes = R.drawable.ic_tabler_network,
+                title = tr("Режим подключения и сеть", "Connection Mode & Network"),
+                summary = netSummary,
+                expanded = networkExpanded,
+                onToggle = { networkExpanded = !networkExpanded },
+            ) {
+                QzyriumSegmentedControl(
+                    options = connModeOptions,
+                    selectedIndex = if (s.enableTun) 0 else 1,
+                    onSelect = { onSetTun(it == 0) },
+                    accentSelected = true,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (s.enableTun) {
+                        tr(
+                            "Системный VPN-туннель перехватывает трафик выбранных приложений автоматически.",
+                            "System VPN tunnel intercepts traffic from selected apps automatically.",
+                        )
+                    } else {
+                        tr(
+                            "Только локальный HTTP/SOCKS5 прокси на 127.0.0.1:${s.mixedPort} (Split-Tunnel и IPv6 TUN не применяются).",
+                            "Local HTTP/SOCKS5 proxy only on 127.0.0.1:${s.mixedPort} (Split-Tunnel & IPv6 TUN do not apply).",
+                        )
+                    },
+                    fontSize = 13.sp,
+                    color = c.mutedForeground,
+                )
+                Spacer(Modifier.height(10.dp))
+                SettingsToggleRow(
+                    title = "IPv6",
+                    description = tr("Маршрутизация IPv6 внутри VPN-туннеля.", "Route IPv6 packets inside VPN tunnel."),
+                    checked = s.ipv6,
+                    onToggle = { onSetIpv6(!s.ipv6) },
+                )
+                Spacer(Modifier.height(4.dp))
+                SettingsToggleRow(
+                    title = tr("Доступ по LAN (Allow LAN)", "Allow LAN Proxy"),
+                    description = tr(
+                        "Разрешить устройствам в Wi-Fi доступ к прокси :${s.mixedPort}.",
+                        "Allow LAN devices to connect to local proxy :${s.mixedPort}.",
+                    ),
+                    checked = s.allowLan,
+                    onToggle = { onSetAllowLan(!s.allowLan) },
+                )
+            }
+        }
+
+        // 5. Collapsible: DNS & Sniffer
+        item(key = "settings-dns-sniffer") {
+            val dnsSummary = when {
+                s.dnsOverrideEnabled && s.snifferOverrideEnabled -> "DNS · Sniffer"
+                s.dnsOverrideEnabled -> if (s.dnsFakeIp) "DNS · Fake-IP" else "DNS · Redir-Host"
+                s.snifferOverrideEnabled -> if (s.snifferEnabled) "Sniffer" else tr("Sniffer выкл", "Sniffer off")
+                else -> tr("По умолчанию (из профиля)", "Default (from profile)")
+            }
+            CollapsibleSettingsGroupCard(
+                iconRes = R.drawable.ic_tabler_world_search,
+                title = tr("DNS и Sniffer", "DNS & Sniffer"),
+                summary = dnsSummary,
+                expanded = dnsSnifferExpanded,
+                onToggle = { dnsSnifferExpanded = !dnsSnifferExpanded },
+            ) {
+                SettingsToggleRow(
+                    title = tr("Переопределять DNS (127.0.0.1:1053)", "Override DNS (127.0.0.1:1053)"),
+                    description = tr("Использовать встроенный DNS Mihomo.", "Use Mihomo built-in DNS resolver."),
+                    checked = s.dnsOverrideEnabled,
+                    onToggle = { onSetDnsOverride(!s.dnsOverrideEnabled) },
+                )
+                if (s.dnsOverrideEnabled) {
+                    Spacer(Modifier.height(4.dp))
+                    SettingsToggleRow(
+                        title = tr("Режим Fake-IP", "Fake-IP Mode"),
+                        description = tr("Рекомендуется для TUN-режима.", "Recommended for TUN mode."),
+                        checked = s.dnsFakeIp,
+                        onToggle = { onSetDnsFakeIp(!s.dnsFakeIp) },
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                SettingsToggleRow(
+                    title = tr("Переопределять Sniffer", "Override Sniffer"),
+                    description = tr("Переопределение параметров TLS/HTTP sniffer.", "Override TLS/HTTP domain sniffer."),
+                    checked = s.snifferOverrideEnabled,
+                    onToggle = { onSetSnifferOverride(!s.snifferOverrideEnabled) },
+                )
+                if (s.snifferOverrideEnabled) {
+                    Spacer(Modifier.height(4.dp))
+                    SettingsToggleRow(
+                        title = tr("Включить Sniffer (TLS/HTTP)", "Enable Sniffer (TLS/HTTP)"),
+                        description = tr("Определять домены по SNI/Host.", "Detect domains via SNI/Host headers."),
+                        checked = s.snifferEnabled,
+                        onToggle = { onSetSnifferEnabled(!s.snifferEnabled) },
+                    )
+                }
+            }
+        }
+
+        // 6. Collapsible: Mihomo Core Info, Ports & Latency Test
+        item(key = "settings-ports") {
+            val coreLabel = state.mihomoVersion ?: "Mihomo · ${if (hevAvailable) "hev-socks5" else "TUN"}"
+            CollapsibleSettingsGroupCard(
+                iconRes = R.drawable.ic_tabler_cpu,
+                title = tr("Ядро Mihomo и порты", "Mihomo Core & Ports"),
+                summary = "Mixed :${s.mixedPort} · API :${s.controllerPort}",
+                expanded = corePortsExpanded,
+                onToggle = { corePortsExpanded = !corePortsExpanded },
+            ) {
+                // Technical Core Info badge row (hidden until user expands this technical group)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.muted.copy(alpha = 0.42f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = coreLabel,
+                            fontSize = 14.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = c.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${tr("ядро", "core")} ${state.coreVersion.ifBlank { "…" }} · ${s.userAgent}",
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = c.mutedForeground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = if (NativeCore.isLoaded) "JNI" else tr("Резерв", "Fallback"),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.primarySoft)
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                if (isTv) {
+                    QzyriumFocusableChip(
+                        label = tr("Изменить порты и параметры", "Edit Ports & Parameters"),
+                        active = false,
+                        onClick = {
+                            mixedPortText = s.mixedPort.toString()
+                            ctrlPortText = s.controllerPort.toString()
+                            delayUrlText = s.delayTestUrl
+                            uaText = s.userAgent
+                            showTvPortsDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DesktopTextField(
+                            value = mixedPortText,
+                            onValueChange = { mixedPortText = it.filter(Char::isDigit).take(5) },
+                            label = tr("Порт прокси (Mixed)", "Mixed Port"),
+                            monospace = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                        DesktopTextField(
+                            value = ctrlPortText,
+                            onValueChange = { ctrlPortText = it.filter(Char::isDigit).take(5) },
+                            label = tr("Порт API (Controller)", "Controller Port"),
+                            monospace = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    DesktopTextField(
+                        value = delayUrlText,
+                        onValueChange = { delayUrlText = it },
+                        label = tr("URL теста задержки", "Delay Test URL"),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    DesktopTextField(
+                        value = uaText,
+                        onValueChange = { uaText = it },
+                        label = "User-Agent",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    QzyriumFocusableChip(
+                        label = tr("Сохранить параметры", "Save Network Settings"),
+                        active = true,
+                        onClick = {
+                            onSaveNetworkPorts(
+                                mixedPortText.toIntOrNull() ?: -1,
+                                ctrlPortText.toIntOrNull() ?: -1,
+                                delayUrlText,
+                                uaText,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        // 7. Collapsible: Resources (GeoIP / GeoSite) & Backup
+        item(key = "settings-resources") {
+            CollapsibleSettingsGroupCard(
+                iconRes = R.drawable.ic_tabler_database,
+                title = tr("Ресурсы и резервные копии", "Resources & Backup"),
+                summary = if (isTv) "GeoIP · GeoSite" else tr("GeoIP / GeoSite · Бэкап", "GeoIP / GeoSite · Backup"),
+                expanded = resourcesExpanded,
+                onToggle = { resourcesExpanded = !resourcesExpanded },
+            ) {
+                val geoBusy = state.downloadingGeo
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item(key = "geo-mmdb") {
+                        QzyriumFocusableChip(
+                            label = if (state.downloadingGeoTarget == "geoip") "Country.mmdb…" else "Country.mmdb",
+                            active = state.downloadingGeoTarget == "geoip",
+                            onClick = { if (!geoBusy) onDownloadGeo("geoip") },
+                        )
+                    }
+                    item(key = "geo-ip") {
+                        QzyriumFocusableChip(
+                            label = if (state.downloadingGeoTarget == "geoip-dat") "geoip.dat…" else "geoip.dat",
+                            active = state.downloadingGeoTarget == "geoip-dat",
+                            onClick = { if (!geoBusy) onDownloadGeo("geoip-dat") },
+                        )
+                    }
+                    item(key = "geo-site") {
+                        QzyriumFocusableChip(
+                            label = if (state.downloadingGeoTarget == "geosite") "geosite.dat…" else "geosite.dat",
+                            active = state.downloadingGeoTarget == "geosite",
+                            onClick = { if (!geoBusy) onDownloadGeo("geosite") },
+                        )
+                    }
+                }
+                if (!isTv) {
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item(key = "backup-export") {
+                            QzyriumFocusableChip(
+                                label = tr("Экспорт бэкапа", "Export Backup"),
+                                active = true,
+                                onClick = onExportBackup,
+                            )
+                        }
+                        item(key = "backup-import") {
+                            QzyriumFocusableChip(
+                                label = tr("Восстановить", "Restore"),
+                                active = false,
+                                onClick = onImportBackup,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1292,6 +1264,80 @@ private fun DesktopSelectSettingRow(
                 Text(hint, fontSize = 13.sp, color = c.mutedForeground)
             }
             dropdownBox(Modifier.width(220.dp))
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleSettingsGroupCard(
+    @DrawableRes iconRes: Int,
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    var headerFocused by remember { mutableStateOf(false) }
+    val headerShape = RoundedCornerShape(10.dp)
+
+    QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(headerShape)
+                .then(
+                    if (headerFocused) {
+                        Modifier
+                            .background(mixColor(c.primary, 0.10f, c.card))
+                            .border(1.6.dp, c.primary, headerShape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .dpadClickable(onFocusChange = { headerFocused = it }, onClick = onToggle)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                SettingsSectionHeader(
+                    iconRes = iconRes,
+                    title = title,
+                )
+                if (!expanded && summary.isNotBlank()) {
+                    Text(
+                        text = summary,
+                        fontSize = 13.sp,
+                        color = c.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 24.dp),
+                    )
+                }
+            }
+            Icon(
+                imageVector = if (expanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.ChevronRight,
+                contentDescription = if (expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
+                tint = if (expanded || headerFocused) c.primary else c.mutedForeground,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp),
+                content = content,
+            )
         }
     }
 }
