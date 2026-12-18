@@ -65,16 +65,17 @@ impl AssetSource for QzyriumAssets {
                 }
             }
         }
-        if let Some(file) = EmbeddedAssets::get(path) {
-            return Ok(Some(file.data));
-        }
-        // Compatibility aliases for gpui-component built-in icon names not present in gpui-kit-assets
+        // Compatibility aliases for gpui-component built-in icon names so they also resolve to
+        // our embedded Android Material Rounded icons before falling back to gpui-kit-assets.
         let mapped = match path {
             "icons/alt/search.svg" => "icons/search.svg",
             "icons/replacement.svg" => "icons/replace.svg",
             "icons/trash-2.svg" => "icons/trash.svg",
             _ => path,
         };
+        if let Some(file) = EmbeddedAssets::get(mapped) {
+            return Ok(Some(file.data));
+        }
         if let Ok(Some(data)) = gpui_kit_assets::AllAssets.load(mapped) {
             // base.css sets a 1.5-unit stroke on Lucide icons at a 24-unit viewBox.
             if mapped.starts_with("icons/") && mapped.ends_with(".svg") {
@@ -128,4 +129,33 @@ fn flag_assets_are_available_offline() {
         assert!(QzyriumAssets.load(path).unwrap().unwrap().starts_with(b"<svg"));
     }
     assert!(bundled_flag("\u{1f1e6}").is_none());
+}
+
+#[test]
+fn android_material_rounded_icons_are_embedded() {
+    for path in [
+        "icons/zap.svg",
+        "icons/search.svg",
+        "icons/alt/search.svg",
+        "icons/trash-2.svg",
+        "icons/replacement.svg",
+        "icons/globe.svg",
+        "icons/chevron-down.svg",
+        "icons/chevron-right.svg",
+        "icons/chevrons-up-down.svg",
+        "icons/chevrons-down-up.svg",
+        "icons/arrow-up-down.svg",
+        "icons/refresh-cw.svg",
+        "icons/loader-circle.svg",
+        "icons/tabler/home.svg",
+        "icons/tabler/server-2.svg",
+    ] {
+        let bytes = QzyriumAssets
+            .load(path)
+            .unwrap_or_else(|e| panic!("failed to load {path}: {e}"))
+            .unwrap_or_else(|| panic!("missing icon {path}"));
+        let text = std::str::from_utf8(&bytes).expect("icon SVG must be UTF-8");
+        assert!(text.starts_with("<svg"), "{path} must start with <svg");
+        assert!(text.contains("<path"), "{path} must contain SVG path data");
+    }
 }

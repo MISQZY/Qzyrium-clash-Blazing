@@ -452,7 +452,7 @@ impl Render for ProxiesPageView {
                                         });
                                     })
                                     .child(lucide_icon(
-                                        "tabler/brand-speedtest",
+                                        "zap",
                                         px(15.0),
                                         p.muted_foreground,
                                     ))
@@ -990,7 +990,7 @@ impl Render for ProxiesPageView {
                                                                                     },
                                                                                 )
                                                                                 .child(lucide_icon(
-                                                                                    "tabler/brand-speedtest",
+                                                                                    "zap",
                                                                                     px(15.0),
                                                                                     p_c.muted_foreground,
                                                                                 ))

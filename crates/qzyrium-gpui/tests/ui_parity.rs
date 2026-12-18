@@ -18,8 +18,8 @@ fn css_easing_uses_time_as_x_coordinate() {
 }
 
 #[test]
-fn navigation_and_refresh_icons_use_electron_stroke_width() {
-    let names = [
+fn navigation_and_action_icons_match_android_icon_set() {
+    let tabs = [
         NavTab::Dashboard,
         NavTab::Proxies,
         NavTab::Profiles,
@@ -34,14 +34,19 @@ fn navigation_and_refresh_icons_use_electron_stroke_width() {
         NavTab::Mihomo,
         NavTab::Settings,
     ];
-    for name in names
-        .into_iter()
-        .map(tab_icon_name)
-        .chain(["refresh-cw", "loader-circle"])
-    {
+    for name in tabs.into_iter().map(tab_icon_name) {
         let path = format!("icons/{name}.svg");
         let bytes = QzyriumAssets.load(&path).unwrap().unwrap();
         let svg = std::str::from_utf8(&bytes).unwrap();
-        assert!(svg.contains(r#"stroke-width="1.5""#), "{path}");
+        assert!(svg.contains(r#"stroke-width="1.8""#), "{path}");
     }
+    for name in ["refresh-cw", "zap", "search", "globe", "trash", "x", "check", "plus"] {
+        let path = format!("icons/{name}.svg");
+        let bytes = QzyriumAssets.load(&path).unwrap().unwrap();
+        let svg = std::str::from_utf8(&bytes).unwrap();
+        assert!(svg.contains(r#"fill="currentColor""#), "{path}");
+    }
+    let loader = QzyriumAssets.load("icons/loader-circle.svg").unwrap().unwrap();
+    let loader_svg = std::str::from_utf8(&loader).unwrap();
+    assert!(loader_svg.contains(r#"stroke-linecap="round""#));
 }
