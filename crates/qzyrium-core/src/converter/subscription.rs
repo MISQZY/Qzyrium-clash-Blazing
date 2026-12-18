@@ -1,0 +1,509 @@
+use super::{decode_base64, decode_url, json_str, parse_proxy_uri};
+use crate::models::{QuotaHealth, SubscriptionHealth, SubscriptionUserinfo};
+use anyhow::{bail, Result};
+use hmac::{Hmac, Mac};
+use reqwest::header::HeaderMap;
+use reqwest::Url;
+use serde_json::{json, Value};
+use sha2::Sha256;
+use std::collections::HashSet;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type HmacSha256 = Hmac<Sha256>;
+
+const BUILTIN_PROXY_NAMES: &[&str] = &[
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "COMPATIBLE",
+    "GLOBAL",
+];
+
+#[derive(Clone, Debug, Default)]
+pub struct SubscriptionMetadata {
+    pub provider_name: Option<String>,
+    pub user_info: Option<SubscriptionUserinfo>,
+    pub server_interval: Option<u32>,
+    pub profile_logo: Option<String>,
+    pub profile_background: Option<String>,
+    pub announce: Option<String>,
+    pub support_url: Option<String>,
+    pub display_mode: Option<String>,
+    pub protocols_hidden: Option<bool>,
+    pub device_status: Option<String>,
+}
+
+fn is_clash_yaml(content: &str) -> bool {
+    let Ok(Value::Object(parsed)) = crate::config_builder::parse_yaml_to_json(content) else {
+        return false;
+    };
+    [
+        "proxies",
+        "proxy-providers",
+        "proxy-groups",
+        "rule-providers",
+        "rules",
+    ]
+    .iter()
+    .any(|key| parsed.contains_key(*key))
+}
+
+pub fn convert_subscription(content: &str) -> Result<String> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    if is_clash_yaml(content) {
+        return Ok(content.into());
+    }
+    let decoded = decode_base64(content);
+    if let Some(ref decoded_str) = decoded {
+        let cleaned_decoded = decoded_str.strip_prefix('\u{feff}').unwrap_or(decoded_str);
+        if is_clash_yaml(cleaned_decoded) {
+            return Ok(cleaned_decoded.to_string());
+        }
+    }
+    let candidate = decoded.as_deref().unwrap_or(content);
+    let mut nodes: Vec<Value> = candidate.lines().filter_map(parse_proxy_uri).collect();
+    if nodes.is_empty() {
+        bail!("No supported proxy URIs or Clash configuration found");
+    }
+
+    let mut names: Vec<Value> = Vec::with_capacity(nodes.len());
+    let mut reserved: HashSet<String> = BUILTIN_PROXY_NAMES
+        .iter()
+        .map(|s| s.to_ascii_uppercase())
+        .collect();
+    for node in &nodes {
+        reserved.insert(json_str(node, "name").trim().to_ascii_uppercase());
+    }
+    let mut seen: HashSet<String> = BUILTIN_PROXY_NAMES
+        .iter()
+        .map(|s| s.to_ascii_uppercase())
+        .collect();
+    for node in &mut nodes {
+        let base_name = json_str(node, "name").trim().to_string();
+        let mut name = base_name.clone();
+        if !seen.insert(name.to_ascii_uppercase()) {
+            let mut suffix = 2usize;
+            loop {
+                let candidate = format!("{} ({})", base_name, suffix);
+                let upper = candidate.to_ascii_uppercase();
+                if !reserved.contains(&upper) && seen.insert(upper.clone()) {
+                    reserved.insert(upper);
+                    name = candidate;
+                    break;
+                }
+                suffix += 1;
+            }
+        }
+        node["name"] = json!(name);
+        names.push(json!(name));
+    }
+
+    let pick_unique_group = |primary: &str, fallback: &str, used: &mut HashSet<String>| -> String {
+        if !used.contains(&primary.to_ascii_uppercase()) {
+            used.insert(primary.to_ascii_uppercase());
+            return primary.to_string();
+        }
+        if !used.contains(&fallback.to_ascii_uppercase()) {
+            used.insert(fallback.to_ascii_uppercase());
+            return fallback.to_string();
+        }
+        let mut idx = 2usize;
+        loop {
+            let cand = format!("{}-{}", fallback, idx);
+            if !used.contains(&cand.to_ascii_uppercase()) {
+                used.insert(cand.to_ascii_uppercase());
+                return cand;
+            }
+            idx += 1;
+        }
+    };
+    let select = pick_unique_group("PROXY", "QZYRIUM-PROXY", &mut seen);
+    let auto = pick_unique_group("AUTO", "QZYRIUM-AUTO", &mut seen);
+    let mut options = vec![json!(auto)];
+    options.extend(names.clone());
+
+    Ok(serde_yaml::to_string(&json!({
+        "proxies": nodes,
+        "proxy-groups": [
+            {"name": select, "type": "select", "proxies": options},
+            {"name": auto, "type": "url-test", "url": "https://www.gstatic.com/generate_204", "interval": 300, "tolerance": 50, "proxies": names}
+        ],
+        "rules": [format!("MATCH,{}", select)]
+    }))?)
+}
+
+fn decode_header_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(b64) = trimmed
+        .strip_prefix("base64:")
+        .or_else(|| trimmed.strip_prefix("BASE64:"))
+    {
+        if let Some(decoded) = decode_base64(b64) {
+            return decoded.trim().to_string();
+        }
+    }
+    decode_url(trimmed).trim().to_string()
+}
+
+fn header_str(headers: &HeaderMap, names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Some(val) = headers.get(*name).and_then(|v| v.to_str().ok()) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_content_disposition_filename(cd: &str) -> Option<String> {
+    if let Some(idx) = cd.to_ascii_lowercase().find("filename*=") {
+        let rest = &cd[idx + 10..];
+        let val = rest.split(';').next().unwrap_or("").trim().trim_matches('"');
+        let cleaned = val
+            .strip_prefix("UTF-8''")
+            .or_else(|| val.strip_prefix("utf-8''"))
+            .unwrap_or(val);
+        let decoded = decode_url(cleaned);
+        let stem = decoded
+            .trim_end_matches(".yaml")
+            .trim_end_matches(".yml")
+            .trim();
+        if !stem.is_empty() {
+            return Some(stem.to_string());
+        }
+    }
+    if let Some(idx) = cd.to_ascii_lowercase().find("filename=") {
+        let rest = &cd[idx + 9..];
+        let val = rest.split(';').next().unwrap_or("").trim().trim_matches('"');
+        let stem = decode_url(val)
+            .trim_end_matches(".yaml")
+            .trim_end_matches(".yml")
+            .trim()
+            .to_string();
+        if !stem.is_empty() {
+            return Some(stem);
+        }
+    }
+    None
+}
+
+pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
+    let user_info = headers
+        .get("subscription-userinfo")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            let mut ui = SubscriptionUserinfo::default();
+            let mut found = false;
+            for field in raw.split(';') {
+                let Some((name, value)) = field.trim().split_once('=') else {
+                    continue;
+                };
+                let Some(val) = value.trim().parse::<u64>().ok() else {
+                    continue;
+                };
+                match name.trim().to_ascii_lowercase().as_str() {
+                    "upload" => {
+                        ui.upload = Some(val);
+                        found = true;
+                    }
+                    "download" => {
+                        ui.download = Some(val);
+                        found = true;
+                    }
+                    "total" => {
+                        ui.total = Some(val);
+                        found = true;
+                    }
+                    "expire" => {
+                        ui.expire = Some(val);
+                        found = true;
+                    }
+                    _ => {}
+                }
+            }
+            if found { Some(ui) } else { None }
+        });
+
+    let provider_name = header_str(headers, &["profile-title", "x-profile-title"])
+        .map(|s| decode_header_text(&s))
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            header_str(headers, &["content-disposition"])
+                .and_then(|cd| parse_content_disposition_filename(&cd))
+        });
+
+    let server_interval = header_str(headers, &["profile-update-interval"])
+        .and_then(|s| s.parse::<u32>().ok())
+        .map(|hours| hours.clamp(1, 720).saturating_mul(60)); // Mihomo/Clash header is in hours -> minutes
+
+    let profile_logo = header_str(headers, &["profile-logo", "x-profile-logo"]).filter(|u| {
+        u.starts_with("https://") || u.starts_with("http://") || u.starts_with("data:image/")
+    });
+
+    let profile_background = header_str(
+        headers,
+        &[
+            "profile-background",
+            "x-profile-background",
+            "page-background",
+            "x-page-background",
+            "background-image",
+            "x-background-image",
+        ],
+    )
+    .and_then(|u| {
+        let trimmed = u.trim().to_string();
+        crate::background::validate_background_url(&trimmed)
+            .ok()
+            .map(|parsed| parsed.to_string())
+    });
+
+    let announce = header_str(headers, &["announce", "profile-announce", "x-announce"])
+        .map(|s| decode_header_text(&s))
+        .filter(|s| !s.is_empty());
+
+    let support_url = header_str(headers, &["support-url", "profile-web-page-url"]).filter(|u| {
+        u.starts_with("https://") || u.starts_with("http://") || u.starts_with("tg://")
+    });
+
+    let display_mode = header_str(
+        headers,
+        &["display-mode", "x-display-mode", "profile-display-mode"],
+    )
+    .and_then(|m| match m.to_ascii_lowercase().as_str() {
+        "single" | "simple" => Some("single".to_string()),
+        "full" => Some("full".to_string()),
+        _ => None,
+    });
+
+    let protocols_hidden = header_str(
+        headers,
+        &[
+            "protocols-hidden",
+            "x-protocols-hidden",
+            "profile-protocols-hidden",
+        ],
+    )
+    .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+
+    let device_status = if header_str(headers, &["x-hwid-max-devices-reached"])
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        Some("limit".to_string())
+    } else if header_str(headers, &["x-hwid-not-supported"])
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        Some("hwid".to_string())
+    } else {
+        None
+    };
+
+    SubscriptionMetadata {
+        provider_name,
+        user_info,
+        server_interval,
+        profile_logo,
+        profile_background,
+        announce,
+        support_url,
+        display_mode,
+        protocols_hidden,
+        device_status,
+    }
+}
+
+/// Extract `#profile-title: ...` comment from YAML content as fallback name.
+pub fn extract_yaml_comment_title(content: &str) -> Option<String> {
+    for line in content.lines().take(12) {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('#') {
+            let rest = rest.trim();
+            if let Some((k, v)) = rest.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("profile-title")
+                    || k.trim().eq_ignore_ascii_case("name")
+                {
+                    let name = decode_header_text(v);
+                    if !name.is_empty() {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parse `clash://install-config?url=...&name=...`, `clash-meta://...`, `clashmeta://...`,
+/// `mihomo://...`, `qzyrium://...` deep links.
+pub fn parse_clash_deep_link(raw: &str) -> Option<(String, Option<String>)> {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("clash://")
+        || lower.starts_with("clash-meta://")
+        || lower.starts_with("clashmeta://")
+        || lower.starts_with("mihomo://")
+        || lower.starts_with("qzyrium://"))
+    {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    let mut sub_url: Option<String> = None;
+    let mut name: Option<String> = None;
+    for (k, v) in parsed.query_pairs() {
+        match k.as_ref() {
+            "url" => sub_url = Some(v.into_owned()),
+            "name" => {
+                let n = v.trim().to_string();
+                if !n.is_empty() {
+                    name = Some(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    let u = sub_url?;
+    if u.starts_with("http://") || u.starts_with("https://") {
+        Some((u, name))
+    } else {
+        None
+    }
+}
+
+/// Strict heuristic matching Electron's `isProbableSubscriptionUrl` so clipboard auto-detect avoids false positives.
+pub fn is_probable_subscription_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.contains(char::is_whitespace) {
+        return false;
+    }
+    if parse_clash_deep_link(trimmed).is_some() {
+        return true;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host_l = host.to_ascii_lowercase();
+    if host_l == "localhost"
+        || host_l == "127.0.0.1"
+        || host_l == "::1"
+        || host_l.ends_with(".local")
+        || host_l.starts_with("192.168.")
+        || host_l.starts_with("10.")
+    {
+        return false;
+    }
+
+    let path_l = parsed.path().to_ascii_lowercase();
+    let query_l = parsed.query().unwrap_or("").to_ascii_lowercase();
+
+    // Common subscription markers
+    let markers = [
+        "/sub/",
+        "/sub",
+        "/subscribe",
+        "/subscription",
+        "/clash",
+        "/mihomo",
+        "/v2ray",
+        "/link/",
+        "/api/v1/client/subscribe",
+        "token=",
+        "flag=clash",
+        "flag=meta",
+        ".yaml",
+        ".yml",
+    ];
+    markers
+        .iter()
+        .any(|m| path_l.contains(m) || query_l.contains(m))
+        || host_l.starts_with("sub.")
+        || host_l.contains("vpn")
+        || host_l.contains("clash")
+}
+
+/// Compute deterministic per-origin HMAC-SHA256 hardware device ID header (`x-hwid`).
+pub fn compute_hwid_header(url_str: &str, machine_salt: &str) -> String {
+    let origin = Url::parse(url_str)
+        .map(|u| match u.port() {
+            Some(port) => format!("{}://{}:{}", u.scheme(), u.host_str().unwrap_or(""), port),
+            None => format!("{}://{}", u.scheme(), u.host_str().unwrap_or("")),
+        })
+        .unwrap_or_else(|_| url_str.to_string());
+    let mut mac = HmacSha256::new_from_slice(machine_salt.as_bytes())
+        .expect("HMAC accepts any key length");
+    mac.update(origin.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Compute subscription quota/expiry health matching Electron's `subscription-health.ts`.
+pub fn compute_subscription_health(
+    info: &SubscriptionUserinfo,
+    runtime_vpn_delta: u64,
+) -> SubscriptionHealth {
+    let base_used = info
+        .upload
+        .unwrap_or(0)
+        .saturating_add(info.download.unwrap_or(0));
+    let used = base_used.saturating_add(runtime_vpn_delta);
+    let total = info.total.unwrap_or(0);
+    let remaining = total.saturating_sub(used);
+    let percent = if total > 0 {
+        ((used as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let quota_state = if total > 0 {
+        if used >= total {
+            Some(QuotaHealth::Exhausted)
+        } else if percent >= 90.0 {
+            Some(QuotaHealth::Near)
+        } else {
+            Some(QuotaHealth::Normal)
+        }
+    } else {
+        None
+    };
+
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (days_remaining, is_expired, is_expiring_soon) = match info.expire {
+        Some(raw_exp) if raw_exp > 0 => {
+            let exp_secs = if raw_exp > 10_000_000_000 {
+                (raw_exp / 1000) as i64
+            } else {
+                raw_exp as i64
+            };
+            let diff = exp_secs - now_secs;
+            if diff <= 0 {
+                (Some(0), true, false)
+            } else {
+                let days = (diff + 86399) / 86400;
+                (Some(days), false, days <= 3)
+            }
+        }
+        _ => (None, false, false),
+    };
+
+    SubscriptionHealth {
+        used,
+        total,
+        remaining,
+        percent,
+        quota_state,
+        days_remaining,
+        is_expired,
+        is_expiring_soon,
+    }
+}
