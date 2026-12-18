@@ -392,36 +392,31 @@ fn locate_sidecar_for_channel(data_dir: &std::path::Path, channel: &str) -> Path
     ch_core
 }
 
+#[cfg(windows)]
 fn locate_service_exe() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                let direct = dir.join("qzyrium-service.exe");
-                if direct.is_file() {
-                    return Some(direct);
-                }
-                let sidecar = dir.join("resources").join("sidecar").join("qzyrium-service.exe");
-                if sidecar.is_file() {
-                    return Some(sidecar);
-                }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let direct = dir.join("qzyrium-service.exe");
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let sidecar = dir.join("resources").join("sidecar").join("qzyrium-service.exe");
+            if sidecar.is_file() {
+                return Some(sidecar);
             }
         }
-        if let Some(res) = resolve_resource_file("sidecar/qzyrium-service.exe") {
-            return Some(res);
-        }
-        None
     }
-    #[cfg(not(windows))]
-    {
-        None
+    if let Some(res) = resolve_resource_file("sidecar/qzyrium-service.exe") {
+        return Some(res);
     }
+    None
 }
 
 #[derive(Clone)]
 struct DesktopBridgeHooks {
     operation: Arc<Mutex<()>>,
     shutting_down: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     using_service: Arc<std::sync::atomic::AtomicBool>,
     data_dir: PathBuf,
     settings: Arc<SettingService>,
@@ -803,19 +798,17 @@ impl DesktopHooks for DesktopBridgeHooks {
 
 impl DesktopBridgeHooks {
     async fn is_any_core_running(&self) -> bool {
+        #[cfg(windows)]
         if self.using_service.load(std::sync::atomic::Ordering::SeqCst) {
-            #[cfg(windows)]
+            if qzyrium_service::client::status()
+                .await
+                .is_ok_and(|s| s.core_running)
             {
-                if qzyrium_service::client::status()
-                    .await
-                    .is_ok_and(|s| s.core_running)
-                {
-                    return true;
-                }
-                self.using_service
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
-                return false;
+                return true;
             }
+            self.using_service
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            return false;
         }
         self.supervisor.is_running().await
     }

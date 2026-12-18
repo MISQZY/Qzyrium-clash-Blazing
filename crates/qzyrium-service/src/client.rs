@@ -1,14 +1,13 @@
-use crate::protocol::{
-    CoreHandleInfo, ServiceRequest, ServiceResponse, ServiceStatus, MAX_IPC_MESSAGE_BYTES,
-    SERVICE_PIPE_NAME,
-};
-use anyhow::{bail, Context, Result};
+use crate::protocol::{CoreHandleInfo, ServiceRequest, ServiceResponse, ServiceStatus};
+use anyhow::{bail, Result};
 use qzyrium_core::models::CustomRuleItem;
 use serde_json::Value;
 use std::time::Duration;
 
 #[cfg(windows)]
 pub async fn send_request(req: &ServiceRequest, timeout: Duration) -> Result<ServiceResponse> {
+    use crate::protocol::{MAX_IPC_MESSAGE_BYTES, SERVICE_PIPE_NAME};
+    use anyhow::Context;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::windows::named_pipe::ClientOptions;
 

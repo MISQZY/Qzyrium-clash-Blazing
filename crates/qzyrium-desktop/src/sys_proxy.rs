@@ -1,6 +1,8 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
 use tracing::{info, warn};
 
 #[cfg(windows)]
@@ -10,12 +12,14 @@ use winreg::RegKey;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct ProxyRecoverySnapshot {
+    #[cfg_attr(not(windows), allow(dead_code))]
     proxy_enable: Option<u32>,
     proxy_server: Option<String>,
     proxy_override: Option<String>,
     auto_config_url: Option<String>,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Recovery {
     original: ProxyRecoverySnapshot,
@@ -24,12 +28,14 @@ struct Recovery {
     owner_pid: Option<u32>,
 }
 
+#[cfg(any(windows, test))]
 fn journal_path(dir: &Path) -> PathBuf {
     dir.join("system-proxy-recovery.json")
 }
 
 // No journal means that this process does not own the proxy settings.
 // Reject corrupted snapshots without touching the live configuration.
+#[cfg(any(windows, test))]
 fn read_journal(dir: &Path) -> Result<Option<Recovery>> {
     match std::fs::read(journal_path(dir)) {
         Ok(data) => match serde_json::from_slice(&data) {
@@ -51,16 +57,19 @@ fn read_journal(dir: &Path) -> Result<Option<Recovery>> {
     }
 }
 
+#[cfg(any(windows, test))]
 fn save_journal(dir: &Path, recovery: &Recovery) -> Result<()> {
     qzyrium_core::atomic::write_atomic(&journal_path(dir), &serde_json::to_vec(recovery)?, false)
 }
 
+#[cfg(any(windows, test))]
 fn norm_opt(val: &Option<String>) -> Option<&str> {
     val.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
 /// Semantic ownership match: tolerates Windows normalizing empty `AutoConfigURL` or `ProxyOverride`
 /// while never overwriting a proxy owned by another application.
+#[cfg(any(windows, test))]
 fn is_owned_by_journal(applied: &ProxyRecoverySnapshot, current: &ProxyRecoverySnapshot) -> bool {
     if applied == current {
         return true;

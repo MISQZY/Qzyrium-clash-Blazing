@@ -1,4 +1,6 @@
-use anyhow::{bail, Result};
+#[cfg(windows)]
+use anyhow::bail;
+use anyhow::Result;
 use tracing::info;
 
 #[cfg(windows)]

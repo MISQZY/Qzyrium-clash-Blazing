@@ -334,9 +334,9 @@ def main() -> int:
     if args.fetch_deps:
         fetch_mihomo_android(args.abis)
         fetch_hev_socks5_tunnel(args.abis, strict=args.release)
+        fetch_geodata_assets()
     copy_mihomo_binaries(args.mihomo_dir, args.abis)
     copy_hev_tunnel_libs(args.hev_dir, args.abis)
-        fetch_geodata_assets()
     if not args.skip_gradle:
         run_gradle(args.release, lint=args.lint)
     print("Android build pipeline finished successfully.")

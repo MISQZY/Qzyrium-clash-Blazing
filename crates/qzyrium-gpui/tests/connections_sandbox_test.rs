@@ -13,6 +13,7 @@ use qzyrium_gpui::state::{
 use qzyrium_gpui::{CustomThemePack, ThemeModeKind, init_gpui_headless};
 use std::sync::Arc;
 
+#[allow(clippy::too_many_arguments)]
 fn make_conn(
     id: &str,
     process: &str,
