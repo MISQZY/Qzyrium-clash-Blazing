@@ -1,3 +1,6 @@
+pub mod dialog;
+pub mod diff_viewer;
+pub mod form;
 pub mod globe;
 pub mod power_button;
 pub mod process_icon;

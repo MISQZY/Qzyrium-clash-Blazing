@@ -10,7 +10,8 @@ use crate::components::{lucide_icon, render_switch_visual};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab};
 use crate::components::page_spacing;
-use super::settings::{multiline_field, subpage_header};
+use crate::components::form::multiline_field;
+use super::settings::subpage_header;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,

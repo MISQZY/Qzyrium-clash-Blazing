@@ -3,6 +3,9 @@
 //! AddProfileDialog (Remote + Local YAML + Advanced), ProfileFileEditorDialog (with live diff),
 //! ProfileEditorDialog (Visual 33-type + YAML non-destructive rule overrides), and DeleteProfileDialog.
 
+use crate::components::dialog::{dialog_card, dialog_close_btn, dialog_header};
+use crate::components::diff_viewer::{DiffCache, render_diff_pane};
+use crate::components::form::emoji_select;
 use crate::components::{
     app_tooltip, lucide_icon, modal_backdrop, render_emoji_text, tour_target_probe,
 };
@@ -15,8 +18,8 @@ use gpui::{
     Animation, AnimationExt, App, AppContext, Context, DragMoveEvent, Entity, Focusable,
     InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ObjectFit,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, UniformListScrollHandle, Window, deferred, div, img, list,
-    prelude::FluentBuilder as _, px, uniform_list,
+    Subscription, Window, deferred, div, img, list,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::button::Button;
@@ -31,19 +34,7 @@ use qzyrium_core::rule_editor::{
 };
 use qzyrium_core::{AddProfileDto, ProfileItem, QuotaHealth};
 use serde_json::json;
-use similar::ChangeTag;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
-
-fn diff_fingerprint(a: &str, b: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    a.len().hash(&mut h);
-    b.len().hash(&mut h);
-    a.hash(&mut h);
-    b.hash(&mut h);
-    h.finish()
-}
 
 #[derive(Clone)]
 struct DraggedRule {
@@ -76,15 +67,9 @@ pub struct ProfilesPageView {
     open_menu_id: Option<String>,
     open_announce_id: Option<String>,
     // Cached diffs (avoid running Myers TextDiff inside render!)
-    file_diff_key: u64,
-    file_diff_lines: Rc<Vec<(ChangeTag, SharedString)>>,
-    file_diff_paired: Rc<Vec<(super::DiffCell, super::DiffCell)>>,
-    file_diff_scroll: UniformListScrollHandle,
-    config_diff_key: u64,
-    config_diff_lines: Rc<Vec<(ChangeTag, SharedString)>>,
-    config_diff_paired: Rc<Vec<(super::DiffCell, super::DiffCell)>>,
+    file_diff_cache: DiffCache,
+    config_diff_cache: DiffCache,
     config_diff_side_by_side: bool,
-    config_diff_scroll: UniformListScrollHandle,
     // AddProfileDialog state
     add_was_open: bool,
     add_mode_local: bool,
@@ -182,15 +167,9 @@ impl ProfilesPageView {
             state,
             open_menu_id: None,
             open_announce_id: None,
-            file_diff_key: 0,
-            file_diff_lines: Rc::new(Vec::new()),
-            file_diff_paired: Rc::new(Vec::new()),
-            file_diff_scroll: UniformListScrollHandle::new(),
-            config_diff_key: 0,
-            config_diff_lines: Rc::new(Vec::new()),
-            config_diff_paired: Rc::new(Vec::new()),
+            file_diff_cache: DiffCache::new(),
+            config_diff_cache: DiffCache::new(),
             config_diff_side_by_side: false,
-            config_diff_scroll: UniformListScrollHandle::new(),
             add_was_open: false,
             add_mode_local: false,
             add_name_input,
@@ -345,16 +324,12 @@ impl Render for ProfilesPageView {
             } else {
                 // Drop the closed document, including its undo history.
                 self.file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
-                self.file_diff_key = 0;
-                self.file_diff_lines = Rc::default();
-                self.file_diff_paired = Rc::default();
+                self.file_diff_cache.clear();
             }
         }
 
-        if diff_id.is_none() && !self.config_diff_lines.is_empty() {
-            self.config_diff_key = 0;
-            self.config_diff_lines = Rc::default();
-            self.config_diff_paired = Rc::default();
+        if diff_id.is_none() && !self.config_diff_cache.is_empty() {
+            self.config_diff_cache.clear();
             self.config_diff_side_by_side = false;
         }
 
@@ -2623,18 +2598,7 @@ impl ProfilesPageView {
                             })
                             .when(show_diff, |c| {
                                 let current = self.file_editor_input.read(cx).value().to_string();
-                                let fp = diff_fingerprint(orig, &current);
-                                if self.file_diff_key != fp {
-                                    let (unified, paired) =
-                                        super::compute_normalized_diff(orig, &current);
-                                    self.file_diff_key = fp;
-                                    self.file_diff_lines = Rc::new(unified);
-                                    self.file_diff_paired = Rc::new(paired);
-                                }
-                                let cached = self.file_diff_lines.clone();
-                                let cached_paired = self.file_diff_paired.clone();
-                                let count = cached.len();
-                                let p_d = p.clone();
+                                self.file_diff_cache.sync(orig, &current);
                                 c.child(
                                     div()
                                         .relative()
@@ -2645,122 +2609,17 @@ impl ProfilesPageView {
                                         .border_1()
                                         .border_color(p.border)
                                         .overflow_hidden()
-                                        .when(!side_by_side, |box_el| {
-                                            let p_u = p_d.clone();
-                                            let c_u = cached.clone();
-                                            let st_cp = st_line_copy.clone();
-                                            let cp_msg = copied_msg.clone();
-                                            box_el
-                                                .child(
-                                                    uniform_list("file-ed-diff-list", count, move |range, _, _| {
-                                                        range
-                                                            .filter_map(|i| c_u.get(i).map(|row| (i, row)))
-                                                            .map(|(i, (tag, txt))| {
-                                                                let (bg, fg, prefix) = match tag {
-                                                                    ChangeTag::Insert => (p_u.success.opacity(0.14), p_u.success, "+ "),
-                                                                    ChangeTag::Delete => (p_u.destructive.opacity(0.14), p_u.destructive, "- "),
-                                                                    ChangeTag::Equal => (gpui::transparent_black(), p_u.muted_foreground, "  "),
-                                                                };
-                                                                let long = txt.len() > 80;
-                                                                let tip = txt.clone();
-                                                                let line_cp = txt.clone();
-                                                                let st_row = st_cp.clone();
-                                                                let msg_row = cp_msg.clone();
-                                                                let hover_bg = p_u.muted.opacity(0.45);
-                                                                div()
-                                                                    .id(("fe-dl", i))
-                                                                    .h(px(20.0))
-                                                                    .px(px(6.0))
-                                                                    .bg(bg)
-                                                                    .hover(move |st| st.bg(hover_bg))
-                                                                    .cursor_pointer()
-                                                                    .font_family("Consolas")
-                                                                    .text_size(px(11.5))
-                                                                    .text_color(fg)
-                                                                    .overflow_x_scroll()
-                                                                    .whitespace_nowrap()
-                                                                    .on_click(move |_, _, cx| {
-                                                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(line_cp.to_string()));
-                                                                        let m = msg_row.clone();
-                                                                        st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
-                                                                    })
-                                                                    .when(long, |el| el.tooltip(app_tooltip(tip)))
-                                                                    .child(format!("{}{}", prefix, txt))
-                                                            })
-                                                            .collect()
-                                                    })
-                                                    .track_scroll(&self.file_diff_scroll)
-                                                    .size_full()
-                                                    .pr(px(10.0)),
-                                                )
-                                                .vertical_scrollbar(&self.file_diff_scroll)
-                                        })
-                                        .when(side_by_side, |box_el| {
-                                            let paired = cached_paired.clone();
-                                            let p_cnt = paired.len();
-                                            let st_cp = st_line_copy.clone();
-                                            let cp_msg = copied_msg.clone();
-                                            box_el
-                                                .child(
-                                                    uniform_list("file-ed-diff-sbs", p_cnt, move |range, _, _| {
-                                                        range
-                                                            .filter_map(|i| paired.get(i).map(|row| (i, row)))
-                                                            .map(|(i, (left, right))| {
-                                                                let cell = |side: &'static str, opt: &super::DiffCell| {
-                                                                    let (bg, fg, txt, tip) = match opt {
-                                                                        Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}"), Some(t.clone())),
-                                                                        Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}"), Some(t.clone())),
-                                                                        Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}"), Some(t.clone())),
-                                                                        None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new(), None),
-                                                                    };
-                                                                    let long = tip.as_ref().is_some_and(|t| t.len() > 45);
-                                                                    let copy_txt = tip.clone();
-                                                                    let st_row = st_cp.clone();
-                                                                    let msg_row = cp_msg.clone();
-                                                                    div()
-                                                                        .id((side, i))
-                                                                        .flex_1()
-                                                                        .min_w(px(0.0))
-                                                                        .h(px(20.0))
-                                                                        .px(px(6.0))
-                                                                        .bg(bg)
-                                                                        .font_family("Consolas")
-                                                                        .text_size(px(11.0))
-                                                                        .text_color(fg)
-                                                                        .overflow_x_scroll()
-                                                                        .whitespace_nowrap()
-                                                                        .when_some(copy_txt, |el, raw_t| {
-                                                                            el.cursor_pointer().on_click(move |_, _, cx| {
-                                                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(raw_t.to_string()));
-                                                                                let m = msg_row.clone();
-                                                                                st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
-                                                                            })
-                                                                        })
-                                                                        .when(long, |el| {
-                                                                            if let Some(t) = tip {
-                                                                                el.tooltip(app_tooltip(t))
-                                                                            } else {
-                                                                                el
-                                                                            }
-                                                                        })
-                                                                        .child(txt)
-                                                                };
-                                                                div()
-                                                                    .w_full()
-                                                                    .h(px(20.0))
-                                                                    .flex()
-                                                                    .gap(px(4.0))
-                                                                    .child(cell("fe-sbs-l", left))
-                                                                    .child(cell("fe-sbs-r", right))
-                                                            })
-                                                            .collect()
-                                                    })
-                                                    .track_scroll(&self.file_diff_scroll)
-                                                    .size_full()
-                                                    .pr(px(10.0)),
-                                                )
-                                                .vertical_scrollbar(&self.file_diff_scroll)
-                                        }),
+                                        .child(render_diff_pane(
+                                            if side_by_side { "file-ed-diff-sbs" } else { "file-ed-diff-list" },
+                                            "fe-dl",
+                                            "fe-sbs-l",
+                                            "fe-sbs-r",
+                                            &self.file_diff_cache,
+                                            side_by_side,
+                                            &p,
+                                            st_line_copy.clone(),
+                                            copied_msg.clone(),
+                                        )),
                                 )
                             }),
                     )
@@ -3271,7 +3130,6 @@ impl ProfilesPageView {
                                                     })
                                                     // Target selector dropdown (real proxy groups + builtins, with SVG flags)
                                                     .child({
-                                                        let emoji_btn = emoji_rc.clone();
                                                         let emoji_menu = emoji_rc.clone();
                                                         div()
                                                             .flex()
@@ -3283,51 +3141,21 @@ impl ProfilesPageView {
                                                                     .text_color(p.muted_foreground)
                                                                     .child(cx.t("profiles", "proxyTarget")),
                                                             )
-                                                            .child(
-                                                                Button::new("re-target-select")
-                                                                    .w_full()
-                                                                    .h(px(32.0))
-                                                                    .px(px(10.0))
-                                                                    .text_xs()
-                                                                    .outline()
-                                                                    .dropdown_caret(true)
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w(px(0.0))
-                                                                            .overflow_hidden()
-                                                                            .child(render_emoji_text(&selected_target, &emoji_btn, 13.0)),
-                                                                    )
-                                                                    .dropdown_menu(move |mut menu, _, _| {
-                                                                        menu = menu
-                                                                            .min_w(px(220.0))
-                                                                            .max_h(px(260.0))
-                                                                            .scrollable(true);
-                                                                        for (i, t) in targets_menu.iter().enumerate() {
-                                                                            let view_c = view_target.clone();
-                                                                            let t_disp = t.clone();
-                                                                            let em = emoji_menu.clone();
-                                                                            menu = menu.item(
-                                                                                PopupMenuItem::element(move |_, _| {
-                                                                                    div()
-                                                                                        .flex()
-                                                                                        .items_center()
-                                                                                        .min_w(px(0.0))
-                                                                                        .text_xs()
-                                                                                        .child(render_emoji_text(&t_disp, &em, 13.0))
-                                                                                })
-                                                                                .checked(*t == selected_target_menu)
-                                                                                .on_click(move |_, _, cx| {
-                                                                                    view_c.update(cx, |this, cx| {
-                                                                                        this.rule_target_idx = i;
-                                                                                        cx.notify();
-                                                                                    });
-                                                                                }),
-                                                                            );
-                                                                        }
-                                                                        menu
-                                                                    }),
-                                                            )
+                                                            .child(emoji_select(
+                                                                "re-target-select",
+                                                                selected_target_menu,
+                                                                targets_menu,
+                                                                emoji_menu,
+                                                                None,
+                                                                px(32.0),
+                                                                px(220.0),
+                                                                move |i, _, cx| {
+                                                                    view_target.update(cx, |this, cx| {
+                                                                        this.rule_target_idx = i;
+                                                                        cx.notify();
+                                                                    });
+                                                                },
+                                                            ))
                                                     })
                                                     // no-resolve / src switches
                                                     .when(supports_no_resolve(def.name) || supports_src(def.name), |col| {
@@ -3620,7 +3448,6 @@ impl ProfilesPageView {
                                                                 let targets_ed = targets_rc.clone();
                                                                 let edit_type_menu = edit_type_cur.clone();
                                                                 let edit_proxy_menu = edit_proxy_cur.clone();
-                                                                let emoji_ed_btn = emoji_list.clone();
                                                                 let emoji_ed_menu = emoji_list.clone();
                                                                 let p_save = p_c.clone();
                                                                 let p_can = p_c.clone();
@@ -3706,54 +3533,21 @@ impl ProfilesPageView {
                                                                                                 ),
                                                                                         )
                                                                                     })
-                                                                                    .child(
-                                                                                        Button::new(("re-ed-target", orig_idx))
-                                                                                            .w(px(154.0))
-                                                                                            .flex_shrink_0()
-                                                                                            .h(px(30.0))
-                                                                                            .px(px(8.0))
-                                                                                            .text_xs()
-                                                                                            .outline()
-                                                                                            .dropdown_caret(true)
-                                                                                            .child(
-                                                                                                div()
-                                                                                                    .flex_1()
-                                                                                                    .min_w(px(0.0))
-                                                                                                    .overflow_hidden()
-                                                                                                    .child(render_emoji_text(&edit_proxy_cur, &emoji_ed_btn, 12.5)),
-                                                                                            )
-                                                                                            .dropdown_menu(move |mut menu, _, _| {
-                                                                                                menu = menu
-                                                                                                    .min_w(px(210.0))
-                                                                                                    .max_h(px(240.0))
-                                                                                                    .scrollable(true);
-                                                                                                for t in targets_ed.iter() {
-                                                                                                    let v = view_p.clone();
-                                                                                                    let t_val = t.clone();
-                                                                                                    let t_disp = t.clone();
-                                                                                                    let em = emoji_ed_menu.clone();
-                                                                                                    menu = menu.item(
-                                                                                                        PopupMenuItem::element(move |_, _| {
-                                                                                                            div()
-                                                                                                                .flex()
-                                                                                                                .items_center()
-                                                                                                                .min_w(px(0.0))
-                                                                                                                .text_xs()
-                                                                                                                .child(render_emoji_text(&t_disp, &em, 13.0))
-                                                                                                        })
-                                                                                                        .checked(t_val == edit_proxy_menu)
-                                                                                                        .on_click(move |_, _, cx| {
-                                                                                                            let chosen = t_val.clone();
-                                                                                                            v.update(cx, |this, cx| {
-                                                                                                                this.edit_rule_proxy = chosen;
-                                                                                                                cx.notify();
-                                                                                                            });
-                                                                                                        }),
-                                                                                                    );
-                                                                                                }
-                                                                                                menu
-                                                                                            }),
-                                                                                    ),
+                                                                                    .child(emoji_select(
+                                                                                        ("re-ed-target", orig_idx),
+                                                                                        edit_proxy_menu,
+                                                                                        (*targets_ed).clone(),
+                                                                                        emoji_ed_menu,
+                                                                                        Some(px(154.0)),
+                                                                                        px(30.0),
+                                                                                        px(210.0),
+                                                                                        move |_, chosen, cx| {
+                                                                                            view_p.update(cx, |this, cx| {
+                                                                                                this.edit_rule_proxy = chosen;
+                                                                                                cx.notify();
+                                                                                            });
+                                                                                        },
+                                                                                    )),
                                                                             )
                                                                             // Row 2: Params switches + Cancel / Save
                                                                             .child(
@@ -4799,254 +4593,115 @@ impl ProfilesPageView {
                 s.profiles_ui.diff_rendered.clone(),
             )
         };
-        let fp = diff_fingerprint(&raw, &rendered);
-        if self.config_diff_key != fp {
-            let (unified, paired) = super::compute_normalized_diff(&raw, &rendered);
-            self.config_diff_key = fp;
-            self.config_diff_lines = Rc::new(unified);
-            self.config_diff_paired = Rc::new(paired);
-        }
+        self.config_diff_cache.sync(&raw, &rendered);
         let side_by_side = self.config_diff_side_by_side;
-        let cached = self.config_diff_lines.clone();
-        let cached_paired = self.config_diff_paired.clone();
-        let count = cached.len();
-        let p_d = p.clone();
         let st_close = self.state.clone();
         let st_copy = self.state.clone();
         let st_line_copy = self.state.clone();
         let copied_msg = cx.t("connections", "copied");
         let rendered_copy = rendered.clone();
 
-        modal_backdrop("diff-backdrop", self.state.read(cx).closing_dialog,
+        modal_backdrop(
+            "diff-backdrop",
+            self.state.read(cx).closing_dialog,
+            dialog_card(
+                &p,
+                (window.viewport_size().width * 0.96).min(px(1152.0)),
+                12.0,
+                px(if window.viewport_size().width < px(640.) { 16. } else { 20. }),
+                px(12.0),
+            )
+            .h(window.viewport_size().height * 0.92)
+            .max_h_full()
+            .child(dialog_header(
                 div()
-                    .w((window.viewport_size().width * 0.96).min(px(1152.0)))
-                    .max_w_full()
-                    .h(window.viewport_size().height * 0.92)
-                    .max_h_full()
-                    .overflow_hidden()
-                    .p(px(if window.viewport_size().width < px(640.) { 16. } else { 20. }))
-                    .rounded(px(12.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .shadow_lg()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(p.foreground)
+                    .child(cx.t("networksettings", "configPreviewDiff")),
+                div()
                     .flex()
-                    .flex_col()
-                    .gap(px(12.0))
+                    .items_center()
+                    .gap(px(8.0))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .child(cx.t("networksettings", "configPreviewDiff")),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .id("diff-copy")
-                                            .px(px(10.0))
-                                            .py(px(5.0))
-                                            .rounded(px(7.0))
-                                            .bg(p.muted)
-                                            .text_xs()
-                                            .text_color(p.foreground)
-                                            .cursor_pointer()
-                                            .on_click(move |_, _, cx| {
-                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                    rendered_copy.clone(),
-                                                ));
-                                                let copied = cx.t("connections", "copied");
-                                                st_copy.update(cx, |s, cx| {
-                                                    s.push_toast(copied, ToastKind::Info, cx);
-                                                });
-                                            })
-                                            .child(cx.t("connections", "copy")),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("diff-sbs")
-                                            .px(px(10.0))
-                                            .py(px(5.0))
-                                            .rounded(px(7.0))
-                                            .bg(if side_by_side { p.primary.opacity(0.15) } else { p.muted })
-                                            .text_xs()
-                                            .text_color(if side_by_side { p.primary } else { p.foreground })
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.config_diff_side_by_side = !this.config_diff_side_by_side;
-                                                cx.notify();
-                                            }))
-                                            .child(cx.t("profiles", "sideBySide")),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("diff-close-x")
-                                            .flex_shrink_0()
-                                            .p(px(6.0))
-                                            .rounded(px(6.0))
-                                            .cursor_pointer()
-                                            .hover(move |st| st.bg(p.muted))
-                                            .on_click(move |_, _, cx| {
-                                                st_close.update(cx, |s, cx| {
-                                                    s.close_active_modal(cx);
-                                                });
-                                            })
-                                            .child(lucide_icon("x", px(16.0), p.muted_foreground)),
-                                    ),
-                            ),
+                            .id("diff-copy")
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(7.0))
+                            .bg(p.muted)
+                            .text_xs()
+                            .text_color(p.foreground)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    rendered_copy.clone(),
+                                ));
+                                let copied = cx.t("connections", "copied");
+                                st_copy.update(cx, |s, cx| {
+                                    s.push_toast(copied, ToastKind::Info, cx);
+                                });
+                            })
+                            .child(cx.t("connections", "copy")),
                     )
                     .child(
                         div()
-                            .relative()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .p(px(8.0))
-                            .rounded(px(8.0))
-                            .bg(p.background)
-                            .border_1()
-                            .border_color(p.border)
-                            .overflow_hidden()
-                            .when(!side_by_side, |box_el| {
-                                let p_u = p_d.clone();
-                                let c_u = cached.clone();
-                                let st_cp = st_line_copy.clone();
-                                let cp_msg = copied_msg.clone();
-                                box_el
-                                    .child(
-                                        uniform_list("prof-config-diff-list", count, move |range, _, _| {
-                                            range
-                                                .filter_map(|i| c_u.get(i).map(|row| (i, row)))
-                                                .map(|(i, (tag, txt))| {
-                                                    let (bg, fg, prefix) = match tag {
-                                                        ChangeTag::Insert => {
-                                                            (p_u.success.opacity(0.14), p_u.success, "+ ")
-                                                        }
-                                                        ChangeTag::Delete => (
-                                                            p_u.destructive.opacity(0.14),
-                                                            p_u.destructive,
-                                                            "- ",
-                                                        ),
-                                                        ChangeTag::Equal => (
-                                                            gpui::transparent_black(),
-                                                            p_u.muted_foreground,
-                                                            "  ",
-                                                        ),
-                                                    };
-                                                    let long = txt.len() > 80;
-                                                    let tip = txt.clone();
-                                                    let line_cp = txt.clone();
-                                                    let st_row = st_cp.clone();
-                                                    let msg_row = cp_msg.clone();
-                                                    let hover_bg = p_u.muted.opacity(0.45);
-                                                    div()
-                                                        .id(("cd-dl", i))
-                                                        .h(px(20.0))
-                                                        .px(px(6.0))
-                                                        .bg(bg)
-                                                        .hover(move |st| st.bg(hover_bg))
-                                                        .cursor_pointer()
-                                                        .font_family("Consolas")
-                                                        .text_size(px(11.5))
-                                                        .text_color(fg)
-                                                        .overflow_x_scroll()
-                                                        .whitespace_nowrap()
-                                                        .on_click(move |_, _, cx| {
-                                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(line_cp.to_string()));
-                                                            let m = msg_row.clone();
-                                                            st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
-                                                        })
-                                                        .when(long, |el| el.tooltip(app_tooltip(tip)))
-                                                        .child(format!("{}{}", prefix, txt))
-                                                })
-                                                .collect()
-                                        })
-                                        .track_scroll(&self.config_diff_scroll)
-                                        .size_full()
-                                        .pr(px(10.0)),
-                                    )
-                                    .vertical_scrollbar(&self.config_diff_scroll)
+                            .id("diff-sbs")
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(7.0))
+                            .bg(if side_by_side {
+                                p.primary.opacity(0.15)
+                            } else {
+                                p.muted
                             })
-                            .when(side_by_side, |box_el| {
-                                let paired = cached_paired.clone();
-                                let p_cnt = paired.len();
-                                let st_cp = st_line_copy.clone();
-                                let cp_msg = copied_msg.clone();
-                                box_el
-                                    .child(
-                                        uniform_list("prof-config-diff-sbs", p_cnt, move |range, _, _| {
-                                            range
-                                                .filter_map(|i| paired.get(i).map(|row| (i, row)))
-                                                .map(|(i, (left, right))| {
-                                                    let cell = |side: &'static str, opt: &super::DiffCell| {
-                                                        let (bg, fg, txt, tip) = match opt {
-                                                            Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}"), Some(t.clone())),
-                                                            Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}"), Some(t.clone())),
-                                                            Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}"), Some(t.clone())),
-                                                            None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new(), None),
-                                                        };
-                                                        let long = tip.as_ref().is_some_and(|t| t.len() > 45);
-                                                        let copy_txt = tip.clone();
-                                                        let st_row = st_cp.clone();
-                                                        let msg_row = cp_msg.clone();
-                                                        div()
-                                                            .id((side, i))
-                                                            .flex_1()
-                                                            .min_w(px(0.0))
-                                                            .h(px(20.0))
-                                                            .px(px(6.0))
-                                                            .bg(bg)
-                                                            .font_family("Consolas")
-                                                            .text_size(px(11.0))
-                                                            .text_color(fg)
-                                                            .overflow_x_scroll()
-                                                            .whitespace_nowrap()
-                                                            .when_some(copy_txt, |el, raw_t| {
-                                                                el.cursor_pointer().on_click(move |_, _, cx| {
-                                                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(raw_t.to_string()));
-                                                                    let m = msg_row.clone();
-                                                                    st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
-                                                                })
-                                                            })
-                                                            .when(long, |el| {
-                                                                if let Some(t) = tip {
-                                                                    el.tooltip(app_tooltip(t))
-                                                                } else {
-                                                                    el
-                                                                }
-                                                            })
-                                                            .child(txt)
-                                                    };
-                                                    div()
-                                                        .w_full()
-                                                        .h(px(20.0))
-                                                        .flex()
-                                                        .gap(px(4.0))
-                                                        .child(cell("cd-sbs-l", left))
-                                                        .child(cell("cd-sbs-r", right))
-                                                })
-                                                .collect()
-                                        })
-                                        .track_scroll(&self.config_diff_scroll)
-                                        .size_full()
-                                        .pr(px(10.0)),
-                                    )
-                                    .vertical_scrollbar(&self.config_diff_scroll)
-                            }),
-                    ),
-            )
+                            .text_xs()
+                            .text_color(if side_by_side {
+                                p.primary
+                            } else {
+                                p.foreground
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config_diff_side_by_side = !this.config_diff_side_by_side;
+                                cx.notify();
+                            }))
+                            .child(cx.t("profiles", "sideBySide")),
+                    )
+                    .child(dialog_close_btn(&p, "diff-close-x", move |cx| {
+                        st_close.update(cx, |s, cx| {
+                            s.close_active_modal(cx);
+                        });
+                    })),
+            ))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .p(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(p.background)
+                    .border_1()
+                    .border_color(p.border)
+                    .overflow_hidden()
+                    .child(render_diff_pane(
+                        if side_by_side {
+                            "prof-config-diff-sbs"
+                        } else {
+                            "prof-config-diff-list"
+                        },
+                        "cd-dl",
+                        "cd-sbs-l",
+                        "cd-sbs-r",
+                        &self.config_diff_cache,
+                        side_by_side,
+                        &p,
+                        st_line_copy,
+                        copied_msg,
+                    )),
+            ),
+        )
     }
 }
 

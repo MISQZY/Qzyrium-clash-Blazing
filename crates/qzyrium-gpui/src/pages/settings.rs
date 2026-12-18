@@ -6,6 +6,14 @@
 //!   SettingsOverview (Tour Mascot, App Version + Update, Core Version, 4 Folder Openers, Backup/Restore, Diagnostics).
 //! - Dedicated Sub-Pages: `NavTab::SysProxy`, `NavTab::Tun`, `NavTab::Mihomo` (with CoreVersionSection, EffectiveCoreSummary, ConfigPreviewDialog).
 
+use crate::components::dialog::{dialog_card, dialog_close_btn, dialog_header};
+use crate::components::diff_viewer::{
+    DiffCache, YamlLinesCache, render_diff_pane, render_yaml_lines_pane,
+};
+use crate::components::form::{
+    field_block, mode_card, multiline_field, pill_btn, setting_row, settings_input,
+    settings_select, toggle_pill,
+};
 use crate::components::tour::{MascotPose, render_tour_mascot};
 use crate::components::{
     app_tooltip, lucide_icon, modal_backdrop, render_switch_visual, tour_target_probe,
@@ -18,25 +26,19 @@ use gpui::{
     Animation, AnimationExt as _, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ObjectFit, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, UniformListScrollHandle, Window,
-    div, img, point, prelude::FluentBuilder as _, px, uniform_list,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
+    div, img, point, prelude::FluentBuilder as _, px,
 };
-use gpui_component::{Sizable, StyledExt};
-use gpui_component::button::Button;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::StyledExt;
+use gpui_component::input::{InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use qzyrium_core::ServiceCheckTarget;
 use qzyrium_core::background::{BackgroundCropRect, MAX_BACKGROUND_BLUR, PreparedBackgroundCrop};
 use qzyrium_core::service_check::{default_service_check_targets, validate_service_check_targets};
 use serde_json::{Value, json};
-use similar::ChangeTag;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CropDragKind {
@@ -58,15 +60,6 @@ struct CropDragState {
     img_h: f32,
 }
 
-fn diff_fp(a: &str, b: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    a.len().hash(&mut h);
-    b.len().hash(&mut h);
-    a.hash(&mut h);
-    b.hash(&mut h);
-    h.finish()
-}
-
 type NetworkRow = (&'static str, String, String, NavTab, &'static str, Option<(&'static str, bool)>);
 
 pub struct SettingsPageView {
@@ -76,13 +69,8 @@ pub struct SettingsPageView {
     tun_admin_prompt: bool,
     hub_scroll: ScrollHandle,
     last_tour_scroll_step: Option<usize>,
-    preview_yaml_key: u64,
-    preview_yaml_lines: Rc<Vec<SharedString>>,
-    preview_yaml_scroll: UniformListScrollHandle,
-    preview_diff_key: u64,
-    preview_diff_lines: Rc<Vec<(ChangeTag, SharedString)>>,
-    preview_diff_paired: Rc<Vec<(super::DiffCell, super::DiffCell)>>,
-    preview_diff_scroll: UniformListScrollHandle,
+    preview_yaml_cache: YamlLinesCache,
+    preview_diff_cache: DiffCache,
     // SysProxy inputs
     sp_host_input: Entity<InputState>,
     sp_bypass_input: Entity<TextareaState>,
@@ -204,13 +192,8 @@ impl SettingsPageView {
             tun_admin_prompt: false,
             hub_scroll: ScrollHandle::new(),
             last_tour_scroll_step: None,
-            preview_yaml_key: 0,
-            preview_yaml_lines: Rc::new(Vec::new()),
-            preview_yaml_scroll: UniformListScrollHandle::new(),
-            preview_diff_key: 0,
-            preview_diff_lines: Rc::new(Vec::new()),
-            preview_diff_paired: Rc::new(Vec::new()),
-            preview_diff_scroll: UniformListScrollHandle::new(),
+            preview_yaml_cache: YamlLinesCache::new(),
+            preview_diff_cache: DiffCache::new(),
             sp_host_input: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
             sp_bypass_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("localhost\n127.*\n192.168.*\n<local>")),
             sp_pac_input: cx.new(|cx| TextareaState::new(window, cx).placeholder(pac_ph)),
@@ -432,13 +415,10 @@ impl Render for SettingsPageView {
             (s.config_preview_open, s.bg_crop_session.clone())
         };
         if !preview_open
-            && (!self.preview_diff_lines.is_empty() || !self.preview_yaml_lines.is_empty())
+            && (!self.preview_diff_cache.is_empty() || !self.preview_yaml_cache.is_empty())
         {
-            self.preview_yaml_key = 0;
-            self.preview_yaml_lines = Rc::default();
-            self.preview_diff_key = 0;
-            self.preview_diff_lines = Rc::default();
-            self.preview_diff_paired = Rc::default();
+            self.preview_yaml_cache.clear();
+            self.preview_diff_cache.clear();
         }
         if crop_session.is_none() && self.crop_session_preview.is_some() {
             self.crop_session_preview = None;
@@ -4046,285 +4026,123 @@ impl SettingsPageView {
         let yaml_for_copy = yaml.clone();
 
         if show_diff {
-            let fp = diff_fp(&raw, yaml.as_ref());
-            if self.preview_diff_key != fp {
-                let (unified, paired) = super::compute_normalized_diff(&raw, yaml.as_ref());
-                self.preview_diff_key = fp;
-                self.preview_diff_lines = Rc::new(unified);
-                self.preview_diff_paired = Rc::new(paired);
-            }
+            self.preview_diff_cache.sync(&raw, yaml.as_ref());
         } else {
-            let yfp = diff_fp(yaml.as_ref(), "");
-            if self.preview_yaml_key != yfp {
-                let lines: Vec<SharedString> = yaml
-                    .lines()
-                    .map(|l| SharedString::from(l.trim_end_matches('\r').to_owned()))
-                    .collect();
-                self.preview_yaml_key = yfp;
-                self.preview_yaml_lines = Rc::new(lines);
-            }
+            self.preview_yaml_cache.sync(yaml.as_ref());
         }
-        let cached_yaml = self.preview_yaml_lines.clone();
-        let cached_diff = self.preview_diff_lines.clone();
-        let cached_paired = self.preview_diff_paired.clone();
-        let diff_count = cached_diff.len();
-        let p_d = p.clone();
 
-        modal_backdrop("cfg-prev-backdrop", self.state.read(cx).closing_dialog,
-                div()
-                    .w(px(860.0))
-                    .max_w_full()
-                    .h(px(620.0))
-                    .max_h_full()
-                    .overflow_hidden()
-                    .p(px(20.0))
-                    .rounded(px(14.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .child(cx.t("networksettings", "configPreviewTitle")),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(pill_btn(&p, "cp-copy", cx.t("connections", "copy"), false, move |cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            yaml_for_copy.to_string(),
-                                        ));
-                                        let copied = cx.t("connections", "copied");
-                                        st_copy.update(cx, |s, cx| {
-                                            s.push_toast(copied, ToastKind::Info, cx);
-                                        });
-                                    }))
-                                    .child(pill_btn(&p, "cp-yaml", cx.t("networksettings", "configPreviewYaml"), !show_diff, move |cx| {
-                                        st_tab1.update(cx, |s, cx| { s.config_preview_diff = false; cx.notify(); });
-                                    }))
-                                    .child(pill_btn(&p, "cp-diff", cx.t("networksettings", "configPreviewDiff"), show_diff, move |cx| {
-                                        st_tab2.update(cx, |s, cx| { s.config_preview_diff = true; cx.notify(); });
-                                    }))
-                                    .when(show_diff, |bar| {
-                                        bar.child(pill_btn(&p, "cp-sbs", cx.t("profiles", "sideBySide"), side_by_side, move |cx| {
-                                            st_sbs.update(cx, |s, cx| {
-                                                s.config_preview_side_by_side = !s.config_preview_side_by_side;
-                                                cx.notify();
-                                            });
-                                        }))
-                                    })
-                                    .child(
-                                        div()
-                                            .id("cp-close")
-                                            .flex_shrink_0()
-                                            .p(px(6.0))
-                                            .rounded(px(6.0))
-                                            .cursor_pointer()
-                                            .hover(move |st| st.bg(p.muted))
-                                            .on_click(move |_, _, cx| st_close.update(cx, |s, cx| { s.close_active_modal(cx); }))
-                                            .child(lucide_icon("x", px(16.0), p.muted_foreground)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .p(px(10.0))
-                            .rounded(px(9.0))
-                            .bg(p.background)
-                            .border_1()
-                            .border_color(p.border)
-                            .overflow_hidden()
-                            .when(!show_diff, |c| {
-                                let yaml_lines = cached_yaml.clone();
-                                let line_count = yaml_lines.len();
-                                let fg = p.foreground;
-                                let muted = p.muted_foreground;
-                                let hover_bg = p.muted.opacity(0.45);
-                                let st_cp = st_line_copy.clone();
-                                let cp_msg = copied_msg.clone();
-                                c.child(
-                                    uniform_list("cp-yaml-list", line_count, move |range, _, _| {
-                                        range
-                                            .filter_map(|i| yaml_lines.get(i).map(|l| (i, l)))
-                                            .map(|(i, line)| {
-                                                let long = line.len() > 80;
-                                                let tip = line.clone();
-                                                let line_cp = line.clone();
-                                                let st_row = st_cp.clone();
-                                                let msg_row = cp_msg.clone();
-                                                div()
-                                                    .id(("cp-yl", i))
-                                                    .h(px(19.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(10.0))
-                                                    .px(px(6.0))
-                                                    .hover(move |st| st.bg(hover_bg))
-                                                    .cursor_pointer()
-                                                    .font_family("Consolas")
-                                                    .text_size(px(11.5))
-                                                    .overflow_x_scroll()
-                                                    .whitespace_nowrap()
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(line_cp.to_string()));
-                                                        let m = msg_row.clone();
-                                                        st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
-                                                    })
-                                                    .when(long, |el| el.tooltip(app_tooltip(tip)))
-                                                    .child(
-                                                        div()
-                                                            .w(px(36.0))
-                                                            .flex_shrink_0()
-                                                            .text_right()
-                                                            .text_color(muted.opacity(0.6))
-                                                            .child(format!("{}", i + 1)),
-                                                    )
-                                                    .child(div().text_color(fg).child(line.clone()))
-                                            })
-                                            .collect()
-                                    })
-                                    .track_scroll(&self.preview_yaml_scroll)
-                                    .size_full()
-                                    .pr(px(10.0)),
-                                )
-                                .vertical_scrollbar(&self.preview_yaml_scroll)
-                            })
-                            .when(show_diff && !side_by_side, |c| {
-                                let p_u = p_d.clone();
-                                let cd_u = cached_diff.clone();
-                                let st_cp = st_line_copy.clone();
-                                let cp_msg = copied_msg.clone();
-                                c.child(
-                                    uniform_list("cp-diff-list", diff_count, move |range, _, _| {
-                                        range
-                                            .filter_map(|i| cd_u.get(i).map(|row| (i, row)))
-                                            .map(|(i, (tag, txt))| {
-                                                let (bg, fg, pre) = match tag {
-                                                    ChangeTag::Insert => (p_u.success.opacity(0.14), p_u.success, "+ "),
-                                                    ChangeTag::Delete => (p_u.destructive.opacity(0.14), p_u.destructive, "- "),
-                                                    ChangeTag::Equal => (gpui::transparent_black(), p_u.muted_foreground, "  "),
-                                                };
-                                                let long = txt.len() > 80;
-                                                let tip = txt.clone();
-                                                let line_cp = txt.clone();
-                                                let st_row = st_cp.clone();
-                                                let msg_row = cp_msg.clone();
-                                                let hover_bg = p_u.muted.opacity(0.45);
-                                                div()
-                                                    .id(("cp-dl", i))
-                                                    .h(px(20.0))
-                                                    .px(px(6.0))
-                                                    .bg(bg)
-                                                    .hover(move |st| st.bg(hover_bg))
-                                                    .cursor_pointer()
-                                                    .font_family("Consolas")
-                                                    .text_size(px(11.5))
-                                                    .text_color(fg)
-                                                    .overflow_x_scroll()
-                                                    .whitespace_nowrap()
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(line_cp.to_string()));
-                                                        let m = msg_row.clone();
-                                                        st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
-                                                    })
-                                                    .when(long, |el| el.tooltip(app_tooltip(tip)))
-                                                    .child(format!("{}{}", pre, txt))
-                                            })
-                                            .collect()
-                                    })
-                                    .track_scroll(&self.preview_diff_scroll)
-                                    .size_full()
-                                    .pr(px(10.0)),
-                                )
-                                .vertical_scrollbar(&self.preview_diff_scroll)
-                            })
-                            .when(show_diff && side_by_side, |c| {
-                                let paired = cached_paired.clone();
-                                let p_cnt = paired.len();
-                                let st_cp = st_line_copy.clone();
-                                let cp_msg = copied_msg.clone();
-                                c.child(
-                                    uniform_list("cp-diff-sbs", p_cnt, move |range, _, _| {
-                                        range
-                                            .filter_map(|i| paired.get(i).map(|row| (i, row)))
-                                            .map(|(i, (left, right))| {
-                                                let render_cell = |side: &'static str, opt: &super::DiffCell| {
-                                                    let (bg, fg, text, tip) = match opt {
-                                                        Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}"), Some(t.clone())),
-                                                        Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}"), Some(t.clone())),
-                                                        Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}"), Some(t.clone())),
-                                                        None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new(), None),
-                                                    };
-                                                    let long = tip.as_ref().is_some_and(|t| t.len() > 45);
-                                                    let copy_txt = tip.clone();
-                                                    let st_row = st_cp.clone();
-                                                    let msg_row = cp_msg.clone();
-                                                    div()
-                                                        .id((side, i))
-                                                        .flex_1()
-                                                        .min_w(px(0.0))
-                                                        .h(px(20.0))
-                                                        .px(px(6.0))
-                                                        .bg(bg)
-                                                        .font_family("Consolas")
-                                                        .text_size(px(11.0))
-                                                        .text_color(fg)
-                                                        .overflow_x_scroll()
-                                                        .whitespace_nowrap()
-                                                        .when_some(copy_txt, |el, raw_t| {
-                                                            el.cursor_pointer().on_click(move |_, _, cx| {
-                                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(raw_t.to_string()));
-                                                                let m = msg_row.clone();
-                                                                st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
-                                                            })
-                                                        })
-                                                        .when(long, |el| {
-                                                            if let Some(t) = tip {
-                                                                el.tooltip(app_tooltip(t))
-                                                            } else {
-                                                                el
-                                                            }
-                                                        })
-                                                        .child(text)
-                                                };
-                                                div()
-                                                    .w_full()
-                                                    .h(px(20.0))
-                                                    .flex()
-                                                    .gap(px(4.0))
-                                                    .child(render_cell("cp-sbs-l", left))
-                                                    .child(render_cell("cp-sbs-r", right))
-                                            })
-                                            .collect()
-                                    })
-                                    .track_scroll(&self.preview_diff_scroll)
-                                    .size_full()
-                                    .pr(px(10.0)),
-                                )
-                                .vertical_scrollbar(&self.preview_diff_scroll)
-                            }),
-                    ),
-            )
+        modal_backdrop(
+            "cfg-prev-backdrop",
+            self.state.read(cx).closing_dialog,
+            dialog_card(&p, px(860.0), 14.0, px(20.0), px(12.0))
+                .h(px(620.0))
+                .max_h_full()
+                .child(dialog_header(
+                    div()
+                        .text_base()
+                        .font_semibold()
+                        .text_color(p.foreground)
+                        .child(cx.t("networksettings", "configPreviewTitle")),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(pill_btn(
+                            &p,
+                            "cp-copy",
+                            cx.t("connections", "copy"),
+                            false,
+                            move |cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    yaml_for_copy.to_string(),
+                                ));
+                                let copied = cx.t("connections", "copied");
+                                st_copy.update(cx, |s, cx| {
+                                    s.push_toast(copied, ToastKind::Info, cx);
+                                });
+                            },
+                        ))
+                        .child(pill_btn(
+                            &p,
+                            "cp-yaml",
+                            cx.t("networksettings", "configPreviewYaml"),
+                            !show_diff,
+                            move |cx| {
+                                st_tab1.update(cx, |s, cx| {
+                                    s.config_preview_diff = false;
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .child(pill_btn(
+                            &p,
+                            "cp-diff",
+                            cx.t("networksettings", "configPreviewDiff"),
+                            show_diff,
+                            move |cx| {
+                                st_tab2.update(cx, |s, cx| {
+                                    s.config_preview_diff = true;
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .when(show_diff, |bar| {
+                            bar.child(pill_btn(
+                                &p,
+                                "cp-sbs",
+                                cx.t("profiles", "sideBySide"),
+                                side_by_side,
+                                move |cx| {
+                                    st_sbs.update(cx, |s, cx| {
+                                        s.config_preview_side_by_side =
+                                            !s.config_preview_side_by_side;
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                        })
+                        .child(dialog_close_btn(&p, "cp-close", move |cx| {
+                            st_close.update(cx, |s, cx| {
+                                s.close_active_modal(cx);
+                            });
+                        })),
+                ))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .p(px(10.0))
+                        .rounded(px(9.0))
+                        .bg(p.background)
+                        .border_1()
+                        .border_color(p.border)
+                        .overflow_hidden()
+                        .when(!show_diff, |c| {
+                            c.child(render_yaml_lines_pane(
+                                "cp-yaml-list",
+                                "cp-yl",
+                                &self.preview_yaml_cache,
+                                &p,
+                                st_line_copy.clone(),
+                                copied_msg.clone(),
+                            ))
+                        })
+                        .when(show_diff, |c| {
+                            c.child(render_diff_pane(
+                                if side_by_side { "cp-diff-sbs" } else { "cp-diff-list" },
+                                "cp-dl",
+                                "cp-sbs-l",
+                                "cp-sbs-r",
+                                &self.preview_diff_cache,
+                                side_by_side,
+                                &p,
+                                st_line_copy.clone(),
+                                copied_msg.clone(),
+                            ))
+                        }),
+                ),
+        )
     }
 
     fn apply_crop_aspect_preset(&mut self, aspect: Option<f32>, img_w: f32, img_h: f32) {
@@ -4954,151 +4772,6 @@ fn update_icon(id: &'static str, busy: bool, p: &QzyriumPalette) -> gpui::AnyEle
     }
 }
 
-fn mode_card(
-    p: &QzyriumPalette,
-    id: &'static str,
-    icon: Option<&'static str>,
-    label: String,
-    active: bool,
-    accent_when_active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let fg = if active {
-        if accent_when_active {
-            p.primary
-        } else {
-            p.foreground
-        }
-    } else {
-        p.muted_foreground
-    };
-    let ic = if active { p.primary } else { p.muted_foreground };
-    let p_h = p.clone();
-    div()
-        .id(id)
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
-        .when(active, |el| el.bg(p.background).shadow_sm())
-        .when(!active, |el| {
-            el.hover(move |st| {
-                st.bg(crate::theme::mix_hsla(p_h.background, 0.55, p_h.muted))
-                    .text_color(p_h.foreground)
-            })
-        })
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .cursor_pointer()
-        .on_click(on_click)
-        .when_some(icon, |el, ic_name| el.child(lucide_icon(ic_name, px(12.0), ic)))
-        .child(
-            div()
-                .text_size(px(11.0))
-                .font_medium()
-                .when(active, |el| el.font_semibold())
-                .text_color(fg)
-                .child(label),
-        )
-}
-
-fn setting_row<E: IntoElement>(
-    p: &QzyriumPalette,
-    title: String,
-    desc: String,
-    control: E,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .py(px(8.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(200.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(div().text_xs().font_medium().text_color(p.foreground).child(title))
-                .when(!desc.is_empty(), |c| {
-                    c.child(div().text_xs().text_color(p.muted_foreground).child(desc))
-                }),
-        )
-        .child(div().max_w_full().min_w(px(0.)).child(control))
-}
-
-fn pill_btn(
-    p: &QzyriumPalette,
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<String>,
-    active: bool,
-    on_click: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
-    let hover_bg = p.muted;
-    let hover_fg = p.foreground;
-    div()
-        .id(id)
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded(px(6.0))
-        .bg(if active {
-            p.background
-        } else {
-            crate::theme::mix_hsla(p.muted, 0.68, p.card)
-        })
-        .border_1()
-        .border_color(if active { p.primary.opacity(0.65) } else { p.border })
-        .text_xs()
-        .when(active, |el| el.font_medium())
-        .text_color(if active { p.foreground } else { p.muted_foreground })
-        .cursor_pointer()
-        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
-        .on_click(move |_, _, cx| on_click(cx))
-        .child(label.into())
-}
-
-fn toggle_pill(
-    p: &QzyriumPalette,
-    id: &'static str,
-    on: bool,
-    on_click: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .on_click(move |_, _, cx| on_click(cx))
-        .child(render_switch_visual(on, p))
-}
-
-fn settings_input(input: &Entity<InputState>) -> Input {
-    // Input::h only sizes multi-line editors. Set the single-line frame through Styled.
-    Input::new(input).text_xs().py(px(4.)).min_h(px(32.)).flex_shrink_0()
-}
-
-fn field_block(p: &QzyriumPalette, label: String, input: &Entity<InputState>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(div().text_xs().text_color(p.muted_foreground).child(label))
-        .child(settings_input(input))
-}
-
-
-pub(super) fn multiline_field(
-    p: &QzyriumPalette, label: String, hint: String, input: &Entity<TextareaState>, rows: u16,
-) -> impl IntoElement {
-    div().flex().flex_col().flex_shrink_0().min_w(px(0.)).gap(px(8.))
-        .text_xs().text_color(p.foreground)
-        .child(div().font_medium().child(label.clone()))
-        .when(!hint.is_empty(), |el| el.child(div().text_color(p.muted_foreground).child(hint)))
-        .child(div().font_family("Consolas").text_xs()
-            .child(Textarea::new(input).text_xs().line_height(px(18.)).aria_label(label).h(px(16. + 18.*f32::from(rows)))))
-}
-
 fn persist_capture_settings(s: &mut AppState, patch: Value, cx: &mut Context<AppState>) {
     s.save_settings_patch_then(patch, cx, |saved, s, cx| {
         if saved { s.reload_core_if_running(cx); }
@@ -5171,27 +4844,4 @@ fn persist_startup(s: &mut AppState, enabled: bool, as_admin: bool, silent: bool
         });
     })
     .detach();
-}
-
-
-fn settings_select<T: AsRef<str> + Clone + 'static>(
-    id: &'static str,
-    selected: String,
-    items: Vec<(T, String)>,
-    on_change: impl Fn(T, &mut App) + 'static,
-) -> impl IntoElement {
-    let label = items.iter().find(|(value,_)| value.as_ref() == selected)
-        .map(|(_, label)| label.clone()).unwrap_or_else(|| selected.clone());
-    let on_change = Rc::new(on_change);
-    Button::new(id).xsmall().w(px(220.)).h(px(32.)).px(px(10.)).outline().dropdown_caret(true)
-        .label(label).dropdown_menu(move |mut menu, _, _| {
-            menu = menu.min_w(px(220.)).max_h(px(340.)).scrollable(true);
-            for (value, label) in &items {
-                let value = value.clone();
-                let on_change = on_change.clone();
-                menu = menu.item(PopupMenuItem::new(label.clone()).checked(value.as_ref() == selected)
-                    .on_click(move |_,_,cx| on_change(value.clone(), cx)));
-            }
-            menu
-        })
 }
