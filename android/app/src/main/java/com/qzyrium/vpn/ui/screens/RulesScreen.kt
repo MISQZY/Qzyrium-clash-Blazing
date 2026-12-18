@@ -394,7 +394,7 @@ fun RulesScreen(
                             options = listOf(
                                 tr("Все", "All"),
                                 tr("Исключить", "Bypass"),
-                                tr("Только…", "Only…"),
+                                tr("Выбранные", "Selected"),
                             ),
                             selectedIndex = when (splitMode) {
                                 SplitTunnelMode.DISABLED -> 0
@@ -409,6 +409,25 @@ fun RulesScreen(
                                 }
                                 onSetSplitMode(next)
                             },
+                        )
+                        Text(
+                            text = when (splitMode) {
+                                SplitTunnelMode.DISABLED -> tr(
+                                    "Все приложения используют VPN-подключение.",
+                                    "All apps use the VPN connection.",
+                                )
+                                SplitTunnelMode.BYPASS_SELECTED -> tr(
+                                    "Выбранные приложения идут напрямую в обход VPN.",
+                                    "Selected apps bypass the VPN and connect directly.",
+                                )
+                                SplitTunnelMode.PROXY_ONLY_SELECTED -> tr(
+                                    "Только выбранные приложения идут через VPN.",
+                                    "Only selected apps are routed through the VPN.",
+                                )
+                            },
+                            fontSize = 13.sp,
+                            color = c.mutedForeground,
+                            modifier = Modifier.padding(horizontal = 4.dp),
                         )
                     }
                 }
