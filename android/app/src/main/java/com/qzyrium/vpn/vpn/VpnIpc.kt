@@ -36,6 +36,7 @@ object VpnIpcContract {
     const val MSG_UNREGISTER_CLIENT = 2
     const val MSG_SET_LOGS_SUBSCRIBED = 3
     const val MSG_CLEAR_LOGS = 4
+    const val MSG_UPDATE_MODE = 5
 
     // Service (:vpn process) -> Client (UI process)
     const val MSG_SNAPSHOT = 10
@@ -185,6 +186,15 @@ object VpnIpcClient {
     private var bindRequested: Boolean = false
     private var serviceMessenger: Messenger? = null
     private var wantLogs: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val staleBindResetRunnable = Runnable {
+        val shouldReset = synchronized(lock) {
+            serviceMessenger == null
+        }
+        if (shouldReset && _snapshot.value.state != VpnConnectionState.DISCONNECTED && _snapshot.value.state != VpnConnectionState.ERROR) {
+            resetToDisconnected()
+        }
+    }
 
     private val incomingHandler = Handler(Looper.getMainLooper()) { msg ->
         when (msg.what) {
@@ -207,7 +217,7 @@ object VpnIpcClient {
             VpnIpcContract.MSG_LOGS_SNAPSHOT -> {
                 val data = msg.data ?: return@Handler true
                 if (wantLogs) {
-                    _logs.value = VpnIpcContract.bundleToLogsSnapshot(data)
+                    _logs.value = VpnIpcContract.bundleToLogsSnapshot(data).distinctBy { it.id }
                 }
                 true
             }
@@ -216,6 +226,7 @@ object VpnIpcClient {
                 if (wantLogs) {
                     val entry = VpnIpcContract.bundleToLogEntry(data)
                     _logs.update { cur ->
+                        if (cur.any { it.id == entry.id }) return@update cur
                         val base = if (cur.size >= VpnIpcContract.MAX_CLIENT_LOGS) {
                             cur.drop(cur.size - VpnIpcContract.MAX_CLIENT_LOGS + 1)
                         } else {
@@ -234,6 +245,7 @@ object VpnIpcClient {
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            mainHandler.removeCallbacks(staleBindResetRunnable)
             val remote = Messenger(service)
             val logsWanted: Boolean
             synchronized(lock) {
@@ -290,9 +302,17 @@ object VpnIpcClient {
             }.getOrDefault(false)
             bindRequested = ok
         }
+        // Passive bindService(..., 0) returns true even if :vpn stopped while app was backgrounded,
+        // and never invokes onServiceConnected/onServiceDisconnected. If no binder arrives shortly,
+        // clear any stale CONNECTED snapshot from before backgrounding.
+        mainHandler.removeCallbacks(staleBindResetRunnable)
+        if (_snapshot.value.state == VpnConnectionState.CONNECTED || _snapshot.value.state == VpnConnectionState.CONNECTING) {
+            mainHandler.postDelayed(staleBindResetRunnable, 350L)
+        }
     }
 
     fun unbind(context: Context) {
+        mainHandler.removeCallbacks(staleBindResetRunnable)
         val ctx = context.applicationContext
         val remote: Messenger?
         val wasBound: Boolean
@@ -332,6 +352,16 @@ object VpnIpcClient {
         _logs.value = emptyList()
         val remote = synchronized(lock) { serviceMessenger } ?: return
         val msg = Message.obtain(null, VpnIpcContract.MSG_CLEAR_LOGS)
+        sendSafe(remote, msg)
+    }
+
+    fun notifyModeChanged(mode: RoutingMode) {
+        val remote = synchronized(lock) { serviceMessenger } ?: return
+        val msg = Message.obtain(null, VpnIpcContract.MSG_UPDATE_MODE).apply {
+            data = Bundle(1).apply {
+                putString(VpnIpcContract.KEY_MODE, mode.wireValue)
+            }
+        }
         sendSafe(remote, msg)
     }
 

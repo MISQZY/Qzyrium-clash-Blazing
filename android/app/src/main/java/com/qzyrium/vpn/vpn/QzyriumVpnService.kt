@@ -37,6 +37,7 @@ import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.LogEntry
+import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.TrafficSample
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -227,11 +228,27 @@ class QzyriumVpnService : VpnService() {
     @Volatile
     private var vpnInterface: ParcelFileDescriptor? = null
 
+    private val trafficSocketLock = Any()
+
     @Volatile
     private var trafficSocket: WebSocket? = null
 
     @Volatile
+    private var trafficSyncJob: Job? = null
+
+    @Volatile
     private var trafficReconnectJob: Job? = null
+
+    @Volatile
+    private var activeEnableTun: Boolean = true
+
+    @Volatile
+    private var activeMixedPort: Int = 7895
+
+    private val transitionGen = AtomicLong(0L)
+
+    @Volatile
+    private var latestStartId: Int = 0
 
     @Volatile
     private var lastNotificationTitle: String = ""
@@ -251,6 +268,9 @@ class QzyriumVpnService : VpnService() {
     @Volatile
     private var lastUnderlyingNetwork: Network? = null
 
+    @Volatile
+    private var lastActiveNonNullNetwork: Network? = null
+
     private fun networkPriority(caps: NetworkCapabilities): Int {
         val validatedBonus = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
         val transportScore = when {
@@ -269,14 +289,18 @@ class QzyriumVpnService : VpnService() {
                 ?.key
         }
         val prev = lastUnderlyingNetwork
+        val prevNonNull = lastActiveNonNullNetwork
         if (best == prev) return
         lastUnderlyingNetwork = best
+        if (best != null) {
+            lastActiveNonNullNetwork = best
+        }
         runCatching {
             setUnderlyingNetworks(if (best != null) arrayOf(best) else null)
         }
-        if (closeStaleOnSwitch && prev != null && best != null && _snapshot.value.state == VpnConnectionState.CONNECTED) {
-            // Drop dead sockets bound to the previous interface (e.g. Wi-Fi -> 5G handoff)
-            // only when the highest-priority underlying transport actually changes.
+        // Close stale sockets both on direct Wi-Fi <-> 5G handoff AND when recovering from an offline gap (prev == null).
+        val switchedOrRecovered = best != null && (prevNonNull != null && (prev == null || prevNonNull != best))
+        if (closeStaleOnSwitch && switchedOrRecovered && _snapshot.value.state == VpnConnectionState.CONNECTED) {
             scope.launch {
                 apiClient.closeAllConnections()
             }
@@ -298,6 +322,12 @@ class QzyriumVpnService : VpnService() {
             if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
                 !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             ) {
+                val removed = synchronized(networkLock) {
+                    availableUnderlyingNetworks.remove(network) != null
+                }
+                if (removed) {
+                    selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
+                }
                 return
             }
             synchronized(networkLock) {
@@ -346,6 +376,7 @@ class QzyriumVpnService : VpnService() {
             availableUnderlyingNetworks.clear()
         }
         lastUnderlyingNetwork = null
+        lastActiveNonNullNetwork = null
         runCatching { setUnderlyingNetworks(null) }
     }
 
@@ -485,6 +516,27 @@ class QzyriumVpnService : VpnService() {
                 clearLogs()
                 true
             }
+            VpnIpcContract.MSG_UPDATE_MODE -> {
+                val wire = msg.data?.getString(VpnIpcContract.KEY_MODE)
+                val newMode = RoutingMode.fromWire(wire)
+                val cur = _snapshot.value
+                if (cur.mode != newMode) {
+                    publishSnapshot(cur.copy(mode = newMode))
+                    if (cur.state == VpnConnectionState.CONNECTED) {
+                        val modeDetail = if (activeEnableTun) {
+                            "TUN · ${newMode.wireValue.uppercase(Locale.US)}"
+                        } else {
+                            "Proxy :$activeMixedPort"
+                        }
+                        updateNotification(
+                            title = "${getString(R.string.vpn_status_connected)} · ${cur.activeProfileName}",
+                            detail = modeDetail,
+                            force = true,
+                        )
+                    }
+                }
+                true
+            }
             else -> false
         }
     }
@@ -499,30 +551,38 @@ class QzyriumVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
+                val myGen = transitionGen.incrementAndGet()
                 activeTransitionJob?.cancel()
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
-                        stopTunnelLocked(stopSelfService = true)
+                        stopTunnelLocked(stopSelfService = true, expectedGen = myGen, stopStartId = startId)
                     }
                 }
                 return START_NOT_STICKY
             }
             ACTION_RELOAD -> {
+                val myGen = transitionGen.incrementAndGet()
                 activeTransitionJob?.cancel()
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
                         val curState = _snapshot.value.state
                         if (curState == VpnConnectionState.CONNECTED || curState == VpnConnectionState.CONNECTING) {
-                            stopTunnelLocked(stopSelfService = false)
-                            startTunnelLocked()
+                            stopTunnelLocked(stopSelfService = false, expectedGen = myGen, stopStartId = startId)
+                            if (transitionGen.get() == myGen) {
+                                startTunnelLocked(expectedGen = myGen)
+                            }
+                        } else if (transitionGen.get() == myGen) {
+                            stopSelf(startId)
                         }
                     }
                 }
                 return START_NOT_STICKY
             }
             ACTION_START, VpnService.SERVICE_INTERFACE -> {
+                val myGen = transitionGen.incrementAndGet()
                 val entered = enterForeground(buildNotification(getString(R.string.vpn_status_connecting), ""))
                 if (!entered) {
                     val msg = "Failed to enter foreground service state; aborting VPN startup"
@@ -543,7 +603,9 @@ class QzyriumVpnService : VpnService() {
                 activeTransitionJob?.cancel()
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
-                        startTunnelLocked()
+                        if (transitionGen.get() == myGen) {
+                            startTunnelLocked(expectedGen = myGen)
+                        }
                     }
                 }
                 return START_NOT_STICKY
@@ -557,10 +619,24 @@ class QzyriumVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        val myGen = transitionGen.incrementAndGet()
         activeTransitionJob?.cancel()
+        // Synchronously reset state & tile before super.onRevoke() -> stopSelf() -> onDestroy() cancels scope.
+        val cur = _snapshot.value
+        if (cur.state != VpnConnectionState.DISCONNECTED) {
+            publishTraffic(VpnTrafficSnapshot())
+            publishSnapshot(
+                VpnServiceSnapshot(
+                    state = VpnConnectionState.DISCONNECTED,
+                    activeProfileName = cur.activeProfileName,
+                    mode = cur.mode,
+                ),
+            )
+            QzyriumTileService.requestTileSync(applicationContext)
+        }
         activeTransitionJob = scope.launch {
             lifecycleMutex.withLock {
-                stopTunnelLocked(stopSelfService = true)
+                stopTunnelLocked(stopSelfService = true, expectedGen = myGen, stopStartId = latestStartId)
             }
         }
         super.onRevoke()
@@ -577,6 +653,18 @@ class QzyriumVpnService : VpnService() {
         processManager.stopImmediate()
         runCatching { vpnInterface?.close() }
         vpnInterface = null
+        val cur = _snapshot.value
+        if (cur.state == VpnConnectionState.CONNECTED || cur.state == VpnConnectionState.CONNECTING) {
+            publishTraffic(VpnTrafficSnapshot())
+            publishSnapshot(
+                VpnServiceSnapshot(
+                    state = VpnConnectionState.DISCONNECTED,
+                    activeProfileName = cur.activeProfileName,
+                    mode = cur.mode,
+                ),
+            )
+            QzyriumTileService.requestTileSync(applicationContext)
+        }
         ipcClients.clear()
         logSubscribers.clear()
         scope.cancel()
@@ -597,25 +685,31 @@ class QzyriumVpnService : VpnService() {
         }.getOrDefault(false)
     }
 
-    private suspend fun startTunnelLocked() {
+    private suspend fun startTunnelLocked(expectedGen: Long) {
         try {
-            startTunnelBodyLocked()
+            startTunnelBodyLocked(expectedGen)
         } catch (e: CancellationException) {
             teardownMediaLocked()
             throw e
         }
     }
 
-    private suspend fun startTunnelBodyLocked() {
+    private suspend fun startTunnelBodyLocked(expectedGen: Long) {
+        // Ensure any previous TUN/HevTunBridge/trafficSocket is torn down cleanly on repeated ACTION_START
+        if (vpnInterface != null || processManager.isRunning() || networkCallbackRegistered) {
+            teardownMediaLocked()
+        }
         val settings = repository.loadSettings()
         val activePair = repository.getActiveProfileWithYaml()
         if (activePair == null) {
-            failAndStopLocked("No active profile configured", settings, "")
+            failAndStopLocked("No active profile configured", settings, "", expectedGen)
             return
         }
 
         val (profile, yaml) = activePair
         activeControllerPort = settings.controllerPort
+        activeEnableTun = settings.enableTun
+        activeMixedPort = settings.mixedPort
         apiClient.port = settings.controllerPort
         publishSnapshot(
             VpnServiceSnapshot(
@@ -638,7 +732,7 @@ class QzyriumVpnService : VpnService() {
                 scope.launch {
                     lifecycleMutex.withLock {
                         val cur = _snapshot.value
-                        if (cur.state == VpnConnectionState.CONNECTED) {
+                        if (cur.state == VpnConnectionState.CONNECTED && transitionGen.get() == expectedGen) {
                             val msg = "Mihomo core exited unexpectedly (code $code)"
                             appendLog("error", msg, "app")
                             teardownMediaLocked()
@@ -651,8 +745,10 @@ class QzyriumVpnService : VpnService() {
                                 ),
                             )
                             QzyriumTileService.requestTileSync(applicationContext)
-                            stopForeground(STOP_FOREGROUND_REMOVE)
-                            stopSelf()
+                            if (transitionGen.get() == expectedGen) {
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                stopSelf(latestStartId)
+                            }
                         }
                     }
                 }
@@ -664,6 +760,7 @@ class QzyriumVpnService : VpnService() {
                 started.exceptionOrNull()?.message ?: "Core failed to start",
                 settings,
                 profile.name,
+                expectedGen,
             )
             return
         }
@@ -680,7 +777,7 @@ class QzyriumVpnService : VpnService() {
         }
 
         if (!processManager.isRunning()) {
-            failAndStopLocked("Mihomo core exited during startup. Check Logs for details.", settings, profile.name)
+            failAndStopLocked("Mihomo core exited during startup. Check Logs for details.", settings, profile.name, expectedGen)
             return
         }
 
@@ -698,7 +795,7 @@ class QzyriumVpnService : VpnService() {
         if (settings.enableTun) {
             val pfd = establishTunInterface(settings)
             if (pfd == null) {
-                failAndStopLocked("Failed to establish Android TUN interface", settings, profile.name)
+                failAndStopLocked("Failed to establish Android TUN interface", settings, profile.name, expectedGen)
                 return
             }
             registerUnderlyingNetworkMonitor()
@@ -715,6 +812,7 @@ class QzyriumVpnService : VpnService() {
                     "TUN bridge (libhev-socks5-tunnel.so) failed to start. Switch to Proxy mode in Settings or rebuild APK with TUN library.",
                     settings,
                     profile.name,
+                    expectedGen,
                 )
                 return
             }
@@ -746,7 +844,7 @@ class QzyriumVpnService : VpnService() {
         QzyriumTileService.requestTileSync(applicationContext)
     }
 
-    private fun failAndStopLocked(message: String, settings: AppSettings, profileName: String) {
+    private fun failAndStopLocked(message: String, settings: AppSettings, profileName: String, expectedGen: Long) {
         appendLog("error", message, "app")
         teardownMediaLocked()
         publishSnapshot(
@@ -758,8 +856,10 @@ class QzyriumVpnService : VpnService() {
             ),
         )
         QzyriumTileService.requestTileSync(applicationContext)
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        if (transitionGen.get() == expectedGen) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(latestStartId)
+        }
     }
 
     private fun establishTunInterface(settings: AppSettings): ParcelFileDescriptor? {
@@ -844,67 +944,84 @@ class QzyriumVpnService : VpnService() {
     }
 
     private fun closeTrafficSocket(reason: String) {
-        trafficReconnectJob?.cancel()
-        trafficReconnectJob = null
-        val prev = trafficSocket
-        trafficSocket = null
+        val prev: WebSocket?
+        synchronized(trafficSocketLock) {
+            trafficSyncJob?.cancel()
+            trafficSyncJob = null
+            trafficReconnectJob?.cancel()
+            trafficReconnectJob = null
+            prev = trafficSocket
+            trafficSocket = null
+        }
         prev?.close(1000, reason)
     }
 
     private fun syncTotalsAndOpenTrafficSocket() {
-        scope.launch {
-            val totals = apiClient.getTrafficTotals()
-            if (totals != null && _snapshot.value.state == VpnConnectionState.CONNECTED) {
-                val (dlTotal, ulTotal) = totals
-                val cur = _traffic.value
-                publishTraffic(
-                    cur.copy(
-                        sessionDownload = maxOf(cur.sessionDownload, dlTotal),
-                        sessionUpload = maxOf(cur.sessionUpload, ulTotal),
-                    ),
-                )
-            }
-            if (isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
-                openTrafficSocket()
+        synchronized(trafficSocketLock) {
+            trafficSyncJob?.cancel()
+            trafficSyncJob = scope.launch {
+                val totals = apiClient.getTrafficTotals()
+                if (totals != null && _snapshot.value.state == VpnConnectionState.CONNECTED) {
+                    val (dlTotal, ulTotal) = totals
+                    val cur = _traffic.value
+                    publishTraffic(
+                        cur.copy(
+                            sessionDownload = maxOf(cur.sessionDownload, dlTotal),
+                            sessionUpload = maxOf(cur.sessionUpload, ulTotal),
+                        ),
+                    )
+                }
+                if (isActive && isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
+                    openTrafficSocket()
+                }
             }
         }
     }
 
     private fun openTrafficSocket() {
-        if (!isScreenInteractive || ipcClients.isEmpty()) return
-        closeTrafficSocket("Reopening")
-        trafficSocket = apiClient.openTrafficStream(
-            onSample = { sample: TrafficSample ->
-                val snap = _snapshot.value
-                if (snap.state != VpnConnectionState.CONNECTED) return@openTrafficStream
-                if (!isScreenInteractive || ipcClients.isEmpty()) {
-                    closeTrafficSocket("UI backgrounded")
-                    return@openTrafficStream
-                }
-                val cur = _traffic.value
-                publishTraffic(
-                    VpnTrafficSnapshot(
-                        up = sample.up,
-                        down = sample.down,
-                        sessionDownload = cur.sessionDownload + sample.down,
-                        sessionUpload = cur.sessionUpload + sample.up,
-                    ),
-                )
-            },
-            onClosed = { ws ->
-                // Ignore callbacks from superseded/closed sockets so reopening never causes a reconnect storm.
-                if (ws !== trafficSocket) return@openTrafficStream
-                if (isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
-                    trafficReconnectJob?.cancel()
-                    trafficReconnectJob = scope.launch {
-                        delay(2000L)
-                        if (isActive && isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
-                            openTrafficSocket()
+        synchronized(trafficSocketLock) {
+            if (!isScreenInteractive || ipcClients.isEmpty()) return
+            trafficReconnectJob?.cancel()
+            trafficReconnectJob = null
+            val prev = trafficSocket
+            trafficSocket = null
+            prev?.close(1000, "Reopening")
+            trafficSocket = apiClient.openTrafficStream(
+                onSample = { ws: WebSocket, sample: TrafficSample ->
+                    if (ws !== trafficSocket) return@openTrafficStream
+                    val snap = _snapshot.value
+                    if (snap.state != VpnConnectionState.CONNECTED) return@openTrafficStream
+                    if (!isScreenInteractive || ipcClients.isEmpty()) {
+                        closeTrafficSocket("UI backgrounded")
+                        return@openTrafficStream
+                    }
+                    val cur = _traffic.value
+                    publishTraffic(
+                        VpnTrafficSnapshot(
+                            up = sample.up,
+                            down = sample.down,
+                            sessionDownload = cur.sessionDownload + sample.down,
+                            sessionUpload = cur.sessionUpload + sample.up,
+                        ),
+                    )
+                },
+                onClosed = { ws ->
+                    // Ignore callbacks from superseded/closed sockets so reopening never causes a reconnect storm.
+                    if (ws !== trafficSocket) return@openTrafficStream
+                    if (isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
+                        synchronized(trafficSocketLock) {
+                            trafficReconnectJob?.cancel()
+                            trafficReconnectJob = scope.launch {
+                                delay(2000L)
+                                if (isActive && isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
+                                    openTrafficSocket()
+                                }
+                            }
                         }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
     }
 
     private fun teardownMediaLocked() {
@@ -919,7 +1036,7 @@ class QzyriumVpnService : VpnService() {
         vpnInterface = null
     }
 
-    private fun stopTunnelLocked(stopSelfService: Boolean) {
+    private fun stopTunnelLocked(stopSelfService: Boolean, expectedGen: Long, stopStartId: Int) {
         teardownMediaLocked()
         val cur = _snapshot.value
         publishSnapshot(
@@ -932,9 +1049,13 @@ class QzyriumVpnService : VpnService() {
         appendLog("info", "Qzyrium VPN stopped", "app")
         QzyriumTileService.requestTileSync(applicationContext)
 
-        if (stopSelfService) {
+        if (stopSelfService && transitionGen.get() == expectedGen) {
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (stopStartId > 0) {
+                stopSelf(stopStartId)
+            } else {
+                stopSelf()
+            }
         }
     }
 

@@ -321,7 +321,7 @@ class MihomoApiClient(
     }
 
     fun openTrafficStream(
-        onSample: (TrafficSample) -> Unit,
+        onSample: (WebSocket, TrafficSample) -> Unit,
         onClosed: (WebSocket) -> Unit = {},
     ): WebSocket {
         val urlBuilder = HttpUrl.Builder()
@@ -337,7 +337,7 @@ class MihomoApiClient(
         return client.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching {
-                    onSample(json.decodeFromString<TrafficSample>(text))
+                    onSample(webSocket, json.decodeFromString<TrafficSample>(text))
                 }
             }
 
