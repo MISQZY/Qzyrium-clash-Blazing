@@ -15,10 +15,13 @@ use gpui::{
     Animation, AnimationExt,
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ObjectFit,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Window, deferred, div, img, prelude::FluentBuilder as _, px, uniform_list,
+    Subscription, UniformListScrollHandle, Window, deferred, div, img, prelude::FluentBuilder as _,
+    px, uniform_list,
 };
 use gpui_component::StyledExt;
+use gpui_component::button::Button;
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::converter::compute_subscription_health;
 use qzyrium_core::rule_editor::{
@@ -110,7 +113,7 @@ pub struct ProfilesPageView {
     rule_no_resolve: bool,
     rule_src: bool,
     rule_search_input: Entity<InputState>,
-    rule_type_picker_open: bool,
+    rule_list_scroll: UniformListScrollHandle,
     editing_rule_id: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -177,7 +180,7 @@ impl ProfilesPageView {
             rule_no_resolve: false,
             rule_src: false,
             rule_search_input,
-            rule_type_picker_open: false,
+            rule_list_scroll: UniformListScrollHandle::new(),
             editing_rule_id: None,
             _subs: vec![sub, sub_rule_search],
         }
@@ -238,7 +241,6 @@ impl Render for ProfilesPageView {
         if rule_editor_id != self.rule_editor_loaded_id {
             self.rule_editor_loaded_id = rule_editor_id.clone();
             self.rule_yaml_mode = false;
-            self.rule_type_picker_open = false;
             self.editing_rule_id = None;
         }
         if let Some(ref edit_id) = self.editing_rule_id {
@@ -2726,7 +2728,8 @@ impl ProfilesPageView {
         let rules = s.visual_rules.clone();
         let targets = s.rule_editor_targets.clone();
         let yaml_mode = self.rule_yaml_mode;
-        let def = RULE_DEFINITIONS[self.rule_type_idx % RULE_DEFINITIONS.len()];
+        let cur_type_idx = self.rule_type_idx % RULE_DEFINITIONS.len();
+        let def = RULE_DEFINITIONS[cur_type_idx];
         let selected_target = targets
             .get(self.rule_target_idx % targets.len().max(1))
             .cloned()
@@ -2738,7 +2741,8 @@ impl ProfilesPageView {
         let st_close = self.state.clone();
         let st_cancel = self.state.clone();
         let st_save = self.state.clone();
-        let picker_open = self.rule_type_picker_open;
+        let view_type = cx.entity().clone();
+        let view_target = cx.entity().clone();
 
         modal_backdrop("prof-rule-ed-backdrop", self.state.read(cx).closing_dialog,
                 div()
@@ -2911,29 +2915,30 @@ impl ProfilesPageView {
                                 body.child(div().flex_1().h_full().child(Editor::new(&self.rule_yaml_input).h_full()))
                             })
                             .when(!yaml_mode, |body| {
+                                let targets_menu = targets.clone();
+                                let selected_target_menu = selected_target.clone();
                                 body
-                                    // Left Create Panel (330px)
+                                    // Left Create Panel (320px, compact card hugging its form fields)
                                     .child(
                                         div()
-                                            .id("re-left-create-scroll")
-                                            .w(px(330.0))
+                                            .id("re-left-create-panel")
+                                            .w(px(320.0))
                                             .flex_shrink_0()
-                                            .overflow_y_scroll()
-                                            .p(px(14.0))
+                                            .self_start()
+                                            .p(px(16.0))
                                             .rounded(px(10.0))
                                             .bg(p.background)
                                             .border_1()
                                             .border_color(p.border)
                                             .flex()
                                             .flex_col()
-                                            .gap(px(10.0))
+                                            .gap(px(12.0))
                                             // Rule Type selector (all 33 types)
                                             .child(
                                                 div()
-                                                    .relative()
                                                     .flex()
                                                     .flex_col()
-                                                    .gap(px(4.0))
+                                                    .gap(px(5.0))
                                                     .child(
                                                         div()
                                                             .text_xs()
@@ -2941,73 +2946,36 @@ impl ProfilesPageView {
                                                             .child(cx.t("profiles", "ruleType")),
                                                     )
                                                     .child(
-                                                        div()
-                                                            .id("re-type-btn")
+                                                        Button::new("re-type-select")
+                                                            .w_full()
+                                                            .h(px(34.0))
                                                             .px(px(10.0))
-                                                            .py(px(7.0))
-                                                            .rounded(px(7.0))
-                                                            .bg(p.card)
-                                                            .border_1()
-                                                            .border_color(p.border)
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_between()
                                                             .text_xs()
                                                             .font_family("Consolas")
-                                                            .text_color(p.foreground)
-                                                            .cursor_pointer()
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.rule_type_picker_open = !this.rule_type_picker_open;
-                                                                cx.notify();
-                                                            }))
-                                                            .child(def.name)
-                                                            .child(lucide_icon("chevron-down", px(13.0), p.muted_foreground)),
-                                                    )
-                                                    .when(picker_open, |col| {
-                                                        col.child(
-                                                            deferred(
-                                                                div()
-                                                                    .id("re-type-picker-scroll")
-                                                                    .absolute()
-                                                                    .top(px(58.0))
-                                                                    .left_0()
-                                                                    .right_0()
-                                                                    .max_h(px(200.0))
-                                                                    .overflow_y_scroll()
-                                                                    .p(px(4.0))
-                                                                    .rounded(px(7.0))
-                                                                    .bg(p.popover)
-                                                                    .border_1()
-                                                                    .border_color(p.border)
-                                                                    .shadow_lg()
-                                                                    .occlude()
-                                                                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                                                                    .on_scroll(|_, _, cx| cx.stop_propagation())
-                                                                    .flex()
-                                                                    .flex_col()
-                                                                    .gap(px(2.0))
-                                                                    .children(RULE_DEFINITIONS.iter().enumerate().map(|(i, d)| {
-                                                                        div()
-                                                                            .id(("re-t-opt", i))
-                                                                            .px(px(8.0))
-                                                                            .py(px(4.0))
-                                                                            .rounded(px(5.0))
-                                                                            .text_size(px(11.0))
-                                                                            .font_family("Consolas")
-                                                                            .text_color(p.foreground)
-                                                                            .cursor_pointer()
-                                                                            .hover(move |st| st.bg(p.muted))
-                                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                this.rule_type_idx = i;
-                                                                                this.rule_type_picker_open = false;
-                                                                                cx.notify();
-                                                                            }))
-                                                                            .child(d.name)
-                                                                    })),
-                                                            )
-                                                            .with_priority(25),
-                                                        )
-                                                    }),
+                                                            .outline()
+                                                            .dropdown_caret(true)
+                                                            .label(def.name)
+                                                            .dropdown_menu(move |mut menu, _, _| {
+                                                                menu = menu
+                                                                    .min_w(px(286.0))
+                                                                    .max_h(px(260.0))
+                                                                    .scrollable(true);
+                                                                for (i, d) in RULE_DEFINITIONS.iter().enumerate() {
+                                                                    let view_c = view_type.clone();
+                                                                    menu = menu.item(
+                                                                        PopupMenuItem::new(d.name)
+                                                                            .checked(i == cur_type_idx)
+                                                                            .on_click(move |_, _, cx| {
+                                                                                view_c.update(cx, |this, cx| {
+                                                                                    this.rule_type_idx = i;
+                                                                                    cx.notify();
+                                                                                });
+                                                                            }),
+                                                                    );
+                                                                }
+                                                                menu
+                                                            }),
+                                                    ),
                                             )
                                             // Payload input
                                             .when(def.name != "MATCH", |col| {
@@ -3015,72 +2983,64 @@ impl ProfilesPageView {
                                                     div()
                                                         .flex()
                                                         .flex_col()
-                                                        .gap(px(4.0))
+                                                        .gap(px(5.0))
                                                         .child(
                                                             div()
                                                                 .text_xs()
                                                                 .text_color(p.muted_foreground)
                                                                 .child(format!("{} ({})", cx.t("profiles", "payload"), def.example)),
                                                         )
-                                                        .child(Input::new(&self.rule_payload_input)),
+                                                        .child(
+                                                            Input::new(&self.rule_payload_input)
+                                                                .text_xs()
+                                                                .py(px(4.0))
+                                                                .min_h(px(34.0))
+                                                                .flex_shrink_0(),
+                                                        ),
                                                 )
                                             })
-                                            // Target selector (real proxy groups + builtins)
+                                            // Target selector dropdown (real proxy groups + builtins)
                                             .child(
                                                 div()
                                                     .flex()
                                                     .flex_col()
-                                                    .gap(px(4.0))
+                                                    .gap(px(5.0))
                                                     .child(
                                                         div()
                                                             .text_xs()
                                                             .text_color(p.muted_foreground)
                                                             .child(cx.t("profiles", "proxyTarget")),
                                                     )
-                                                    .child({
-                                                        let many = targets.len() > 6;
-                                                        let inner = div()
+                                                    .child(
+                                                        Button::new("re-target-select")
                                                             .w_full()
-                                                            .flex()
-                                                            .flex_wrap()
-                                                            .gap(px(5.0))
-                                                            .children(targets.iter().enumerate().map(|(i, t)| {
-                                                                let active = t == &selected_target;
-                                                                div()
-                                                                    .id(("re-target", i))
-                                                                    .px(px(8.0))
-                                                                    .py(px(4.0))
-                                                                    .rounded(px(6.0))
-                                                                    .bg(if active { p.primary.opacity(0.16) } else { p.card })
-                                                                    .border_1()
-                                                                    .border_color(if active { p.primary } else { p.border })
-                                                                    .text_size(px(11.0))
-                                                                    .text_color(if active { p.primary } else { p.foreground })
-                                                                    .cursor_pointer()
-                                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                                        this.rule_target_idx = i;
-                                                                        cx.notify();
-                                                                    }))
-                                                                    .child(crate::components::flag_text(t))
-                                                            }));
-                                                        if many {
-                                                            div()
-                                                                .id("re-target-list-wrap")
-                                                                .w_full()
-                                                                .h(px(108.0))
-                                                                .occlude()
-                                                                .child(
-                                                                    inner
-                                                                        .h(px(108.0))
-                                                                        .pr(px(10.0))
-                                                                        .overflow_y_scrollbar()
-                                                                        .id("re-target-list"),
-                                                                )
-                                                                .into_any_element()
-                                                        } else {
-                                                            inner.into_any_element()
-                                                        }
-                                                    }),
+                                                            .h(px(34.0))
+                                                            .px(px(10.0))
+                                                            .text_xs()
+                                                            .outline()
+                                                            .dropdown_caret(true)
+                                                            .label(selected_target.clone())
+                                                            .dropdown_menu(move |mut menu, _, _| {
+                                                                menu = menu
+                                                                    .min_w(px(286.0))
+                                                                    .max_h(px(260.0))
+                                                                    .scrollable(true);
+                                                                for (i, t) in targets_menu.iter().enumerate() {
+                                                                    let view_c = view_target.clone();
+                                                                    menu = menu.item(
+                                                                        PopupMenuItem::new(t.clone())
+                                                                            .checked(*t == selected_target_menu)
+                                                                            .on_click(move |_, _, cx| {
+                                                                                view_c.update(cx, |this, cx| {
+                                                                                    this.rule_target_idx = i;
+                                                                                    cx.notify();
+                                                                                });
+                                                                            }),
+                                                                    );
+                                                                }
+                                                                menu
+                                                            }),
+                                                    ),
                                             )
                                             // no-resolve / src switches
                                             .when(supports_no_resolve(def.name) || supports_src(def.name), |col| {
@@ -3095,8 +3055,8 @@ impl ProfilesPageView {
                                                             r.child(
                                                                 div()
                                                                     .id("re-no-resolve")
-                                                                    .px(px(8.0))
-                                                                    .py(px(4.0))
+                                                                    .px(px(9.0))
+                                                                    .py(px(5.0))
                                                                     .rounded(px(6.0))
                                                                     .bg(if nr { p.primary.opacity(0.15) } else { p.card })
                                                                     .border_1()
@@ -3115,8 +3075,8 @@ impl ProfilesPageView {
                                                             r.child(
                                                                 div()
                                                                     .id("re-src")
-                                                                    .px(px(8.0))
-                                                                    .py(px(4.0))
+                                                                    .px(px(9.0))
+                                                                    .py(px(5.0))
                                                                     .rounded(px(6.0))
                                                                     .bg(if sr { p.primary.opacity(0.15) } else { p.card })
                                                                     .border_1()
@@ -3135,19 +3095,26 @@ impl ProfilesPageView {
                                             })
                                             // Prepend & Append buttons (or Save Edit / Cancel when editing an existing rule)
                                             .when(self.editing_rule_id.is_none(), |form| {
+                                                let p_h1 = p.clone();
+                                                let p_h2 = p.clone();
                                                 form.child(
                                                     div()
                                                         .flex()
                                                         .gap(px(8.0))
-                                                        .pt(px(6.0))
+                                                        .pt(px(12.0))
+                                                        .border_t_1()
+                                                        .border_color(p.border.opacity(0.6))
                                                         .child(
                                                             div()
                                                                 .id("re-add-prepend")
                                                                 .flex_1()
-                                                                .py(px(7.0))
+                                                                .h(px(34.0))
                                                                 .rounded(px(7.0))
                                                                 .bg(p.primary)
-                                                                .text_center()
+                                                                .hover(move |st| st.bg(p_h1.primary.opacity(0.88)))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
                                                                 .text_xs()
                                                                 .font_medium()
                                                                 .text_color(p.primary_foreground)
@@ -3161,10 +3128,15 @@ impl ProfilesPageView {
                                                             div()
                                                                 .id("re-add-append")
                                                                 .flex_1()
-                                                                .py(px(7.0))
+                                                                .h(px(34.0))
                                                                 .rounded(px(7.0))
                                                                 .bg(p.muted)
-                                                                .text_center()
+                                                                .border_1()
+                                                                .border_color(p.border)
+                                                                .hover(move |st| st.bg(crate::theme::mix_hsla(p_h2.foreground, 0.08, p_h2.muted)))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
                                                                 .text_xs()
                                                                 .font_medium()
                                                                 .text_color(p.foreground)
@@ -3177,19 +3149,26 @@ impl ProfilesPageView {
                                                 )
                                             })
                                             .when_some(self.editing_rule_id.clone(), |form, edit_id| {
+                                                let p_h1 = p.clone();
+                                                let p_h2 = p.clone();
                                                 form.child(
                                                     div()
                                                         .flex()
                                                         .gap(px(8.0))
-                                                        .pt(px(6.0))
+                                                        .pt(px(12.0))
+                                                        .border_t_1()
+                                                        .border_color(p.border.opacity(0.6))
                                                         .child(
                                                             div()
                                                                 .id("re-save-edit")
                                                                 .flex_1()
-                                                                .py(px(7.0))
+                                                                .h(px(34.0))
                                                                 .rounded(px(7.0))
                                                                 .bg(p.primary)
-                                                                .text_center()
+                                                                .hover(move |st| st.bg(p_h1.primary.opacity(0.88)))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
                                                                 .text_xs()
                                                                 .font_medium()
                                                                 .text_color(p.primary_foreground)
@@ -3202,10 +3181,16 @@ impl ProfilesPageView {
                                                         .child(
                                                             div()
                                                                 .id("re-cancel-edit")
-                                                                .px(px(12.0))
-                                                                .py(px(7.0))
+                                                                .px(px(14.0))
+                                                                .h(px(34.0))
                                                                 .rounded(px(7.0))
                                                                 .bg(p.muted)
+                                                                .border_1()
+                                                                .border_color(p.border)
+                                                                .hover(move |st| st.bg(crate::theme::mix_hsla(p_h2.foreground, 0.08, p_h2.muted)))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
                                                                 .text_xs()
                                                                 .text_color(p.foreground)
                                                                 .cursor_pointer()
@@ -3227,7 +3212,13 @@ impl ProfilesPageView {
                                             .flex()
                                             .flex_col()
                                             .gap(px(8.0))
-                                            .child(Input::new(&self.rule_search_input))
+                                            .child(
+                                                Input::new(&self.rule_search_input)
+                                                    .text_xs()
+                                                    .py(px(4.0))
+                                                    .min_h(px(34.0))
+                                                    .flex_shrink_0(),
+                                            )
                                             .child({
                                                 let filtered_indices: Vec<usize> = rules
                                                     .iter()
@@ -3253,8 +3244,14 @@ impl ProfilesPageView {
                                                 let invalid_tip = cx.t("profiles", "ruleValidationError");
                                                 let p_r = p.clone();
 
-                                                div().flex_1().min_h(px(0.0)).child(
-                                                    uniform_list("re-rules-list", list_len, move |range, _, _| {
+                                                div()
+                                                    .relative()
+                                                    .flex_1()
+                                                    .min_h(px(0.0))
+                                                    .w_full()
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        uniform_list("re-rules-list", list_len, move |range, _, _| {
                                                         let mut items_out = Vec::with_capacity(range.len());
                                                         for pos in range {
                                                             let Some(&orig_idx) = idx_rc.get(pos) else {
@@ -3544,8 +3541,11 @@ impl ProfilesPageView {
                                                         }
                                                         items_out
                                                     })
-                                                    .size_full(),
-                                                )
+                                                    .track_scroll(&self.rule_list_scroll)
+                                                    .size_full()
+                                                    .pr(px(10.0)),
+                                                    )
+                                                    .vertical_scrollbar(&self.rule_list_scroll)
                                             }),
                                     )
                             }),
