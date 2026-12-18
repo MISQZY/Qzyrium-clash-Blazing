@@ -232,6 +232,7 @@ impl ProfileManager {
             auto_update: Some(true),
             custom_ua: dto.custom_ua,
             logo: meta.profile_logo,
+            background: meta.profile_background,
             announce: meta.announce,
             support_url: meta.support_url,
             display_mode: meta.display_mode,
@@ -334,6 +335,7 @@ impl ProfileManager {
         }
         profile.server_interval = meta.server_interval;
         profile.logo = meta.profile_logo;
+        profile.background = meta.profile_background;
         profile.announce = meta.announce;
         profile.support_url = meta.support_url;
         if meta.display_mode.is_some() && profile.display_mode.is_none() {

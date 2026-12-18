@@ -3,10 +3,12 @@
 
 pub mod api_client;
 pub mod atomic;
+pub mod background;
 pub mod backup;
 pub mod config_builder;
 pub mod converter;
 pub mod geo;
+pub mod log_format;
 pub mod models;
 pub mod profile_manager;
 pub mod rule_editor;
@@ -17,6 +19,10 @@ pub mod traits;
 pub mod updater;
 
 pub use api_client::MihomoApiClient;
+pub use background::{
+    background_url_cache_path, download_and_sanitize_background, import_local_background_file,
+    sanitize_background_image_bytes, validate_background_url,
+};
 pub use config_builder::ActiveConfigBuilder;
 pub use converter::{
     compute_hwid_header, compute_subscription_health, convert_subscription, download_emoji_svg,

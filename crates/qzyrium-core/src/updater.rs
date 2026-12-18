@@ -41,22 +41,41 @@ fn shared_http_client() -> Result<&'static Client> {
     }
 }
 
-async fn read_response_capped(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
-    if let Some(cl) = resp.content_length() {
+async fn read_response_capped(resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>> {
+    read_response_capped_with_progress(resp, max_bytes, None).await
+}
+
+async fn read_response_capped_with_progress(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    on_progress: Option<&(dyn Fn(u8) + Send + Sync)>,
+) -> Result<Vec<u8>> {
+    let total = resp.content_length();
+    if let Some(cl) = total {
         if cl as usize > max_bytes {
             bail!("Response exceeds {} MiB size limit", max_bytes / (1024 * 1024));
         }
     }
     let mut out = Vec::with_capacity(
-        resp.content_length()
+        total
             .map(|n| (n as usize).min(max_bytes))
             .unwrap_or(64 * 1024),
     );
+    let mut last_pct: u8 = u8::MAX;
     while let Some(chunk) = resp.chunk().await? {
         if out.len().saturating_add(chunk.len()) > max_bytes {
             bail!("Response exceeds {} MiB size limit", max_bytes / (1024 * 1024));
         }
         out.extend_from_slice(&chunk);
+        if let (Some(cb), Some(total)) = (on_progress, total) {
+            if total > 0 {
+                let pct = ((out.len() as u128 * 100) / total as u128).min(100) as u8;
+                if pct != last_pct {
+                    last_pct = pct;
+                    cb(pct);
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -561,18 +580,21 @@ async fn fetch_release_via_atom(
         "https://github.com/{repo}/releases/expanded_assets/{}",
         urlencoding::encode(&release.tag_name)
     );
-    if let Ok(resp) = client
+    let resp = client
         .get(&expanded_url)
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(12))
+        .header("Accept", "text/html,application/xhtml+xml")
         .send()
-        .await
-    {
-        if let Ok(resp) = resp.error_for_status() {
-            if let Ok(html_bytes) = read_response_capped(resp, 2 * 1024 * 1024).await {
-                let html = String::from_utf8_lossy(&html_bytes);
-                release.assets = parse_expanded_assets(&html, repo, &release.tag_name);
-            }
-        }
+        .await?
+        .error_for_status()?;
+    let html_bytes = read_response_capped(resp, 2 * 1024 * 1024).await?;
+    let html = String::from_utf8_lossy(&html_bytes);
+    release.assets = parse_expanded_assets(&html, repo, &release.tag_name);
+    if release.assets.is_empty() {
+        bail!(
+            "Expanded release assets page for {} returned no downloadable files",
+            release.tag_name
+        );
     }
     Ok(Some(release))
 }
@@ -790,6 +812,27 @@ pub async fn download_app_installer_with_proxy(
     dest_dir: &Path,
     fallback_proxy: Option<&str>,
 ) -> Result<std::path::PathBuf> {
+    download_app_installer_with_progress(
+        target,
+        download_url,
+        expected_sha256,
+        dest_dir,
+        fallback_proxy,
+        None,
+    )
+    .await
+}
+
+/// Download the platform installer with optional 0..=100 progress callback,
+/// retrying through `fallback_proxy` if direct access fails.
+pub async fn download_app_installer_with_progress(
+    target: AppReleaseTarget,
+    download_url: &str,
+    expected_sha256: Option<&str>,
+    dest_dir: &Path,
+    fallback_proxy: Option<&str>,
+    on_progress: Option<std::sync::Arc<dyn Fn(u8) + Send + Sync>>,
+) -> Result<std::path::PathBuf> {
     let parsed = reqwest::Url::parse(download_url).context("Invalid installer URL")?;
     if parsed.scheme() != "https" {
         bail!("App installer download must use HTTPS");
@@ -811,7 +854,9 @@ pub async fn download_app_installer_with_proxy(
         .context("Unrecognized app installer filename")?
         .to_string();
 
-    let fetch_bytes = |client: Client, url: String| async move {
+    let fetch_bytes = |client: Client,
+                       url: String,
+                       progress: Option<std::sync::Arc<dyn Fn(u8) + Send + Sync>>| async move {
         let resp = client
             .get(&url)
             .timeout(Duration::from_secs(180))
@@ -823,16 +868,16 @@ pub async fn download_app_installer_with_proxy(
                 bail!("App installer redirected to untrusted host: {}", final_host);
             }
         }
-        read_response_capped(resp, 250 * 1024 * 1024).await
+        read_response_capped_with_progress(resp, 250 * 1024 * 1024, progress.as_deref()).await
     };
 
     let shared = shared_http_client()?.clone();
-    let bytes = match fetch_bytes(shared, download_url.to_string()).await {
+    let bytes = match fetch_bytes(shared, download_url.to_string(), on_progress.clone()).await {
         Ok(b) => b,
         Err(direct_err) => {
             if let Some(proxy) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
                 if let Ok(proxied) = build_http_client(Some(proxy)) {
-                    fetch_bytes(proxied, download_url.to_string()).await?
+                    fetch_bytes(proxied, download_url.to_string(), on_progress).await?
                 } else {
                     return Err(direct_err);
                 }

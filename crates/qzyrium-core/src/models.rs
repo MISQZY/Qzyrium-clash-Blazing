@@ -431,6 +431,8 @@ pub struct ProfileItem {
     pub custom_ua: Option<String>,
     #[serde(default, alias = "profileLogo")]
     pub logo: Option<String>,
+    #[serde(default, alias = "profileBackground", skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
     #[serde(default)]
     pub announce: Option<String>,
     #[serde(default)]

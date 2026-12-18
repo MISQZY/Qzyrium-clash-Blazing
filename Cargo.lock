@@ -5764,6 +5764,7 @@ dependencies = [
  "futures-util",
  "hex",
  "hmac",
+ "image",
  "maxminddb",
  "regex",
  "reqwest",

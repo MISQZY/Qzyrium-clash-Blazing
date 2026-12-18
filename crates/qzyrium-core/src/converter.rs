@@ -29,6 +29,7 @@ pub struct SubscriptionMetadata {
     pub user_info: Option<SubscriptionUserinfo>,
     pub server_interval: Option<u32>,
     pub profile_logo: Option<String>,
+    pub profile_background: Option<String>,
     pub announce: Option<String>,
     pub support_url: Option<String>,
     pub display_mode: Option<String>,
@@ -912,6 +913,24 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
     let profile_logo = header_str(headers, &["profile-logo", "x-profile-logo"])
         .filter(|u| u.starts_with("https://") || u.starts_with("http://") || u.starts_with("data:image/"));
 
+    let profile_background = header_str(
+        headers,
+        &[
+            "profile-background",
+            "x-profile-background",
+            "page-background",
+            "x-page-background",
+            "background-image",
+            "x-background-image",
+        ],
+    )
+    .and_then(|u| {
+        let trimmed = u.trim().to_string();
+        crate::background::validate_background_url(&trimmed)
+            .ok()
+            .map(|parsed| parsed.to_string())
+    });
+
     let announce = header_str(headers, &["announce", "profile-announce", "x-announce"])
         .map(|s| decode_header_text(&s))
         .filter(|s| !s.is_empty());
@@ -958,6 +977,7 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
         user_info,
         server_interval,
         profile_logo,
+        profile_background,
         announce,
         support_url,
         display_mode,
@@ -1648,7 +1668,12 @@ pub fn parse_offline_proxies(
             .unwrap_or_default();
 
         let hidden = g.get("hidden").and_then(|v| v.as_bool()).unwrap_or(false);
-        let icon = g.get("icon").and_then(|v| v.as_str()).map(String::from);
+        let icon = g
+            .get("icon")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
 
         groups.push(ProxyGroup {
             name,
