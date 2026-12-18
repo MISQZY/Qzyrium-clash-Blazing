@@ -250,8 +250,6 @@ fun DashboardScreen(
                 .coerceAtMost(508.dp)
             val travelDp = (maxPanelHeight - minPanelHeight).coerceAtLeast(1.dp)
             val globeMaxHeight = (totalHeight - minPanelHeight).coerceAtLeast(140.dp)
-            val globeMinHeight = (totalHeight - maxPanelHeight).coerceAtLeast(100.dp)
-            val globeMinScale = (globeMinHeight / globeMaxHeight).coerceIn(0.45f, 1f)
 
             val density = LocalDensity.current
             val travelPx = with(density) { travelDp.toPx() }
@@ -285,20 +283,13 @@ fun DashboardScreen(
                 }
             }
 
-            // Globe stays fixed-size and transforms strictly on GPU (zero re-measure / drawWithCache rebuilds)
+            // Globe stays fixed full-size in place while the bottom sheet slides cleanly over it
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .height(globeMaxHeight)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .graphicsLayer {
-                        val p = sheetProgress.value
-                        val s = 1f - (1f - globeMinScale) * p
-                        scaleX = s
-                        scaleY = s
-                        translationY = -travelPx * 0.5f * p
-                    },
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 QzyriumGlobe(
