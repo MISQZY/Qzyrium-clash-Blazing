@@ -122,6 +122,7 @@ pub struct ProfilesPageView {
     rule_list_scroll: UniformListScrollHandle,
     editing_rule_id: Option<String>,
     editing_rule_unknown_type: Option<String>,
+    rule_discard_confirm: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -195,6 +196,7 @@ impl ProfilesPageView {
             rule_list_scroll: UniformListScrollHandle::new(),
             editing_rule_id: None,
             editing_rule_unknown_type: None,
+            rule_discard_confirm: false,
             _subs: vec![sub, sub_rule_search],
         }
     }
@@ -256,6 +258,7 @@ impl Render for ProfilesPageView {
             self.rule_yaml_mode = false;
             self.editing_rule_id = None;
             self.editing_rule_unknown_type = None;
+            self.rule_discard_confirm = false;
             self.rule_target_idx = 0;
             self.rule_no_resolve = false;
             self.rule_src = false;
@@ -2476,10 +2479,19 @@ impl ProfilesPageView {
         let show_diff = s.profiles_ui.editor_show_diff;
         let side_by_side = s.profiles_ui.editor_side_by_side;
         let orig = &s.profiles_ui.editor_original;
+        let custom_rules_count = s
+            .profiles_ui
+            .items
+            .iter()
+            .find(|prof| prof.id == id)
+            .map(|prof| prof.custom_rules.iter().filter(|r| !r.is_deleted).count())
+            .unwrap_or(0);
         let st_close = self.state.clone();
         let st_cancel = self.state.clone();
         let st_diff_toggle = self.state.clone();
         let st_sbs_toggle = self.state.clone();
+        let st_line_copy = self.state.clone();
+        let copied_msg = cx.t("connections", "copied");
 
         modal_backdrop("file-editor-backdrop", self.state.read(cx).closing_dialog,
                 div()
@@ -2528,6 +2540,25 @@ impl ProfilesPageView {
                                     .child(lucide_icon("x", px(16.0), p.muted_foreground)),
                             ),
                     )
+                    .when(custom_rules_count > 0, |dlg| {
+                        let cnt_s = custom_rules_count.to_string();
+                        dlg.child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(7.0))
+                                .bg(p.primary.opacity(0.08))
+                                .border_1()
+                                .border_color(p.primary.opacity(0.25))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .text_xs()
+                                .text_color(p.foreground)
+                                .child(lucide_icon("info", px(14.0), p.primary))
+                                .child(cx.t_args("profiles", "customRulesOverlayHint", &[("count", &cnt_s)])),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -2562,6 +2593,8 @@ impl ProfilesPageView {
                                         .when(!side_by_side, |box_el| {
                                             let p_u = p_d.clone();
                                             let c_u = cached.clone();
+                                            let st_cp = st_line_copy.clone();
+                                            let cp_msg = copied_msg.clone();
                                             box_el
                                                 .child(
                                                     uniform_list("file-ed-diff-list", count, move |range, _, _| {
@@ -2575,16 +2608,27 @@ impl ProfilesPageView {
                                                                 };
                                                                 let long = txt.len() > 80;
                                                                 let tip = txt.clone();
+                                                                let line_cp = txt.clone();
+                                                                let st_row = st_cp.clone();
+                                                                let msg_row = cp_msg.clone();
+                                                                let hover_bg = p_u.muted.opacity(0.45);
                                                                 div()
                                                                     .id(("fe-dl", i))
                                                                     .h(px(20.0))
                                                                     .px(px(6.0))
                                                                     .bg(bg)
+                                                                    .hover(move |st| st.bg(hover_bg))
+                                                                    .cursor_pointer()
                                                                     .font_family("Consolas")
                                                                     .text_size(px(11.5))
                                                                     .text_color(fg)
-                                                                    .overflow_hidden()
+                                                                    .overflow_x_scroll()
                                                                     .whitespace_nowrap()
+                                                                    .on_click(move |_, _, cx| {
+                                                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(line_cp.to_string()));
+                                                                        let m = msg_row.clone();
+                                                                        st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
+                                                                    })
                                                                     .when(long, |el| el.tooltip(app_tooltip(tip)))
                                                                     .child(format!("{}{}", prefix, txt))
                                                             })
@@ -2599,6 +2643,8 @@ impl ProfilesPageView {
                                         .when(side_by_side, |box_el| {
                                             let paired = cached_paired.clone();
                                             let p_cnt = paired.len();
+                                            let st_cp = st_line_copy.clone();
+                                            let cp_msg = copied_msg.clone();
                                             box_el
                                                 .child(
                                                     uniform_list("file-ed-diff-sbs", p_cnt, move |range, _, _| {
@@ -2613,6 +2659,9 @@ impl ProfilesPageView {
                                                                         None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new(), None),
                                                                     };
                                                                     let long = tip.as_ref().is_some_and(|t| t.len() > 45);
+                                                                    let copy_txt = tip.clone();
+                                                                    let st_row = st_cp.clone();
+                                                                    let msg_row = cp_msg.clone();
                                                                     div()
                                                                         .id((side, i))
                                                                         .flex_1()
@@ -2623,8 +2672,15 @@ impl ProfilesPageView {
                                                                         .font_family("Consolas")
                                                                         .text_size(px(11.0))
                                                                         .text_color(fg)
-                                                                        .overflow_hidden()
+                                                                        .overflow_x_scroll()
                                                                         .whitespace_nowrap()
+                                                                        .when_some(copy_txt, |el, raw_t| {
+                                                                            el.cursor_pointer().on_click(move |_, _, cx| {
+                                                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(raw_t.to_string()));
+                                                                                let m = msg_row.clone();
+                                                                                st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
+                                                                            })
+                                                                        })
                                                                         .when(long, |el| {
                                                                             if let Some(t) = tip {
                                                                                 el.tooltip(app_tooltip(t))
@@ -2758,6 +2814,9 @@ impl ProfilesPageView {
         let s = self.state.read(cx);
         let rules = s.visual_rules.clone();
         let targets = s.rule_editor_targets.clone();
+        let rule_editor_dirty = s.rule_editor_dirty;
+        let rule_editor_error = s.rule_editor_error.clone();
+        let discard_confirm = self.rule_discard_confirm;
         let yaml_mode = self.rule_yaml_mode;
         let cur_type_idx = self.rule_type_idx % RULE_DEFINITIONS.len();
         let def = RULE_DEFINITIONS[cur_type_idx];
@@ -2769,8 +2828,7 @@ impl ProfilesPageView {
         let custom_count = rules.iter().filter(|r| r.is_custom && !r.is_deleted).count();
         let deleted_count = rules.iter().filter(|r| r.is_deleted).count();
 
-        let st_close = self.state.clone();
-        let st_cancel = self.state.clone();
+        let st_err_clear = self.state.clone();
         let st_save = self.state.clone();
         let view_type = cx.entity().clone();
         let view_target = cx.entity().clone();
@@ -2928,15 +2986,58 @@ impl ProfilesPageView {
                                             .p(px(6.0))
                                             .rounded(px(6.0))
                                             .cursor_pointer()
-                                            .on_click(move |_, _, cx| {
-                                                st_close.update(cx, |s, cx| {
-                                                    s.close_active_modal(cx);
-                                                });
-                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if rule_editor_dirty && !this.rule_discard_confirm {
+                                                    this.rule_discard_confirm = true;
+                                                    cx.notify();
+                                                } else {
+                                                    this.rule_discard_confirm = false;
+                                                    this.state.update(cx, |s, cx| {
+                                                        s.close_active_modal(cx);
+                                                    });
+                                                }
+                                            }))
                                             .child(lucide_icon("x", px(16.0), p.muted_foreground)),
                                     ),
                             ),
                     )
+                    .when_some(rule_editor_error, |dlg, err_msg| {
+                        dlg.child(
+                            div()
+                                .px(px(12.0))
+                                .py(px(8.0))
+                                .rounded(px(8.0))
+                                .bg(p.destructive.opacity(0.1))
+                                .border_1()
+                                .border_color(p.destructive.opacity(0.35))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_xs()
+                                        .text_color(p.destructive)
+                                        .child(err_msg),
+                                )
+                                .child(
+                                    div()
+                                        .id("re-err-dismiss")
+                                        .p(px(4.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .on_click(move |_, _, cx| {
+                                            st_err_clear.update(cx, |s, cx| {
+                                                s.rule_editor_error = None;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(lucide_icon("x", px(13.0), p.destructive)),
+                                ),
+                        )
+                    })
                     // Main body: Visual Two-Pane OR YAML Editor
                     .child(
                         div()
@@ -3658,24 +3759,76 @@ impl ProfilesPageView {
                             .child(
                                 div()
                                     .flex()
+                                    .items_center()
                                     .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .id("re-cancel")
-                                            .px(px(14.0))
-                                            .py(px(7.0))
-                                            .rounded(px(8.0))
-                                            .bg(p.muted)
-                                            .text_xs()
-                                            .text_color(p.foreground)
-                                            .cursor_pointer()
-                                            .on_click(move |_, _, cx| {
-                                                st_cancel.update(cx, |s, cx| {
-                                                    s.close_active_modal(cx);
-                                                });
-                                            })
-                                            .child(cx.t("profiles", "cancel")),
-                                    )
+                                    .when(discard_confirm, |bar| {
+                                        bar.child(
+                                            div()
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(p.warning)
+                                                .child(cx.t("profiles", "discardUnsavedChanges")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("re-keep-editing")
+                                                .px(px(12.0))
+                                                .py(px(7.0))
+                                                .rounded(px(8.0))
+                                                .bg(p.muted)
+                                                .text_xs()
+                                                .text_color(p.foreground)
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.rule_discard_confirm = false;
+                                                    cx.notify();
+                                                }))
+                                                .child(cx.t("profiles", "keepEditing")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("re-confirm-discard")
+                                                .px(px(12.0))
+                                                .py(px(7.0))
+                                                .rounded(px(8.0))
+                                                .bg(p.destructive)
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(p.destructive_foreground)
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.rule_discard_confirm = false;
+                                                    this.state.update(cx, |s, cx| {
+                                                        s.close_active_modal(cx);
+                                                    });
+                                                }))
+                                                .child(cx.t("profiles", "discard")),
+                                        )
+                                    })
+                                    .when(!discard_confirm, |bar| {
+                                        bar.child(
+                                            div()
+                                                .id("re-cancel")
+                                                .px(px(14.0))
+                                                .py(px(7.0))
+                                                .rounded(px(8.0))
+                                                .bg(p.muted)
+                                                .text_xs()
+                                                .text_color(p.foreground)
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if rule_editor_dirty {
+                                                        this.rule_discard_confirm = true;
+                                                        cx.notify();
+                                                    } else {
+                                                        this.state.update(cx, |s, cx| {
+                                                            s.close_active_modal(cx);
+                                                        });
+                                                    }
+                                                }))
+                                                .child(cx.t("profiles", "cancel")),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id("re-save")
@@ -3688,6 +3841,7 @@ impl ProfilesPageView {
                                             .text_color(p.primary_foreground)
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.rule_discard_confirm = false;
                                                 if this.rule_yaml_mode {
                                                     let yaml = this.rule_yaml_input.read(cx).value().to_string();
                                                     let base = this.state.read(cx).visual_base_rules.clone();
@@ -3891,6 +4045,8 @@ impl ProfilesPageView {
         let p_d = p.clone();
         let st_close = self.state.clone();
         let st_copy = self.state.clone();
+        let st_line_copy = self.state.clone();
+        let copied_msg = cx.t("connections", "copied");
         let rendered_copy = rendered.clone();
 
         modal_backdrop("diff-backdrop", self.state.read(cx).closing_dialog,
@@ -3998,6 +4154,8 @@ impl ProfilesPageView {
                             .when(!side_by_side, |box_el| {
                                 let p_u = p_d.clone();
                                 let c_u = cached.clone();
+                                let st_cp = st_line_copy.clone();
+                                let cp_msg = copied_msg.clone();
                                 box_el
                                     .child(
                                         uniform_list("prof-config-diff-list", count, move |range, _, _| {
@@ -4021,16 +4179,27 @@ impl ProfilesPageView {
                                                     };
                                                     let long = txt.len() > 80;
                                                     let tip = txt.clone();
+                                                    let line_cp = txt.clone();
+                                                    let st_row = st_cp.clone();
+                                                    let msg_row = cp_msg.clone();
+                                                    let hover_bg = p_u.muted.opacity(0.45);
                                                     div()
                                                         .id(("cd-dl", i))
                                                         .h(px(20.0))
                                                         .px(px(6.0))
                                                         .bg(bg)
+                                                        .hover(move |st| st.bg(hover_bg))
+                                                        .cursor_pointer()
                                                         .font_family("Consolas")
                                                         .text_size(px(11.5))
                                                         .text_color(fg)
-                                                        .overflow_hidden()
+                                                        .overflow_x_scroll()
                                                         .whitespace_nowrap()
+                                                        .on_click(move |_, _, cx| {
+                                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(line_cp.to_string()));
+                                                            let m = msg_row.clone();
+                                                            st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
+                                                        })
                                                         .when(long, |el| el.tooltip(app_tooltip(tip)))
                                                         .child(format!("{}{}", prefix, txt))
                                                 })
@@ -4045,6 +4214,8 @@ impl ProfilesPageView {
                             .when(side_by_side, |box_el| {
                                 let paired = cached_paired.clone();
                                 let p_cnt = paired.len();
+                                let st_cp = st_line_copy.clone();
+                                let cp_msg = copied_msg.clone();
                                 box_el
                                     .child(
                                         uniform_list("prof-config-diff-sbs", p_cnt, move |range, _, _| {
@@ -4059,6 +4230,9 @@ impl ProfilesPageView {
                                                             None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new(), None),
                                                         };
                                                         let long = tip.as_ref().is_some_and(|t| t.len() > 45);
+                                                        let copy_txt = tip.clone();
+                                                        let st_row = st_cp.clone();
+                                                        let msg_row = cp_msg.clone();
                                                         div()
                                                             .id((side, i))
                                                             .flex_1()
@@ -4069,8 +4243,15 @@ impl ProfilesPageView {
                                                             .font_family("Consolas")
                                                             .text_size(px(11.0))
                                                             .text_color(fg)
-                                                            .overflow_hidden()
+                                                            .overflow_x_scroll()
                                                             .whitespace_nowrap()
+                                                            .when_some(copy_txt, |el, raw_t| {
+                                                                el.cursor_pointer().on_click(move |_, _, cx| {
+                                                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(raw_t.to_string()));
+                                                                    let m = msg_row.clone();
+                                                                    st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
+                                                                })
+                                                            })
                                                             .when(long, |el| {
                                                                 if let Some(t) = tip {
                                                                     el.tooltip(app_tooltip(t))

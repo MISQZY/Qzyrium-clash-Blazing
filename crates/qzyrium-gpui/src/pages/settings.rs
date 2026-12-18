@@ -4034,6 +4034,8 @@ impl SettingsPageView {
         let st_tab2 = self.state.clone();
         let st_sbs = self.state.clone();
         let st_copy = self.state.clone();
+        let st_line_copy = self.state.clone();
+        let copied_msg = cx.t("connections", "copied");
         let yaml_for_copy = yaml.clone();
 
         if show_diff {
@@ -4150,6 +4152,9 @@ impl SettingsPageView {
                                 let line_count = yaml_lines.len();
                                 let fg = p.foreground;
                                 let muted = p.muted_foreground;
+                                let hover_bg = p.muted.opacity(0.45);
+                                let st_cp = st_line_copy.clone();
+                                let cp_msg = copied_msg.clone();
                                 c.child(
                                     uniform_list("cp-yaml-list", line_count, move |range, _, _| {
                                         range
@@ -4157,6 +4162,9 @@ impl SettingsPageView {
                                             .map(|(i, line)| {
                                                 let long = line.len() > 80;
                                                 let tip = line.clone();
+                                                let line_cp = line.clone();
+                                                let st_row = st_cp.clone();
+                                                let msg_row = cp_msg.clone();
                                                 div()
                                                     .id(("cp-yl", i))
                                                     .h(px(19.0))
@@ -4164,10 +4172,17 @@ impl SettingsPageView {
                                                     .items_center()
                                                     .gap(px(10.0))
                                                     .px(px(6.0))
+                                                    .hover(move |st| st.bg(hover_bg))
+                                                    .cursor_pointer()
                                                     .font_family("Consolas")
                                                     .text_size(px(11.5))
-                                                    .overflow_hidden()
+                                                    .overflow_x_scroll()
                                                     .whitespace_nowrap()
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(line_cp.to_string()));
+                                                        let m = msg_row.clone();
+                                                        st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
+                                                    })
                                                     .when(long, |el| el.tooltip(app_tooltip(tip)))
                                                     .child(
                                                         div()
@@ -4190,6 +4205,8 @@ impl SettingsPageView {
                             .when(show_diff && !side_by_side, |c| {
                                 let p_u = p_d.clone();
                                 let cd_u = cached_diff.clone();
+                                let st_cp = st_line_copy.clone();
+                                let cp_msg = copied_msg.clone();
                                 c.child(
                                     uniform_list("cp-diff-list", diff_count, move |range, _, _| {
                                         range
@@ -4202,16 +4219,27 @@ impl SettingsPageView {
                                                 };
                                                 let long = txt.len() > 80;
                                                 let tip = txt.clone();
+                                                let line_cp = txt.clone();
+                                                let st_row = st_cp.clone();
+                                                let msg_row = cp_msg.clone();
+                                                let hover_bg = p_u.muted.opacity(0.45);
                                                 div()
                                                     .id(("cp-dl", i))
                                                     .h(px(20.0))
                                                     .px(px(6.0))
                                                     .bg(bg)
+                                                    .hover(move |st| st.bg(hover_bg))
+                                                    .cursor_pointer()
                                                     .font_family("Consolas")
                                                     .text_size(px(11.5))
                                                     .text_color(fg)
-                                                    .overflow_hidden()
+                                                    .overflow_x_scroll()
                                                     .whitespace_nowrap()
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(line_cp.to_string()));
+                                                        let m = msg_row.clone();
+                                                        st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
+                                                    })
                                                     .when(long, |el| el.tooltip(app_tooltip(tip)))
                                                     .child(format!("{}{}", pre, txt))
                                             })
@@ -4226,6 +4254,8 @@ impl SettingsPageView {
                             .when(show_diff && side_by_side, |c| {
                                 let paired = cached_paired.clone();
                                 let p_cnt = paired.len();
+                                let st_cp = st_line_copy.clone();
+                                let cp_msg = copied_msg.clone();
                                 c.child(
                                     uniform_list("cp-diff-sbs", p_cnt, move |range, _, _| {
                                         range
@@ -4239,6 +4269,9 @@ impl SettingsPageView {
                                                         None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new(), None),
                                                     };
                                                     let long = tip.as_ref().is_some_and(|t| t.len() > 45);
+                                                    let copy_txt = tip.clone();
+                                                    let st_row = st_cp.clone();
+                                                    let msg_row = cp_msg.clone();
                                                     div()
                                                         .id((side, i))
                                                         .flex_1()
@@ -4249,8 +4282,15 @@ impl SettingsPageView {
                                                         .font_family("Consolas")
                                                         .text_size(px(11.0))
                                                         .text_color(fg)
-                                                        .overflow_hidden()
+                                                        .overflow_x_scroll()
                                                         .whitespace_nowrap()
+                                                        .when_some(copy_txt, |el, raw_t| {
+                                                            el.cursor_pointer().on_click(move |_, _, cx| {
+                                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(raw_t.to_string()));
+                                                                let m = msg_row.clone();
+                                                                st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
+                                                            })
+                                                        })
                                                         .when(long, |el| {
                                                             if let Some(t) = tip {
                                                                 el.tooltip(app_tooltip(t))

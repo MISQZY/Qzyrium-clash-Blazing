@@ -3829,7 +3829,19 @@ impl AppState {
             let res = services
                 .tokio
                 .clone()
-                .spawn(async move { services.profiles.save_profile_content(&id, &content_c).await })
+                .spawn(async move {
+                    let custom_rules = services
+                        .profiles
+                        .get_profile_by_id(&id)
+                        .await
+                        .map(|p| p.custom_rules)
+                        .unwrap_or_default();
+                    services
+                        .hooks
+                        .validate_profile_yaml(content_c.clone(), custom_rules)
+                        .await?;
+                    services.profiles.save_profile_content(&id, &content_c).await
+                })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {

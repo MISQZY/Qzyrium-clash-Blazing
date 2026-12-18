@@ -804,6 +804,40 @@ impl DesktopHooks for DesktopBridgeHooks {
         })
     }
 
+    fn validate_profile_yaml(
+        &self,
+        profile_yaml: String,
+        custom_rules: Vec<qzyrium_core::CustomRuleItem>,
+    ) -> BoxFuture<Result<()>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let s = this.settings.get_value().await;
+            let builder = ActiveConfigBuilder::from_settings(s);
+            let rendered = builder.render_with_rules(&profile_yaml, &custom_rules)?;
+            let binary = this.supervisor.binary_path().await;
+            if binary.exists() {
+                tokio::fs::create_dir_all(&this.run_dir).await?;
+                let run_dir = this.run_dir.clone();
+                let bytes = rendered.into_bytes();
+                let temp_file = tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
+                    use std::io::Write;
+                    let mut f = tempfile::Builder::new()
+                        .prefix(".validate-yaml-")
+                        .suffix(".yaml")
+                        .tempfile_in(&run_dir)?;
+                    f.write_all(&bytes)?;
+                    f.flush()?;
+                    Ok(f)
+                })
+                .await??;
+                this.supervisor
+                    .validate_config(&this.run_dir, temp_file.path())
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+
     fn enter_core_only(&self) {
         let _ = self.core_only_tx.send(());
     }
@@ -1006,6 +1040,29 @@ impl DesktopBridgeHooks {
 
         #[cfg(windows)]
         if tun_enable && !is_elevated() {
+            // Pre-validate candidate config before stopping the local core or clearing SysProxy
+            // so switching SysProxy -> service TUN with a broken config leaves the session intact.
+            let pre_rendered = ActiveConfigBuilder::from_settings(s.clone())
+                .render_with_rules(&profile_yaml, &custom_rules)?;
+            if self.supervisor.binary_path().await.exists() {
+                tokio::fs::create_dir_all(&self.run_dir).await?;
+                let run_dir = self.run_dir.clone();
+                let bytes = pre_rendered.into_bytes();
+                let temp_file = tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
+                    use std::io::Write;
+                    let mut f = tempfile::Builder::new()
+                        .prefix(".validate-svc-")
+                        .suffix(".yaml")
+                        .tempfile_in(&run_dir)?;
+                    f.write_all(&bytes)?;
+                    f.flush()?;
+                    Ok(f)
+                })
+                .await??;
+                self.supervisor
+                    .validate_config(&self.run_dir, temp_file.path())
+                    .await?;
+            }
             self.ensure_tun_service_ready().await?;
             let _ = self.clear_proxy().await;
             self.supervisor.stop_graceful(&self.api_client).await?;

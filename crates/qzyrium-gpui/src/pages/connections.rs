@@ -2377,10 +2377,53 @@ fn render_connection_details_dialog(
 }
 
 fn extract_domain_suffix(host: &str) -> String {
-    let parts: Vec<&str> = host.split('.').filter(|s| !s.is_empty()).collect();
+    const TWO_LEVEL_SUFFIXES: &[&str] = &[
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
+        "com.au", "net.au", "org.au", "edu.au", "gov.au",
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+        "co.kr", "or.kr", "ne.kr",
+        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+        "com.br", "net.br", "org.br", "gov.br",
+        "com.ua", "org.ua", "net.ua", "gov.ua",
+        "com.tr", "org.tr", "net.tr", "gov.tr",
+        "com.sg", "com.hk", "com.tw", "org.tw",
+        "co.nz", "co.za", "co.in", "co.il",
+        "com.mx", "com.ar", "spb.ru", "msk.ru",
+    ];
+    let clean = host.trim().trim_end_matches('.');
+    let parts: Vec<&str> = clean.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 3 {
+        let last_two = format!(
+            "{}.{}",
+            parts[parts.len() - 2].to_ascii_lowercase(),
+            parts[parts.len() - 1].to_ascii_lowercase()
+        );
+        if TWO_LEVEL_SUFFIXES.contains(&last_two.as_str()) {
+            return format!(
+                "{}.{}.{}",
+                parts[parts.len() - 3],
+                parts[parts.len() - 2],
+                parts[parts.len() - 1]
+            );
+        }
+    }
     if parts.len() >= 2 {
         format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
     } else {
-        host.to_string()
+        clean.to_string()
+    }
+}
+
+#[cfg(test)]
+mod suffix_tests {
+    use super::extract_domain_suffix;
+
+    #[test]
+    fn handles_standard_and_two_level_public_suffixes() {
+        assert_eq!(extract_domain_suffix("sub.api.example.com"), "example.com");
+        assert_eq!(extract_domain_suffix("www.bbc.co.uk"), "bbc.co.uk");
+        assert_eq!(extract_domain_suffix("cdn.news.com.au"), "news.com.au");
+        assert_eq!(extract_domain_suffix("sub.site.spb.ru."), "site.spb.ru");
+        assert_eq!(extract_domain_suffix("localhost"), "localhost");
     }
 }
