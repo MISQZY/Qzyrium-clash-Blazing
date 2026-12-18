@@ -34,9 +34,12 @@ object HevTunBridge {
             // 24 KiB coroutine stack cuts per-socket native RAM by ~70% vs default 80 KiB
             appendLine("  task-stack-size: 24576")
             appendLine("  connect-timeout: 5000")
-            // 5-minute idle timeout keeps persistent push/messaging sockets (FCM, Telegram, etc.)
-            // alive without forcing reconnect storms and cellular radio wakeups every 30s.
-            appendLine("  read-write-timeout: 300000")
+            // Separate TCP vs UDP idle timeouts:
+            // - TCP 5 min keeps persistent push/messaging sockets (FCM, Telegram) alive without reconnect storms.
+            // - UDP 30s reaps ephemeral 1-packet DNS/STUN/QUIC/NTP relays 10x faster to cut RAM & GC wakeups.
+            appendLine("  tcp-read-write-timeout: 300000")
+            appendLine("  udp-read-write-timeout: 30000")
+            appendLine("  udp-copy-buffer-nums: 6")
             appendLine("  log-level: error")
             appendLine("tunnel:")
             appendLine("  name: tun0")

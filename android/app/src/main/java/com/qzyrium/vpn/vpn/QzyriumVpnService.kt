@@ -245,19 +245,38 @@ class QzyriumVpnService : VpnService() {
     private var screenReceiverRegistered: Boolean = false
     private var networkCallbackRegistered: Boolean = false
 
+    private val networkLock = Any()
+    private val availableUnderlyingNetworks = LinkedHashMap<Network, NetworkCapabilities>()
+
     @Volatile
     private var lastUnderlyingNetwork: Network? = null
 
-    private fun updateUnderlyingNetwork(network: Network?, closeStaleOnSwitch: Boolean) {
-        val prev = lastUnderlyingNetwork
-        if (network == prev) return
-        lastUnderlyingNetwork = network
-        runCatching {
-            setUnderlyingNetworks(if (network != null) arrayOf(network) else null)
+    private fun networkPriority(caps: NetworkCapabilities): Int {
+        val validatedBonus = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
+        val transportScore = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 30
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 20
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 10
+            else -> 1
         }
-        if (closeStaleOnSwitch && prev != null && network != null && _snapshot.value.state == VpnConnectionState.CONNECTED) {
+        return validatedBonus + transportScore
+    }
+
+    private fun selectBestUnderlyingNetwork(closeStaleOnSwitch: Boolean) {
+        val best = synchronized(networkLock) {
+            availableUnderlyingNetworks.entries
+                .maxByOrNull { networkPriority(it.value) }
+                ?.key
+        }
+        val prev = lastUnderlyingNetwork
+        if (best == prev) return
+        lastUnderlyingNetwork = best
+        runCatching {
+            setUnderlyingNetworks(if (best != null) arrayOf(best) else null)
+        }
+        if (closeStaleOnSwitch && prev != null && best != null && _snapshot.value.state == VpnConnectionState.CONNECTED) {
             // Drop dead sockets bound to the previous interface (e.g. Wi-Fi -> 5G handoff)
-            // so apps reconnect immediately instead of spinning retries against timed-out sockets.
+            // only when the highest-priority underlying transport actually changes.
             scope.launch {
                 apiClient.closeAllConnections()
             }
@@ -266,20 +285,34 @@ class QzyriumVpnService : VpnService() {
 
     private val underlyingNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            updateUnderlyingNetwork(network, closeStaleOnSwitch = true)
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val caps = cm?.getNetworkCapabilities(network) ?: return
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
+            synchronized(networkLock) {
+                availableUnderlyingNetworks[network] = caps
+            }
+            selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                updateUnderlyingNetwork(network, closeStaleOnSwitch = true)
+            if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) {
+                return
             }
+            synchronized(networkLock) {
+                availableUnderlyingNetworks[network] = networkCapabilities
+            }
+            selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
         }
 
         override fun onLost(network: Network) {
-            if (lastUnderlyingNetwork != network) return
-            val cm = getSystemService(ConnectivityManager::class.java)
-            val fallback = cm?.activeNetwork?.takeIf { it != network }
-            updateUnderlyingNetwork(fallback, closeStaleOnSwitch = true)
+            val removed = synchronized(networkLock) {
+                availableUnderlyingNetworks.remove(network) != null
+            }
+            if (removed) {
+                selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
+            }
         }
     }
 
@@ -293,7 +326,14 @@ class QzyriumVpnService : VpnService() {
         runCatching {
             cm.registerNetworkCallback(req, underlyingNetworkCallback)
             networkCallbackRegistered = true
-            updateUnderlyingNetwork(cm.activeNetwork, closeStaleOnSwitch = false)
+            val active = cm.activeNetwork
+            val caps = active?.let { cm.getNetworkCapabilities(it) }
+            if (active != null && caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                synchronized(networkLock) {
+                    availableUnderlyingNetworks[active] = caps
+                }
+            }
+            selectBestUnderlyingNetwork(closeStaleOnSwitch = false)
         }
     }
 
@@ -302,6 +342,9 @@ class QzyriumVpnService : VpnService() {
         val cm = getSystemService(ConnectivityManager::class.java)
         runCatching { cm?.unregisterNetworkCallback(underlyingNetworkCallback) }
         networkCallbackRegistered = false
+        synchronized(networkLock) {
+            availableUnderlyingNetworks.clear()
+        }
         lastUnderlyingNetwork = null
         runCatching { setUnderlyingNetworks(null) }
     }
@@ -328,8 +371,10 @@ class QzyriumVpnService : VpnService() {
                     val pm = getSystemService(PowerManager::class.java)
                     if (pm?.isDeviceIdleMode == true) {
                         closeTrafficSocket("Device entered Doze")
-                        apiClient.evictIdleConnections()
-                        runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
+                        scope.launch {
+                            apiClient.evictIdleConnections()
+                            runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
+                        }
                     }
                 }
             }
@@ -755,11 +800,9 @@ class QzyriumVpnService : VpnService() {
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // Inherit actual cellular/Wi-Fi metered status so Android does not trigger
-                // unmetered cloud backups / Play Store updates / media prefetch over LTE/5G.
-                val cm = getSystemService(ConnectivityManager::class.java)
-                val isMetered = cm?.isActiveNetworkMetered == true
-                builder.setMetered(isMetered)
+                // Passing false lets Android dynamically inherit the metered state from the active
+                // underlying network reported via setUnderlyingNetworks() across Wi-Fi <-> 5G handoffs.
+                builder.setMetered(false)
             }
 
             // VpnService.Builder forbids mixing addAllowedApplication and addDisallowedApplication.

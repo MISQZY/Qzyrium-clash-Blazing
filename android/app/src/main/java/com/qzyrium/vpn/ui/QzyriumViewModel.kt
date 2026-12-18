@@ -2,6 +2,7 @@ package com.qzyrium.vpn.ui
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -125,6 +126,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     companion object {
         private const val GITHUB_RELEASES_URL = "https://github.com/MISQZY/Qzyrium-clash-Blazing/releases"
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+        private const val PREFS_CACHE_NAME = "qzyrium_power_cache"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_ORIGIN_JSON = "cached_origin_json"
+        private const val KEY_ORIGIN_TS_MS = "cached_origin_ts_ms"
+        private const val SILENT_UPDATE_MIN_INTERVAL_MS = 6L * 60L * 60L * 1000L
+        private const val ORIGIN_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
         private val ALLOWED_UPDATE_HOSTS = setOf(
             "github.com",
             "objects.githubusercontent.com",
@@ -326,7 +333,6 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
             }
-            ProfileLogoCache.clearMemory()
         }
     }
 
@@ -343,7 +349,6 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
             }
-            ProfileLogoCache.clearMemory()
         }
     }
 
@@ -1133,6 +1138,15 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
 
     fun checkAppUpdate(silent: Boolean) {
         if (_uiState.value.checkingAppUpdate) return
+        if (silent) {
+            val prefs = getApplication<Application>()
+                .getSharedPreferences(PREFS_CACHE_NAME, Context.MODE_PRIVATE)
+            val lastCheck = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+            if (lastCheck > 0L && System.currentTimeMillis() - lastCheck < SILENT_UPDATE_MIN_INTERVAL_MS) {
+                initialUpdateCheckSucceeded = true
+                return
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(checkingAppUpdate = true) }
             try {
@@ -1143,6 +1157,13 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 }
                 result.onSuccess { info ->
                     initialUpdateCheckSucceeded = true
+                    runCatching {
+                        getApplication<Application>()
+                            .getSharedPreferences(PREFS_CACHE_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putLong(KEY_LAST_UPDATE_CHECK_MS, System.currentTimeMillis())
+                            .apply()
+                    }
                     val current = BuildConfig.VERSION_NAME.trim().trimStart('v', 'V')
                     val hasNewer = info.version.isNotBlank() && compareSemver(info.version, current) > 0
                     val isNewNotice = _uiState.value.appUpdateVersion != info.version
@@ -1552,7 +1573,23 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         if (globeOriginFetched || _uiState.value.vpn.state == VpnConnectionState.CONNECTED) return
         globeOriginFetched = true
         viewModelScope.launch(Dispatchers.IO) {
-            val point = fetchOriginFromEndpoints()
+            val prefs = getApplication<Application>()
+                .getSharedPreferences(PREFS_CACHE_NAME, Context.MODE_PRIVATE)
+            val cachedTs = prefs.getLong(KEY_ORIGIN_TS_MS, 0L)
+            val cachedRaw = prefs.getString(KEY_ORIGIN_JSON, null)
+            val cachedPoint = if (!cachedRaw.isNullOrBlank() && System.currentTimeMillis() - cachedTs < ORIGIN_CACHE_TTL_MS) {
+                runCatching { json.decodeFromString<GlobePoint>(cachedRaw) }.getOrNull()
+            } else {
+                null
+            }
+            val point = cachedPoint ?: fetchOriginFromEndpoints()?.also { fresh ->
+                runCatching {
+                    prefs.edit()
+                        .putString(KEY_ORIGIN_JSON, json.encodeToString(GlobePoint.serializer(), fresh))
+                        .putLong(KEY_ORIGIN_TS_MS, System.currentTimeMillis())
+                        .apply()
+                }
+            }
             if (point != null) {
                 cachedGlobeOrigin = point
                 if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {

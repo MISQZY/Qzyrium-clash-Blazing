@@ -232,15 +232,25 @@ impl ActiveConfigBuilder {
             doc["find-process-mode"] = json!("off");
             doc["geodata-loader"] = json!("memconservative");
             doc["geo-auto-update"] = json!(false);
-            if doc.get("keep-alive-idle").is_none() {
+            // Clamp aggressive desktop keep-alive intervals even when already set by a remote
+            // profile YAML (e.g. 15-30s probes keep LTE/5G radios stuck in high-power RRC tail).
+            let keep_alive_idle = doc
+                .get("keep-alive-idle")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            if keep_alive_idle < 600 {
                 doc["keep-alive-idle"] = json!(600);
             }
-            if doc.get("keep-alive-interval").is_none() {
+            let keep_alive_interval = doc
+                .get("keep-alive-interval")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            if keep_alive_interval < 60 {
                 doc["keep-alive-interval"] = json!(60);
             }
-            if doc.get("tcp-concurrent").is_none() {
-                doc["tcp-concurrent"] = json!(false);
-            }
+            // Force-disable Happy-Eyeballs parallel TCP dialing on mobile so every outbound dial
+            // does not multiply cellular radio wakeups, TLS handshakes, and sockets.
+            doc["tcp-concurrent"] = json!(false);
             // HevTunBridge mapdns already handles Fake-IP in RAM on Android; avoid flash disk
             // writes on every DNS lookup by disabling Mihomo's cache.db fake-ip persistence.
             let profile_map = doc
@@ -265,10 +275,12 @@ impl ActiveConfigBuilder {
                         .to_ascii_lowercase();
                     if matches!(gtype.as_str(), "url-test" | "fallback" | "load-balance") {
                         obj.insert("lazy".to_string(), json!(true));
-                        if let Some(interval) = obj.get("interval").and_then(|v| v.as_u64()) {
-                            if interval > 0 && interval < 600 {
-                                obj.insert("interval".to_string(), json!(600));
-                            }
+                        let interval = obj
+                            .get("interval")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(300);
+                        if interval < 600 {
+                            obj.insert("interval".to_string(), json!(600));
                         }
                     }
                 }
@@ -617,6 +629,9 @@ proxies:
     port: 443
     cipher: aes-256-gcm
     password: secret
+tcp-concurrent: true
+keep-alive-idle: 15
+keep-alive-interval: 30
 proxy-groups:
   - name: Auto
     type: url-test
