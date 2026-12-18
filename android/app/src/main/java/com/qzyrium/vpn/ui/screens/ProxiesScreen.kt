@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.countryCodeToFlag
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DelayBadge
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
@@ -345,15 +346,43 @@ fun ProxiesScreen(
             onPrimaryAction = if (state.serviceCheckRunning) null else onOpenServiceCheck,
         ) {
             state.serviceCheckIp?.let { ip ->
-                Text(
-                    text = "${ip.ip} · ${ip.country} (${ip.countryCode})",
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    color = c.primary,
-                    fontSize = 15.sp,
-                )
-                if (ip.isp.isNotBlank()) {
-                    Text(ip.isp, fontSize = 14.sp, color = c.mutedForeground)
+                val flag = countryCodeToFlag(ip.countryCode)
+                val locationLine = buildList {
+                    val countryLabel = buildString {
+                        if (flag.isNotEmpty()) append("$flag ")
+                        if (ip.country.isNotBlank()) append(ip.country)
+                        if (ip.countryCode.isNotBlank()) {
+                            if (ip.country.isNotBlank()) append(" (${ip.countryCode})") else append(ip.countryCode)
+                        }
+                    }.trim()
+                    if (countryLabel.isNotEmpty()) add(countryLabel)
+                    if (ip.city.isNotBlank()) add(ip.city)
+                    if (ip.isp.isNotBlank()) add(ip.isp)
+                }.joinToString(" · ")
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.muted.copy(alpha = 0.45f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = if (flag.isNotEmpty()) "$flag ${ip.ip}" else ip.ip,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.primary,
+                        fontSize = 15.sp,
+                    )
+                    if (locationLine.isNotEmpty()) {
+                        Text(
+                            text = locationLine,
+                            fontSize = 13.sp,
+                            color = c.mutedForeground,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             if (state.serviceCheckRunning) {
@@ -364,28 +393,74 @@ fun ProxiesScreen(
                 )
             } else {
                 for (res in state.serviceCheckResults) {
+                    val regionFlag = countryCodeToFlag(res.region)
+                    val regionLabel = when {
+                        regionFlag.isNotEmpty() && res.region.isNotBlank() -> "$regionFlag ${res.region}"
+                        res.region.isNotBlank() -> res.region
+                        else -> ""
+                    }
+                    val badgeColor = when (res.statusKind) {
+                        "available" -> c.primary
+                        "restricted", "challenged" -> c.warning
+                        else -> c.destructive
+                    }
+                    val badgeText = when (res.statusKind) {
+                        "available" -> tr("Доступно", "Available")
+                        "restricted" -> tr("Ограничено", "Restricted")
+                        "challenged" -> tr("Капча", "CAPTCHA")
+                        "unreachable" -> tr("Недоступно", "Unreachable")
+                        else -> tr("Заблокировано", "Blocked")
+                    }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.muted.copy(alpha = 0.28f))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = res.name,
-                            fontSize = 15.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
                             color = c.foreground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        if (regionLabel.isNotEmpty()) {
+                            Text(
+                                text = regionLabel,
+                                fontSize = 13.sp,
+                                color = c.foreground,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                         Text(
-                            text = "${res.statusText} (${res.latencyMs} ms)",
-                            fontSize = 14.sp,
+                            text = "${res.latencyMs} ms",
+                            fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace,
-                            color = if (res.available) c.primary else c.destructive,
+                            color = c.mutedForeground,
                             maxLines = 1,
                             softWrap = false,
                         )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(badgeColor.copy(alpha = 0.14f))
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = badgeText,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = badgeColor,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }

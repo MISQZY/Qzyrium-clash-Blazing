@@ -161,16 +161,31 @@ data class ExitIpInfo(
     val ip: String,
     val country: String,
     val countryCode: String,
-    val isp: String,
+    val city: String = "",
+    val isp: String = "",
 )
 
 data class ServiceCheckResultItem(
     val id: String,
     val name: String,
     val available: Boolean,
+    val statusKind: String = if (available) "available" else "blocked", // "available" | "restricted" | "challenged" | "blocked" | "unreachable"
     val statusText: String,
+    val region: String = "",
     val latencyMs: Long,
 )
+
+/**
+ * Converts a 2-letter ISO-3166-1 alpha-2 country code (e.g. "DE", "US") into its
+ * Unicode Regional Indicator flag emoji ("🇩🇪", "🇺🇸"), or empty string if invalid.
+ */
+fun countryCodeToFlag(code: String?): String {
+    val clean = code?.trim()?.uppercase(Locale.US) ?: return ""
+    if (clean.length != 2 || clean[0] !in 'A'..'Z' || clean[1] !in 'A'..'Z') return ""
+    val first = 0x1F1E6 + (clean[0] - 'A')
+    val second = 0x1F1E6 + (clean[1] - 'A')
+    return String(Character.toChars(first)) + String(Character.toChars(second))
+}
 
 @Serializable
 data class LogEntry(
