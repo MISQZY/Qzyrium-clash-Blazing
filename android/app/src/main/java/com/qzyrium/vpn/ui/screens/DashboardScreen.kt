@@ -191,7 +191,9 @@ fun DashboardScreen(
                 ) {
                     QzyriumGlobe(
                         connected = connected,
+                        globeLocations = state.globeLocations,
                         interactive = true,
+                        autoRotate = false,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -284,7 +286,9 @@ fun DashboardScreen(
             ) {
                 QzyriumGlobe(
                     connected = connected,
+                    globeLocations = state.globeLocations,
                     interactive = true,
+                    autoRotate = false,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -1024,7 +1028,9 @@ private fun TvDashboardLayout(
             ) {
                 QzyriumGlobe(
                     connected = connected,
+                    globeLocations = state.globeLocations,
                     interactive = false,
+                    autoRotate = true,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

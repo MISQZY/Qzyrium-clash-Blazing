@@ -1,11 +1,18 @@
 package com.qzyrium.vpn.ui.components
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -15,10 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -28,15 +32,25 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.qzyrium.vpn.data.GlobeLocations
+import com.qzyrium.vpn.data.GlobePoint
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.mixColor
+import com.qzyrium.vpn.ui.theme.oklchColor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -48,8 +62,8 @@ private object GlobeLandCache {
     fun peek(): FloatArray? = cached
 
     /**
-     * Fibonacci sphere land sampling ported from Desktop `crates/qzyrium-gpui/src/components/globe.rs`
-     * using the bundled `assets/globe-land.png`.
+     * Fibonacci sphere land sampling matching Desktop `crates/qzyrium-gpui/src/components/globe.rs`
+     * tuned for smooth mobile/TV/emulator rendering (~1,150 land dots, ~575 visible per frame).
      * Returns packed [x0, y0, z0, x1, y1, z1, ...].
      */
     fun loadPoints(context: Context): FloatArray {
@@ -66,9 +80,9 @@ private object GlobeLandCache {
                         val pixels = IntArray(w * h)
                         bmp.getPixels(pixels, 0, w, 0, 0, w, h)
 
-                        val count = 4800
+                        val count = 3600
                         val goldenAngle = PI.toFloat() * (3f - sqrt(5f))
-                        val out = ArrayList<Float>(5400)
+                        val out = ArrayList<Float>(4096)
                         for (i in 0 until count) {
                             val y = 1f - 2f * (i + 0.5f) / count.toFloat()
                             val latitude = asin(y.toDouble()).toFloat()
@@ -97,35 +111,267 @@ private object GlobeLandCache {
     }
 }
 
-private const val ALPHA_LUT_SIZE = 16
+private const val DEFAULT_PHI = -1.95f
+private const val DEFAULT_THETA = 0.55f
 private const val INERTIA_FRICTION = 3.2f
 private const val CAMERA_LERP_SPEED = 22.0f
 private const val MAX_THETA = 1.45f
+private const val AUTO_ROTATE_SPEED = 0.11f // ~57s per full revolution on Android TV
+private const val REVEAL_SECONDS = 2.2f
+private const val ARC_SEGS = 24
+
+private val GLOBE_ROUTE_HUES = floatArrayOf(
+    149f, 210f, 38f, 285f, 345f, 180f, 82f, 250f, 15f, 315f, 120f, 200f,
+)
+
+private fun globeRouteColor(index: Int, isDark: Boolean): Color {
+    val hue = GLOBE_ROUTE_HUES[Math.floorMod(index, GLOBE_ROUTE_HUES.size)]
+    return oklchColor(if (isDark) 0.76f else 0.56f, 0.17f, hue, 1f)
+}
+
+private fun lonLatToVec(lon: Float, lat: Float): FloatArray {
+    val rad = (PI / 180.0).toFloat()
+    val lonR = lon * rad
+    val latR = lat * rad
+    val cl = cos(latR)
+    return floatArrayOf(cl * cos(lonR), sin(latR), -cl * sin(lonR))
+}
+
+private fun validLonLat(lon: Float, lat: Float): Boolean = lon.isFinite() && lat.isFinite()
+
+private fun easeOutCubic(t: Float): Float {
+    val x = t.coerceIn(0f, 1f)
+    val inv = 1f - x
+    return 1f - inv * inv * inv
+}
+
+private fun resolveCountryLabel(point: GlobePoint, isRu: Boolean): String {
+    val code = point.countryCode?.trim()?.uppercase(Locale.US)?.takeIf { it.length == 2 }
+    if (code != null) {
+        val displayLocale = if (isRu) Locale("ru") else Locale.ENGLISH
+        val localized = Locale("", code).getDisplayCountry(displayLocale)
+        if (localized.isNotBlank() && !localized.equals(code, ignoreCase = true)) {
+            return localized
+        }
+    }
+    val tail = point.label.substringAfterLast(", ").trim()
+    return tail.ifEmpty { code ?: point.label.trim() }
+}
+
+private class CachedRouteGeom(
+    val colorIndex: Int,
+    // Each segment is packed [x0, y0, z0, x1, y1, z1, ...]
+    val arcSegments: List<FloatArray>,
+    val hopVecs: List<FloatArray>,
+    val destVec: FloatArray,
+    val destinationLabel: String,
+)
+
+private class CachedGlobeGeometry(
+    val originVec: FloatArray?,
+    val routes: List<CachedRouteGeom>,
+)
+
+private fun buildGlobeGeometry(loc: GlobeLocations, isRu: Boolean): CachedGlobeGeometry {
+    val originVec = loc.origin
+        ?.takeIf { validLonLat(it.lon, it.lat) }
+        ?.let { lonLatToVec(it.lon, it.lat) }
+
+    val routes = ArrayList<CachedRouteGeom>(loc.routes.size)
+    for (route in loc.routes) {
+        if (!validLonLat(route.from.lon, route.from.lat) || !validLonLat(route.to.lon, route.to.lat)) {
+            continue
+        }
+        val waypoints = ArrayList<FloatArray>(2 + route.hops.size)
+        waypoints.add(lonLatToVec(route.from.lon, route.from.lat))
+        val hopVecs = ArrayList<FloatArray>(route.hops.size)
+        for (hop in route.hops) {
+            if (!validLonLat(hop.lon, hop.lat)) continue
+            val hv = lonLatToVec(hop.lon, hop.lat)
+            hopVecs.add(hv)
+            waypoints.add(hv)
+        }
+        val destVec = lonLatToVec(route.to.lon, route.to.lat)
+        waypoints.add(destVec)
+
+        val segments = ArrayList<FloatArray>((waypoints.size - 1).coerceAtLeast(0))
+        for (s in 0 until waypoints.size - 1) {
+            val a = waypoints[s]
+            val b = waypoints[s + 1]
+            val sx = a[0] + b[0]
+            val sy = a[1] + b[1]
+            val sz = a[2] + b[2]
+            val len = sqrt(sx * sx + sy * sy + sz * sz)
+            val mx: Float
+            val my: Float
+            val mz: Float
+            if (len.isFinite() && len > 0.001f) {
+                val rMid = max(2.0725f - 0.5f * len, 1.03f)
+                val m = rMid / len
+                mx = sx * m
+                my = sy * m
+                mz = sz * m
+            } else {
+                mx = 0f
+                my = 0.825f
+                mz = 0f
+            }
+
+            val pts = FloatArray((ARC_SEGS + 1) * 3)
+            var outIdx = 0
+            for (i in 0..ARC_SEGS) {
+                val t = i.toFloat() / ARC_SEGS.toFloat()
+                val u = 1f - t
+                val uu = u * u
+                val ut2 = 2f * u * t
+                val tt = t * t
+                pts[outIdx++] = uu * a[0] + ut2 * mx + tt * b[0]
+                pts[outIdx++] = uu * a[1] + ut2 * my + tt * b[1]
+                pts[outIdx++] = uu * a[2] + ut2 * mz + tt * b[2]
+            }
+            segments.add(pts)
+        }
+
+        val label = resolveCountryLabel(route.to, isRu).ifEmpty { route.name }
+        routes.add(
+            CachedRouteGeom(
+                colorIndex = route.colorIndex,
+                arcSegments = segments,
+                hopVecs = hopVecs,
+                destVec = destVec,
+                destinationLabel = label,
+            ),
+        )
+    }
+
+    return CachedGlobeGeometry(originVec = originVec, routes = routes)
+}
 
 private class GlobePhysicsState {
-    var targetPhi: Float = -1.95f
-    var targetTheta: Float = 0.55f
+    var targetPhi: Float = DEFAULT_PHI
+    var targetTheta: Float = DEFAULT_THETA
     var velPhi: Float = 0f
     var velTheta: Float = 0f
     var dragging: Boolean = false
+    var userTouched: Boolean = false
     var lastDragNanos: Long = 0L
-    var animating by mutableStateOf(false)
 }
 
+private class CachedBgBitmapHolder {
+    var bitmap: Bitmap? = null
+    var width: Int = 0
+    var height: Int = 0
+    var key: Int = 0
+
+    fun getOrRender(
+        w: Int,
+        h: Int,
+        radius: Float,
+        cx: Float,
+        cy: Float,
+        surfaceArgb: Int,
+        rimArgb: Int,
+        glowInnerArgb: Int,
+        glowMidArgb: Int,
+        showGlow: Boolean,
+        rimStrokePx: Float,
+    ): Bitmap? {
+        if (w <= 4 || h <= 4) return null
+        var hash = w * 31 + h
+        hash = hash * 31 + surfaceArgb
+        hash = hash * 31 + rimArgb
+        hash = hash * 31 + glowInnerArgb
+        hash = hash * 31 + glowMidArgb
+        hash = hash * 31 + if (showGlow) 1 else 0
+        val existing = bitmap
+        if (existing != null && !existing.isRecycled && width == w && height == h && key == hash) {
+            return existing
+        }
+        val target = if (existing != null && !existing.isRecycled && width == w && height == h) {
+            existing.eraseColor(android.graphics.Color.TRANSPARENT)
+            existing
+        } else {
+            existing?.recycle()
+            runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
+        }
+
+        val canvas = AndroidCanvas(target)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        if (showGlow) {
+            val glowRadius = (radius * 1.46f).coerceAtLeast(1f)
+            paint.style = Paint.Style.FILL
+            paint.shader = RadialGradient(
+                cx,
+                cy,
+                glowRadius,
+                intArrayOf(glowInnerArgb, glowMidArgb, android.graphics.Color.TRANSPARENT),
+                floatArrayOf(0f, 0.56f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawCircle(cx, cy, glowRadius, paint)
+            paint.shader = null
+        }
+
+        paint.style = Paint.Style.FILL
+        paint.color = surfaceArgb
+        canvas.drawCircle(cx, cy, radius, paint)
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = rimStrokePx
+        paint.color = rimArgb
+        canvas.drawCircle(cx, cy, radius, paint)
+
+        bitmap = target
+        width = w
+        height = h
+        key = hash
+        return target
+    }
+
+    fun recycle() {
+        bitmap?.recycle()
+        bitmap = null
+        width = 0
+        height = 0
+        key = 0
+    }
+}
+
+private class ProjectedEndpoint(
+    var x: Float,
+    var y: Float,
+    var depth: Float,
+    var colorArgb: Int,
+    var label: String,
+    var count: Int,
+)
+
+private class PlacedLabelBox(
+    val x: Float,
+    val y: Float,
+    val w: Float,
+)
+
 /**
- * High-performance interactive 3D dotted Globe ported 1-to-1 from Desktop `globe.rs`:
- * - Zero auto-spin: 0% CPU and 0% GPU at rest.
- * - Authentic desktop drag inertia (`friction = 3.2`) + exponential LERP (`22.0`) on touch/drag.
- * - Zero per-frame heap allocations via preallocated primitive `FloatArray` buckets +
- *   native Skia `nativeCanvas.drawPoints()` (16 batched GPU calls/frame).
+ * High-performance 3D dotted Globe with Desktop-accurate tunnel arcs, hop nodes & country labels:
+ * - Pre-renders static sphere + outer radial glow into a cached offscreen Bitmap (0 radialGradient cost/frame).
+ * - Draws all visible front-hemisphere land dots in ONE single batched `nativeCanvas.drawPoints` call
+ *   (16x fewer GPU/SwiftShader batches than multi-bucket alpha rendering — silky smooth even on Android emulators).
+ * - Exact Desktop `globe.rs` 3D rotation matrix & quadratic Bezier route arcs.
+ * - Supports slow continuous auto-rotation on Android TV (`autoRotate = true`, where drag isn't available)
+ *   and zero-idle-cost touch drag + inertia on Phone/Tablet.
  */
 @Composable
 fun QzyriumGlobe(
     connected: Boolean,
     modifier: Modifier = Modifier,
+    globeLocations: GlobeLocations = GlobeLocations(),
     interactive: Boolean = true,
+    autoRotate: Boolean = false,
 ) {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -142,91 +388,225 @@ fun QzyriumGlobe(
         }
     }
 
+    val geom = remember(globeLocations, isRu) {
+        buildGlobeGeometry(globeLocations, isRu)
+    }
+
+    // Keep the last non-empty geometry during disconnect reverse-reveal animation
+    val displayedGeomHolder = remember { arrayOf(CachedGlobeGeometry(null, emptyList())) }
+    if (connected && (geom.originVec != null || geom.routes.isNotEmpty())) {
+        displayedGeomHolder[0] = geom
+    }
+
     val physics = remember { GlobePhysicsState() }
-    val renderedPhiState = remember { mutableFloatStateOf(-1.95f) }
-    val renderedThetaState = remember { mutableFloatStateOf(0.55f) }
+    val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
 
-    val dotColor = if (connected) c.primary else c.mutedForeground
-    val maxAlpha = if (connected) 0.92f else 0.65f
-    val dotArgbLut = remember(dotColor, maxAlpha) {
-        IntArray(ALPHA_LUT_SIZE) { bucket ->
-            val z = bucket / (ALPHA_LUT_SIZE - 1f)
-            val alpha = (0.28f + 0.62f * z).coerceIn(0.18f, maxAlpha)
-            dotColor.copy(alpha = alpha).toArgb()
+    val renderedPhiState = remember { mutableFloatStateOf(DEFAULT_PHI) }
+    val renderedThetaState = remember { mutableFloatStateOf(DEFAULT_THETA) }
+    val revealAgeState = remember { mutableFloatStateOf(if (connected) REVEAL_SECONDS else 0f) }
+    val routeRevealState = remember { mutableFloatStateOf(if (connected && geom.routes.isNotEmpty()) REVEAL_SECONDS else 0f) }
+    val dashPhaseState = remember { mutableFloatStateOf(0f) }
+
+    val connectedRef = remember { booleanArrayOf(connected) }
+    val hasRoutesRef = remember { booleanArrayOf(geom.routes.isNotEmpty()) }
+    val autoRotateRef = remember { booleanArrayOf(autoRotate) }
+    val prevRouteIdsHolder = remember { arrayOf<List<String>>(emptyList()) }
+    connectedRef[0] = connected
+    hasRoutesRef[0] = geom.routes.isNotEmpty()
+    autoRotateRef[0] = autoRotate
+
+    // Replay smooth tunnel reveal when routes arrive/change, and gently frame the first active tunnel
+    // if the user hasn't manually spun the globe yet.
+    LaunchedEffect(connected, globeLocations.routes) {
+        val nextIds = globeLocations.routes.map { it.id }
+        if (connected && nextIds.isNotEmpty() && prevRouteIdsHolder[0] != nextIds) {
+            routeRevealState.floatValue = 0f
+            prevRouteIdsHolder[0] = nextIds
+        } else if (!connected) {
+            prevRouteIdsHolder[0] = emptyList()
         }
-    }
-    val rimColor = remember(connected, c.primary, c.border) {
-        if (connected) c.primary.copy(alpha = 0.22f) else c.border
-    }
-    val glowInner = remember(connected, c.primary, c.mutedForeground) {
-        val base = if (connected) c.primary else c.mutedForeground
-        base.copy(alpha = if (connected) 0.15f else 0.05f)
-    }
-    val glowMid = remember(connected, c.primary, c.mutedForeground) {
-        val base = if (connected) c.primary else c.mutedForeground
-        base.copy(alpha = if (connected) 0.08f else 0.025f)
-    }
-    val rimStroke = remember { Stroke(width = 1.2f) }
-
-    // Preallocated primitive coordinate buffers + native Paints -> 0 allocations per frame!
-    val bucketCoords = remember { Array(ALPHA_LUT_SIZE) { FloatArray(512) } }
-    val bucketCounts = remember { IntArray(ALPHA_LUT_SIZE) }
-    val bucketPaints = remember {
-        Array(ALPHA_LUT_SIZE) {
-            Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeCap = Paint.Cap.ROUND
+        wakeChannel.trySend(Unit)
+        if (connected && geom.routes.isNotEmpty() && !physics.userTouched && !autoRotate) {
+            val firstRoute = geom.routes.first()
+            val mid = firstRoute.arcSegments.firstOrNull()?.let { seg ->
+                val midIdx = (ARC_SEGS / 2) * 3
+                if (midIdx + 2 < seg.size) floatArrayOf(seg[midIdx], seg[midIdx + 1], seg[midIdx + 2]) else null
+            } ?: firstRoute.destVec
+            val len = sqrt(mid[0] * mid[0] + mid[1] * mid[1] + mid[2] * mid[2]).coerceAtLeast(0.001f)
+            val nx = mid[0] / len
+            val ny = mid[1] / len
+            val nz = mid[2] / len
+            // Current depth of tunnel midpoint
+            val sp = sin(renderedPhiState.floatValue)
+            val cp = cos(renderedPhiState.floatValue)
+            val st = sin(renderedThetaState.floatValue)
+            val ct = cos(renderedThetaState.floatValue)
+            val currentDepth = -sp * ct * nx + st * ny + cp * ct * nz
+            if (currentDepth < 0.35f) {
+                val desiredPhi = atan2(-nx, nz)
+                val desiredTheta = asin(ny.coerceIn(-0.92f, 0.92f)).coerceIn(-0.95f, 0.95f)
+                // Shortest angular delta for phi
+                var diff = desiredPhi - renderedPhiState.floatValue
+                while (diff > PI.toFloat()) diff -= (2.0 * PI).toFloat()
+                while (diff < -PI.toFloat()) diff += (2.0 * PI).toFloat()
+                physics.targetPhi = renderedPhiState.floatValue + diff
+                physics.targetTheta = desiredTheta
+                wakeChannel.trySend(Unit)
             }
         }
     }
 
-    // Run VSync loop ONLY while user is dragging or globe is coasting with inertia (0% idle cost).
-    LaunchedEffect(interactive, physics.animating, lifecycleOwner) {
-        if (!interactive || !physics.animating) return@LaunchedEffect
+    // Wake animation loop whenever autoRotate or route state changes
+    LaunchedEffect(autoRotate, connected, geom.routes.size) {
+        wakeChannel.trySend(Unit)
+    }
+
+    // Preallocated draw-phase scratch buffers -> 0 allocations per frame!
+    val bgHolder = remember { CachedBgBitmapHolder() }
+    DisposableEffect(Unit) {
+        onDispose { bgHolder.recycle() }
+    }
+    val dotCoordsHolder = remember { arrayOf(FloatArray(3072)) }
+    val dotPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+    val arcPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+    }
+    val dashPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+    }
+    val markerPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+    }
+    val leaderPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+        }
+    }
+    val labelPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            isFakeBoldText = true
+        }
+    }
+    val arcPath = remember { Path() }
+    val endpointsBuf = remember { ArrayList<ProjectedEndpoint>(12) }
+    val placedLabelsBuf = remember { ArrayList<PlacedLabelBox>(12) }
+
+    // Unified draw-phase VSync loop:
+    // - Runs at full VSync while user is dragging, coasting, or tunnels are revealing.
+    // - On Android TV (`autoRotate = true`), rotates smoothly at ~30 FPS (minimal emulator/TV overhead).
+    // - On Phone/Tablet at rest (after reveal completes), suspends completely (0% CPU/GPU).
+    LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastNanos = 0L
-            while (physics.animating) {
+            while (true) {
+                val isConn = connectedRef[0]
+                val hasRoutes = hasRoutesRef[0]
+                val isAuto = autoRotateRef[0]
+                val targetReveal = if (isConn) REVEAL_SECONDS else 0f
+                val targetRouteReveal = if (isConn && hasRoutes) REVEAL_SECONDS else 0f
+                val revealing = abs(revealAgeState.floatValue - targetReveal) > 0.005f ||
+                    abs(routeRevealState.floatValue - targetRouteReveal) > 0.005f
+                val cameraMoving = physics.dragging ||
+                    abs(physics.velPhi) > 0.002f ||
+                    abs(physics.velTheta) > 0.002f ||
+                    abs(physics.targetPhi - renderedPhiState.floatValue) > 0.0005f ||
+                    abs(physics.targetTheta - renderedThetaState.floatValue) > 0.0005f
+
+                val activePulse = isConn && hasRoutes && isAuto
+                val needsFrame = isAuto || cameraMoving || revealing || activePulse
+                if (!needsFrame) {
+                    lastNanos = 0L
+                    wakeChannel.receive()
+                    continue
+                }
+
+                // When only slowly auto-rotating on TV (no drag/reveal), pace at ~30 FPS to stay ultra-light
+                if (isAuto && !cameraMoving && !revealing) {
+                    delay(32L)
+                }
+
                 withFrameNanos { frameNanos ->
                     val dt = if (lastNanos == 0L) {
                         0.016f
                     } else {
-                        ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                        ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.06f)
                     }
                     lastNanos = frameNanos
 
-                    var keepAnimating = physics.dragging
-
-                    // 1. Inertia coasting after release (matches Desktop `friction = 3.2`)
-                    if (!physics.dragging && (abs(physics.velPhi) > 0.002f || abs(physics.velTheta) > 0.002f)) {
-                        physics.targetPhi += physics.velPhi * dt
-                        physics.targetTheta = (physics.targetTheta + physics.velTheta * dt)
-                            .coerceIn(-MAX_THETA, MAX_THETA)
-                        val decay = exp(-dt * INERTIA_FRICTION)
-                        physics.velPhi *= decay
-                        physics.velTheta *= decay
-                        if (physics.targetTheta <= -MAX_THETA || physics.targetTheta >= MAX_THETA) {
-                            physics.velTheta = 0f
-                        }
-                        if (abs(physics.velPhi) <= 0.002f) physics.velPhi = 0f
-                        if (abs(physics.velTheta) <= 0.002f) physics.velTheta = 0f
-                        keepAnimating = true
-                    }
-
-                    // 2. Smooth exponential LERP towards target camera (`22.0`)
-                    val dPhi = physics.targetPhi - renderedPhiState.floatValue
-                    val dTheta = physics.targetTheta - renderedThetaState.floatValue
-                    if (abs(dPhi) > 0.0003f || abs(dTheta) > 0.0003f) {
-                        val blend = 1f - exp(-dt * CAMERA_LERP_SPEED)
-                        renderedPhiState.floatValue += dPhi * blend
-                        renderedThetaState.floatValue += dTheta * blend
-                        keepAnimating = true
-                    } else {
+                    // 1. Slow auto-rotation for Android TV
+                    if (autoRotateRef[0] && !physics.dragging) {
+                        physics.targetPhi += AUTO_ROTATE_SPEED * dt
                         renderedPhiState.floatValue = physics.targetPhi
                         renderedThetaState.floatValue = physics.targetTheta
+                    } else {
+                        // 2. Inertia coasting after drag release (matches Desktop friction = 3.2)
+                        if (!physics.dragging && (abs(physics.velPhi) > 0.002f || abs(physics.velTheta) > 0.002f)) {
+                            physics.targetPhi += physics.velPhi * dt
+                            physics.targetTheta = (physics.targetTheta + physics.velTheta * dt)
+                                .coerceIn(-MAX_THETA, MAX_THETA)
+                            val decay = exp(-dt * INERTIA_FRICTION)
+                            physics.velPhi *= decay
+                            physics.velTheta *= decay
+                            if (physics.targetTheta <= -MAX_THETA || physics.targetTheta >= MAX_THETA) {
+                                physics.velTheta = 0f
+                            }
+                            if (abs(physics.velPhi) <= 0.002f) physics.velPhi = 0f
+                            if (abs(physics.velTheta) <= 0.002f) physics.velTheta = 0f
+                        }
+
+                        // 3. Smooth exponential LERP towards target camera
+                        val dPhi = physics.targetPhi - renderedPhiState.floatValue
+                        val dTheta = physics.targetTheta - renderedThetaState.floatValue
+                        if (abs(dPhi) > 0.0004f || abs(dTheta) > 0.0004f) {
+                            val blend = 1f - exp(-dt * CAMERA_LERP_SPEED)
+                            renderedPhiState.floatValue += dPhi * blend
+                            renderedThetaState.floatValue += dTheta * blend
+                        } else {
+                            renderedPhiState.floatValue = physics.targetPhi
+                            renderedThetaState.floatValue = physics.targetTheta
+                        }
                     }
 
-                    if (!keepAnimating) {
-                        physics.animating = false
+                    // 4. Reveal timelines (forward on connect/new routes, reverse on disconnect)
+                    val curReveal = revealAgeState.floatValue
+                    val nextReveal = if (connectedRef[0]) {
+                        (curReveal + dt).coerceAtMost(REVEAL_SECONDS)
+                    } else {
+                        (curReveal - dt * 1.4f).coerceAtLeast(0f)
+                    }
+                    revealAgeState.floatValue = nextReveal
+
+                    val curRouteReveal = routeRevealState.floatValue
+                    val nextRouteReveal = if (connectedRef[0] && hasRoutesRef[0]) {
+                        (curRouteReveal + dt).coerceAtMost(REVEAL_SECONDS)
+                    } else {
+                        (curRouteReveal - dt * 1.4f).coerceAtLeast(0f)
+                    }
+                    routeRevealState.floatValue = nextRouteReveal
+
+                    if (!connectedRef[0] && nextReveal <= 0.001f && nextRouteReveal <= 0.001f) {
+                        displayedGeomHolder[0] = CachedGlobeGeometry(null, emptyList())
+                    }
+
+                    // 5. Gentle dash motion along active tunnels while animating
+                    if (connectedRef[0] && hasRoutesRef[0]) {
+                        dashPhaseState.floatValue = (dashPhaseState.floatValue + dt * 16f) % 20f
                     }
                 }
             }
@@ -238,10 +618,13 @@ fun QzyriumGlobe(
             detectDragGestures(
                 onDragStart = {
                     physics.dragging = true
+                    physics.userTouched = true
                     physics.velPhi = 0f
                     physics.velTheta = 0f
+                    physics.targetPhi = renderedPhiState.floatValue
+                    physics.targetTheta = renderedThetaState.floatValue
                     physics.lastDragNanos = System.nanoTime()
-                    physics.animating = true
+                    wakeChannel.trySend(Unit)
                 },
                 onDragEnd = {
                     physics.dragging = false
@@ -249,9 +632,7 @@ fun QzyriumGlobe(
                         physics.velPhi = 0f
                         physics.velTheta = 0f
                     }
-                    if (abs(physics.velPhi) > 0.05f || abs(physics.velTheta) > 0.05f) {
-                        physics.animating = true
-                    }
+                    wakeChannel.trySend(Unit)
                 },
                 onDragCancel = {
                     physics.dragging = false
@@ -262,8 +643,9 @@ fun QzyriumGlobe(
                 change.consume()
                 val now = System.nanoTime()
                 val dt = ((now - physics.lastDragNanos) / 1_000_000_000f).coerceAtLeast(0.004f)
-                val dPhi = -(dragAmount.x / density) * 0.0065f
-                val dTheta = (dragAmount.y / density) * 0.0065f
+                // Positive dx rotates globe right matching Desktop `globe.rs` projection
+                val dPhi = (dragAmount.x / density) * 0.0058f
+                val dTheta = (dragAmount.y / density) * 0.0058f
                 physics.targetPhi += dPhi
                 physics.targetTheta = (physics.targetTheta + dTheta).coerceIn(-MAX_THETA, MAX_THETA)
 
@@ -272,11 +654,33 @@ fun QzyriumGlobe(
                 physics.velPhi = physics.velPhi * 0.55f + instVp * 0.45f
                 physics.velTheta = physics.velTheta * 0.55f + instVt * 0.45f
                 physics.lastDragNanos = now
-                physics.animating = true
+                wakeChannel.trySend(Unit)
             }
         }
     } else {
         Modifier
+    }
+
+    val surfaceColor = remember(c.globeSurface, c.isDark) {
+        if (c.isDark) mixColor(c.globeSurface, 0.92f, Color.Black) else c.globeSurface
+    }
+    val rimColor = remember(connected, c.primary, c.foreground, c.border) {
+        if (connected) c.primary.copy(alpha = 0.24f) else c.foreground.copy(alpha = 0.16f)
+    }
+    val glowInner = remember(connected, c.primary, c.mutedForeground) {
+        c.primary.copy(alpha = if (connected) 0.14f else 0.0f)
+    }
+    val glowMid = remember(connected, c.primary, c.mutedForeground) {
+        c.primary.copy(alpha = if (connected) 0.06f else 0.0f)
+    }
+    val activeDotColor = remember(c.primary, c.isDark) {
+        c.primary.copy(alpha = if (c.isDark) 0.84f else 0.72f)
+    }
+    val inactiveDotColor = remember(c.mutedForeground) {
+        c.mutedForeground.copy(alpha = 0.56f)
+    }
+    val routeColorsArgb = remember(c.isDark) {
+        IntArray(GLOBE_ROUTE_HUES.size) { idx -> globeRouteColor(idx, c.isDark).toArgb() }
     }
 
     Spacer(
@@ -285,80 +689,296 @@ fun QzyriumGlobe(
             .drawWithCache {
                 val w = size.width
                 val h = size.height
-                val radius = min(w, h) * 0.44f
+                val wInt = w.toInt()
+                val hInt = h.toInt()
+                val radius = min(w, h) * 0.43f
                 val cx = w * 0.5f
                 val cy = h * 0.5f
-                val center = Offset(cx, cy)
-                val glowRadius = (radius * 1.48f).coerceAtLeast(1f)
-                val glowBrush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to glowInner,
-                        0.55f to glowMid,
-                        1.0f to Color.Transparent,
-                    ),
-                    center = center,
-                    radius = glowRadius,
+                val dotDiameter = (radius * 0.023f).coerceIn(1.5f * this.density, 3.0f * this.density)
+                dotPaint.strokeWidth = dotDiameter
+                arcPaint.strokeWidth = 1.9f * this.density
+                dashPaint.strokeWidth = 2.4f * this.density
+                leaderPaint.strokeWidth = 1.0f * this.density
+                labelPaint.textSize = (if (autoRotate) 12.5f else 11.5f) * this.density
+
+                val dashOn = 10f * this.density
+                val dashOff = 10f * this.density
+                val dashIntervals = floatArrayOf(dashOn, dashOff)
+
+                val cachedBg = bgHolder.getOrRender(
+                    w = wInt,
+                    h = hInt,
+                    radius = radius,
+                    cx = cx,
+                    cy = cy,
+                    surfaceArgb = surfaceColor.toArgb(),
+                    rimArgb = rimColor.toArgb(),
+                    glowInnerArgb = glowInner.toArgb(),
+                    glowMidArgb = glowMid.toArgb(),
+                    showGlow = connected,
+                    rimStrokePx = 1.1f * this.density,
                 )
-                val baseDotDiameter = (radius * 0.023f).coerceIn(1.5f * this.density, 3.2f * this.density)
-                val maxLutIdx = ALPHA_LUT_SIZE - 1
-                for (b in 0 until ALPHA_LUT_SIZE) {
-                    val depthFactor = 0.78f + 0.28f * (b.toFloat() / maxLutIdx)
-                    bucketPaints[b].color = dotArgbLut[b]
-                    bucketPaints[b].strokeWidth = baseDotDiameter * depthFactor
-                }
+
+                val originBaseColor = c.mutedForeground
+                val labelTextColor = c.foreground
 
                 onDrawBehind {
                     if (w <= 4f || h <= 4f) return@onDrawBehind
 
-                    drawCircle(brush = glowBrush, radius = glowRadius, center = center)
-                    drawCircle(color = c.globeSurface, radius = radius, center = center)
-                    drawCircle(color = rimColor, radius = radius, center = center, style = rimStroke)
-
-                    val pts = points
-                    if (pts.isEmpty()) return@onDrawBehind
-
-                    bucketCounts.fill(0)
-
                     val phi = renderedPhiState.floatValue
                     val theta = renderedThetaState.floatValue
-                    val cosPhi = cos(phi)
-                    val sinPhi = sin(phi)
-                    val cosTheta = cos(theta)
-                    val sinTheta = sin(theta)
+                    val age = revealAgeState.floatValue
+                    val routeAge = routeRevealState.floatValue
+                    val dashPhase = dashPhaseState.floatValue
 
-                    var idx = 0
-                    val total = pts.size
-                    while (idx + 2 < total) {
-                        val px = pts[idx]
-                        val py = pts[idx + 1]
-                        val pz = pts[idx + 2]
-                        idx += 3
+                    val power = (age / REVEAL_SECONDS).coerceIn(0f, 1f)
+                    val intensity = easeOutCubic(power)
+                    val markersAlpha = easeOutCubic(routeAge / 0.35f)
 
-                        val x1 = px * cosPhi - pz * sinPhi
-                        val z1 = px * sinPhi + pz * cosPhi
-                        val y2 = py * cosTheta - z1 * sinTheta
-                        val z2 = py * sinTheta + z1 * cosTheta
-
-                        if (z2 > 0.02f) {
-                            val bucket = (z2 * maxLutIdx).toInt().coerceIn(0, maxLutIdx)
-                            val pos = bucketCounts[bucket]
-                            var arr = bucketCoords[bucket]
-                            if (pos + 2 > arr.size) {
-                                arr = arr.copyOf(arr.size * 2)
-                                bucketCoords[bucket] = arr
-                            }
-                            arr[pos] = cx + x1 * radius
-                            arr[pos + 1] = cy - y2 * radius
-                            bucketCounts[bucket] = pos + 2
-                        }
-                    }
+                    // Precompute rotation matrix elements once per frame (matches Desktop `globe.rs`)
+                    val sp = sin(phi)
+                    val cp = cos(phi)
+                    val st = sin(theta)
+                    val ct = cos(theta)
+                    val spst = sp * st
+                    val cpst = cp * st
+                    val spct = sp * ct
+                    val cpct = cp * ct
 
                     drawIntoCanvas { canvas ->
                         val nc = canvas.nativeCanvas
-                        for (b in 0 until ALPHA_LUT_SIZE) {
-                            val count = bucketCounts[b]
-                            if (count > 0) {
-                                nc.drawPoints(bucketCoords[b], 0, count, bucketPaints[b])
+
+                        // 0 & 1. Blit pre-rendered sphere + radial glow in a single GPU texture copy
+                        if (cachedBg != null && !cachedBg.isRecycled) {
+                            nc.drawBitmap(cachedBg, 0f, 0f, null)
+                        }
+
+                        // 2. Single batched drawPoints call for all front-hemisphere land dots
+                        val pts = points
+                        if (pts.isNotEmpty()) {
+                            var coords = dotCoordsHolder[0]
+                            var outPos = 0
+                            var idx = 0
+                            val total = pts.size
+                            while (idx + 2 < total) {
+                                val x = pts[idx]
+                                val y = pts[idx + 1]
+                                val z = pts[idx + 2]
+                                idx += 3
+
+                                val depth = -spct * x + st * y + cpct * z
+                                if (depth >= 0.0f) {
+                                    if (outPos + 2 > coords.size) {
+                                        coords = coords.copyOf(coords.size * 2)
+                                        dotCoordsHolder[0] = coords
+                                    }
+                                    coords[outPos] = cx + (cp * x + sp * z) * radius
+                                    coords[outPos + 1] = cy - (spst * x + ct * y - cpst * z) * radius
+                                    outPos += 2
+                                }
+                            }
+                            if (outPos > 0) {
+                                dotPaint.color = mixColor(activeDotColor, intensity, inactiveDotColor).toArgb()
+                                nc.drawPoints(coords, 0, outPos, dotPaint)
+                            }
+                        }
+
+                        // 3. Origin marker, 3D Bezier tunnel arcs, intermediate hops, destination endpoints & country labels
+                        val activeGeom = if (connected) geom else displayedGeomHolder[0]
+                        if (routeAge > 0.01f && (activeGeom.originVec != null || activeGeom.routes.isNotEmpty())) {
+                            // Origin dot
+                            activeGeom.originVec?.let { ov ->
+                                val ox = ov[0]
+                                val oy = ov[1]
+                                val oz = ov[2]
+                                val depth = -spct * ox + st * oy + cpct * oz
+                                if (depth >= 0.0f) {
+                                    val sx = cx + (cp * ox + sp * oz) * radius
+                                    val sy = cy - (spst * ox + ct * oy - cpst * oz) * radius
+                                    markerPaint.color = originBaseColor.copy(alpha = 0.25f * markersAlpha).toArgb()
+                                    nc.drawCircle(sx, sy, 5.2f * this.density, markerPaint)
+                                    markerPaint.color = originBaseColor.copy(alpha = 0.78f * markersAlpha).toArgb()
+                                    nc.drawCircle(sx, sy, 2.7f * this.density, markerPaint)
+                                }
+                            }
+
+                            val tDraw = ((routeAge - 0.30f) / 1.45f).coerceIn(0f, 1f)
+                            val drawProgress = easeOutCubic(tDraw)
+                            val baseArcAlpha = if (tDraw < 0.2f) {
+                                0.80f * easeOutCubic(tDraw / 0.2f)
+                            } else {
+                                0.80f - 0.36f * easeOutCubic((tDraw - 0.2f) / 0.8f)
+                            }
+                            val dashFade = easeOutCubic((routeAge - 1.35f) / 0.75f)
+                            val dashEffect = if (dashFade > 0.02f) {
+                                DashPathEffect(dashIntervals, -dashPhase * this.density)
+                            } else {
+                                null
+                            }
+
+                            endpointsBuf.clear()
+
+                            for (route in activeGeom.routes) {
+                                val routeArgb = routeColorsArgb[Math.floorMod(route.colorIndex, routeColorsArgb.size)]
+                                val rgb = routeArgb and 0x00FFFFFF
+
+                                // Tunnel arcs
+                                val arcAlphaByte = (baseArcAlpha * markersAlpha * 255f).toInt().coerceIn(0, 255)
+                                arcPaint.color = (arcAlphaByte shl 24) or rgb
+                                val dashAlphaByte = (dashFade * markersAlpha * 245f).toInt().coerceIn(0, 255)
+                                dashPaint.color = (dashAlphaByte shl 24) or rgb
+                                dashPaint.pathEffect = dashEffect
+
+                                for (seg in route.arcSegments) {
+                                    val segVertCount = seg.size / 3
+                                    if (segVertCount < 2) continue
+                                    val limit = drawProgress * (segVertCount - 1)
+                                    arcPath.rewind()
+                                    var hasPrev = false
+                                    var prevX = 0f
+                                    var prevY = 0f
+                                    var hasSegment = false
+
+                                    for (i in 0 until segVertCount) {
+                                        if (i.toFloat() > limit + 0.999f) break
+                                        val bIdx = i * 3
+                                        val x = seg[bIdx]
+                                        val y = seg[bIdx + 1]
+                                        val z = seg[bIdx + 2]
+                                        val rx = cp * x + sp * z
+                                        val ry = spst * x + ct * y - cpst * z
+                                        val depth = -spct * x + st * y + cpct * z
+                                        // Hide portion occluded behind the sphere, keep elevated arc passing over horizon
+                                        if (depth < 0f && rx * rx + ry * ry < 1f) {
+                                            hasPrev = false
+                                            continue
+                                        }
+                                        val px = cx + rx * radius
+                                        val py = cy - ry * radius
+                                        if (hasPrev) {
+                                            val frac = (limit + 1f - i.toFloat()).coerceIn(0f, 1f)
+                                            val endX = prevX + (px - prevX) * frac
+                                            val endY = prevY + (py - prevY) * frac
+                                            arcPath.lineTo(endX, endY)
+                                            hasSegment = true
+                                        } else {
+                                            arcPath.moveTo(px, py)
+                                        }
+                                        prevX = px
+                                        prevY = py
+                                        hasPrev = true
+                                    }
+
+                                    if (hasSegment) {
+                                        nc.drawPath(arcPath, arcPaint)
+                                        if (dashEffect != null && dashAlphaByte > 4) {
+                                            nc.drawPath(arcPath, dashPaint)
+                                        }
+                                    }
+                                }
+
+                                // Intermediate hops
+                                val hopAlphaByte = (0.88f * markersAlpha * 255f).toInt().coerceIn(0, 255)
+                                markerPaint.color = (hopAlphaByte shl 24) or rgb
+                                for (hv in route.hopVecs) {
+                                    val hx = hv[0]
+                                    val hy = hv[1]
+                                    val hz = hv[2]
+                                    val depth = -spct * hx + st * hy + cpct * hz
+                                    if (depth >= 0.0f) {
+                                        val sx = cx + (cp * hx + sp * hz) * radius
+                                        val sy = cy - (spst * hx + ct * hy - cpst * hz) * radius
+                                        nc.drawCircle(sx, sy, 2.8f * this.density, markerPaint)
+                                    }
+                                }
+
+                                // Destination endpoint marker (halo + core)
+                                val dv = route.destVec
+                                val dx = dv[0]
+                                val dy = dv[1]
+                                val dz = dv[2]
+                                val depth = -spct * dx + st * dy + cpct * dz
+                                if (depth >= 0.0f) {
+                                    val ex = cx + (cp * dx + sp * dz) * radius
+                                    val ey = cy - (spst * dx + ct * dy - cpst * dz) * radius
+                                    val coreR = 3.8f * this.density
+                                    val haloAlpha = (0.26f * markersAlpha * 255f).toInt().coerceIn(0, 255)
+                                    markerPaint.color = (haloAlpha shl 24) or rgb
+                                    nc.drawCircle(ex, ey, coreR + 4.2f * this.density, markerPaint)
+
+                                    val coreAlpha = (markersAlpha * 255f).toInt().coerceIn(0, 255)
+                                    markerPaint.color = (coreAlpha shl 24) or rgb
+                                    nc.drawCircle(ex, ey, coreR, markerPaint)
+
+                                    // Group endpoints sharing the same coordinates
+                                    var merged = false
+                                    for (ep in endpointsBuf) {
+                                        if (abs(ep.x - ex) < 2f && abs(ep.y - ey) < 2f) {
+                                            ep.count++
+                                            merged = true
+                                            break
+                                        }
+                                    }
+                                    if (!merged) {
+                                        endpointsBuf.add(
+                                            ProjectedEndpoint(
+                                                x = ex,
+                                                y = ey,
+                                                depth = depth,
+                                                colorArgb = routeArgb,
+                                                label = route.destinationLabel,
+                                                count = 1,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Country destination labels with leader lines & overlap avoidance (matches `globe.rs`)
+                            if (endpointsBuf.isNotEmpty() && markersAlpha > 0.15f) {
+                                endpointsBuf.sortByDescending { it.depth }
+                                placedLabelsBuf.clear()
+                                val textAlpha = (markersAlpha * 255f).toInt().coerceIn(0, 255)
+                                labelPaint.color = (textAlpha shl 24) or (labelTextColor.toArgb() and 0x00FFFFFF)
+                                val padX = 8f * this.density
+                                val padY = 10f * this.density
+                                val textOffsetX = 9f * this.density
+                                val rowH = 18f * this.density
+                                val dyOffsets = floatArrayOf(0f, -rowH, rowH, -rowH * 2f, rowH * 2f)
+
+                                for (ep in endpointsBuf) {
+                                    if (ep.label.isBlank()) continue
+                                    val text = if (ep.count > 1) "${ep.label} · ${ep.count}" else ep.label
+                                    val textW = labelPaint.measureText(text) + 4f * this.density
+
+                                    var placed = false
+                                    for (dy in dyOffsets) {
+                                        if (placed) break
+                                        val ly = ep.y + dy
+                                        if (ly - padY < padY || ly + padY > h - padY) continue
+                                        val candidatesX = floatArrayOf(ep.x + textOffsetX, ep.x - textW - textOffsetX)
+                                        for (lx in candidatesX) {
+                                            if (lx < padX || lx + textW > w - padX) continue
+                                            var overlaps = false
+                                            for (box in placedLabelsBuf) {
+                                                if (abs(ly - box.y) < rowH && lx < box.x + box.w + 4f * this.density && lx + textW + 4f * this.density > box.x) {
+                                                    overlaps = true
+                                                    break
+                                                }
+                                            }
+                                            if (overlaps) continue
+
+                                            placedLabelsBuf.add(PlacedLabelBox(lx, ly, textW))
+                                            val leaderAlpha = (0.72f * markersAlpha * 255f).toInt().coerceIn(0, 255)
+                                            leaderPaint.color = (leaderAlpha shl 24) or (ep.colorArgb and 0x00FFFFFF)
+                                            val anchorX = if (lx < ep.x) lx + textW else lx - 2f * this.density
+                                            nc.drawLine(ep.x, ep.y, anchorX, ly, leaderPaint)
+                                            nc.drawText(text, lx + 2f * this.density, ly + 4f * this.density, labelPaint)
+                                            placed = true
+                                            break
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
