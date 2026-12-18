@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: QzyriumViewModel by viewModels()
     private var pendingAutoConnectJob: Job? = null
+    private var pendingEnableTunSwitch: Boolean = false
 
     private fun localizedMsg(ru: String, en: String): String {
         val isRu = viewModel.uiState.value.settings.language.equals("ru", ignoreCase = true)
@@ -121,9 +122,24 @@ class MainActivity : ComponentActivity() {
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
+        val wasTunSwitch = pendingEnableTunSwitch
+        pendingEnableTunSwitch = false
         if (result.resultCode == RESULT_OK) {
-            QzyriumVpnService.startVpn(this)
-            VpnIpcClient.bind(this, forceRebindIfNotConnected = true)
+            if (wasTunSwitch) {
+                viewModel.setEnableTun(true)
+            } else {
+                val started = QzyriumVpnService.startVpn(this)
+                if (started) {
+                    VpnIpcClient.bind(this, forceRebindIfNotConnected = true)
+                } else {
+                    viewModel.showToast(
+                        localizedMsg(
+                            "Не удалось запустить VPN-сервис",
+                            "Failed to start VPN service",
+                        ),
+                    )
+                }
+            }
         } else {
             viewModel.showToast(localizedMsg("Разрешение VPN отклонено", "VPN permission denied"))
         }
@@ -161,8 +177,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
                 val payload = viewModel.exportBackupJsonAsync()
-                contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(payload.toByteArray(Charsets.UTF_8))
+                val out = contentResolver.openOutputStream(uri)
+                    ?: throw java.io.IOException(localizedMsg("Не удалось открыть файл для записи", "Could not open destination file"))
+                out.use { stream ->
+                    stream.write(payload.toByteArray(Charsets.UTF_8))
                 }
                 viewModel.showToast(localizedMsg("Резервная копия экспортирована", "Backup exported"))
             }.onFailure { err ->
@@ -177,7 +195,8 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                val raw = readUriUtf8Bounded(uri, MAX_BACKUP_IMPORT_BYTES, "20 MiB") ?: return@launch
+                val raw = readUriUtf8Bounded(uri, MAX_BACKUP_IMPORT_BYTES, "20 MiB")
+                    ?: throw java.io.IOException(localizedMsg("Не удалось прочитать выбранный файл", "Could not read selected file"))
                 viewModel.importBackupJson(raw)
             }.onFailure { err ->
                 viewModel.showToast(err.message ?: localizedMsg("Ошибка импорта", "Import failed"))
@@ -191,7 +210,8 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                val raw = readUriUtf8Bounded(uri, MAX_THEME_IMPORT_BYTES, "256 KiB") ?: return@launch
+                val raw = readUriUtf8Bounded(uri, MAX_THEME_IMPORT_BYTES, "256 KiB")
+                    ?: throw java.io.IOException(localizedMsg("Не удалось прочитать файл темы", "Could not read theme file"))
                 viewModel.importCustomThemeJson(raw)
             }.onFailure { err ->
                 viewModel.showToast(err.message ?: localizedMsg("Ошибка импорта темы", "Theme import failed"))
@@ -229,8 +249,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
                 val payload = viewModel.sampleThemeTemplateJson()
-                contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(payload.toByteArray(Charsets.UTF_8))
+                val out = contentResolver.openOutputStream(uri)
+                    ?: throw java.io.IOException(localizedMsg("Не удалось открыть файл для записи", "Could not open destination file"))
+                out.use { stream ->
+                    stream.write(payload.toByteArray(Charsets.UTF_8))
                 }
                 viewModel.showToast(localizedMsg("Шаблон темы сохранён", "Theme template saved"))
             }.onFailure { err ->
@@ -327,6 +349,7 @@ class MainActivity : ComponentActivity() {
                     state = state,
                     viewModel = viewModel,
                     onToggleVpn = { toggleVpn(state.vpn.state) },
+                    onSetTun = ::requestEnableTun,
                     onExportBackup = {
                         launchDocumentAction { exportBackupLauncher.launch("qzyrium-android-backup.json") }
                     },
@@ -413,8 +436,40 @@ class MainActivity : ComponentActivity() {
                 return
             }
         }
-        QzyriumVpnService.startVpn(this)
-        VpnIpcClient.bind(this, forceRebindIfNotConnected = true)
+        val started = QzyriumVpnService.startVpn(this)
+        if (started) {
+            VpnIpcClient.bind(this, forceRebindIfNotConnected = true)
+        } else {
+            viewModel.showToast(
+                localizedMsg(
+                    "Не удалось запустить VPN-сервис",
+                    "Failed to start VPN service",
+                ),
+            )
+        }
+    }
+
+    private fun requestEnableTun(enabled: Boolean) {
+        val state = viewModel.uiState.value
+        val activeVpn = state.vpn.state == VpnConnectionState.CONNECTED ||
+            state.vpn.state == VpnConnectionState.CONNECTING
+        if (enabled && activeVpn) {
+            val prepareIntent = runCatching { VpnService.prepare(this) }.getOrNull()
+            if (prepareIntent != null) {
+                pendingEnableTunSwitch = true
+                runCatching { vpnPermissionLauncher.launch(prepareIntent) }.onFailure {
+                    pendingEnableTunSwitch = false
+                    viewModel.showToast(
+                        localizedMsg(
+                            "Системный диалог VPN недоступен на этом устройстве",
+                            "System VPN permission dialog is unavailable on this device",
+                        ),
+                    )
+                }
+                return
+            }
+        }
+        viewModel.setEnableTun(enabled)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -467,6 +522,7 @@ private fun AdaptiveQzyriumShell(
     state: QzyriumUiState,
     viewModel: QzyriumViewModel,
     onToggleVpn: () -> Unit,
+    onSetTun: (Boolean) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onImportThemeFile: () -> Unit,
@@ -491,7 +547,7 @@ private fun AdaptiveQzyriumShell(
         val msg = state.toastMessage
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
-            viewModel.clearToast()
+            viewModel.clearToast(msg)
         }
     }
 
@@ -669,7 +725,7 @@ private fun AdaptiveQzyriumShell(
                             onImportThemeFile = onImportThemeFile,
                             onExportThemeTemplate = onExportThemeTemplate,
                             onDeleteCustomTheme = viewModel::deleteCustomTheme,
-                            onSetTun = viewModel::setEnableTun,
+                            onSetTun = onSetTun,
                             onSetIpv6 = viewModel::setIpv6,
                             onSetAllowLan = viewModel::setAllowLan,
                             onSetAutoConnectBoot = viewModel::setAutoConnectOnBoot,

@@ -128,6 +128,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
         private const val PREFS_CACHE_NAME = "qzyrium_power_cache"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_CACHED_UPDATE_VER = "cached_update_version"
+        private const val KEY_CACHED_UPDATE_URL = "cached_update_url"
+        private const val KEY_CACHED_UPDATE_SHA = "cached_update_sha256"
+        private const val KEY_CACHED_UPDATE_NOTES = "cached_update_notes"
         private const val KEY_ORIGIN_JSON = "cached_origin_json"
         private const val KEY_ORIGIN_TS_MS = "cached_origin_ts_ms"
         private const val SILENT_UPDATE_MIN_INTERVAL_MS = 6L * 60L * 60L * 1000L
@@ -157,8 +161,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
 
     private val tvServerMutex = Mutex()
     private val settingsPersistMutex = Mutex()
+    private val rulesPersistMutex = Mutex()
     private val settingsVersion = AtomicLong(0L)
     private var lastPersistedSettingsVersion = 0L
+    private val rulesSaveVersion = AtomicLong(0L)
 
     @Volatile
     private var tvServer: TvWebImportServer? = null
@@ -168,6 +174,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     private var logsCollectJob: Job? = null
     private var offlineProxiesJob: Job? = null
     private var loadingAppsJob: Job? = null
+    private var serviceCheckJob: Job? = null
+    @Volatile
+    private var lastConnectedSessionKey: String? = null
     @Volatile
     private var cachedGlobeOrigin: GlobePoint? = null
     @Volatile
@@ -186,7 +195,27 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         observeVpnService()
     }
 
-    private fun isRu(): Boolean = _uiState.value.settings.language.equals("ru", ignoreCase = true)
+    private fun activeVpnMixedPort(): Int? {
+        val st = _uiState.value
+        return if (st.vpn.state == VpnConnectionState.CONNECTED) st.settings.mixedPort else null
+    }
+
+    private fun executeUpdateRequest(req: Request): okhttp3.Response {
+        val proxyPort = activeVpnMixedPort()
+        if (proxyPort != null && proxyPort in 1024..65535) {
+            val proxied = runCatching {
+                updateHttpClient.newBuilder()
+                    .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", proxyPort)))
+                    .build()
+                    .newCall(req)
+                    .execute()
+            }.getOrNull()
+            if (proxied != null) return proxied
+        }
+        return updateHttpClient.newCall(req).execute()
+    }
+
+    private fun isRu(): Boolean = _uiState.value.settings.language.startsWith("ru", ignoreCase = true)
     private fun msg(ru: String, en: String): String = if (isRu()) ru else en
 
     private fun loadInitialData() {
@@ -202,11 +231,14 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 val customThemes = repository.loadCustomThemes()
                 val (activeId, profiles) = repository.loadProfiles()
                 val coreVer = NativeCore.safeCoreVersion()
-                apiClient.port = settings.controllerPort
-                _uiState.update {
-                    it.copy(
+                if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                    apiClient.port = settings.controllerPort
+                }
+                _uiState.update { cur ->
+                    val effectiveSettings = if (settingsVersion.get() > 0L) cur.settings else settings
+                    cur.copy(
                         initialDataLoaded = true,
-                        settings = settings,
+                        settings = effectiveSettings,
                         customThemes = customThemes,
                         profiles = profiles,
                         activeProfileId = activeId,
@@ -240,8 +272,16 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     apiClient.port = port
                 }
                 val wasConnected = _uiState.value.vpn.state == VpnConnectionState.CONNECTED
+                val sessionKey = if (snap.state == VpnConnectionState.CONNECTED) {
+                    "${snap.connectedSinceMs}:${secret}:${port}"
+                } else {
+                    null
+                }
+                val isNewConnectedSession = snap.state == VpnConnectionState.CONNECTED &&
+                    (!wasConnected || sessionKey != lastConnectedSessionKey)
                 _uiState.update { it.copy(vpn = snap) }
-                if (snap.state == VpnConnectionState.CONNECTED && !wasConnected) {
+                if (isNewConnectedSession) {
+                    lastConnectedSessionKey = sessionKey
                     ProfileLogoCache.clearFailed()
                     refreshLiveProxiesWithRetry()
                     refreshMihomoVersion()
@@ -263,6 +303,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                         startDashboardGlobePolling()
                     }
                 } else if (snap.state != VpnConnectionState.CONNECTED && wasConnected) {
+                    lastConnectedSessionKey = null
                     globePollJob?.cancel()
                     globePollJob = null
                     _uiState.update {
@@ -322,11 +363,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             stopLogsCollection()
             VpnIpcClient.unbind(getApplication())
             // Release transient UI lists and idle HTTP sockets while backgrounded to minimize RAM.
+            // Preserve paused logs so resuming doesn't permanently wipe the user's paused log view.
             _uiState.update {
                 it.copy(
                     connections = emptyList(),
-                    installedApps = emptyList(),
-                    logs = emptyList(),
+                    logs = if (it.logsPaused) it.logs else emptyList(),
                     liveRules = emptyList(),
                 )
             }
@@ -453,14 +494,17 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         val port = _uiState.value.settings.mixedPort
-        viewModelScope.launch {
+        serviceCheckJob?.cancel()
+        serviceCheckJob = viewModelScope.launch {
             try {
                 val (ip, results) = ServiceCheckRunner.runChecks(port)
-                _uiState.update {
-                    it.copy(
-                        serviceCheckIp = ip,
-                        serviceCheckResults = results,
-                    )
+                if (isActive && _uiState.value.serviceCheckOpen) {
+                    _uiState.update {
+                        it.copy(
+                            serviceCheckIp = ip,
+                            serviceCheckResults = results,
+                        )
+                    }
                 }
             } finally {
                 _uiState.update { it.copy(serviceCheckRunning = false) }
@@ -469,11 +513,15 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeServiceCheck() {
-        _uiState.update { it.copy(serviceCheckOpen = false) }
+        serviceCheckJob?.cancel()
+        serviceCheckJob = null
+        _uiState.update { it.copy(serviceCheckOpen = false, serviceCheckRunning = false) }
     }
 
-    fun clearToast() {
-        _uiState.update { it.copy(toastMessage = null) }
+    fun clearToast(expected: String? = null) {
+        _uiState.update { cur ->
+            if (expected == null || cur.toastMessage == expected) cur.copy(toastMessage = null) else cur
+        }
     }
 
     fun showToast(message: String) {
@@ -484,6 +532,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun setRoutingMode(mode: RoutingMode) {
         updateSettings { it.copy(mode = mode) }
         if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+            VpnIpcClient.notifyModeChanged(mode)
             viewModelScope.launch {
                 apiClient.setMode(mode)
                 recomputeGlobeLocations()
@@ -494,8 +543,13 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun selectProfile(profileId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val (activeId, profiles) = repository.setActiveProfile(profileId)
+            cachedProfileYamlId = null
+            cachedProfileYamlText = ""
+            lastGlobeResolveSignature = 0
             _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
-            if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+            val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
+                _uiState.value.vpn.state == VpnConnectionState.CONNECTING
+            if (activeVpn) {
                 QzyriumVpnService.reloadVpn(getApplication())
             } else {
                 refreshOfflineProxies()
@@ -538,9 +592,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                         toastMessage = msg("YAML профиля сохранён", "Profile YAML saved"),
                     )
                 }
-                if (activeId == profileId && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
+                    _uiState.value.vpn.state == VpnConnectionState.CONNECTING
+                if (activeId == profileId && activeVpn) {
                     QzyriumVpnService.reloadVpn(getApplication())
-                } else if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                } else if (!activeVpn) {
                     refreshOfflineProxies()
                 }
             }.onFailure { err ->
@@ -553,7 +609,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.update { it.copy(importingProfile = true) }
             try {
-                val result = repository.importRemoteSubscription(url = url, customName = name, sendHwid = sendHwid)
+                val result = repository.importRemoteSubscription(
+                    url = url,
+                    customName = name,
+                    sendHwid = sendHwid,
+                    proxyPort = activeVpnMixedPort(),
+                )
                 result.onSuccess { item ->
                     cachedProfileYamlId = null
                     val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
@@ -617,9 +678,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     customName = profile.name,
                     sendHwid = profile.sendHwid,
                     existingId = profile.id,
+                    proxyPort = activeVpnMixedPort(),
                 )
                 result.onSuccess { item ->
                     cachedProfileYamlId = null
+                    cachedProfileYamlText = ""
+                    lastGlobeResolveSignature = 0
                     val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
                     _uiState.update {
                         it.copy(
@@ -628,9 +692,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                             toastMessage = msg("Обновлено: ${item.name}", "Updated: ${item.name}"),
                         )
                     }
-                    if (activeId == item.id && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                    val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
+                        _uiState.value.vpn.state == VpnConnectionState.CONNECTING
+                    if (activeId == item.id && activeVpn) {
                         QzyriumVpnService.reloadVpn(getApplication())
-                    } else if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                    } else if (!activeVpn) {
                         refreshOfflineProxies()
                     }
                 }.onFailure { err ->
@@ -645,12 +711,14 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun handleDeepLink(rawUri: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val parsed = NativeCore.safeParseDeepLink(rawUri) ?: return@launch
-            _uiState.update {
-                it.copy(
-                    activeDestination = NavDestination.PROFILES,
-                    pendingDeepLinkUrl = parsed.first,
-                    pendingDeepLinkName = parsed.second,
-                )
+            withContext(Dispatchers.Main) {
+                selectDestination(NavDestination.PROFILES)
+                _uiState.update {
+                    it.copy(
+                        pendingDeepLinkUrl = parsed.first,
+                        pendingDeepLinkName = parsed.second,
+                    )
+                }
             }
         }
     }
@@ -664,6 +732,17 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectProxyNode(groupName: String, nodeName: String) {
+        val group = _uiState.value.proxyGroups.firstOrNull { it.name == groupName }
+        if (group != null && !group.type.equals("Selector", ignoreCase = true)) {
+            showToast(
+                msg(
+                    "Группа «$groupName» (${group.type}) выбирает узел автоматически",
+                    "Group \"$groupName\" (${group.type}) selects nodes automatically",
+                ),
+            )
+            return
+        }
+        val previousNow = group?.now
         updateSettings { cur ->
             val trimmed = if (cur.selectedGroupProxies.size > 64) {
                 cur.selectedGroupProxies.entries.toList().takeLast(63).associate { it.key to it.value }
@@ -686,6 +765,19 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 if (ok) {
                     apiClient.closeAllConnections()
                     recomputeGlobeLocations()
+                } else {
+                    if (previousNow != null) {
+                        updateSettings { cur ->
+                            cur.copy(selectedGroupProxies = cur.selectedGroupProxies + (groupName to previousNow))
+                        }
+                    }
+                    refreshLiveProxies()
+                    showToast(
+                        msg(
+                            "Не удалось переключить узел в «$groupName»",
+                            "Failed to switch node in \"$groupName\"",
+                        ),
+                    )
                 }
             }
         }
@@ -702,6 +794,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val st = _uiState.value.settings
                 val results = apiClient.testGroupDelay(groupName, st.delayTestUrl, st.delayTestTimeoutMs)
+                if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@launch
                 _uiState.update { cur ->
                     val updatedNodes = cur.proxyNodes.toMutableMap()
                     for ((nodeName, delay) in results) {
@@ -723,8 +816,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
         if (_uiState.value.testingAllGroups) return
         val mode = _uiState.value.settings.mode
+        val alreadyTesting = _uiState.value.testingGroups
         val visibleGroups = _uiState.value.proxyGroups.filter { g ->
             !g.hidden &&
+                g.name !in alreadyTesting &&
                 g.name != "DIRECT" &&
                 g.name != "REJECT" &&
                 (mode == RoutingMode.GLOBAL || g.name != "GLOBAL")
@@ -748,6 +843,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                             gate.withPermit {
                                 if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@withPermit
                                 val results = apiClient.testGroupDelay(group.name, st.delayTestUrl, st.delayTestTimeoutMs)
+                                if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@withPermit
                                 _uiState.update { cur ->
                                     val updatedNodes = cur.proxyNodes.toMutableMap()
                                     for ((nodeName, delay) in results) {
@@ -774,34 +870,54 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun mutateActiveProfileRules(transform: (List<CustomRuleItem>) -> List<CustomRuleItem>): Boolean {
+        var targetProfileId: String? = null
+        var updatedRules: List<CustomRuleItem>? = null
+        _uiState.update { cur ->
+            val profile = cur.activeProfile ?: return@update cur
+            val next = transform(profile.customRules)
+            targetProfileId = profile.id
+            updatedRules = next
+            cur.copy(
+                profiles = cur.profiles.map { p ->
+                    if (p.id == profile.id) p.copy(customRules = next) else p
+                },
+            )
+        }
+        val pid = targetProfileId ?: return false
+        val rules = updatedRules ?: return false
+        saveRulesAsync(pid, rules)
+        return true
+    }
+
     fun toggleRulePreset(presetId: String, specs: List<Triple<String, String, String>>) {
-        val profile = _uiState.value.activeProfile ?: run {
-            showToast(msg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
-            return
-        }
-        val prefix = "preset:$presetId:"
-        val currentlyActive = profile.customRules.any { it.id.startsWith(prefix) && it.enabled }
-        val withoutPreset = profile.customRules.filterNot { it.id.startsWith(prefix) }
-        val updated = if (currentlyActive) {
-            withoutPreset
-        } else {
-            val newItems = specs.mapIndexed { idx, (type, payload, target) ->
-                CustomRuleItem(
-                    id = "$prefix$idx",
-                    type = type,
-                    payload = payload,
-                    proxy = target,
-                    position = "top",
-                    enabled = true,
-                )
+        val ok = mutateActiveProfileRules { current ->
+            val prefix = "preset:$presetId:"
+            val currentlyActive = current.any { it.id.startsWith(prefix) && it.enabled }
+            val withoutPreset = current.filterNot { it.id.startsWith(prefix) }
+            if (currentlyActive) {
+                withoutPreset
+            } else {
+                val newItems = specs.mapIndexed { idx, (type, payload, target) ->
+                    CustomRuleItem(
+                        id = "$prefix$idx",
+                        type = type,
+                        payload = payload,
+                        proxy = target,
+                        position = "top",
+                        enabled = true,
+                    )
+                }
+                newItems + withoutPreset
             }
-            newItems + withoutPreset
         }
-        saveRulesAsync(profile.id, updated)
+        if (!ok) {
+            showToast(msg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
+        }
     }
 
     fun addCustomRule(action: String, ruleType: String, payload: String, target: String): Boolean {
-        val profile = _uiState.value.activeProfile ?: run {
+        if (_uiState.value.activeProfile == null) {
             showToast(msg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
             return false
         }
@@ -818,31 +934,39 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             position = if (action == "append") "bottom" else "top",
             enabled = true,
         )
-        val updated = profile.customRules + item
-        saveRulesAsync(profile.id, updated)
-        return true
+        return mutateActiveProfileRules { it + item }
     }
 
     fun toggleCustomRule(ruleId: String) {
-        val profile = _uiState.value.activeProfile ?: return
-        val updated = profile.customRules.map {
-            if (it.id == ruleId) it.copy(enabled = !it.enabled) else it
+        mutateActiveProfileRules { current ->
+            current.map { if (it.id == ruleId) it.copy(enabled = !it.enabled) else it }
         }
-        saveRulesAsync(profile.id, updated)
     }
 
     fun removeCustomRule(ruleId: String) {
-        val profile = _uiState.value.activeProfile ?: return
-        val updated = profile.customRules.filterNot { it.id == ruleId }
-        saveRulesAsync(profile.id, updated)
+        mutateActiveProfileRules { current ->
+            current.filterNot { it.id == ruleId }
+        }
     }
 
     private fun saveRulesAsync(profileId: String, updated: List<CustomRuleItem>) {
+        val version = rulesSaveVersion.incrementAndGet()
         viewModelScope.launch(Dispatchers.IO) {
-            val (activeId, profiles) = repository.saveCustomRules(profileId, updated)
-            _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
-            if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
-                QzyriumVpnService.reloadVpn(getApplication())
+            rulesPersistMutex.withLock {
+                if (version != rulesSaveVersion.get()) return@withLock
+                val latestRules = _uiState.value.profiles
+                    .firstOrNull { it.id == profileId }
+                    ?.customRules
+                    ?: updated
+                val (activeId, profiles) = repository.saveCustomRules(profileId, latestRules)
+                if (version == rulesSaveVersion.get()) {
+                    _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
+                    val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
+                        _uiState.value.vpn.state == VpnConnectionState.CONNECTING
+                    if (activeVpn) {
+                        QzyriumVpnService.reloadVpn(getApplication())
+                    }
+                }
             }
         }
     }
@@ -852,10 +976,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         if (_uiState.value.activeDestination == NavDestination.LOGS && appInForeground) {
             VpnIpcClient.setLogsSubscribed(!nextPaused)
         }
-        _uiState.update {
-            it.copy(
+        _uiState.update { cur ->
+            val live = VpnIpcClient.logs.value
+            cur.copy(
                 logsPaused = nextPaused,
-                logs = if (nextPaused) it.logs else VpnIpcClient.logs.value,
+                logs = if (nextPaused || live.isEmpty()) cur.logs else live,
             )
         }
     }
@@ -998,38 +1123,58 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
 
     fun importBackupJson(raw: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            repository.importBackupJson(raw).onSuccess { count ->
-                val loadedSettings = repository.loadSettings()
-                val actualIcon = AppIconManager.currentActiveIconId(getApplication())
-                val settings = if (loadedSettings.appIcon != actualIcon) {
-                    loadedSettings.copy(appIcon = actualIcon)
-                } else {
-                    loadedSettings
-                }
-                val customThemes = repository.loadCustomThemes()
-                val (activeId, profiles) = repository.loadProfiles()
-                apiClient.port = settings.controllerPort
-                _uiState.update {
-                    it.copy(
-                        settings = settings,
-                        customThemes = customThemes,
-                        profiles = profiles,
-                        activeProfileId = activeId,
-                        toastMessage = msg("Резервная копия восстановлена ($count)", "Restored backup ($count profiles)"),
+            settingsPersistMutex.withLock {
+                repository.importBackupJson(raw).onSuccess { count ->
+                    val loadedSettings = repository.loadSettings()
+                    val actualIcon = AppIconManager.currentActiveIconId(getApplication())
+                    val customThemes = repository.loadCustomThemes()
+                    val themeExists = loadedSettings.activeThemeId.lowercase() in setOf("dark", "light", "system") ||
+                        customThemes.any { it.id == loadedSettings.activeThemeId }
+                    val settings = loadedSettings.copy(
+                        appIcon = actualIcon,
+                        activeThemeId = if (themeExists) loadedSettings.activeThemeId else "dark",
                     )
-                }
-                val connected = _uiState.value.vpn.state == VpnConnectionState.CONNECTED
-                if (connected) {
-                    if (activeId == null) {
-                        QzyriumVpnService.stopVpn(getApplication())
-                    } else {
-                        QzyriumVpnService.reloadVpn(getApplication())
+                    if (settings != loadedSettings) {
+                        repository.saveSettings(settings)
                     }
-                } else {
-                    refreshOfflineProxies()
+                    val ver = settingsVersion.incrementAndGet()
+                    lastPersistedSettingsVersion = ver
+                    cachedProfileYamlId = null
+                    cachedProfileYamlText = ""
+                    lastGlobeResolveSignature = 0
+                    val (activeId, profiles) = repository.loadProfiles()
+                    val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
+                        _uiState.value.vpn.state == VpnConnectionState.CONNECTING
+                    if (!activeVpn) {
+                        apiClient.port = settings.controllerPort
+                    }
+                    val restoredRu = settings.language.startsWith("ru", ignoreCase = true)
+                    val restoredMsg = if (restoredRu) {
+                        "Резервная копия восстановлена ($count)"
+                    } else {
+                        "Restored backup ($count profiles)"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            settings = settings,
+                            customThemes = customThemes,
+                            profiles = profiles,
+                            activeProfileId = activeId,
+                            toastMessage = restoredMsg,
+                        )
+                    }
+                    if (activeVpn) {
+                        if (activeId == null) {
+                            QzyriumVpnService.stopVpn(getApplication())
+                        } else {
+                            QzyriumVpnService.reloadVpn(getApplication())
+                        }
+                    } else {
+                        refreshOfflineProxies()
+                    }
+                }.onFailure { err ->
+                    showToast(err.message ?: msg("Ошибка восстановления бэкапа", "Backup restore failed"))
                 }
-            }.onFailure { err ->
-                showToast(err.message ?: msg("Ошибка восстановления бэкапа", "Backup restore failed"))
             }
         }
     }
@@ -1039,7 +1184,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.update { it.copy(downloadingGeoTarget = target) }
             try {
-                repository.downloadGeodataFile(target).onSuccess { bytes ->
+                repository.downloadGeodataFile(target, proxyPort = activeVpnMixedPort()).onSuccess { bytes ->
                     showToast(msg("Обновлено $target (${bytes / 1024} КБ)", "Updated $target (${bytes / 1024} KB)"))
                 }.onFailure { err ->
                     showToast(err.message ?: msg("Ошибка загрузки", "Download failed"))
@@ -1083,7 +1228,13 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 tvServer = null
                 val server = TvWebImportServer(
                     onImportUrl = { url, name ->
-                        importSubscription(url, name, sendHwid = false)
+                        val trimmed = url.trim()
+                        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                            importSubscription(trimmed, name, sendHwid = false)
+                        } else {
+                            // Support pasting vless://, ss://, trojan://, vmess:// share links in URL box
+                            importLocalYaml(name?.ifBlank { "TV Import" } ?: "TV Import", trimmed)
+                        }
                     },
                     onImportYaml = { name, yaml ->
                         importLocalYaml(name, yaml)
@@ -1144,6 +1295,18 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             val lastCheck = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
             if (lastCheck > 0L && System.currentTimeMillis() - lastCheck < SILENT_UPDATE_MIN_INTERVAL_MS) {
                 initialUpdateCheckSucceeded = true
+                val cachedVer = prefs.getString(KEY_CACHED_UPDATE_VER, null)?.trim().orEmpty()
+                val current = BuildConfig.VERSION_NAME.trim().trimStart('v', 'V')
+                if (cachedVer.isNotBlank() && compareSemver(cachedVer, current) > 0) {
+                    _uiState.update {
+                        it.copy(
+                            appUpdateVersion = cachedVer,
+                            appUpdateUrl = prefs.getString(KEY_CACHED_UPDATE_URL, null),
+                            appUpdateSha256 = prefs.getString(KEY_CACHED_UPDATE_SHA, null),
+                            appUpdateNotes = prefs.getString(KEY_CACHED_UPDATE_NOTES, null)?.takeIf { n -> n.isNotBlank() },
+                        )
+                    }
+                }
                 return
             }
         }
@@ -1157,15 +1320,28 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 }
                 result.onSuccess { info ->
                     initialUpdateCheckSucceeded = true
+                    val current = BuildConfig.VERSION_NAME.trim().trimStart('v', 'V')
+                    val hasNewer = info.version.isNotBlank() && compareSemver(info.version, current) > 0
                     runCatching {
-                        getApplication<Application>()
+                        val editor = getApplication<Application>()
                             .getSharedPreferences(PREFS_CACHE_NAME, Context.MODE_PRIVATE)
                             .edit()
                             .putLong(KEY_LAST_UPDATE_CHECK_MS, System.currentTimeMillis())
-                            .apply()
+                        if (hasNewer) {
+                            editor
+                                .putString(KEY_CACHED_UPDATE_VER, info.version)
+                                .putString(KEY_CACHED_UPDATE_URL, info.downloadUrl)
+                                .putString(KEY_CACHED_UPDATE_SHA, info.sha256)
+                                .putString(KEY_CACHED_UPDATE_NOTES, info.notes)
+                        } else {
+                            editor
+                                .remove(KEY_CACHED_UPDATE_VER)
+                                .remove(KEY_CACHED_UPDATE_URL)
+                                .remove(KEY_CACHED_UPDATE_SHA)
+                                .remove(KEY_CACHED_UPDATE_NOTES)
+                        }
+                        editor.apply()
                     }
-                    val current = BuildConfig.VERSION_NAME.trim().trimStart('v', 'V')
-                    val hasNewer = info.version.isNotBlank() && compareSemver(info.version, current) > 0
                     val isNewNotice = _uiState.value.appUpdateVersion != info.version
                     _uiState.update {
                         it.copy(
@@ -1271,7 +1447,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         val partFile = java.io.File(updatesDir, "$safeName.part")
         val finalFile = java.io.File(updatesDir, safeName)
 
-        val dlClient = NetworkClients.sharedHttpClient.newBuilder()
+        val dlClientBuilder = NetworkClients.sharedHttpClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(180, TimeUnit.SECONDS)
             .callTimeout(240, TimeUnit.SECONDS)
@@ -1284,7 +1460,14 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 }
                 chain.proceed(chain.request())
             }
-            .build()
+        val proxyPort = activeVpnMixedPort()
+        val dlClient = if (proxyPort != null && proxyPort in 1024..65535) {
+            dlClientBuilder
+                .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", proxyPort)))
+                .build()
+        } else {
+            dlClientBuilder.build()
+        }
         val req = Request.Builder()
             .url(downloadUrl)
             .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
@@ -1349,7 +1532,6 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             apks.firstOrNull { it.name.lowercase().contains(abi.lowercase()) }
         }
             ?: apks.firstOrNull { it.name.lowercase().contains("universal") }
-            ?: apks.firstOrNull()
     }
 
     private fun fetchSha256FromSumsAsset(assets: List<ReleaseAssetInfo>, assetName: String): String? {
@@ -1363,7 +1545,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 .url(sumsAsset.url)
                 .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
                 .build()
-            updateHttpClient.newCall(req).execute().use { resp ->
+            executeUpdateRequest(req).use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val text = resp.body?.string().orEmpty()
                 text.lineSequence().firstNotNullOfOrNull { line ->
@@ -1392,7 +1574,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
                 .build()
-            val batch = updateHttpClient.newCall(req).execute().use { resp ->
+            val batch = executeUpdateRequest(req).use { resp ->
                 require(resp.isSuccessful) { "HTTP ${resp.code}" }
                 val body = resp.body?.string() ?: error("Empty response")
                 json.decodeFromString<JsonArray>(body).mapNotNull { it as? JsonObject }
@@ -1438,7 +1620,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             .header("Accept", "application/atom+xml, application/xml, text/xml")
             .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
             .build()
-        val xml = updateHttpClient.newCall(atomReq).execute().use { resp ->
+        val xml = executeUpdateRequest(atomReq).use { resp ->
             require(resp.isSuccessful) { "Atom HTTP ${resp.code}" }
             resp.body?.string() ?: error("Empty Atom feed")
         }
@@ -1460,7 +1642,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 .url("https://github.com/$repo/releases/expanded_assets/$encodedTag")
                 .header("User-Agent", "Qzyrium-clash-android/${BuildConfig.VERSION_NAME}")
                 .build()
-            val html = updateHttpClient.newCall(expReq).execute().use { resp ->
+            val html = executeUpdateRequest(expReq).use { resp ->
                 if (!resp.isSuccessful) return@use ""
                 resp.body?.string().orEmpty()
             }
@@ -1608,7 +1790,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     private fun fetchOriginFromEndpoints(): GlobePoint? {
         runCatching {
             val req = Request.Builder().url("https://ipwho.is/").build()
-            updateHttpClient.newCall(req).execute().use { resp ->
+            executeUpdateRequest(req).use { resp ->
                 if (!resp.isSuccessful) return@use
                 val body = resp.body?.string().orEmpty()
                 val obj = json.decodeFromString<JsonObject>(body)
@@ -1641,7 +1823,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
         runCatching {
             val req = Request.Builder().url("https://ipapi.co/json/").build()
-            updateHttpClient.newCall(req).execute().use { resp ->
+            executeUpdateRequest(req).use { resp ->
                 if (!resp.isSuccessful) return@use
                 val body = resp.body?.string().orEmpty()
                 val obj = json.decodeFromString<JsonObject>(body)
@@ -1778,8 +1960,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 val root = json.decodeFromString<JsonObject>(raw)
                 val groups = (root["groups"] as? JsonArray)?.mapNotNull { el ->
                     val o = el as? JsonObject ?: return@mapNotNull null
+                    val name = (o["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                    if (name.isEmpty()) return@mapNotNull null
                     ProxyGroup(
-                        name = (o["name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                        name = name,
                         type = (o["group_type"] as? JsonPrimitive)?.contentOrNull
                             ?: (o["type"] as? JsonPrimitive)?.contentOrNull
                             ?: "Selector",
@@ -1793,7 +1977,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                             ?.takeIf { it.isNotEmpty() },
                         hidden = (o["hidden"] as? JsonPrimitive)?.booleanOrNull ?: false,
                     )
-                } ?: emptyList()
+                }?.distinctBy { it.name } ?: emptyList()
 
                 val nodes = mutableMapOf<String, ProxyNodeInfo>()
                 when (val nodesEl = root["nodes"]) {
@@ -1855,7 +2039,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             cur.copy(settings = updated)
         }
         val toPersist = nextSettings ?: return
-        apiClient.port = toPersist.controllerPort
+        val vpnNow = _uiState.value.vpn.state
+        if (vpnNow != VpnConnectionState.CONNECTED && vpnNow != VpnConnectionState.CONNECTING) {
+            apiClient.port = toPersist.controllerPort
+        }
         val version = settingsVersion.incrementAndGet()
         viewModelScope.launch(Dispatchers.IO) {
             settingsPersistMutex.withLock {
@@ -1882,6 +2069,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         logsCollectJob?.cancel()
         offlineProxiesJob?.cancel()
         loadingAppsJob?.cancel()
+        serviceCheckJob?.cancel()
         VpnIpcClient.unbind(getApplication())
         tvServer?.stop()
         tvServer = null

@@ -78,6 +78,19 @@ class AppRepository(private val context: Context) {
         .followRedirects(true)
         .build()
 
+    private fun executeWithOptionalProxy(req: Request, proxyPort: Int?): okhttp3.Response {
+        if (proxyPort != null && proxyPort in 1024..65535) {
+            val proxied = runCatching {
+                val proxyClient = httpClient.newBuilder()
+                    .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", proxyPort)))
+                    .build()
+                proxyClient.newCall(req).execute()
+            }.getOrNull()
+            if (proxied != null) return proxied
+        }
+        return httpClient.newCall(req).execute()
+    }
+
     private val baseDir: File by lazy { File(context.filesDir, "qzyrium").apply { mkdirs() } }
     private val profilesDir: File by lazy { File(baseDir, "profiles").apply { mkdirs() } }
     private val themesDir: File by lazy { File(baseDir, "themes").apply { mkdirs() } }
@@ -332,7 +345,7 @@ class AppRepository(private val context: Context) {
         safeProfiles.size
     }
 
-    suspend fun downloadGeodataFile(target: String): Result<Long> = withContext(Dispatchers.IO) {
+    suspend fun downloadGeodataFile(target: String, proxyPort: Int? = null): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             val (fileName, url) = when (target) {
                 "geoip" -> "country.mmdb" to "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
@@ -340,7 +353,7 @@ class AppRepository(private val context: Context) {
                 else -> "geosite.dat" to "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
             }
             val req = Request.Builder().url(url).header("User-Agent", "QzyriumClash/Android").build()
-            httpClient.newCall(req).execute().use { resp ->
+            executeWithOptionalProxy(req, proxyPort).use { resp ->
                 require(resp.isSuccessful) { "HTTP ${resp.code} downloading $fileName" }
                 val body = resp.body ?: error("Empty response")
                 val declaredLen = body.contentLength()
@@ -408,10 +421,11 @@ class AppRepository(private val context: Context) {
         customName: String?,
         sendHwid: Boolean = false,
         existingId: String? = null,
+        proxyPort: Int? = null,
     ): Result<ProfileItem> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanUrl = url.trim()
-            require(cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://")) {
+            require(cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
                 "Subscription URL must start with http:// or https://"
             }
             val settings = loadSettings()
@@ -427,7 +441,7 @@ class AppRepository(private val context: Context) {
                 reqBuilder.header("x-device-model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
             }
 
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            executeWithOptionalProxy(reqBuilder.build(), proxyPort).use { resp ->
                 require(resp.isSuccessful) { "HTTP ${resp.code} while downloading subscription" }
                 val body = resp.body ?: error("Empty response body")
                 if (body.contentLength() > MAX_SUBSCRIPTION_BYTES) {
