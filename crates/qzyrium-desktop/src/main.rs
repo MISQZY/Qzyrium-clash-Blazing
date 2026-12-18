@@ -438,9 +438,9 @@ impl DesktopBridgeHooks {
         let custom_rules = profile.custom_rules;
 
         let builder = ActiveConfigBuilder::from_settings(s.clone());
-        let effective = builder.resolve_effective_core(&profile_yaml);
         let secret = s["kernel"]["controllerSecret"].as_str().map(String::from);
-        let rendered = builder.render_with_rules(&profile_yaml, &custom_rules)?;
+        let (rendered, effective) =
+            builder.render_with_rules_and_effective(&profile_yaml, &custom_rules)?;
         Ok((
             s,
             rendered,
@@ -898,9 +898,9 @@ impl DesktopBridgeHooks {
         }
 
         let builder = ActiveConfigBuilder::from_settings(s.clone());
-        let effective = builder.resolve_effective_core(&profile_yaml);
         let secret = s["kernel"]["controllerSecret"].as_str().map(String::from);
-        let rendered = builder.render_with_rules(&profile_yaml, &custom_rules)?;
+        let (rendered, effective) =
+            builder.render_with_rules_and_effective(&profile_yaml, &custom_rules)?;
         let mixed_port = effective.mixed_port;
         let controller_port = effective.controller_port;
 
@@ -972,14 +972,10 @@ impl DesktopBridgeHooks {
         let tun_enable = s["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
         let sys_proxy_enable = s["sysProxy"]["enable"].as_bool().unwrap_or(false);
 
-        // Always clear System Proxy BEFORE activating TUN to prevent transient routing loops
-        if tun_enable {
-            let _ = self.clear_proxy().await;
-        }
-
         #[cfg(windows)]
         if tun_enable && !is_elevated() {
             self.ensure_tun_service_ready().await?;
+            let _ = self.clear_proxy().await;
             self.supervisor.stop_graceful(&self.api_client).await?;
             let handle =
                 qzyrium_service::client::reload_core(profile_yaml, s.clone(), custom_rules)
@@ -1006,9 +1002,9 @@ impl DesktopBridgeHooks {
         }
 
         let builder = ActiveConfigBuilder::from_settings(s.clone());
-        let effective = builder.resolve_effective_core(&profile_yaml);
         let secret = s["kernel"]["controllerSecret"].as_str().map(String::from);
-        let rendered = builder.render_with_rules(&profile_yaml, &custom_rules)?;
+        let (rendered, effective) =
+            builder.render_with_rules_and_effective(&profile_yaml, &custom_rules)?;
         let mixed_port = effective.mixed_port;
         let controller_port = effective.controller_port;
 
@@ -1021,7 +1017,7 @@ impl DesktopBridgeHooks {
         })
         .await??;
 
-        // Validate candidate BEFORE touching the live `config.yaml`!
+        // Validate candidate BEFORE touching system proxy or the live `config.yaml`!
         if let Err(e) = self
             .supervisor
             .validate_config(&self.run_dir, &candidate_path)
@@ -1029,6 +1025,11 @@ impl DesktopBridgeHooks {
         {
             let _ = tokio::fs::remove_file(&candidate_path).await;
             return Err(e);
+        }
+
+        // Clear System Proxy BEFORE activating TUN to prevent transient routing loops
+        if tun_enable {
+            let _ = self.clear_proxy().await;
         }
 
         let endpoint_changed = self.api_client.ws_url()
@@ -1040,10 +1041,28 @@ impl DesktopBridgeHooks {
             return self.start_core_impl().await;
         }
 
-        // Hot-reload from candidate path first; only overwrite live config.yaml on success!
-        let cand_str = candidate_path.to_string_lossy().to_string();
-        if let Err(reload_err) = self.api_client.reload_config(&cand_str).await {
-            let _ = tokio::fs::remove_file(&candidate_path).await;
+        // Write validated config to `config.yaml` (keeping in-memory backup for rollback)
+        // so Mihomo's active config path always points to `config.yaml`, never a deleted temp file.
+        let cfg_path = self.config_path.clone();
+        let cand_move = candidate_path.clone();
+        let prev_config = tokio::task::spawn_blocking(move || {
+            let prev = std::fs::read(&cfg_path).ok();
+            let content = std::fs::read(&cand_move)?;
+            qzyrium_core::atomic::write_atomic(&cfg_path, &content, false)?;
+            let _ = std::fs::remove_file(&cand_move);
+            Ok::<Option<Vec<u8>>, anyhow::Error>(prev)
+        })
+        .await??;
+
+        let cfg_str = self.config_path.to_string_lossy().to_string();
+        if let Err(reload_err) = self.api_client.reload_config(&cfg_str).await {
+            if let Some(prev) = prev_config {
+                let cfg_rollback = self.config_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    qzyrium_core::atomic::write_atomic(&cfg_rollback, &prev, false)
+                })
+                .await;
+            }
             // If core is still alive and rejected hot-reload, keep the healthy core running!
             if self.supervisor.is_running().await {
                 return Err(reload_err);
@@ -1051,16 +1070,6 @@ impl DesktopBridgeHooks {
             self.stop_core_impl().await?;
             return self.start_core_impl().await;
         }
-
-        let cfg_path = self.config_path.clone();
-        let cand_move = candidate_path.clone();
-        tokio::task::spawn_blocking(move || {
-            let content = std::fs::read(&cand_move)?;
-            qzyrium_core::atomic::write_atomic(&cfg_path, &content, false)?;
-            let _ = std::fs::remove_file(&cand_move);
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
 
         if s["general"]["autoCloseConnection"].as_bool().unwrap_or(false) {
             let _ = self.api_client.close_all_connections().await;

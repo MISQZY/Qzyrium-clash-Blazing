@@ -149,15 +149,53 @@ mod imp {
             let _ = tokio::time::timeout(Duration::from_secs(3), core.child.wait()).await;
         }
 
+        async fn validate_config(
+            mihomo_bin: &std::path::Path,
+            run_dir: &std::path::Path,
+            config_path: &std::path::Path,
+        ) -> Result<()> {
+            let mut cmd = tokio::process::Command::new(mihomo_bin);
+            cmd.arg("-t")
+                .arg("-d")
+                .arg(run_dir)
+                .arg("-f")
+                .arg(config_path)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            {
+                const CREATE_NO_WINDOW: u32 = 0x08000000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            let child = cmd
+                .spawn()
+                .with_context(|| format!("Failed to spawn {} -t", mihomo_bin.display()))?;
+            let out = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+                .await
+                .context("Timed out validating Mihomo config")?
+                .context("Failed to run mihomo -t")?;
+            if !out.status.success() {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let detail = stderr
+                    .lines()
+                    .chain(stdout.lines())
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                bail!("Mihomo configuration validation failed: {}", detail);
+            }
+            Ok(())
+        }
+
         async fn start_or_restart(
             &mut self,
             profile_yaml: &str,
             mut settings: serde_json::Value,
             custom_rules: &[qzyrium_core::models::CustomRuleItem],
         ) -> Result<CoreHandleInfo> {
-            self.stop_core().await;
-
-            // Verify pinned admin-only mihomo.exe SHA-256 on every start
+            // Verify pinned admin-only mihomo.exe SHA-256 before touching any running core
             let root = service_root_dir();
             let (mihomo_bin, manifest) = verify_manifest_and_mihomo(&root)?;
             self.mihomo_sha256 = manifest.mihomo_sha256;
@@ -173,13 +211,23 @@ mod imp {
             }
 
             let builder = ActiveConfigBuilder::from_settings(settings);
-            let effective = builder.resolve_effective_core(profile_yaml);
-            let rendered = builder.render_with_rules(profile_yaml, custom_rules)?;
+            let (rendered, effective) =
+                builder.render_with_rules_and_effective(profile_yaml, custom_rules)?;
 
             let run_dir = service_run_dir();
             std::fs::create_dir_all(&run_dir)?;
+            let candidate_path = run_dir.join("config.candidate.yaml");
             let config_path = run_dir.join("config.yaml");
+            write_atomic(&candidate_path, rendered.as_bytes(), false)?;
+
+            if let Err(err) = Self::validate_config(&mihomo_bin, &run_dir, &candidate_path).await {
+                let _ = std::fs::remove_file(&candidate_path);
+                return Err(err);
+            }
+
+            self.stop_core().await;
             write_atomic(&config_path, rendered.as_bytes(), false)?;
+            let _ = std::fs::remove_file(&candidate_path);
 
             {
                 let mut logs = self.logs.lock().await;
@@ -294,39 +342,57 @@ mod imp {
                     serde_json::Value::String(runtime_secret.clone()),
                 );
             }
+            let root = service_root_dir();
+            let (mihomo_bin, manifest) = verify_manifest_and_mihomo(&root)?;
+            self.mihomo_sha256 = manifest.mihomo_sha256;
+
             let builder = ActiveConfigBuilder::from_settings(settings.clone());
-            let effective = builder.resolve_effective_core(profile_yaml);
+            let (rendered, effective) =
+                builder.render_with_rules_and_effective(profile_yaml, custom_rules)?;
             if effective.controller_port != current_ctrl_port {
                 return self
                     .start_or_restart(profile_yaml, settings, custom_rules)
                     .await;
             }
 
-            let rendered = builder.render_with_rules(profile_yaml, custom_rules)?;
             let run_dir = service_run_dir();
+            std::fs::create_dir_all(&run_dir)?;
             let candidate_path = run_dir.join("config.candidate.yaml");
             let config_path = run_dir.join("config.yaml");
             write_atomic(&candidate_path, rendered.as_bytes(), false)?;
 
-            let api = MihomoApiClient::new(current_ctrl_port, Some(runtime_secret.clone()));
-            if api
-                .reload_config(&candidate_path.to_string_lossy())
-                .await
-                .is_ok()
-            {
-                let _ = write_atomic(&config_path, rendered.as_bytes(), false);
+            if let Err(err) = Self::validate_config(&mihomo_bin, &run_dir, &candidate_path).await {
                 let _ = std::fs::remove_file(&candidate_path);
-                if let Some(ref mut c) = self.running {
-                    c.mixed_port = effective.mixed_port;
-                    return Ok(CoreHandleInfo {
-                        pid: c.pid,
-                        controller_port: c.controller_port,
-                        mixed_port: c.mixed_port,
-                        secret: c.secret.clone(),
-                    });
+                return Err(err);
+            }
+
+            let prev_config = std::fs::read(&config_path).ok();
+            write_atomic(&config_path, rendered.as_bytes(), false)?;
+            let _ = std::fs::remove_file(&candidate_path);
+
+            let api = MihomoApiClient::new(current_ctrl_port, Some(runtime_secret.clone()));
+            match api.reload_config(&config_path.to_string_lossy()).await {
+                Ok(()) => {
+                    if let Some(ref mut c) = self.running {
+                        c.mixed_port = effective.mixed_port;
+                        return Ok(CoreHandleInfo {
+                            pid: c.pid,
+                            controller_port: c.controller_port,
+                            mixed_port: c.mixed_port,
+                            secret: c.secret.clone(),
+                        });
+                    }
+                }
+                Err(reload_err) => {
+                    if let Some(prev) = prev_config {
+                        let _ = write_atomic(&config_path, &prev, false);
+                    }
+                    self.check_alive();
+                    if self.running.is_some() {
+                        return Err(reload_err);
+                    }
                 }
             }
-            let _ = std::fs::remove_file(&candidate_path);
             self.start_or_restart(profile_yaml, settings, custom_rules)
                 .await
         }
