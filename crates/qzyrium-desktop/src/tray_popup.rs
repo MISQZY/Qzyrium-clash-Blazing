@@ -1,12 +1,12 @@
 //! Exact 1-to-1 port of Electron `TrayPopup.tsx` + `tray-popup-position.ts` (304×256, 10px radius).
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, Render, SharedString, Window, div, px};
+use gpui::{div, px, Context, Entity, Render, SharedString, Window};
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{Disableable, Sizable};
 use qzyrium_core::{is_vpn_actively_routed, VpnStatusKind};
-use qzyrium_gpui::components::power_button::{PowerButtonVisual, neumorphic_power_button};
+use qzyrium_gpui::components::power_button::{neumorphic_power_button, PowerButtonVisual};
 use qzyrium_gpui::components::{lucide_icon, reduced_motion, render_emoji_text};
 use qzyrium_gpui::format::format_speed_locale;
 use qzyrium_gpui::i18n::ActiveI18n;
@@ -145,9 +145,7 @@ pub mod win_hover {
     pub fn primary_work_area_physical() -> Option<LogicalRect> {
         const SPI_GETWORKAREA: u32 = 0x0030;
         let mut r = RectI32::default();
-        if unsafe {
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut _ as *mut _, 0)
-        } != 0
+        if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut _ as *mut _, 0) } != 0
         {
             Some(LogicalRect {
                 x: r.left as f32,
@@ -335,7 +333,11 @@ impl Render for TrayPopupView {
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .overflow_hidden()
                                             .whitespace_nowrap()
-                                            .child(render_emoji_text(&profile_label, &emoji_paths, 13.0)),
+                                            .child(render_emoji_text(
+                                                &profile_label,
+                                                &emoji_paths,
+                                                13.0,
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -392,7 +394,11 @@ impl Render for TrayPopupView {
                                             .gap(px(3.0))
                                             .min_w(px(0.0))
                                             .text_color(p.muted_foreground)
-                                            .child(lucide_icon("arrow-down", px(11.0), p.muted_foreground))
+                                            .child(lucide_icon(
+                                                "arrow-down",
+                                                px(11.0),
+                                                p.muted_foreground,
+                                            ))
                                             .child(
                                                 div()
                                                     .overflow_hidden()
@@ -425,7 +431,11 @@ impl Render for TrayPopupView {
                                             .gap(px(3.0))
                                             .min_w(px(0.0))
                                             .text_color(p.muted_foreground)
-                                            .child(lucide_icon("arrow-up", px(11.0), p.muted_foreground))
+                                            .child(lucide_icon(
+                                                "arrow-up",
+                                                px(11.0),
+                                                p.muted_foreground,
+                                            ))
                                             .child(
                                                 div()
                                                     .overflow_hidden()
@@ -455,13 +465,22 @@ impl Render for TrayPopupView {
                         cx.t("common", "trayRoutingType"),
                         busy,
                         [
-                            ("tp-r-off", cx.t("common", "trayRoutingOff"), routing_val == "off"),
-                            ("tp-r-proxy", cx.t("common", "trayRoutingProxy"), routing_val == "sysproxy"),
+                            (
+                                "tp-r-off",
+                                cx.t("common", "trayRoutingOff"),
+                                routing_val == "off",
+                            ),
+                            (
+                                "tp-r-proxy",
+                                cx.t("common", "trayRoutingProxy"),
+                                routing_val == "sysproxy",
+                            ),
                             ("tp-r-tun", "TUN".to_string(), routing_val == "tun"),
                         ],
                         move |idx, cx| match idx {
                             0 => st_off.update(cx, |s, cx| s.set_connection_routing("off", cx)),
-                            1 => st_proxy.update(cx, |s, cx| s.set_connection_routing("sysproxy", cx)),
+                            1 => st_proxy
+                                .update(cx, |s, cx| s.set_connection_routing("sysproxy", cx)),
                             _ => st_tun.update(cx, |s, cx| s.set_connection_routing("tun", cx)),
                         },
                     ))
@@ -470,14 +489,30 @@ impl Render for TrayPopupView {
                         cx.t("common", "routingMode"),
                         busy,
                         [
-                            ("tp-m-rule", cx.t("common", "rulesMode"), mode == TunnelMode::Rule),
-                            ("tp-m-global", cx.t("common", "globalMode"), mode == TunnelMode::Global),
-                            ("tp-m-direct", cx.t("dashboard", "direct"), mode == TunnelMode::Direct),
+                            (
+                                "tp-m-rule",
+                                cx.t("common", "rulesMode"),
+                                mode == TunnelMode::Rule,
+                            ),
+                            (
+                                "tp-m-global",
+                                cx.t("common", "globalMode"),
+                                mode == TunnelMode::Global,
+                            ),
+                            (
+                                "tp-m-direct",
+                                cx.t("dashboard", "direct"),
+                                mode == TunnelMode::Direct,
+                            ),
                         ],
                         move |idx, cx| match idx {
                             0 => st_rule.update(cx, |s, cx| s.update_mode(TunnelMode::Rule, cx)),
-                            1 => st_global.update(cx, |s, cx| s.update_mode(TunnelMode::Global, cx)),
-                            _ => st_direct.update(cx, |s, cx| s.update_mode(TunnelMode::Direct, cx)),
+                            1 => {
+                                st_global.update(cx, |s, cx| s.update_mode(TunnelMode::Global, cx))
+                            }
+                            _ => {
+                                st_direct.update(cx, |s, cx| s.update_mode(TunnelMode::Direct, cx))
+                            }
                         },
                     ))
                     .child({
@@ -532,7 +567,11 @@ impl Render for TrayPopupView {
                                                         .checked(node == now)
                                                         .on_click(move |_, _, cx| {
                                                             st.update(cx, |s, cx| {
-                                                                s.select_proxy(g.clone(), n.clone(), cx);
+                                                                s.select_proxy(
+                                                                    g.clone(),
+                                                                    n.clone(),
+                                                                    cx,
+                                                                );
                                                             });
                                                         }),
                                                 );
@@ -644,51 +683,53 @@ fn tray_switch(
                 .bg(p.muted)
                 .flex()
                 .gap(px(3.0))
-                .children(options.into_iter().enumerate().map(|(idx, (id, text, active))| {
-                    let cb_c = cb.clone();
-                    let p_h = p.clone();
-                    div()
-                        .id(SharedString::from(id))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(22.0))
-                        .px(px(4.0))
-                        .rounded(px(6.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(11.0))
-                        .font_weight(if active {
-                            gpui::FontWeight::MEDIUM
-                        } else {
-                            gpui::FontWeight::NORMAL
-                        })
-                        .bg(if active {
-                            p.background
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .text_color(if active {
-                            p.foreground
-                        } else {
-                            p.muted_foreground
-                        })
-                        .when(active, |el| el.shadow_sm())
-                        .when(!disabled, |el| {
-                            el.cursor_pointer()
-                                .when(!active, |el| el.hover(move |st| st.text_color(p_h.foreground)))
-                                .on_click(move |_, _, cx| {
-                                    if !active {
-                                        cb_c(idx, cx);
-                                    }
-                                })
-                        })
-                        .child(
+                .children(
+                    options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, (id, text, active))| {
+                            let cb_c = cb.clone();
+                            let p_h = p.clone();
                             div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(text),
-                        )
-                })),
+                                .id(SharedString::from(id))
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .h(px(22.0))
+                                .px(px(4.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.0))
+                                .font_weight(if active {
+                                    gpui::FontWeight::MEDIUM
+                                } else {
+                                    gpui::FontWeight::NORMAL
+                                })
+                                .bg(if active {
+                                    p.background
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_color(if active {
+                                    p.foreground
+                                } else {
+                                    p.muted_foreground
+                                })
+                                .when(active, |el| el.shadow_sm())
+                                .when(!disabled, |el| {
+                                    el.cursor_pointer()
+                                        .when(!active, |el| {
+                                            el.hover(move |st| st.text_color(p_h.foreground))
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            if !active {
+                                                cb_c(idx, cx);
+                                            }
+                                        })
+                                })
+                                .child(div().overflow_hidden().whitespace_nowrap().child(text))
+                        }),
+                ),
         )
 }
