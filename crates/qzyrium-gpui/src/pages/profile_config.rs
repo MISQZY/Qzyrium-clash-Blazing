@@ -19,6 +19,7 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::scroll::ScrollableElement as _;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -523,23 +524,25 @@ impl Render for ProfileConfigPageView {
             .child(subpage_header(&p, title.clone(), cx.t("networksettings", "backToSettings"), move |cx| {
                 st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
             }))
-            // Scrollable section body
+            // Scrollable section body with visual scrollbar and large-screen centered max-width
             .child(
                 div()
                     .id("pc-scroll")
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(16.0))
+                    .when_some(crate::components::page_content_max_width(window), |c, mw| {
+                        c.w_full().max_w(mw).mx_auto()
+                    })
                     // Override toggle banner (allows enabling OR disabling section override)
                     .child(
                         div()
                             .flex_shrink_0()
                             .p(px(14.0))
                             .rounded(px(10.0))
-                            .bg(p.muted.opacity(0.45))
+                            .bg(p.muted.opacity(0.78))
                             .border_1()
                             .border_color(p.border)
                             .text_xs()
@@ -594,7 +597,7 @@ impl Render for ProfileConfigPageView {
                                     .flex_shrink_0()
                                     .p(px(16.0))
                                     .rounded(px(12.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border.opacity(0.7))
                                     .flex()
@@ -667,7 +670,7 @@ impl Render for ProfileConfigPageView {
                                     .flex_shrink_0()
                                     .p(px(16.0))
                                     .rounded(px(12.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border.opacity(0.7))
                                     .flex()
@@ -1050,7 +1053,7 @@ impl Render for ProfileConfigPageView {
                                             .px(px(10.0))
                                             .py(px(6.0))
                                             .rounded(px(8.0))
-                                            .bg(p.card.opacity(0.6))
+                                            .bg(p.card.opacity(0.88))
                                             .border_1()
                                             .border_color(p.border)
                                             .flex()
@@ -1088,7 +1091,8 @@ impl Render for ProfileConfigPageView {
                                         .child(geo_btn("pc-dl-geosite", "geosite", "geosite.dat", st_geosite, &p))
                                 }),
                         )
-                    }),
+                    })
+                    .overflow_y_scrollbar(),
             )
             // Floating SaveBar
             .when(dirty || self.status != SaveStatus::Idle, |page| {
@@ -1100,10 +1104,26 @@ impl Render for ProfileConfigPageView {
                     _ => ("unsavedChangesNotice", "triangle-alert", p.warning),
                 };
                 let bar = div()
-                    .w_full().max_w(px(896.0)).min_h(px(52.0)).flex_shrink_0()
-                    .px(px(24.)).py(px(14.)).rounded(px(16.))
-                    .bg(p.card).border_1().border_color(p.border.opacity(0.6))
-                    .flex().items_center().gap(px(10.))
+                    .relative()
+                    .w_full()
+                    .max_w(px(896.0))
+                    .mx_auto()
+                    .min_h(px(52.0))
+                    .flex_shrink_0()
+                    .px(px(24.))
+                    .py(px(14.))
+                    .rounded(px(16.))
+                    .bg(p.card.opacity(0.96))
+                    .border_1()
+                    .border_color(if self.status == SaveStatus::Failed {
+                        p.destructive.opacity(0.55)
+                    } else {
+                        p.border.opacity(0.75)
+                    })
+                    .shadow_xl()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
                     .child(if busy {
                         crate::components::rotating_icon("saving", icon, px(16.), color).into_any_element()
                     } else { lucide_icon(icon, px(16.), color).into_any_element() })

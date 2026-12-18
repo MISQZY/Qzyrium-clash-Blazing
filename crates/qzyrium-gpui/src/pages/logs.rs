@@ -19,6 +19,10 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::ScrollableElement as _;
+use qzyrium_core::log_format::{
+    ConnectionLogPartKind, clean_log_message, parse_connection_log_parts,
+};
 use qzyrium_core::{LogMessage, LogSource};
 use serde_json::json;
 use std::rc::Rc;
@@ -79,6 +83,9 @@ impl Render for LogsPageView {
         // Memoize filtered log snapshot so unrelated repaints skip O(N) filtering & remeasuring!
         let filter_key = (logs_version, source, level_filter.clone(), query.clone());
         if self.last_filter_key != filter_key {
+            let filter_changed = self.last_filter_key.1 != filter_key.1
+                || self.last_filter_key.2 != filter_key.2
+                || self.last_filter_key.3 != filter_key.3;
             self.last_filter_key = filter_key;
             let norm_filter = normalize_level(&level_filter);
             let filtered: Vec<std::sync::Arc<LogMessage>> = raw_logs
@@ -96,17 +103,22 @@ impl Render for LogsPageView {
 
             let visible_count = filtered.len();
             let old_len = self.rows.item_count();
-            let common = old_len.min(visible_count);
-            if let Some(first) = self
-                .previous
-                .iter()
-                .zip(&filtered)
-                .position(|(a, b)| !std::sync::Arc::ptr_eq(a, b))
-            {
-                self.rows.remeasure_items(first..common);
-            }
-            if old_len != visible_count {
-                self.rows.splice(common..old_len, visible_count - common);
+            if filter_changed || old_len == 0 {
+                self.rows
+                    .reset_with_uniform_height(visible_count, px(28.0));
+            } else {
+                let common = old_len.min(visible_count);
+                if let Some(first) = self
+                    .previous
+                    .iter()
+                    .zip(&filtered)
+                    .position(|(a, b)| !std::sync::Arc::ptr_eq(a, b))
+                {
+                    self.rows.remeasure_items(first..common);
+                }
+                if old_len != visible_count {
+                    self.rows.splice(common..old_len, visible_count - common);
+                }
             }
             self.previous = Rc::new(filtered);
         }
@@ -135,19 +147,20 @@ impl Render for LogsPageView {
             .flex_col()
             .p(page_spacing(window).0)
             .gap(page_spacing(window).1)
-            // Header: `20px` h1 + muted segmented source switcher right beside it + 2 compact 32x32 icon buttons
+            // Header: h1 + Segmented source switcher left | [Copy -> Clear] actions right
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .flex_wrap()
-                    .gap(px(14.0))
+                    .gap(px(12.0))
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(12.0))
+                            .gap(px(10.0))
                             .child(page_heading(cx.t("logs", "logs"), &p))
                             // Muted segmented Dual Log Source Switcher (`bg-muted/40`)
                             .child(
@@ -155,10 +168,11 @@ impl Render for LogsPageView {
                                     .flex()
                                     .p(px(2.0))
                                     .rounded(px(8.0))
-                                    .bg(p.muted.opacity(0.4))
+                                    .bg(p.card.opacity(0.92))
                                     .border_1()
-                                    .border_color(p.border.opacity(0.8))
-                                    .child(
+                                    .border_color(p.border)
+                                    .child({
+                                        let p_l1 = p.clone();
                                         div()
                                             .id("logs-src-mihomo")
                                             .px(px(10.0))
@@ -173,8 +187,15 @@ impl Render for LogsPageView {
                                                     .text_color(p.foreground)
                                             })
                                             .when(source != LogSource::Mihomo, |b| {
-                                                b.text_color(p.muted_foreground)
-                                                    .hover(move |style| style.text_color(p.foreground))
+                                                b.text_color(p.muted_foreground).hover(move |style| {
+                                                    style
+                                                        .bg(crate::theme::mix_hsla(
+                                                            p_l1.muted,
+                                                            0.7,
+                                                            p_l1.card,
+                                                        ))
+                                                        .text_color(p_l1.foreground)
+                                                })
                                             })
                                             .on_click(move |_, _, cx| {
                                                 st_src_mihomo.update(cx, |s, cx| {
@@ -186,9 +207,10 @@ impl Render for LogsPageView {
                                                     cx.notify();
                                                 });
                                             })
-                                            .child(cx.t("logs", "connectionLogs")),
-                                    )
-                                    .child(
+                                            .child(cx.t("logs", "connectionLogs"))
+                                    })
+                                    .child({
+                                        let p_l2 = p.clone();
                                         div()
                                             .id("logs-src-app")
                                             .px(px(10.0))
@@ -203,8 +225,15 @@ impl Render for LogsPageView {
                                                     .text_color(p.foreground)
                                             })
                                             .when(source != LogSource::App, |b| {
-                                                b.text_color(p.muted_foreground)
-                                                    .hover(move |style| style.text_color(p.foreground))
+                                                b.text_color(p.muted_foreground).hover(move |style| {
+                                                    style
+                                                        .bg(crate::theme::mix_hsla(
+                                                            p_l2.muted,
+                                                            0.7,
+                                                            p_l2.card,
+                                                        ))
+                                                        .text_color(p_l2.foreground)
+                                                })
                                             })
                                             .on_click(move |_, _, cx| {
                                                 st_src_app.update(cx, |s, cx| {
@@ -216,8 +245,8 @@ impl Render for LogsPageView {
                                                     cx.notify();
                                                 });
                                             })
-                                            .child(cx.t("logs", "applicationLogs")),
-                                    ),
+                                            .child(cx.t("logs", "applicationLogs"))
+                                    }),
                             ),
                     )
                     // 2 compact 32x32 icon-only outline buttons (`Copy`, `Trash2`)
@@ -225,21 +254,24 @@ impl Render for LogsPageView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .justify_end()
+                            .gap(px(8.0))
                             .child(
                                 div()
                                     .id("logs-copy-btn")
                                     .size(px(32.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.90))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .flex_shrink_0()
                                     .when(visible_count == 0, |b| b.opacity(0.45))
                                     .when(visible_count > 0, |b| {
                                         b.cursor_pointer()
+                                            .tooltip(app_tooltip(cx.t("logs", "copyLogs")))
                                             .hover(move |st| st.bg(p.muted))
                                             .on_click(move |_, _, cx| {
                                                 // Lazy formatting only when user actually clicks Copy!
@@ -270,7 +302,7 @@ impl Render for LogsPageView {
                                     .id("logs-clear-btn")
                                     .size(px(32.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
@@ -280,7 +312,14 @@ impl Render for LogsPageView {
                                     .when(total_count > 0, |b| {
                                         b.cursor_pointer()
                                             .tooltip(app_tooltip(cx.t("logs", "clearLogs")))
-                                            .hover(move |st| st.bg(p.destructive.opacity(0.14)))
+                                            .hover(move |st| {
+                                        st.bg(crate::theme::mix_hsla(
+                                            p.destructive,
+                                            0.22,
+                                            p.card,
+                                        ))
+                                        .border_color(p.destructive.opacity(0.45))
+                                    })
                                             .on_click(move |_, _, cx| {
                                                 st_clear.update(cx, |s, cx| s.clear_logs(cx));
                                             })
@@ -289,7 +328,7 @@ impl Render for LogsPageView {
                             ),
                     ),
             )
-            // Toolbar: justify_between -> 288px Search left; right group = compact Level dropdown + 36x20 Autoscroll Switch (exact Electron LogsPage.tsx)
+            // Toolbar: Adaptive Search left | [Level filter -> Autoscroll switch] right
             .child(
                 div()
                     .relative()
@@ -301,15 +340,19 @@ impl Render for LogsPageView {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(200.0))
-                            .max_w(px(360.0))
+                            .min_w(px(180.0))
+                            .max_w(px(320.0))
+                            .rounded(px(8.0))
+                            .bg(p.card.opacity(0.92))
                             .child(Input::new(&self.search_input)),
                     )
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(12.0))
+                            .justify_end()
+                            .gap(px(8.0))
                             .child(
                                 div()
                                     .relative()
@@ -320,7 +363,7 @@ impl Render for LogsPageView {
                                             .min_w(px(120.0))
                                             .px(px(10.0))
                                             .rounded(px(8.0))
-                                            .bg(p.card.opacity(0.6))
+                                            .bg(p.card.opacity(0.88))
                                             .border_1()
                                             .border_color(p.border)
                                             .flex()
@@ -415,13 +458,25 @@ impl Render for LogsPageView {
                                         )
                                     }),
                             )
-                            .child(
+                            .child({
+                                let p_as = p.clone();
                                 div()
                                     .id("logs-autoscroll-toggle")
+                                    .h(px(32.0))
+                                    .px(px(10.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.card.opacity(0.88))
+                                    .border_1()
+                                    .border_color(if auto_scroll {
+                                        p.primary.opacity(0.55)
+                                    } else {
+                                        p.border
+                                    })
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
                                     .cursor_pointer()
+                                    .hover(move |st| st.bg(p_as.muted))
                                     .on_click(move |_, _, cx| {
                                         st_autoscroll.update(cx, |s, cx| {
                                             let next = !s.log_auto_scroll;
@@ -440,8 +495,8 @@ impl Render for LogsPageView {
                                             .font_medium()
                                             .text_color(p.foreground)
                                             .child(cx.t("logs", "autoscroll")),
-                                    ),
-                            ),
+                                    )
+                            }),
                     ),
             )
             // Virtualized Monospace Terminal Log Panel
@@ -474,50 +529,84 @@ impl Render for LogsPageView {
                     })
                     .when(visible_count > 0, |col| {
                         col.child(
-                            list(self.rows.clone(), move |idx, _, _| {
-                                let entry = &entries_rc[idx];
-                                let p_c = p_list.clone();
-                                let p_h = p_list.clone();
-                                let norm = normalize_level(&entry.log_type);
-                                let (lvl_text, lvl_color) = match norm {
-                                    "error" => (levels[0].clone(), p_c.log_error),
-                                    "warning" => (levels[1].clone(), p_c.log_warning),
-                                    "debug" => (levels[2].clone(), p_c.log_debug),
-                                    _ => (levels[3].clone(), p_c.log_info),
-                                };
-                                div()
-                                    .id(("log-row", idx))
-                                    .w_full()
-                                    .py(px(4.0)).line_height(px(19.5))
-                                    .px(px(16.0))
-                                    .border_b_1()
-                                    .border_color(p_c.border.opacity(0.4))
-                                    .font_family("Consolas")
-                                    .text_size(px(12.0))
-                                    .flex()
-                                    .items_start()
-                                    .gap(px(12.0))
-                                    .hover(move |st| st.bg(p_h.muted.opacity(0.2)))
-                                    .child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .w_full()
+                                .overflow_hidden()
+                                .child(
+                                    list(self.rows.clone(), move |idx, _, _| {
+                                        let entry = &entries_rc[idx];
+                                        let p_c = p_list.clone();
+                                        let p_h = p_list.clone();
+                                        let norm = normalize_level(&entry.log_type);
+                                        let (lvl_text, lvl_color) = match norm {
+                                            "error" => (levels[0].clone(), p_c.log_error),
+                                            "warning" => (levels[1].clone(), p_c.log_warning),
+                                            "debug" => (levels[2].clone(), p_c.log_debug),
+                                            _ => (levels[3].clone(), p_c.log_info),
+                                        };
+                                        let time_short = entry
+                                            .time
+                                            .rsplit_once(' ')
+                                            .map_or(entry.time.as_str(), |(_, time)| time);
+                                        let is_mihomo = entry.source == LogSource::Mihomo;
                                         div()
-                                            .flex_shrink_0()
-                                            .text_color(p_c.muted_foreground)
-                                            .child(format!("[{}]", entry.time.rsplit_once(' ').map_or(entry.time.as_str(), |(_, time)| time))),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(96.0))
-                                            .text_size(px(10.0))
-                                            .flex_shrink_0()
-                                            .text_center()
-                                            .when(norm != "debug", |el| el.font_semibold())
-                                            .text_color(lvl_color)
-                                            .child(lvl_text),
-                                    )
-                                    .child(render_highlighted_payload(&p_c, &entry.payload))
-                                    .into_any_element()
-                            })
-                            .size_full(),
+                                            .id(("log-row", idx))
+                                            .w_full()
+                                            .py(px(4.0))
+                                            .line_height(px(19.5))
+                                            .px(px(16.0))
+                                            .border_b_1()
+                                            .border_color(p_c.border.opacity(0.4))
+                                            .font_family("Consolas")
+                                            .text_size(px(12.0))
+                                            .flex()
+                                            .items_start()
+                                            .gap(px(12.0))
+                                            .hover(move |st| {
+                                                st.bg(crate::theme::mix_hsla(
+                                                    p_h.muted,
+                                                    0.38,
+                                                    p_h.card,
+                                                ))
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .text_color(p_c.foreground.opacity(0.9))
+                                                    .child("[")
+                                                    .child(
+                                                        div()
+                                                            .text_color(p_c.muted_foreground)
+                                                            .child(time_short.to_string()),
+                                                    )
+                                                    .child("]"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(96.0))
+                                                    .text_size(px(10.0))
+                                                    .flex_shrink_0()
+                                                    .text_center()
+                                                    .when(norm != "debug", |el| el.font_semibold())
+                                                    .text_color(lvl_color)
+                                                    .child(lvl_text),
+                                            )
+                                            .child(render_highlighted_payload(
+                                                &p_c,
+                                                &entry.payload,
+                                                is_mihomo,
+                                            ))
+                                            .into_any_element()
+                                    })
+                                    .size_full()
+                                    .pr(px(12.0)),
+                                )
+                                .vertical_scrollbar(&self.rows),
                         )
                     }),
             )
@@ -533,55 +622,67 @@ fn normalize_level(raw: &str) -> &'static str {
     }
 }
 
-/// Syntax-highlight Mihomo connection logs:
-/// `[TCP] 127.0.0.1:52341 --> example.com:443 match DomainSuffix using PROXY[DE-1]`
-fn render_highlighted_payload(p: &QzyriumPalette, payload: &str) -> impl IntoElement {
-    // A single text run wraps as a paragraph even across highlighted sections.
+/// Syntax-highlight Mihomo connection logs with neutral brackets (matching Electron `log-presentation.ts`).
+fn render_highlighted_payload(
+    p: &QzyriumPalette,
+    payload: &str,
+    is_mihomo: bool,
+) -> impl IntoElement {
+    let cleaned = clean_log_message(payload);
+    let default_color = p.foreground.opacity(0.9);
+    let color_for = |kind: Option<ConnectionLogPartKind>| match kind {
+        Some(ConnectionLogPartKind::Source) => p.log_source,
+        Some(ConnectionLogPartKind::Arrow) => p.log_arrow,
+        Some(ConnectionLogPartKind::Destination) => p.log_destination,
+        Some(ConnectionLogPartKind::Rule) => p.log_rule,
+        Some(ConnectionLogPartKind::Proxy) => p.log_proxy,
+        Some(ConnectionLogPartKind::Node) => p.log_node,
+        None => default_color,
+    };
+
     let mut text = String::new();
     let mut spans = Vec::new();
-    let mut append = |value: &str, color| {
-        let start = text.len();
-        text.push_str(value);
-        if !value.is_empty() {
-            spans.push((start..text.len(), gpui::HighlightStyle {
-                color: Some(color),
-                ..Default::default()
-            }));
-        }
-    };
-    if let Some((left, rest)) = payload.split_once("-->") {
-        append(left, p.log_source);
-        append("\u{2192}", p.log_arrow);
-        let (route, via) = rest.split_once(" using ").unwrap_or((rest, ""));
-        if let Some((destination, rule)) = route.split_once(" match ") {
-            append(destination, p.log_destination);
-            append(" match ", p.foreground);
-            append(rule, p.log_rule);
-        } else {
-            append(route, p.log_destination);
-        }
-        if !via.is_empty() {
-            append(" using ", p.foreground);
-            if let Some((proxy, node)) = via.split_once('[') {
-                append(proxy, p.log_proxy);
-                append(" [", p.foreground);
-                append(node, p.log_node);
-            } else {
-                append(via, p.log_proxy);
+    if is_mihomo {
+        if let Some(parts) = parse_connection_log_parts(&cleaned) {
+            for part in parts {
+                if part.text.is_empty() {
+                    continue;
+                }
+                let start = text.len();
+                text.push_str(&part.text);
+                spans.push((
+                    start..text.len(),
+                    gpui::HighlightStyle {
+                        color: Some(color_for(part.kind)),
+                        ..Default::default()
+                    },
+                ));
             }
         }
-    } else {
-        append(payload, p.foreground.opacity(0.9));
     }
+    if text.is_empty() {
+        text = cleaned;
+        if !text.is_empty() {
+            spans.push((
+                0..text.len(),
+                gpui::HighlightStyle {
+                    color: Some(default_color),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+
     let row = div().flex_1().min_w(px(0.0));
     if crate::components::has_flag(&text) {
         let mut row = row.flex().flex_wrap().items_center();
         for (range, style) in spans {
+            let color = style.color.unwrap_or(default_color);
             for (emoji, segment) in qzyrium_core::split_emoji_segments(&text[range]) {
                 if emoji {
                     row = row.child(crate::components::flag_text(&segment));
-                } else {
-                    row = row.child(div().min_w(px(0.)).text_color(style.color.unwrap_or(p.foreground)).child(segment));
+                } else if !segment.is_empty() {
+                    row = row.child(div().min_w(px(0.)).text_color(color).child(segment));
                 }
             }
         }

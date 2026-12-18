@@ -15,6 +15,7 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -87,16 +88,7 @@ impl Render for RulesPageView {
                     .into_iter().map(str::to_owned).collect();
             }
             let indices = filtered_indices(&s.rules, &type_filter, &key.2);
-            let common = self.indices.len().min(indices.len());
-            let first = if changed { 0 } else {
-                self.indices.iter().zip(&indices).position(|(a, b)| a != b).unwrap_or(common)
-            };
-            if first < common {
-                self.rows.remeasure_items(first..common);
-            }
-            if self.indices.len() != indices.len() {
-                self.rows.splice(common..self.indices.len(), indices.len() - common);
-            }
+            self.rows.reset_with_uniform_height(indices.len(), px(41.0));
             self.indices = Rc::new(indices);
             self.filter_key = Some(key);
         }
@@ -118,32 +110,60 @@ impl Render for RulesPageView {
             .flex_col()
             .p(page_spacing(window).0)
             .gap(page_spacing(window).1)
-            // Header: clean 20px h1 (NO subtitle, NO count badge) + outline action buttons
+            // Header: h1 left | [Rule Providers -> Split Tunneling -> Refresh] right
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .flex_wrap()
-                    .gap(px(14.0))
+                    .gap(px(12.0))
                     .child(page_heading(cx.t("rules", "rules"), &p))
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
+                            .justify_end()
                             .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("rules-providers-btn")
+                                    .h(px(32.0))
+                                    .px(px(11.0))
+                                    .rounded(px(8.0))
+                                    .bg(p.card.opacity(0.90))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.muted).text_color(p.foreground))
+                                    .on_click(move |_, _, cx| {
+                                        st_prov.update(cx, |s, cx| s.open_providers_dialog(false, cx));
+                                    })
+                                    .child(lucide_icon("layers", px(14.0), p.muted_foreground))
+                                    .child(cx.t("common", "ruleProviders")),
+                            )
                             .child(
                                 div()
                                     .id("rules-split-btn")
                                     .h(px(32.0))
                                     .px(px(11.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.90))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_xs()
                                     .text_color(p.muted_foreground)
                                     .cursor_pointer()
@@ -188,38 +208,18 @@ impl Render for RulesPageView {
                             )
                             .child(
                                 div()
-                                    .id("rules-providers-btn")
-                                    .h(px(32.0))
-                                    .px(px(11.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted).text_color(p.foreground))
-                                    .on_click(move |_, _, cx| {
-                                        st_prov.update(cx, |s, cx| s.open_providers_dialog(false, cx));
-                                    })
-                                    .child(lucide_icon("layers", px(14.0), p.muted_foreground))
-                                    .child(cx.t("common", "ruleProviders")),
-                            )
-                            .child(
-                                div()
                                     .id("rules-refresh-btn")
                                     .h(px(32.0))
                                     .px(px(11.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.90))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_xs()
                                     .text_color(p.muted_foreground)
                                     .cursor_pointer()
@@ -232,15 +232,24 @@ impl Render for RulesPageView {
                             ),
                     ),
             )
-            // Single compact toolbar: justify_between -> 288px Search left + compact Rule Type dropdown right (exact Electron RulesPage.tsx)
+            // Toolbar: Adaptive Search left | [Rule Type filter] right
             .child(
                 div()
                     .relative()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(div().w(px(288.0)).child(Input::new(&self.search_input)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.0))
+                            .max_w(px(320.0))
+                            .rounded(px(8.0))
+                            .bg(p.card.opacity(0.92))
+                            .child(Input::new(&self.search_input)),
+                    )
                     .child(
                         div()
                             .relative()
@@ -251,7 +260,7 @@ impl Render for RulesPageView {
                                     .min_w(px(130.0))
                                     .px(px(10.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
@@ -437,7 +446,14 @@ impl Render for RulesPageView {
                             })
                             .when(filtered_count > 0, |col| {
                                 col.child(
-                                    list(self.rows.clone(), move |pos, _, _| {
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .min_h(px(0.0))
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .child(
+                                            list(self.rows.clone(), move |pos, _, _| {
                                         let emoji_paths = emoji_rc.clone();
                                         let idx = indices[pos];
                                         let r = &rules[idx];
@@ -454,7 +470,13 @@ impl Render for RulesPageView {
                                             .border_color(p_c.border)
                                             .flex()
                                             .items_center()
-                                            .hover(move |st| st.bg(p_h.muted.opacity(0.3)))
+                                            .hover(move |st| {
+                                                st.bg(crate::theme::mix_hsla(
+                                                    p_h.muted,
+                                                    0.45,
+                                                    p_h.card,
+                                                ))
+                                            })
                                             .child(
                                                 div()
                                                     .w(px(88.0)).flex_shrink_0().px(px(16.0))
@@ -525,7 +547,10 @@ impl Render for RulesPageView {
                                             )
                                             .into_any_element()
                                     })
-                                    .size_full(),
+                                    .size_full()
+                                    .pr(px(12.0)),
+                                        )
+                                        .vertical_scrollbar(&self.rows),
                                 )
                             }),
                     ),

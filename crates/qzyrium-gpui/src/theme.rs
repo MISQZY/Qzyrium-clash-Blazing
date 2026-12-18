@@ -163,11 +163,25 @@ pub fn mix_hsla(c1: Hsla, weight1: f32, c2: Hsla) -> Hsla {
     let r2 = c2.to_rgb();
     let w1 = weight1.clamp(0.0, 1.0);
     let w2 = 1.0 - w1;
+    // Premultiplied-alpha mixing matching CSS `color-mix(..., primary 14%, transparent)` so
+    // mixing with transparent preserves full RGB chromaticity instead of darkening toward black.
+    let a = r1.a * w1 + r2.a * w2;
+    if a <= 1e-6 {
+        return Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }
+        .into();
+    }
+    let p1 = r1.a * w1;
+    let p2 = r2.a * w2;
     Rgba {
-        r: r1.r * w1 + r2.r * w2,
-        g: r1.g * w1 + r2.g * w2,
-        b: r1.b * w1 + r2.b * w2,
-        a: r1.a * w1 + r2.a * w2,
+        r: ((r1.r * p1 + r2.r * p2) / a).clamp(0.0, 1.0),
+        g: ((r1.g * p1 + r2.g * p2) / a).clamp(0.0, 1.0),
+        b: ((r1.b * p1 + r2.b * p2) / a).clamp(0.0, 1.0),
+        a: a.clamp(0.0, 1.0),
     }
     .into()
 }
@@ -600,6 +614,7 @@ impl QzyriumPalette {
             base.popover,
             4.5,
         );
+        // Ensure `foreground` is also readable on `popover` (dropdown items / popups often use `p.foreground`)
         base.foreground = ensure_readable_contrast(base.foreground, base.popover, 4.5);
 
         let raw_primary = get("--primary", base.primary);
@@ -635,6 +650,8 @@ impl QzyriumPalette {
             3.5,
         );
 
+        // Derive harmonious accent & sidebar_accent from the custom palette when omitted,
+        // instead of leaking the built-in emerald green accent into unrelated custom themes.
         let default_accent = mix_hsla(
             base.primary,
             if is_dark { 0.20 } else { 0.12 },
@@ -709,6 +726,7 @@ impl QzyriumPalette {
         );
         base.sidebar_border = get("--sidebar-border", base.border);
 
+        // Sync semantic log colors with the resolved custom palette and guarantee readability on cards.
         base.log_debug = base.muted_foreground;
         base.log_info = base.info;
         base.log_warning = base.warning;
@@ -783,70 +801,77 @@ impl QzyriumPalette {
         Theme::change(mode, None, cx);
 
         let p = self.clone();
-        let theme = Theme::global_mut(cx);
-        theme.font_family = "Science Gothic".into();
-        theme.mono_font_family = "Consolas".into();
-        theme.background = p.background;
-        theme.foreground = p.foreground;
-        theme.border = p.border;
-        theme.window_border = p.border;
-        theme.input = p.input;
-        theme.ring = p.ring;
-        theme.caret = p.primary;
-        theme.selection = p.primary.opacity(0.28);
-        theme.primary = p.primary;
-        theme.primary_foreground = p.primary_foreground;
-        theme.primary_hover = p.primary.opacity(0.9);
-        theme.primary_active = p.primary.opacity(0.8);
-        theme.secondary = p.secondary;
-        theme.secondary_foreground = p.secondary_foreground;
-        theme.secondary_hover = p.secondary.opacity(0.85);
-        theme.secondary_active = p.secondary.opacity(0.75);
-        theme.muted = p.muted;
-        theme.muted_foreground = p.muted_foreground;
-        theme.accent = p.accent;
-        theme.accent_foreground = p.accent_foreground;
-        theme.danger = p.destructive;
-        theme.danger_foreground = p.destructive_foreground;
-        theme.danger_hover = p.destructive.opacity(0.9);
-        theme.danger_active = p.destructive.opacity(0.8);
-        theme.success = p.success;
-        theme.success_foreground = ensure_readable_contrast(p.primary_foreground, p.success, 4.5);
-        theme.warning = p.warning;
-        theme.warning_foreground = p.warning_foreground;
-        theme.info = p.info;
-        theme.info_foreground = ensure_readable_contrast(p.primary_foreground, p.info, 4.5);
-        theme.popover = p.popover;
-        theme.popover_foreground = p.popover_foreground;
-        theme.colors.list = p.card;
-        theme.list_head = p.muted;
-        theme.list_even = mix_hsla(p.muted, 0.35, p.card);
-        theme.list_hover = p.muted;
-        theme.list_active = p.accent;
-        theme.list_active_border = p.primary.opacity(0.5);
-        theme.link = p.primary;
-        theme.link_hover = p.primary.opacity(0.85);
-        theme.link_active = p.primary.opacity(0.75);
-        theme.tab_bar = p.muted;
-        theme.tab = gpui::transparent_black();
-        theme.tab_foreground = p.muted_foreground;
-        theme.tab_active = p.card;
-        theme.tab_active_foreground = p.foreground;
-        theme.switch = p.muted;
-        theme.switch_thumb = p.card;
-        theme.progress_bar = p.primary;
-        theme.skeleton = p.muted;
-        theme.sidebar = p.sidebar;
-        theme.sidebar_foreground = p.sidebar_foreground;
-        theme.sidebar_primary = p.sidebar_primary;
-        theme.sidebar_primary_foreground = p.sidebar_primary_foreground;
-        theme.sidebar_accent = p.sidebar_accent;
-        theme.sidebar_accent_foreground = p.sidebar_accent_foreground;
-        theme.sidebar_border = p.sidebar_border;
-        theme.title_bar = p.sidebar;
-        theme.title_bar_border = p.border;
-        theme.radius = gpui::px(p.radius);
-        theme.radius_lg = gpui::px(p.radius + 4.0);
+        Theme::update(cx, |theme| {
+            theme.font_family = "Science Gothic".into();
+            theme.mono_font_family = "Consolas".into();
+            theme.background = p.background;
+            theme.foreground = p.foreground;
+            theme.border = p.border;
+            theme.window_border = p.border;
+            theme.input = p.input;
+            theme.ring = p.ring;
+            theme.caret = p.primary;
+            theme.selection = p.primary.opacity(0.28);
+            theme.primary = p.primary;
+            theme.primary_foreground = p.primary_foreground;
+            theme.primary_hover = p.primary.opacity(0.9);
+            theme.primary_active = p.primary.opacity(0.8);
+            theme.secondary = p.secondary;
+            theme.secondary_foreground = p.secondary_foreground;
+            theme.secondary_hover = p.secondary.opacity(0.85);
+            theme.secondary_active = p.secondary.opacity(0.75);
+            theme.muted = p.muted;
+            theme.muted_foreground = p.muted_foreground;
+            theme.accent = p.accent;
+            theme.accent_foreground = p.accent_foreground;
+            theme.danger = p.destructive;
+            theme.danger_foreground = p.destructive_foreground;
+            theme.danger_hover = p.destructive.opacity(0.9);
+            theme.danger_active = p.destructive.opacity(0.8);
+            theme.success = p.success;
+            theme.success_foreground = ensure_readable_contrast(p.primary_foreground, p.success, 4.5);
+            theme.warning = p.warning;
+            theme.warning_foreground = p.warning_foreground;
+            theme.info = p.info;
+            theme.info_foreground = ensure_readable_contrast(p.primary_foreground, p.info, 4.5);
+            theme.popover = p.popover;
+            theme.popover_foreground = p.popover_foreground;
+            theme.colors.list = p.card;
+            theme.list_head = p.muted;
+            theme.list_even = mix_hsla(p.muted, 0.35, p.card);
+            theme.list_hover = p.muted;
+            theme.list_active = p.accent;
+            theme.list_active_border = p.primary.opacity(0.5);
+            theme.link = p.primary;
+            theme.link_hover = p.primary.opacity(0.85);
+            theme.link_active = p.primary.opacity(0.75);
+            theme.tab_bar = p.muted;
+            theme.tab = gpui::transparent_black();
+            theme.tab_foreground = p.muted_foreground;
+            theme.tab_active = p.card;
+            theme.tab_active_foreground = p.foreground;
+            theme.switch = p.muted;
+            theme.switch_thumb = p.card;
+            theme.progress_bar = p.primary;
+            theme.skeleton = p.muted;
+            theme.sidebar = p.sidebar;
+            theme.sidebar_foreground = p.sidebar_foreground;
+            theme.sidebar_primary = p.sidebar_primary;
+            theme.sidebar_primary_foreground = p.sidebar_primary_foreground;
+            theme.sidebar_accent = p.sidebar_accent;
+            theme.sidebar_accent_foreground = p.sidebar_accent_foreground;
+            theme.sidebar_border = p.sidebar_border;
+            theme.title_bar = p.sidebar;
+            theme.title_bar_border = p.border;
+            theme.scrollbar = gpui::transparent_black();
+            theme.scrollbar_thumb = p.muted_foreground.opacity(0.32);
+            theme.scrollbar_thumb_hover = p.primary.opacity(0.80);
+            theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
+            theme.slider_bar = p.primary;
+            theme.slider_thumb = p.primary;
+            theme.radius = gpui::px(p.radius);
+            theme.radius_lg = gpui::px(p.radius + 4.0);
+        });
     }
 }
 

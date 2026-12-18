@@ -72,6 +72,7 @@ impl AssetSource for QzyriumAssets {
         let mapped = match path {
             "icons/alt/search.svg" => "icons/search.svg",
             "icons/replacement.svg" => "icons/replace.svg",
+            "icons/trash-2.svg" => "icons/trash.svg",
             _ => path,
         };
         if let Ok(Some(data)) = gpui_kit_assets::AllAssets.load(mapped) {

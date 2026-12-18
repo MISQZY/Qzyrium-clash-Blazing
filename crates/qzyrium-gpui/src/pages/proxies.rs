@@ -17,6 +17,7 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use crate::components::{cubic_bezier, reduced_motion, rotating_icon};
@@ -33,14 +34,13 @@ enum ProxyListRow {
         rotation: f32,
         is_testing: bool,
     },
-    NodePair {
+    NodeRow {
         group_name: String,
         first: bool,
         last: bool,
         opacity: f32,
         active_node: String,
-        left: String,
-        right: Option<String>,
+        nodes: Vec<String>,
     },
 }
 
@@ -48,7 +48,8 @@ pub struct ProxiesPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
     list: ListState,
-    layout: Vec<(bool, usize)>,
+    layout: Vec<(bool, bool, usize)>,
+    last_columns: usize,
     anim_start: Instant,
     hovered_node: Option<SharedString>,
     leaving_node: Option<(SharedString, Instant)>,
@@ -69,8 +70,9 @@ impl ProxiesPageView {
         Self {
             state,
             search_input,
-            list: ListState::new(0, ListAlignment::Top, px(160.0)),
+            list: ListState::new(0, ListAlignment::Top, px(160.0)).measure_all(),
             layout: Vec::new(),
+            last_columns: 0,
             anim_start: Instant::now(),
             hovered_node: None,
             leaving_node: None,
@@ -136,8 +138,17 @@ impl Render for ProxiesPageView {
                 .iter()
                 .all(|g| s.proxies_ui.expanded_groups.contains(&g.name));
 
-        // Preserve the measured list and its scroll anchor across polling and animation.
-        let two_columns = window.viewport_size().width >= px(640.0);
+        // Adaptive column count for small, standard, and large screens (1..4 columns).
+        let vp_w = window.viewport_size().width;
+        let columns: usize = if vp_w >= px(1620.0) {
+            4
+        } else if vp_w >= px(1180.0) {
+            3
+        } else if vp_w >= px(640.0) {
+            2
+        } else {
+            1
+        };
         let mut layout = Vec::with_capacity(visible_groups.len());
         let animate = window.is_window_active() && !reduced_motion();
         let now = Instant::now();
@@ -228,23 +239,21 @@ impl Render for ProxiesPageView {
 
             let header_index = rows.len() - 1;
             if is_expanded {
-                let mut iter = filtered_nodes.into_iter();
-                while let Some(left) = iter.next() {
-                    let right = if two_columns { iter.next() } else { None };
-                    rows.push(ProxyListRow::NodePair {
-                        first: rows.len() == header_index + 1,
-                        last: iter.len() == 0,
+                let total_chunks = filtered_nodes.len().div_ceil(columns);
+                for (chunk_idx, chunk) in filtered_nodes.chunks(columns).enumerate() {
+                    rows.push(ProxyListRow::NodeRow {
+                        first: chunk_idx == 0,
+                        last: chunk_idx + 1 == total_chunks,
                         opacity,
                         group_name: group.name.clone(),
                         active_node: group.now.clone(),
-                        left,
-                        right,
+                        nodes: chunk.to_vec(),
                     });
                 }
             }
-            layout.push((is_expanded, rows.len() - header_index - 1));
+            layout.push((is_expanded, filtered_nodes.is_empty(), rows.len() - header_index - 1));
         }
-        if self.layout != layout {
+        if self.layout != layout || self.last_columns != columns {
             let count = self.list.item_count();
             if count < rows.len() {
                 self.list.splice(count..count, rows.len() - count);
@@ -253,6 +262,7 @@ impl Render for ProxiesPageView {
             }
             self.list.remeasure_items(0..rows.len());
             self.layout = layout;
+            self.last_columns = columns;
         }
 
         for name in self.testing.difference(&s.proxies_ui.testing_nodes) {
@@ -342,11 +352,12 @@ impl Render for ProxiesPageView {
             .flex_col()
             .p(padding)
             .gap(gap)
-            // Header: clean 20px h1 (NO subtitle) + subtle offline warning icon + outline action buttons
+            // Header: h1 + offline indicator left | [Providers -> Test Latency] right
             .child(
                 div()
                     .relative()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
@@ -372,7 +383,9 @@ impl Render for ProxiesPageView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
+                            .justify_end()
                             .gap(px(8.0))
                             .child(
                                 div()
@@ -380,12 +393,14 @@ impl Render for ProxiesPageView {
                                     .h(px(32.0))
                                     .px(px(11.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.90))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_xs()
                                     .text_color(p.muted_foreground)
                                     .cursor_pointer()
@@ -404,7 +419,7 @@ impl Render for ProxiesPageView {
                                     .h(px(32.0))
                                     .px(px(11.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.90))
                                     .border_1()
                                     .border_color(if testing_all {
                                         p.primary.opacity(border_pulse)
@@ -414,6 +429,8 @@ impl Render for ProxiesPageView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .text_xs()
                                     .font_medium()
                                     .text_color(p.foreground)
@@ -443,7 +460,7 @@ impl Render for ProxiesPageView {
                             ),
                     ),
             )
-            // Toolbar: justify_between -> 288px Search left; right group = [Expand/Collapse, Sort, Switch + Only Available]
+            // Toolbar: Adaptive Search left | [Sort -> Expand/Collapse -> Only Available switch] right
             // Hidden when no proxy groups exist, matching Electron ProxiesPage.tsx (`groupNames.length > 0`).
             .when(has_groups, |page| {
                 page.child(
@@ -455,17 +472,32 @@ impl Render for ProxiesPageView {
                         .gap(px(12.0))
                         .child(
                             div()
-                                .w(px(288.0))
+                                .flex_1()
+                                .min_w(px(180.0))
+                                .max_w(px(320.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(4.0))
-                                .child(div().flex_1().child(Input::new(&self.search_input)))
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .rounded(px(8.0))
+                                        .bg(p.card.opacity(0.92))
+                                        .child(Input::new(&self.search_input)),
+                                )
                                 .when(!search_query.is_empty(), |row| {
                                     row.child(
                                         div()
                                             .id("proxies-clear-search")
-                                            .p(px(6.0))
-                                            .rounded(px(6.0))
+                                            .size(px(32.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.card.opacity(0.90))
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .flex_shrink_0()
                                             .cursor_pointer()
                                             .hover(move |st| st.bg(p.muted))
                                             .on_click(move |_, window, cx| {
@@ -486,19 +518,54 @@ impl Render for ProxiesPageView {
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
+                                .justify_end()
                                 .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("proxies-sort-btn")
+                                        .h(px(32.0))
+                                        .px(px(10.0))
+                                        .rounded(px(8.0))
+                                        .bg(p.card.opacity(0.90))
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_xs()
+                                        .text_color(p.muted_foreground)
+                                        .cursor_pointer()
+                                        .hover(move |st| st.bg(p.muted).text_color(p.foreground))
+                                        .on_click(move |_, _, cx| {
+                                            st_sort.update(cx, |s, cx| {
+                                                s.proxies_ui.sort_mode =
+                                                    s.proxies_ui.sort_mode.next();
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(lucide_icon(
+                                            "arrow-up-down",
+                                            px(13.0),
+                                            p.muted_foreground,
+                                        ))
+                                        .child(sort_lbl),
+                                )
                                 .child(
                                     div()
                                         .id("proxies-expand-toggle")
                                         .h(px(32.0))
                                         .px(px(10.0))
                                         .rounded(px(8.0))
-                                        .bg(p.card.opacity(0.6))
+                                        .bg(p.card.opacity(0.90))
                                         .border_1()
                                         .border_color(p.border)
                                         .flex()
                                         .items_center()
                                         .gap(px(5.0))
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_xs()
                                         .text_color(p.muted_foreground)
                                         .cursor_pointer()
@@ -528,44 +595,27 @@ impl Render for ProxiesPageView {
                                         ))
                                         .child(expand_toggle_lbl),
                                 )
-                                .child(
+                                .child({
+                                    let p_av = p.clone();
                                     div()
-                                        .id("proxies-sort-btn")
+                                        .id("proxies-avail-toggle")
                                         .h(px(32.0))
                                         .px(px(10.0))
                                         .rounded(px(8.0))
-                                        .bg(p.card.opacity(0.6))
+                                        .bg(p.card.opacity(0.92))
                                         .border_1()
-                                        .border_color(p.border)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .cursor_pointer()
-                                        .hover(move |st| st.bg(p.muted).text_color(p.foreground))
-                                        .on_click(move |_, _, cx| {
-                                            st_sort.update(cx, |s, cx| {
-                                                s.proxies_ui.sort_mode =
-                                                    s.proxies_ui.sort_mode.next();
-                                                cx.notify();
-                                            });
+                                        .border_color(if only_available {
+                                            p.primary.opacity(0.55)
+                                        } else {
+                                            p.border
                                         })
-                                        .child(lucide_icon(
-                                            "arrow-up-down",
-                                            px(13.0),
-                                            p.muted_foreground,
-                                        ))
-                                        .child(sort_lbl),
-                                )
-                                .child(
-                                    div()
-                                        .id("proxies-avail-toggle")
-                                        .pl(px(4.0))
                                         .flex()
                                         .items_center()
                                         .gap(px(8.0))
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .cursor_pointer()
+                                        .hover(move |st| st.bg(p_av.muted))
                                         .on_click(move |_, _, cx| {
                                             st_avail.update(cx, |s, cx| {
                                                 s.proxies_ui.only_available =
@@ -583,8 +633,8 @@ impl Render for ProxiesPageView {
                                                     p.muted_foreground
                                                 })
                                                 .child(only_avail_lbl),
-                                        ),
-                                ),
+                                        )
+                                }),
                         ),
                 )
             })
@@ -693,7 +743,14 @@ impl Render for ProxiesPageView {
                     })
                     .when(has_groups && !no_matches, |el| {
                         el.child(
-                            list(self.list.clone(), move |idx, _win, cx| {
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .w_full()
+                                .overflow_hidden()
+                                .child(
+                                    list(self.list.clone(), move |idx, _win, cx| {
                                 let st_read = state_for_list.read(cx);
                                     match &rows[idx] {
                                         ProxyListRow::GroupHeader {
@@ -737,7 +794,12 @@ impl Render for ProxiesPageView {
                                                             .gap(px(12.0))
                                                             .cursor_pointer()
                                                             .hover(move |st| {
-                                                                st.bg(p_c.muted.opacity(0.30))
+                                                                st.bg(crate::theme::mix_hsla(
+                                                                    p_c.muted,
+                                                                    0.55,
+                                                                    p_c.card,
+                                                                ))
+                                                                .border_color(p_c.border)
                                                             })
                                                             .on_click(move |_, _, cx| {
                                                                 st_toggle.update(cx, |s, cx| {
@@ -957,85 +1019,92 @@ impl Render for ProxiesPageView {
                                                     ))
                                                     .into_any_element()
                                         }
-                                        ProxyListRow::NodePair {
-                                            first, last, opacity,
+                                        ProxyListRow::NodeRow {
+                                            first,
+                                            last,
+                                            opacity,
                                             group_name,
                                             active_node,
-                                            left,
-                                            right,
+                                            nodes,
                                         } => {
-                                            let left_el = render_proxy_node_card(
-                                                &p_list,
-                                                state_for_list.clone(),
-                                                st_read,
-                                                group_name,
-                                                active_node,
-                                                left,
-                                                running,
-                                                protocols_hidden,
-                                                &timeout_lbl,
-                                                cx, &result_opacity, page.clone(), hovered.as_ref(), leaving.as_ref(),
-                                                spin_phase,
-                                                border_pulse,
-                                            );
-                                            let right_el = if let Some(rname) = right {
-                                                render_proxy_node_card(
-                                                    &p_list,
-                                                    state_for_list.clone(),
-                                                    st_read,
-                                                    group_name,
-                                                    active_node,
-                                                    rname,
-                                                    running,
-                                                    protocols_hidden,
-                                                    &timeout_lbl,
-                                                    cx, &result_opacity, page.clone(), hovered.as_ref(), leaving.as_ref(),
-                                                    spin_phase,
-                                                    border_pulse,
-                                                )
-                                                .into_any_element()
-                                            } else {
-                                                div().w_full().into_any_element()
-                                            };
+                                            let col_w = gpui::relative(1.0 / columns as f32);
+                                            let mut cells = Vec::with_capacity(columns);
+                                            for col_idx in 0..columns {
+                                                let cell = if let Some(nname) = nodes.get(col_idx) {
+                                                    render_proxy_node_card(
+                                                        &p_list,
+                                                        state_for_list.clone(),
+                                                        st_read,
+                                                        group_name,
+                                                        active_node,
+                                                        nname,
+                                                        running,
+                                                        protocols_hidden,
+                                                        &timeout_lbl,
+                                                        cx,
+                                                        &result_opacity,
+                                                        page.clone(),
+                                                        hovered.as_ref(),
+                                                        leaving.as_ref(),
+                                                        spin_phase,
+                                                        border_pulse,
+                                                    )
+                                                    .into_any_element()
+                                                } else {
+                                                    div().w_full().into_any_element()
+                                                };
+                                                cells.push(
+                                                    div()
+                                                        .w(col_w)
+                                                        .min_w(px(0.0))
+                                                        .when(col_idx > 0, |c| c.pl(px(4.0)))
+                                                        .when(col_idx + 1 < columns, |c| c.pr(px(4.0)))
+                                                        .child(cell),
+                                                );
+                                            }
 
                                             div()
                                                 .id(("proxy-pair-row", idx))
                                                 .w_full()
                                                 .when(*last, |row| row.pb(px(10.0)))
                                                 .child(
-                                                    div().w_full().bg(p_list.card)
-                                                        .border_l_1().border_r_1().border_color(p_list.border.opacity(0.7))
-                                                        .when(*last, |row| row.border_b_1().rounded_bl(px(12.)).rounded_br(px(12.)))
+                                                    div()
+                                                        .w_full()
+                                                        .bg(p_list.card)
+                                                        .border_l_1()
+                                                        .border_r_1()
+                                                        .border_color(p_list.border.opacity(0.7))
+                                                        .when(*last, |row| {
+                                                            row.border_b_1()
+                                                                .rounded_bl(px(12.))
+                                                                .rounded_br(px(12.))
+                                                        })
                                                         .child(
-                                                            div().w_full().opacity(*opacity)
+                                                            div()
+                                                                .relative()
+                                                                .w_full()
+                                                                .opacity(*opacity)
+                                                                .top(px(4.0 * (1.0 - *opacity)))
                                                                 .bg(p_list.background.opacity(0.3))
-                                                                .when(*last, |row| row.rounded_bl(px(12.)).rounded_br(px(12.)))
-                                                                .px(px(14.)).pt(px(if *first { 10. } else { 0. }))
+                                                                .when(*last, |row| {
+                                                                    row.rounded_bl(px(12.))
+                                                                        .rounded_br(px(12.))
+                                                                })
+                                                                .px(px(14.))
+                                                                .pt(px(if *first { 10. } else { 0. }))
                                                                 .pb(px(if *last { 12. } else { 6. }))
                                                                 .flex()
-                                                                .child(
-                                                                    div()
-                                                                        .when(two_columns, |c| c.w(gpui::relative(0.5)).pr(px(4.0)))
-                                                                        .when(!two_columns, |c| c.w_full())
-                                                                        .min_w(px(0.0))
-                                                                        .child(left_el),
-                                                                )
-                                                                .when(two_columns, |row| {
-                                                                    row.child(
-                                                                        div()
-                                                                            .w(gpui::relative(0.5))
-                                                                            .pl(px(4.0))
-                                                                            .min_w(px(0.0))
-                                                                            .child(right_el),
-                                                                    )
-                                                                })
-                                                        )
+                                                                .children(cells),
+                                                        ),
                                                 )
                                                 .into_any_element()
                                         }
                                     }
                             })
-                            .size_full(),
+                            .size_full()
+                            .pr(px(14.0)),
+                                )
+                                .vertical_scrollbar(&self.list),
                         )
                     }),
             )
@@ -1071,9 +1140,19 @@ fn render_proxy_node_card(
 ) -> impl IntoElement {
     let is_selected = active_node == node_name;
     let node_meta = st_read.proxies_ui.nodes.get(node_name);
-    let node_type = node_meta.map(|n| n.node_type.clone()).unwrap_or_default();
+    let group_meta = st_read
+        .proxies_ui
+        .groups
+        .iter()
+        .find(|g| g.name == node_name);
+    let node_type = node_meta
+        .map(|n| n.node_type.clone())
+        .or_else(|| group_meta.map(|g| g.group_type.clone()))
+        .unwrap_or_default();
     let node_icon_path = node_meta
         .and_then(|n| n.icon.as_deref())
+        .or_else(|| group_meta.and_then(|g| g.icon.as_deref()))
+        .map(str::trim)
         .and_then(|u| st_read.profiles_ui.logo_paths.get(u).cloned());
     let is_builtin = matches!(
         node_name.to_ascii_uppercase().as_str(),
@@ -1082,7 +1161,7 @@ fn render_proxy_node_card(
         node_type.to_ascii_lowercase().as_str(),
         "direct" | "reject" | "reject-drop" | "rejectdrop" | "pass" | "compatible"
     );
-    let is_nested_group = st_read.proxies_ui.groups.iter().any(|g| g.name == node_name)
+    let is_nested_group = group_meta.is_some()
         || matches!(
             node_type.to_ascii_lowercase().as_str(),
             "selector" | "select" | "urltest" | "url-test" | "fallback" | "loadbalance" | "load-balance" | "relay"
@@ -1112,19 +1191,26 @@ fn render_proxy_node_card(
         .px(px(10.0))
         .rounded(px(8.0))
         .bg(if is_selected {
-            p_c.primary.opacity(0.10)
+            crate::theme::mix_hsla(p_c.primary, 0.16, p_c.card)
         } else {
             p_c.card
         })
         .border_1()
-        .border_color(if is_selected { p_c.primary } else { p_c.border.opacity(0.7) })
+        .border_color(if is_selected { p_c.primary } else { p_c.border.opacity(0.75) })
         .flex()
         .items_center()
         .justify_between()
         .gap(px(8.0))
         .cursor_pointer()
+        .when(is_selected, |card| {
+            let p_sel = p_h.clone();
+            card.hover(move |st| {
+                st.bg(crate::theme::mix_hsla(p_sel.primary, 0.22, p_sel.card))
+            })
+        })
         .when(!is_selected, |card| card.hover(move |st| {
-            st.bg(p_h.muted.opacity(0.6)).border_color(p_h.border)
+            st.bg(crate::theme::mix_hsla(p_h.muted, 0.72, p_h.card))
+                .border_color(p_h.border)
         }))
         .on_click(move |_, _, cx| {
             st_sel.update(cx, |s, cx| {
@@ -1136,43 +1222,44 @@ fn render_proxy_node_card(
                 .flex_1()
                 .min_w(px(0.0))
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
+                .items_center()
+                .gap(px(10.0))
+                .when_some(node_icon_path, |r, ip| {
+                    r.child(
+                        img(ip)
+                            .size(px(18.0))
+                            .rounded(px(4.0))
+                            .flex_shrink_0()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                })
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
+                        .flex_1()
                         .min_w(px(0.0))
-                        .when_some(node_icon_path, |r, ip| {
-                            r.child(
-                                img(ip)
-                                    .size(px(18.0))
-                                    .rounded(px(4.0))
-                                    .flex_shrink_0()
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                        })
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
                         .child(
                             div()
-                                .flex_1()
+                                .w_full()
                                 .min_w(px(0.0))
                                 .text_xs()
                                 .font_medium()
                                 .text_color(p_c.foreground)
                                 .overflow_hidden()
                                 .child(render_emoji_text(node_name, &st_read.emoji_paths, 14.0)),
-                        ),
-                )
-                .when(!protocols_hidden && !node_type.is_empty(), |col| {
-                    col.child(
-                        div()
-                            .text_size(px(11.0))
-                            .font_family("Consolas")
-                            .text_color(p_c.muted_foreground)
-                            .child(node_type.to_uppercase()),
-                    )
-                }),
+                        )
+                        .when(!protocols_hidden && !node_type.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .font_family("Consolas")
+                                    .text_color(p_c.muted_foreground)
+                                    .child(node_type.to_uppercase()),
+                            )
+                        }),
+                ),
         )
         .child(
             div()

@@ -19,6 +19,7 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::converter::compute_subscription_health;
 use qzyrium_core::rule_editor::{
     RULE_DEFINITIONS, VisualRuleItem, convert_visual_rule_to_string, parse_yaml_to_visual_rules,
@@ -321,10 +322,11 @@ impl Render for ProfilesPageView {
                     }
                 }),
             )
-            // Header: clean 20px h1 + single 32x32 view toggle + primary Add Subscription (exact Electron ProfilesPage.tsx)
+            // Header: h1 left | [View toggle -> Primary Add Subscription CTA] right
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
@@ -332,7 +334,9 @@ impl Render for ProfilesPageView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
+                            .justify_end()
                             .gap(px(8.0))
                             // Single 32x32 view-mode toggle button (matching Electron)
                             .child(
@@ -340,12 +344,13 @@ impl Render for ProfilesPageView {
                                     .id("profiles-view-toggle")
                                     .size(px(32.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.90))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
                                     .items_center()
                                     .justify_center()
+                                    .flex_shrink_0()
                                     .cursor_pointer()
                                     .tooltip(app_tooltip(if is_cards {
                                         cx.t("profiles", "viewModeListTooltip")
@@ -399,16 +404,14 @@ impl Render for ProfilesPageView {
                             ),
                     ),
             )
-            // Profiles List (vertical scroll) or Cards (horizontal scroll carousel matching Electron)
-            .child(
+            // Profiles List (vertical scrollbar) or Cards (horizontal scrollbar carousel matching Electron)
+            .child(if is_cards {
                 div()
-                    .id("profiles-scroll")
+                    .id("profiles-scroll-cards")
                     .flex_1()
                     .min_h(px(0.0))
-                    .when(is_cards, |el| el.overflow_x_scroll())
-                    .when(!is_cards, |el| el.overflow_y_scroll())
                     .when(items.is_empty(), |col| {
-                        col.when(is_cards, |c| c.h_full())
+                        col.h_full()
                             .flex()
                             .flex_col()
                             .items_center()
@@ -417,7 +420,7 @@ impl Render for ProfilesPageView {
                             .rounded(px(14.0))
                             .border_1()
                             .border_color(p.border)
-                            .bg(p.card.opacity(0.5))
+                            .bg(p.card.opacity(0.86))
                             .child(lucide_icon("globe", px(36.0), p.muted_foreground))
                             .child(
                                 div()
@@ -438,17 +441,17 @@ impl Render for ProfilesPageView {
                     .when(!items.is_empty(), |container| {
                         container
                             .flex()
-                            .when(is_cards, |c| {
-                                c.flex_row().items_stretch().gap(px(16.0)).pb(px(10.0))
-                            })
-                            .when(!is_cards, |c| c.flex_col().gap(px(12.0)))
+                            .flex_row()
+                            .items_stretch()
+                            .gap(px(16.0))
+                            .pb(px(14.0))
                             .children(items.iter().map(|prof| {
                                 self.render_profile_card(
                                     prof,
                                     active_id.as_deref() == Some(prof.id.as_str()),
                                     activating_id.as_deref() == Some(prof.id.as_str()),
                                     updating_ids.contains(&prof.id),
-                                    is_cards, compact, animate,
+                                    true, compact, animate,
                                     if active_id.as_deref() == Some(prof.id.as_str()) {
                                         runtime_delta
                                     } else {
@@ -457,8 +460,67 @@ impl Render for ProfilesPageView {
                                     cx,
                                 )
                             }))
-                    }),
-            )
+                    })
+                    .overflow_x_scrollbar()
+                    .into_any_element()
+            } else {
+                div()
+                    .id("profiles-scroll-list")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .when(items.is_empty(), |col| {
+                        col.flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .p(px(48.0))
+                            .rounded(px(14.0))
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.card.opacity(0.86))
+                            .child(lucide_icon("globe", px(36.0), p.muted_foreground))
+                            .child(
+                                div()
+                                    .mt(px(12.0))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("profiles", "noSubscriptionsLoaded")),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(4.0))
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(cx.t("profiles", "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML")),
+                            )
+                    })
+                    .when(!items.is_empty(), |container| {
+                        let max_w = crate::components::page_content_max_width(window);
+                        container
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .when_some(max_w, |c, mw| c.w_full().max_w(mw).mx_auto())
+                            .children(items.iter().map(|prof| {
+                                self.render_profile_card(
+                                    prof,
+                                    active_id.as_deref() == Some(prof.id.as_str()),
+                                    activating_id.as_deref() == Some(prof.id.as_str()),
+                                    updating_ids.contains(&prof.id),
+                                    false, compact, animate,
+                                    if active_id.as_deref() == Some(prof.id.as_str()) {
+                                        runtime_delta
+                                    } else {
+                                        0
+                                    },
+                                    cx,
+                                )
+                            }))
+                    })
+                    .overflow_y_scrollbar()
+                    .into_any_element()
+            })
             // Modals
             .when(add_open, |el| el.child(self.render_add_profile_dialog(cx)))
             .when_some(delete_id, |el, id| {
@@ -575,7 +637,10 @@ impl ProfilesPageView {
             .border_1()
             .border_color(if is_activating { p.primary.opacity(0.5) } else if is_active { p.primary } else { p.border })
             .when(!is_active && !is_activating, |card| {
-                card.hover(move |st| st.border_color(p.border.opacity(0.8)))
+                card.hover(move |st| {
+                    st.bg(crate::theme::mix_hsla(p.muted, 0.35, p.card))
+                        .border_color(p.primary.opacity(0.5))
+                })
             })
             .when(is_activating && animate, |card| {
                 let primary = p.primary;
@@ -671,15 +736,17 @@ impl ProfilesPageView {
                                         .id(SharedString::from(format!("prof-ann-{}", pid_ann.clone())))
                                         .size(px(28.0))
                                         .rounded(px(7.0))
-                                        .bg(p.primary.opacity(0.10))
+                                        .bg(crate::theme::mix_hsla(p.primary, 0.16, p.card))
                                         .border_1()
-                                        .border_color(p.primary.opacity(0.32))
+                                        .border_color(p.primary.opacity(0.35))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
                                         .tooltip(app_tooltip(ann_tip))
-                                        .hover(move |st| st.bg(p.primary.opacity(0.18)))
+                                        .hover(move |st| {
+                                            st.bg(crate::theme::mix_hsla(p.primary, 0.26, p.card))
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if this.open_announce_id.as_deref() == Some(pid_ann.as_str()) {
                                                 this.open_announce_id = None;
@@ -697,7 +764,7 @@ impl ProfilesPageView {
                                         .id(SharedString::from(format!("prof-refresh-{}", id_upd.clone())))
                                         .size(px(28.0))
                                         .rounded(px(7.0))
-                                        .bg(p.card.opacity(0.6))
+                                        .bg(p.card.opacity(0.88))
                                         .border_1()
                                         .border_color(p.border)
                                         .flex()
@@ -721,7 +788,7 @@ impl ProfilesPageView {
                                     .id(SharedString::from(format!("prof-more-{}", pid_menu.clone())))
                                     .size(px(28.0))
                                     .rounded(px(7.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
@@ -875,7 +942,13 @@ impl ProfilesPageView {
                                                     .whitespace_nowrap()
                                                     .text_color(p.destructive)
                                                     .cursor_pointer()
-                                                    .hover(move |st| st.bg(p.destructive.opacity(0.14)))
+                                                    .hover(move |st| {
+                                            st.bg(crate::theme::mix_hsla(
+                                                p.destructive,
+                                                0.22,
+                                                p.card,
+                                            ))
+                                        })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.open_menu_id = None;
                                                         st_del.update(cx, |s, cx| {
@@ -1640,8 +1713,8 @@ impl ProfilesPageView {
                             .cursor_pointer()
                             .when(!is_active, |b| {
                                 b.hover(move |st| {
-                                    st.border_color(p.primary.opacity(0.6))
-                                        .bg(p.primary.opacity(0.06))
+                                    st.border_color(p.primary.opacity(0.65))
+                                        .bg(crate::theme::mix_hsla(p.primary, 0.14, p.card))
                                         .text_color(p.primary)
                                 })
                             })
@@ -1661,7 +1734,7 @@ impl ProfilesPageView {
                             .size(if is_cards { px(36.0) } else { px(28.0) })
                             .flex_shrink_0()
                             .rounded(px(7.0))
-                            .bg(p.card.opacity(0.6))
+                            .bg(p.card.opacity(0.88))
                             .border_1()
                             .border_color(p.border)
                             .flex()

@@ -11,6 +11,7 @@ use gpui::{
     Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::{QuotaHealth, compute_subscription_health};
 
 // Match AutoFitTrafficText's thresholds, then fit the actual glyph advances.
@@ -68,6 +69,10 @@ pub fn render_dashboard(
         12.0
     } else if compact {
         16.0
+    } else if viewport.width >= px(1800.0) {
+        32.0
+    } else if viewport.width >= px(1440.0) {
+        28.0
     } else {
         24.0
     };
@@ -75,9 +80,13 @@ pub fn render_dashboard(
     let panel_width = if stacked {
         page_width
     } else if lite_mode {
-        page_width.min(360.0)
+        page_width.min(if viewport.width >= px(1600.0) { 420.0 } else { 360.0 })
     } else if narrow {
         248.0
+    } else if viewport.width >= px(1800.0) {
+        356.0
+    } else if viewport.width >= px(1440.0) {
+        328.0
     } else if viewport.width >= px(1200.0) {
         300.0
     } else {
@@ -284,13 +293,16 @@ pub fn render_dashboard(
                             gpui::CursorStyle::PointingHand
                         })
                         .when(running && !switching, |el| {
-                            el.child(
+                            el.group("power-btn").child(
                                 div()
                                     .absolute()
                                     .inset(px(-7.0))
                                     .rounded_full()
                                     .border_2()
-                                    .border_color(p.primary.opacity(0.45)),
+                                    .border_color(p.primary.opacity(0.45))
+                                    .group_hover("power-btn", move |s| {
+                                        s.inset(px(-9.0)).border_color(p.primary.opacity(0.9))
+                                    }),
                             )
                         })
                         .when(switching, |el| {
@@ -309,7 +321,8 @@ pub fn render_dashboard(
                             } else {
                                 mix_hsla(p.primary, 0.10, p.muted)
                             };
-                            el.hover(move |st| st.bg(hover_bg).border_color(p.primary))
+                            el.hover(move |st| st.bg(hover_bg).border_color(p.primary).top(px(-1.0)))
+                                .active(|st| st.top(px(1.0)))
                         })
                         .on_click(move |_, _, cx| {
                             toggle_entity.update(cx, |state, cx| state.toggle_kernel(cx));
@@ -355,7 +368,7 @@ pub fn render_dashboard(
                     .mb(px(banner_mb))
                     .p(px(banner_pad))
                     .rounded(px(10.0))
-                    .bg(p.warning.opacity(0.10))
+                    .bg(mix_hsla(p.warning, 0.16, p.card))
                     .border_1()
                     .border_color(p.warning.opacity(0.28))
                     .flex()
@@ -718,7 +731,6 @@ pub fn render_dashboard(
                         .id("lite-announce")
                         .max_w(px(panel_width))
                         .max_h(px((f32::from(viewport.height) * 0.25).min(160.0)))
-                        .overflow_y_scroll()
                         .line_height(px(15.525))
                         .flex_shrink_0()
                         .mb(px(if tiny { 8.0 } else { 12.0 }))
@@ -731,7 +743,8 @@ pub fn render_dashboard(
                         .text_size(px(11.5))
                         .text_color(p.foreground)
                         .text_center()
-                        .child(msg),
+                        .child(msg)
+                        .overflow_y_scrollbar(),
                 )
             })
         })
@@ -785,7 +798,6 @@ pub fn render_dashboard(
                                 .id("overview-announce")
                                 .max_w(px((page_width - 160.0).clamp(160.0, 560.0)))
                                 .max_h(px((f32::from(viewport.height) * 0.5).min(320.0)))
-                                .overflow_y_scroll()
                                 .line_height(px(15.525))
                                 .px(px(10.0))
                                 .py(px(5.0))
@@ -795,7 +807,8 @@ pub fn render_dashboard(
                                 .border_color(p.border)
                                 .text_size(px(11.5))
                                 .text_color(p.foreground)
-                                .child(msg),
+                                .child(msg)
+                                .overflow_y_scrollbar(),
                         )
                     })
                 }),
@@ -835,14 +848,14 @@ pub fn render_dashboard(
                                         .child(
                                             div()
                                                 .id("overview-routes")
-                                                .w(px(340.0))
+                                                .w(px(if viewport.width >= px(1600.0) { 420.0 } else { 340.0 }))
                                                 .max_w_full()
                                                 .max_h(px(114.0))
-                                                .overflow_y_scroll()
-                                                .when(route_count > 3, |el| el.pr(px(6.0)))
+                                                .when(route_count > 3, |el| el.pr(px(8.0)))
                                                 .flex()
                                                 .flex_col()
                                                 .gap(px(6.0))
+                                                .overflow_y_scrollbar()
                                                 .children(globe_routes.into_iter().map(|route| {
                                                     let rcol = globe_route_color(
                                                         route.color_index,

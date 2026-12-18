@@ -16,22 +16,47 @@ use crate::state::{AppState, NavTab, SidebarPosition, ToastKind};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
     Animation, AnimationExt as _, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, img, point,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, point,
     prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::{Sizable, StyledExt};
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::slider::{Slider, SliderEvent, SliderState};
 use qzyrium_core::ServiceCheckTarget;
+use qzyrium_core::background::{BackgroundCropRect, MAX_BACKGROUND_BLUR, PreparedBackgroundCrop};
 use qzyrium_core::service_check::{default_service_check_targets, validate_service_check_targets};
 use serde_json::{Value, json};
 use similar::{ChangeTag, TextDiff};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CropDragKind {
+    Move,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Clone, Copy)]
+struct CropDragState {
+    kind: CropDragKind,
+    start_pos: Point<Pixels>,
+    start_rect: [f32; 4],
+    stage_w: f32,
+    stage_h: f32,
+    img_w: f32,
+    img_h: f32,
+}
 
 fn diff_fp(a: &str, b: &str) -> u64 {
     let mut h = DefaultHasher::new();
@@ -108,6 +133,13 @@ pub struct SettingsPageView {
     recording_shortcut: Option<&'static str>,
     shortcut_focus: FocusHandle,
     reset_confirm: bool,
+    // Interactive local background crop modal state (normalized [x, y, w, h] in 0..=1)
+    crop_session_preview: Option<PathBuf>,
+    crop_rect: [f32; 4],
+    crop_aspect: Option<f32>,
+    crop_drag: Option<CropDragState>,
+    bg_blur_slider: Entity<SliderState>,
+    _bg_blur_sub: Subscription,
     _sub: Subscription,
 }
 
@@ -138,6 +170,27 @@ impl SettingsPageView {
         }
 
         let sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let init_blur = state.read(cx).background_blur.min(MAX_BACKGROUND_BLUR) as f32;
+        let bg_blur_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(MAX_BACKGROUND_BLUR as f32)
+                .step(1.0)
+                .default_value(init_blur)
+        });
+        let st_blur = state.clone();
+        let bg_blur_sub = cx.subscribe(&bg_blur_slider, move |_this, _slider, ev: &SliderEvent, cx| {
+            match ev {
+                SliderEvent::Change(val) => {
+                    let blur = val.end().round().clamp(0.0, MAX_BACKGROUND_BLUR as f32) as u32;
+                    st_blur.update(cx, |s, cx| s.set_background_blur(blur, false, cx));
+                }
+                SliderEvent::Release(val) => {
+                    let blur = val.end().round().clamp(0.0, MAX_BACKGROUND_BLUR as f32) as u32;
+                    st_blur.update(cx, |s, cx| s.set_background_blur(blur, true, cx));
+                }
+            }
+        });
 
         Self {
             state,
@@ -194,11 +247,22 @@ impl SettingsPageView {
             recording_shortcut: None,
             shortcut_focus: cx.focus_handle(),
             reset_confirm: false,
+            crop_session_preview: None,
+            crop_rect: [0.0, 0.0, 1.0, 1.0],
+            crop_aspect: None,
+            crop_drag: None,
+            bg_blur_slider,
+            _bg_blur_sub: bg_blur_sub,
             _sub: sub,
         }
     }
 
     fn sync_inputs_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let cur_blur = self.state.read(cx).background_blur.min(MAX_BACKGROUND_BLUR) as f32;
+        if (self.bg_blur_slider.read(cx).value().end() - cur_blur).abs() > 0.01 {
+            self.bg_blur_slider
+                .update(cx, |sl, cx| sl.set_value(cur_blur, window, cx));
+        }
         let s = self.state.read(cx).settings.clone();
         self.sp_host_input.update(cx, |i, cx| {
             i.set_value(s["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1"), window, cx);
@@ -353,10 +417,17 @@ impl Render for SettingsPageView {
             self.sync_inputs_from_settings(window, cx);
         }
 
-        let preview_open = self.state.read(cx).config_preview_open;
+        let (preview_open, crop_session) = {
+            let s = self.state.read(cx);
+            (s.config_preview_open, s.bg_crop_session.clone())
+        };
         if !preview_open && !self.preview_diff_lines.is_empty() {
             self.preview_diff_key = 0;
             self.preview_diff_lines = Rc::default();
+        }
+        if crop_session.is_none() && self.crop_session_preview.is_some() {
+            self.crop_session_preview = None;
+            self.crop_drag = None;
         }
         let content = match tab {
             NavTab::SysProxy => self.render_sysproxy_subpage(window, cx).into_any_element(),
@@ -371,6 +442,9 @@ impl Render for SettingsPageView {
             .child(content)
             .when(preview_open, |el| {
                 el.child(self.render_config_preview_dialog(cx))
+            })
+            .when_some(crop_session, |el, session| {
+                el.child(self.render_background_crop_dialog(session, window, cx))
             })
     }
 }
@@ -414,6 +488,7 @@ impl SettingsPageView {
         let core_channel = settings["kernel"]["channel"].as_str().unwrap_or("stable").to_string();
         let app_checking = s.app_checking_update;
         let app_downloading = s.app_downloading_update;
+        let app_dl_progress = s.app_update_progress;
         let app_upd_ver = s.app_update_version.clone();
         let data_dir = s.services.data_dir.clone();
 
@@ -532,14 +607,24 @@ impl SettingsPageView {
         }
 
         div()
-            .id("settings-hub-scroll")
-            .track_scroll(&self.hub_scroll)
+            .relative()
             .size_full()
-            .overflow_y_scroll()
-            .p(page_spacing(window).0)
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
+            .child(
+                div()
+                    .id("settings-hub-scroll")
+                    .track_scroll(&self.hub_scroll)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p(page_spacing(window).0)
+                    .child(
+                        div()
+                            .w_full()
+                            .when_some(crate::components::page_content_max_width(window), |el, mw| {
+                                el.max_w(mw).mx_auto()
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
             // Page Header: 20px h1 left + outline Reset Section button right (exact Electron NetworkSettingsPage.tsx)
             .child(
                 div()
@@ -563,7 +648,7 @@ impl SettingsPageView {
                                         .h(px(30.0))
                                         .px(px(10.0))
                                         .rounded(px(8.0))
-                                        .bg(p.card.opacity(0.6))
+                                        .bg(p.card.opacity(0.88))
                                         .border_1()
                                         .border_color(p.border)
                                         .flex()
@@ -584,7 +669,7 @@ impl SettingsPageView {
                                         .h(px(30.0))
                                         .px(px(10.0))
                                         .rounded(px(8.0))
-                                        .bg(p.destructive.opacity(0.16))
+                                        .bg(crate::theme::mix_hsla(p.destructive, 0.18, p.card))
                                         .border_1()
                                         .border_color(p.destructive.opacity(0.45))
                                         .flex()
@@ -594,7 +679,13 @@ impl SettingsPageView {
                                         .font_medium()
                                         .text_color(p.destructive)
                                         .cursor_pointer()
-                                        .hover(move |st| st.bg(p.destructive.opacity(0.24)))
+                                        .hover(move |st| {
+                                            st.bg(crate::theme::mix_hsla(
+                                                p.destructive,
+                                                0.30,
+                                                p.card,
+                                            ))
+                                        })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.reset_confirm = false;
                                             let st = this.state.clone();
@@ -625,7 +716,7 @@ impl SettingsPageView {
                                 .h(px(30.0))
                                 .px(px(10.0))
                                 .rounded(px(8.0))
-                                .bg(p.card.opacity(0.6))
+                                .bg(p.card.opacity(0.88))
                                 .border_1()
                                 .border_color(p.border)
                                 .flex()
@@ -686,7 +777,7 @@ impl SettingsPageView {
                                     .flex_shrink_0()
                                     .p(px(2.0))
                                     .rounded(px(8.0))
-                                    .bg(p.muted.opacity(0.4))
+                                    .bg(p.muted.opacity(0.75))
                                     .border_1()
                                     .border_color(p.border.opacity(0.8))
                                     .child(mode_card(
@@ -737,9 +828,9 @@ impl SettingsPageView {
                                 .px(px(12.0))
                                 .py(px(10.0))
                                 .rounded(px(9.0))
-                                .bg(p.warning.opacity(0.11))
+                                .bg(crate::theme::mix_hsla(p.warning, 0.15, p.card))
                                 .border_1()
-                                .border_color(p.warning.opacity(0.35))
+                                .border_color(p.warning.opacity(0.38))
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
@@ -779,6 +870,7 @@ impl SettingsPageView {
                                         .whitespace_nowrap()
                                         .text_color(p.warning_foreground)
                                         .cursor_pointer()
+                                        .hover(move |st| st.bg(p.warning.opacity(0.86)))
                                         .on_click(move |_, _, cx| {
                                             st_admin.update(cx, |s, cx| s.restart_as_admin(cx));
                                         })
@@ -834,12 +926,16 @@ impl SettingsPageView {
                         let p_h = p.clone();
                         let cfg_lbl = configure_lbl.clone();
                         let hint_lbl = sub_hint_lbl.clone();
+                        let p_row_h = p.clone();
                         div()
                             .id(SharedString::from(format!("net-link-{}", key)))
                             .w_full()
                             .px(px(16.0))
                             .py(px(11.0))
                             .when(idx > 0, |row| row.border_t_1().border_color(p.border))
+                            .hover(move |st| {
+                                st.bg(crate::theme::mix_hsla(p_row_h.muted, 0.35, p_row_h.card))
+                            })
                             .flex()
                             .items_center()
                             .justify_between()
@@ -930,7 +1026,7 @@ impl SettingsPageView {
                                             .h(px(28.0))
                                             .px(px(10.0))
                                             .rounded(px(7.0))
-                                            .bg(p.card.opacity(0.6))
+                                            .bg(p.card.opacity(0.88))
                                             .border_1()
                                             .border_color(p.border)
                                             .flex()
@@ -1008,6 +1104,136 @@ impl SettingsPageView {
                                     })))
                                 .child(this.pack_manager(true, appearance, cx)),
                         )
+                        // Page Background: file picker + reset icon + pre-baked blur slider + display toggle
+                        .child({
+                            let s_bg = this.state.read(cx);
+                            let has_custom_bg = s_bg.custom_background_path.is_some();
+                            let bg_loading = s_bg.background_loading;
+                            let bg_enabled = s_bg.background_enabled;
+                            let bg_blur = s_bg.background_blur;
+                            let st_pick = this.state.clone();
+                            let st_clear = this.state.clone();
+                            let st_toggle = this.state.clone();
+                            let blur_tip = cx.t("networksettings", "backgroundBlur");
+
+                            setting_row(
+                                &p,
+                                cx.t("networksettings", "pageBackground"),
+                                cx.t("networksettings", "pageBackgroundHint"),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("set-bg-pick")
+                                            .h(px(30.0))
+                                            .px(px(10.0))
+                                            .rounded(px(7.0))
+                                            .bg(p.card.opacity(0.88))
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .text_xs()
+                                            .text_color(p.foreground)
+                                            .when(bg_loading, |b| b.opacity(0.5))
+                                            .when(!bg_loading, |b| {
+                                                b.cursor_pointer()
+                                                    .hover(move |st| st.bg(p.muted))
+                                                    .on_click(move |_, _, cx| {
+                                                        st_pick.update(cx, |s, cx| {
+                                                            s.pick_custom_background_file(cx);
+                                                        });
+                                                    })
+                                            })
+                                            .child(lucide_icon("image", px(13.0), p.muted_foreground))
+                                            .child(cx.t("networksettings", "chooseBackgroundImage")),
+                                    )
+                                    .when(has_custom_bg, |row| {
+                                        let clear_tip = cx.t("networksettings", "clearBackground");
+                                        row.child(
+                                            div()
+                                                .id("set-bg-clear")
+                                                .size(px(30.0))
+                                                .rounded(px(7.0))
+                                                .bg(crate::theme::mix_hsla(
+                                                    p.destructive,
+                                                    0.18,
+                                                    p.card,
+                                                ))
+                                                .border_1()
+                                                .border_color(p.destructive.opacity(0.4))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .tooltip(app_tooltip(clear_tip))
+                                                .hover(move |st| {
+                                                    st.bg(crate::theme::mix_hsla(
+                                                        p.destructive,
+                                                        0.30,
+                                                        p.card,
+                                                    ))
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    st_clear.update(cx, |s, cx| {
+                                                        s.clear_custom_background(cx);
+                                                    });
+                                                })
+                                                .child(lucide_icon("trash", px(14.0), p.destructive)),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id("set-bg-blur")
+                                            .h(px(30.0))
+                                            .px(px(10.0))
+                                            .rounded(px(7.0))
+                                            .bg(p.card.opacity(0.88))
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .tooltip(app_tooltip(blur_tip))
+                                            .when(!bg_enabled, |el| el.opacity(0.45))
+                                            .child(lucide_icon(
+                                                "sparkles",
+                                                px(12.0),
+                                                p.muted_foreground,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .px(px(8.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        Slider::new(&this.bg_blur_slider)
+                                                            .w(px(84.0))
+                                                            .disabled(!bg_enabled),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(30.0))
+                                                    .text_right()
+                                                    .font_family("Consolas")
+                                                    .text_size(px(11.0))
+                                                    .text_color(p.muted_foreground)
+                                                    .child(format!("{bg_blur}px")),
+                                            ),
+                                    )
+                                    .child(toggle_pill(&p, "set-bg-enabled", bg_enabled, move |cx| {
+                                        st_toggle.update(cx, |s, cx| {
+                                            s.set_background_enabled(!s.background_enabled, cx);
+                                        });
+                                    })),
+                            )
+                        })
                         // Sidebar Position
                         .child(setting_row(
                             &p,
@@ -1414,14 +1640,14 @@ impl SettingsPageView {
                                             let to_raw = this.delay_timeout_input.read(cx).value().trim().to_string();
                                             let Ok(to_parsed) = to_raw.parse::<u64>() else {
                                                 this.state.update(cx, |s, cx| {
-                                                    s.push_toast("Delay test timeout must be an integer between 500 and 30000 ms", ToastKind::Error, cx);
+                                                    s.push_toast(cx.t("networksettings", "delayTestTimeoutInvalid"), ToastKind::Error, cx);
                                                 });
                                                 return;
                                             };
                                             let conc_raw = this.delay_conc_input.read(cx).value().trim().to_string();
                                             let Ok(conc_parsed) = conc_raw.parse::<u64>() else {
                                                 this.state.update(cx, |s, cx| {
-                                                    s.push_toast("Delay test concurrency must be an integer between 1 and 32", ToastKind::Error, cx);
+                                                    s.push_toast(cx.t("networksettings", "delayTestConcurrencyInvalid"), ToastKind::Error, cx);
                                                 });
                                                 return;
                                             };
@@ -1913,7 +2139,7 @@ impl SettingsPageView {
                             .h(px(32.0))
                             .px(px(12.0))
                             .rounded(px(8.0))
-                            .bg(p.card.opacity(0.6))
+                            .bg(p.card.opacity(0.88))
                             .border_1()
                             .border_color(p.border)
                             .flex()
@@ -2012,7 +2238,7 @@ impl SettingsPageView {
                                             .id("overview-whats-new")
                                             .size(px(26.0))
                                             .rounded(px(6.0))
-                                            .bg(p.card.opacity(0.6))
+                                            .bg(p.card.opacity(0.88))
                                             .border_1()
                                             .border_color(p.border)
                                             .flex()
@@ -2055,7 +2281,10 @@ impl SettingsPageView {
                                                     st_dl.update(cx, |s, cx| s.download_and_launch_app_update(cx));
                                                 })
                                                 .child(if app_downloading {
-                                                    cx.t("networksettings", "updateDownloading")
+                                                    match app_dl_progress {
+                                                        Some(pct) => format!("{} {}%", cx.t("networksettings", "updateDownloading"), pct),
+                                                        None => cx.t("networksettings", "updateDownloading"),
+                                                    }
                                                 } else {
                                                     cx.t("networksettings", "downloadUpdate")
                                                 }),
@@ -2068,7 +2297,7 @@ impl SettingsPageView {
                                     .h(px(30.0))
                                     .px(px(10.0))
                                     .rounded(px(7.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
@@ -2130,7 +2359,7 @@ impl SettingsPageView {
                                     .h(px(30.0))
                                     .px(px(10.0))
                                     .rounded(px(7.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
@@ -2171,7 +2400,7 @@ impl SettingsPageView {
                                 .h(px(32.0))
                                 .px(px(10.0))
                                 .rounded(px(8.0))
-                                .bg(p.card.opacity(0.6))
+                                .bg(p.card.opacity(0.88))
                                 .border_1()
                                 .border_color(p.border)
                                 .flex()
@@ -2232,7 +2461,7 @@ impl SettingsPageView {
                                     .h(px(32.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
@@ -2258,7 +2487,7 @@ impl SettingsPageView {
                                     .h(px(32.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
@@ -2283,7 +2512,7 @@ impl SettingsPageView {
                                     .h(px(32.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.6))
+                                    .bg(p.card.opacity(0.88))
                                     .border_1()
                                     .border_color(p.border)
                                     .flex()
@@ -2301,7 +2530,10 @@ impl SettingsPageView {
                                     .child(div().truncate().child(cx.t("networksettings", "exportDiagnostics"))),
                             ),
                     ),
+                        ),
+                    ),
             )
+            .vertical_scrollbar(&self.hub_scroll)
     }
 
     fn render_sysproxy_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2329,11 +2561,14 @@ impl SettingsPageView {
                     .id("sp-sub-scroll")
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
                     .p(pad)
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
+                    .when_some(crate::components::page_content_max_width(window), |el, mw| {
+                        el.w_full().max_w(mw).mx_auto()
+                    })
+                    .overflow_y_scrollbar()
                     .child(subpage_header(&p, cx.t("networksettings", "systemProxy"), cx.t("networksettings", "backToSettings"), move |cx| {
                         st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
                     }))
@@ -2505,11 +2740,14 @@ impl SettingsPageView {
                     .id("tun-sub-scroll")
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
                     .p(pad)
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
+                    .when_some(crate::components::page_content_max_width(window), |el, mw| {
+                        el.w_full().max_w(mw).mx_auto()
+                    })
+                    .overflow_y_scrollbar()
             .child(subpage_header(&p, cx.t("networksettings", "tUNInterface"), cx.t("networksettings", "backToSettings"), move |cx| {
                 st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
             }))
@@ -2809,11 +3047,14 @@ impl SettingsPageView {
                     .id("mihomo-sub-scroll")
                     .flex_1()
                     .min_h(px(0.0))
-                    .overflow_y_scroll()
                     .p(pad)
                     .flex()
                     .flex_col()
                     .gap(px(12.0))
+                    .when_some(crate::components::page_content_max_width(window), |el, mw| {
+                        el.w_full().max_w(mw).mx_auto()
+                    })
+                    .overflow_y_scrollbar()
             .child(subpage_header(&p, cx.t("networksettings", "mihomoCore"), cx.t("networksettings", "backToSettings"), move |cx| {
                 st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
             }))
@@ -3228,14 +3469,14 @@ impl SettingsPageView {
                                         let mp_raw = this.mixed_port_input.read(cx).value().trim().to_string();
                                         let Some(mp) = mp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
                                             this.state.update(cx, |s, cx| {
-                                                s.push_toast("Mixed port must be between 1 and 65535", ToastKind::Error, cx);
+                                                s.push_toast(cx.t("networksettings", "mixedPortInvalid"), ToastKind::Error, cx);
                                             });
                                             return;
                                         };
                                         let cp_raw = this.ctrl_port_input.read(cx).value().trim().to_string();
                                         let Some(cp) = cp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
                                             this.state.update(cx, |s, cx| {
-                                                s.push_toast("Controller port must be between 1 and 65535", ToastKind::Error, cx);
+                                                s.push_toast(cx.t("networksettings", "controllerPortInvalid"), ToastKind::Error, cx);
                                             });
                                             return;
                                         };
@@ -3254,7 +3495,7 @@ impl SettingsPageView {
                                             v.clamp(5, 300)
                                         } else {
                                             this.state.update(cx, |s, cx| {
-                                                s.push_toast("Subscription timeout must be an integer between 5 and 300 seconds", ToastKind::Error, cx);
+                                                s.push_toast(cx.t("networksettings", "subscriptionTimeoutInvalid"), ToastKind::Error, cx);
                                             });
                                             return;
                                         };
@@ -3272,7 +3513,7 @@ impl SettingsPageView {
                                             opts.insert("port".into(), json!(p));
                                         } else {
                                             this.state.update(cx, |s, cx| {
-                                                s.push_toast("HTTP port must be between 0 and 65535", ToastKind::Error, cx);
+                                                s.push_toast(cx.t("networksettings", "httpPortInvalid"), ToastKind::Error, cx);
                                             });
                                             return;
                                         }
@@ -3283,11 +3524,11 @@ impl SettingsPageView {
                                             opts.insert("socks-port".into(), json!(p));
                                         } else {
                                             this.state.update(cx, |s, cx| {
-                                                s.push_toast("SOCKS port must be between 0 and 65535", ToastKind::Error, cx);
+                                                s.push_toast(cx.t("networksettings", "socksPortInvalid"), ToastKind::Error, cx);
                                             });
                                             return;
                                         }
-                                        let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &str, raw: String| -> Result<(), String> {
+                                        let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &'static str, raw: String| -> Result<(), &'static str> {
                                             if raw.is_empty() {
                                                 map.remove(k);
                                                 Ok(())
@@ -3295,13 +3536,16 @@ impl SettingsPageView {
                                                 map.insert(k.into(), json!(n));
                                                 Ok(())
                                             } else {
-                                                Err(format!("Invalid numeric value for {k}"))
+                                                Err(k)
                                             }
                                         };
-                                        if let Err(err) = set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string())
+                                        if let Err(field) = set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string())
                                             .and_then(|_| set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string()))
                                         {
-                                            this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+                                            this.state.update(cx, |s, cx| {
+                                                let msg = cx.t_args("networksettings", "invalidNumericOption", &[("field", field)]);
+                                                s.push_toast(msg, ToastKind::Error, cx);
+                                            });
                                             return;
                                         }
                                         set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
@@ -3654,8 +3898,18 @@ impl SettingsPageView {
                     .child(div().text_xs().line_height(px(19.5)).text_color(p.muted_foreground).child(desc)),
             )
             .when(collapsible, |header| {
-                header.cursor_pointer()
-                    .hover(move |style| style.text_color(p.foreground))
+                let p_gh = p.clone();
+                header
+                    .rounded(px(8.0))
+                    .mx(px(-6.0))
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .cursor_pointer()
+                    .hover(move |style| {
+                        style
+                            .bg(crate::theme::mix_hsla(p_gh.muted, 0.45, p_gh.card))
+                            .text_color(p_gh.foreground)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.expanded_groups.remove(key) {
                             this.expanded_groups.insert(key);
@@ -3670,13 +3924,13 @@ impl SettingsPageView {
         if !open {
             return card;
         }
-        let body = div().mt(px(10.0)).child(content(self, cx));
+        let body = div().relative().mt(px(10.0)).child(content(self, cx));
         if collapsible && !crate::components::reduced_motion() {
             card.child(body.with_animation(
                 SharedString::from(format!("settings-reveal-{key}")),
-                Animation::new(std::time::Duration::from_millis(150))
-                    .with_easing(|t| crate::components::cubic_bezier(t, 0.25, 0.1, 0.25, 1.0)),
-                |el, t| el.opacity(t),
+                Animation::new(std::time::Duration::from_millis(200))
+                    .with_easing(crate::components::ease_ui),
+                |el, t| el.top(px(-4.0 * (1.0 - t))).opacity(t),
             ))
         } else {
             card.child(body)
@@ -3915,6 +4169,587 @@ impl SettingsPageView {
                     ),
             )
     }
+
+    fn apply_crop_aspect_preset(&mut self, aspect: Option<f32>, img_w: f32, img_h: f32) {
+        self.crop_aspect = aspect;
+        let Some(target_ar) = aspect else {
+            return;
+        };
+        let img_ar = (img_w / img_h.max(1.0)).max(0.01);
+        let norm_ar = (target_ar / img_ar).max(0.01);
+        let (nw, nh) = if norm_ar >= 1.0 {
+            (1.0_f32, (1.0 / norm_ar).min(1.0))
+        } else {
+            (norm_ar.min(1.0), 1.0_f32)
+        };
+        let nx = ((1.0 - nw) * 0.5).clamp(0.0, 1.0 - nw);
+        let ny = ((1.0 - nh) * 0.5).clamp(0.0, 1.0 - nh);
+        self.crop_rect = [nx, ny, nw, nh];
+    }
+
+    fn update_crop_from_drag(&mut self, pos: Point<Pixels>) {
+        let Some(drag) = self.crop_drag else {
+            return;
+        };
+        let dx = (f32::from(pos.x) - f32::from(drag.start_pos.x)) / drag.stage_w.max(1.0);
+        let dy = (f32::from(pos.y) - f32::from(drag.start_pos.y)) / drag.stage_h.max(1.0);
+        let [sx, sy, sw, sh] = drag.start_rect;
+        let min_w = (32.0 / drag.img_w.max(32.0)).clamp(0.05, 0.25);
+        let min_h = (32.0 / drag.img_h.max(32.0)).clamp(0.05, 0.25);
+
+        if drag.kind == CropDragKind::Move {
+            let nx = (sx + dx).clamp(0.0, (1.0 - sw).max(0.0));
+            let ny = (sy + dy).clamp(0.0, (1.0 - sh).max(0.0));
+            self.crop_rect = [nx, ny, sw, sh];
+            return;
+        }
+
+        let (ax, ay, raw_w, raw_h, max_w, max_h, anchor_left, anchor_top) = match drag.kind {
+            CropDragKind::TopLeft => (sx + sw, sy + sh, sw - dx, sh - dy, sx + sw, sy + sh, false, false),
+            CropDragKind::TopRight => (sx, sy + sh, sw + dx, sh - dy, 1.0 - sx, sy + sh, true, false),
+            CropDragKind::BottomLeft => (sx + sw, sy, sw - dx, sh + dy, sx + sw, 1.0 - sy, false, true),
+            CropDragKind::BottomRight => (sx, sy, sw + dx, sh + dy, 1.0 - sx, 1.0 - sy, true, true),
+            CropDragKind::Move => unreachable!(),
+        };
+
+        let (nw, nh) = if let Some(target_ar) = self.crop_aspect {
+            let img_ar = (drag.img_w / drag.img_h.max(1.0)).max(0.01);
+            let norm_ar = (target_ar / img_ar).max(0.01);
+            let max_w_eff = max_w.min(max_h * norm_ar).max(0.01);
+            let min_w_eff = min_w.max(min_h * norm_ar).min(max_w_eff);
+            let w_from_x = raw_w;
+            let w_from_y = raw_h * norm_ar;
+            let chosen_w = if (w_from_x - sw).abs() >= (w_from_y - sw).abs() {
+                w_from_x
+            } else {
+                w_from_y
+            };
+            let nw = chosen_w.clamp(min_w_eff, max_w_eff);
+            let nh = (nw / norm_ar).clamp(0.01, max_h);
+            (nw, nh)
+        } else {
+            (
+                raw_w.clamp(min_w.min(max_w), max_w),
+                raw_h.clamp(min_h.min(max_h), max_h),
+            )
+        };
+
+        let nx = if anchor_left { ax } else { ax - nw }.clamp(0.0, (1.0 - nw).max(0.0));
+        let ny = if anchor_top { ay } else { ay - nh }.clamp(0.0, (1.0 - nh).max(0.0));
+        self.crop_rect = [nx, ny, nw, nh];
+    }
+
+    fn render_background_crop_dialog(
+        &mut self,
+        session: PreparedBackgroundCrop,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        if self.crop_session_preview.as_ref() != Some(&session.preview_path) {
+            self.crop_session_preview = Some(session.preview_path.clone());
+            self.crop_rect = [0.0, 0.0, 1.0, 1.0];
+            self.crop_aspect = None;
+            self.crop_drag = None;
+        }
+
+        let p = cx.palette().clone();
+        let vp = window.viewport_size();
+        let win_w = f32::from(vp.width).max(320.0);
+        let win_h = f32::from(vp.height).max(240.0);
+        let win_aspect = (win_w / win_h).clamp(0.4, 3.5);
+        let (sb_pos, sb_collapsed) = {
+            let s = self.state.read(cx);
+            (s.sidebar_position, !s.sidebar_open)
+        };
+        let sidebar_w = match sb_pos {
+            SidebarPosition::Left | SidebarPosition::Right => {
+                if sb_collapsed { 72.0 } else { 228.0 }
+            }
+            SidebarPosition::Top | SidebarPosition::Bottom => 0.0,
+        };
+        let avail_w = (win_w - sidebar_w - 32.0).max(380.0);
+        let avail_h = (win_h - 112.0).max(360.0);
+
+        let img_w = session.width.max(1) as f32;
+        let img_h = session.height.max(1) as f32;
+        let max_stage_w = (avail_w - 72.0).clamp(240.0, 580.0);
+        let max_stage_h = (avail_h - 210.0).clamp(150.0, 340.0);
+        let scale = (max_stage_w / img_w).min(max_stage_h / img_h);
+        let stage_w = (img_w * scale).max(60.0);
+        let stage_h = (img_h * scale).max(60.0);
+
+        let [rx, ry, rw, rh] = self.crop_rect;
+        let sel_l = rx * stage_w;
+        let sel_t = ry * stage_h;
+        let sel_w = (rw * stage_w).max(16.0).min(stage_w - sel_l);
+        let sel_h = (rh * stage_h).max(16.0).min(stage_h - sel_t);
+        let sel_r = (stage_w - sel_l - sel_w).max(0.0);
+        let sel_b = (stage_h - sel_t - sel_h).max(0.0);
+
+        let px_x = (rx * img_w).round().clamp(0.0, (session.width.saturating_sub(1)) as f32) as u32;
+        let px_y = (ry * img_h).round().clamp(0.0, (session.height.saturating_sub(1)) as f32) as u32;
+        let px_w = (rw * img_w).round().max(1.0).min((session.width.saturating_sub(px_x)) as f32) as u32;
+        let px_h = (rh * img_h).round().max(1.0).min((session.height.saturating_sub(px_y)) as f32) as u32;
+        let full_selected = px_x == 0 && px_y == 0 && px_w == session.width && px_h == session.height;
+        let crop_rect_px = if full_selected {
+            None
+        } else {
+            Some(BackgroundCropRect {
+                x: px_x,
+                y: px_y,
+                width: px_w,
+                height: px_h,
+            })
+        };
+
+        let active_aspect = self.crop_aspect;
+        let is_aspect_eq = |target: f32| active_aspect.is_some_and(|a| (a - target).abs() < 0.01);
+        let dragging = self.crop_drag.is_some();
+
+        let st_cancel_hdr = self.state.clone();
+        let st_cancel_btn = self.state.clone();
+        let st_apply = self.state.clone();
+
+        let make_handle = |id: &'static str,
+                           kind: CropDragKind,
+                           left: f32,
+                           top: f32,
+                           cx: &mut Context<Self>| {
+            let cur_rect = [rx, ry, rw, rh];
+            div()
+                .id(id)
+                .absolute()
+                .left(px(left - 11.0))
+                .top(px(top - 11.0))
+                .size(px(22.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.crop_drag = Some(CropDragState {
+                            kind,
+                            start_pos: ev.position,
+                            start_rect: cur_rect,
+                            stage_w,
+                            stage_h,
+                            img_w,
+                            img_h,
+                        });
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .size(px(12.0))
+                        .rounded(px(3.5))
+                        .bg(p.primary)
+                        .border_2()
+                        .border_color(p.primary_foreground)
+                        .shadow_sm(),
+                )
+        };
+
+        let aspect_pill = |id: &'static str,
+                           label: String,
+                           active: bool,
+                           target: Option<f32>,
+                           cx: &mut Context<Self>| {
+            let p_c = p.clone();
+            div()
+                .id(id)
+                .h(px(26.0))
+                .px(px(9.0))
+                .rounded(px(6.0))
+                .bg(if active { p_c.primary } else { p_c.muted.opacity(0.6) })
+                .text_xs()
+                .font_medium()
+                .text_color(if active {
+                    p_c.primary_foreground
+                } else {
+                    p_c.muted_foreground
+                })
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .when(!active, |b| b.hover(move |st| st.bg(p_c.muted).text_color(p_c.foreground)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_crop_aspect_preset(target, img_w, img_h);
+                    cx.notify();
+                }))
+                .child(label)
+        };
+
+        let cur_rect_move = [rx, ry, rw, rh];
+        let panel_w = (stage_w + 64.0).clamp(440.0, (avail_w - 8.0).max(440.0));
+        let panel = div()
+            .w(px(panel_w))
+            .max_w_full()
+            .max_h_full()
+            .overflow_hidden()
+            .p(px(16.0))
+            .rounded(px(14.0))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.border)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            // Header
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("networksettings", "cropBackgroundTitle")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(cx.t("networksettings", "cropBackgroundHint")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("bg-crop-close")
+                            .size(px(28.0))
+                            .rounded(px(7.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(p.muted))
+                            .on_click(move |_, _, cx| {
+                                st_cancel_hdr.update(cx, |s, cx| s.cancel_background_crop(cx));
+                            })
+                            .child(lucide_icon("x", px(15.0), p.muted_foreground)),
+                    ),
+            )
+            // Aspect presets + pixel readout
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .child(aspect_pill(
+                                "crop-ar-free",
+                                cx.t("networksettings", "cropAspectFree"),
+                                active_aspect.is_none(),
+                                None,
+                                cx,
+                            ))
+                            .child(aspect_pill(
+                                "crop-ar-window",
+                                cx.t("networksettings", "cropAspectWindow"),
+                                is_aspect_eq(win_aspect),
+                                Some(win_aspect),
+                                cx,
+                            ))
+                            .child(aspect_pill(
+                                "crop-ar-16-9",
+                                "16:9".to_string(),
+                                is_aspect_eq(16.0 / 9.0),
+                                Some(16.0 / 9.0),
+                                cx,
+                            ))
+                            .child(aspect_pill(
+                                "crop-ar-4-3",
+                                "4:3".to_string(),
+                                is_aspect_eq(4.0 / 3.0),
+                                Some(4.0 / 3.0),
+                                cx,
+                            ))
+                            .child(aspect_pill(
+                                "crop-ar-1-1",
+                                "1:1".to_string(),
+                                is_aspect_eq(1.0),
+                                Some(1.0),
+                                cx,
+                            ))
+                            .child({
+                                let reset_lbl = cx.t("networksettings", "cropResetArea");
+                                div()
+                                    .id("crop-ar-reset")
+                                    .h(px(26.0))
+                                    .px(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.muted.opacity(0.4))
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .cursor_pointer()
+                                    .hover(move |st| st.bg(p.muted).text_color(p.foreground))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.crop_aspect = None;
+                                        this.crop_rect = [0.0, 0.0, 1.0, 1.0];
+                                        cx.notify();
+                                    }))
+                                    .child(lucide_icon("maximize-2", px(11.0), p.muted_foreground))
+                                    .child(reset_lbl)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .bg(p.muted.opacity(0.5))
+                            .font_family("Consolas")
+                            .text_size(px(11.0))
+                            .text_color(p.muted_foreground)
+                            .child(format!("{px_w} × {px_h}")),
+                    ),
+            )
+            // Interactive crop stage
+            .child(
+                div()
+                    .w_full()
+                    .p(px(14.0))
+                    .rounded(px(10.0))
+                    .bg(p.background.opacity(0.85))
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("bg-crop-stage")
+                            .relative()
+                            .w(px(stage_w))
+                            .h(px(stage_h))
+                            .rounded(px(4.0))
+                            .bg(p.muted.opacity(0.35))
+                            .child(
+                                img(session.preview_path)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Fill),
+                            )
+                            // Dimmed masks outside crop rect (top, bottom, left, right)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.0))
+                                    .top(px(0.0))
+                                    .w(px(stage_w))
+                                    .h(px(sel_t))
+                                    .bg(gpui::black().opacity(0.56)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.0))
+                                    .top(px(sel_t + sel_h))
+                                    .w(px(stage_w))
+                                    .h(px(sel_b))
+                                    .bg(gpui::black().opacity(0.56)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.0))
+                                    .top(px(sel_t))
+                                    .w(px(sel_l))
+                                    .h(px(sel_h))
+                                    .bg(gpui::black().opacity(0.56)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(sel_l + sel_w))
+                                    .top(px(sel_t))
+                                    .w(px(sel_r))
+                                    .h(px(sel_h))
+                                    .bg(gpui::black().opacity(0.56)),
+                            )
+                            // Draggable selection frame + rule-of-thirds grid
+                            .child(
+                                div()
+                                    .id("bg-crop-selection")
+                                    .absolute()
+                                    .left(px(sel_l))
+                                    .top(px(sel_t))
+                                    .w(px(sel_w))
+                                    .h(px(sel_h))
+                                    .border_2()
+                                    .border_color(p.primary)
+                                    .when(dragging, |el| el.cursor_grabbing())
+                                    .when(!dragging, |el| el.cursor_grab())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.crop_drag = Some(CropDragState {
+                                                kind: CropDragKind::Move,
+                                                start_pos: ev.position,
+                                                start_rect: cur_rect_move,
+                                                stage_w,
+                                                stage_h,
+                                                img_w,
+                                                img_h,
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
+                                    // Rule-of-thirds guides
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(sel_w / 3.0))
+                                            .top(px(0.0))
+                                            .w(px(1.0))
+                                            .h_full()
+                                            .bg(gpui::white().opacity(0.24)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(sel_w * 2.0 / 3.0))
+                                            .top(px(0.0))
+                                            .w(px(1.0))
+                                            .h_full()
+                                            .bg(gpui::white().opacity(0.24)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(0.0))
+                                            .top(px(sel_h / 3.0))
+                                            .w_full()
+                                            .h(px(1.0))
+                                            .bg(gpui::white().opacity(0.24)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(0.0))
+                                            .top(px(sel_h * 2.0 / 3.0))
+                                            .w_full()
+                                            .h(px(1.0))
+                                            .bg(gpui::white().opacity(0.24)),
+                                    ),
+                            )
+                            // 4 corner resize handles
+                            .child(make_handle("crop-h-tl", CropDragKind::TopLeft, sel_l, sel_t, cx))
+                            .child(make_handle("crop-h-tr", CropDragKind::TopRight, sel_l + sel_w, sel_t, cx))
+                            .child(make_handle("crop-h-bl", CropDragKind::BottomLeft, sel_l, sel_t + sel_h, cx))
+                            .child(make_handle(
+                                "crop-h-br",
+                                CropDragKind::BottomRight,
+                                sel_l + sel_w,
+                                sel_t + sel_h,
+                                cx,
+                            )),
+                    ),
+            )
+            // Footer buttons
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("bg-crop-cancel")
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .rounded(px(8.0))
+                            .bg(p.muted.opacity(0.6))
+                            .border_1()
+                            .border_color(p.border)
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(p.foreground)
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(p.muted))
+                            .on_click(move |_, _, cx| {
+                                st_cancel_btn.update(cx, |s, cx| s.cancel_background_crop(cx));
+                            })
+                            .child(cx.t("networksettings", "cancel")),
+                    )
+                    .child(
+                        div()
+                            .id("bg-crop-apply")
+                            .h(px(32.0))
+                            .px(px(16.0))
+                            .rounded(px(8.0))
+                            .bg(p.primary)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_xs()
+                            .font_medium()
+                            .text_color(p.primary_foreground)
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                            .on_click(move |_, _, cx| {
+                                st_apply.update(cx, |s, cx| {
+                                    s.apply_cropped_background(crop_rect_px, cx);
+                                });
+                            })
+                            .child(lucide_icon("check", px(13.0), p.primary_foreground))
+                            .child(cx.t("networksettings", "cropApply")),
+                    ),
+            );
+
+        modal_backdrop("bg-crop-backdrop", None, panel)
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.crop_drag.is_some() {
+                    this.update_crop_from_drag(ev.position);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.crop_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.crop_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+    }
 }
 
 pub(super) fn subpage_header(
@@ -3981,12 +4816,19 @@ fn mode_card(
         p.muted_foreground
     };
     let ic = if active { p.primary } else { p.muted_foreground };
+    let p_h = p.clone();
     div()
         .id(id)
         .px(px(10.0))
         .py(px(4.0))
         .rounded(px(6.0))
         .when(active, |el| el.bg(p.background).shadow_sm())
+        .when(!active, |el| {
+            el.hover(move |st| {
+                st.bg(crate::theme::mix_hsla(p_h.background, 0.55, p_h.muted))
+                    .text_color(p_h.foreground)
+            })
+        })
         .flex()
         .items_center()
         .gap(px(6.0))
@@ -4039,19 +4881,24 @@ fn pill_btn(
     on_click: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
     let hover_bg = p.muted;
+    let hover_fg = p.foreground;
     div()
         .id(id)
         .px(px(10.0))
         .py(px(5.0))
         .rounded(px(6.0))
-        .bg(if active { p.background } else { p.muted.opacity(0.35) })
+        .bg(if active {
+            p.background
+        } else {
+            crate::theme::mix_hsla(p.muted, 0.68, p.card)
+        })
         .border_1()
         .border_color(if active { p.primary.opacity(0.65) } else { p.border })
         .text_xs()
         .when(active, |el| el.font_medium())
         .text_color(if active { p.foreground } else { p.muted_foreground })
         .cursor_pointer()
-        .hover(move |st| st.bg(hover_bg))
+        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
         .on_click(move |_, _, cx| on_click(cx))
         .child(label.into())
 }
@@ -4129,8 +4976,15 @@ fn persist_startup(s: &mut AppState, enabled: bool, as_admin: bool, silent: bool
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             if let Err(err) = reg_res {
+                let raw = err.to_string();
+                let needs_admin = crate::error_i18n::is_admin_required_error(&raw);
                 let _ = this.update(cx, |s, cx| {
-                    s.push_toast(err.to_string(), ToastKind::Error, cx);
+                    if needs_admin {
+                        let title = cx.t("app", "adminPrivilegesRequired");
+                        s.push_rich_toast(Some(title), raw, None, true, ToastKind::Warning, cx);
+                    } else {
+                        s.push_toast(raw, ToastKind::Error, cx);
+                    }
                 });
                 return;
             }

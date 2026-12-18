@@ -13,6 +13,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, quad, size,
 };
 use gpui_component::StyledExt;
+use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -584,10 +585,10 @@ pub fn render_whats_new_dialog(
                         .w_full()
                         .min_h(px(160.0))
                         .max_h(px(400.0))
-                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(px(12.0))
+                        .overflow_y_scrollbar()
                         .when(loading, |col| {
                             col.items_center()
                                 .justify_center()
@@ -1028,7 +1029,7 @@ pub fn render_tour_overlay(
                         .h(px(32.0))
                         .px(px(12.0))
                         .rounded(px(8.0))
-                        .bg(p.card.opacity(0.6))
+                        .bg(p.card.opacity(0.88))
                         .border_1()
                         .border_color(p.border)
                         .flex()

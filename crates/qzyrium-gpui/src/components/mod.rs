@@ -200,7 +200,10 @@ pub fn modal_backdrop(
                 .with_animation(
                     if closing { "panel-out" } else { "panel-in" },
                     Animation::new(DIALOG_DURATION),
-                    move |el, t| el.opacity(dialog_opacity(t, closing).0),
+                    move |el, t| {
+                        let a = dialog_opacity(t, closing).0;
+                        el.relative().top(px(8.0 * (1.0 - a))).opacity(a)
+                    },
                 )
                 .into_any_element()
         })
@@ -247,8 +250,12 @@ pub fn lucide_icon(name: &str, size: Pixels, color: Hsla) -> impl IntoElement {
 pub fn render_switch_visual(checked: bool, p: &QzyriumPalette) -> impl IntoElement {
     SwitchVisual {
         checked,
-        track: [p.input.opacity(0.8), p.primary],
-        thumb: [p.background, p.primary_foreground],
+        track: [crate::theme::mix_hsla(p.muted, 0.72, p.border), p.primary],
+        border: [p.border, p.primary],
+        thumb: [
+            crate::theme::mix_hsla(p.foreground, 0.88, p.card),
+            p.primary_foreground,
+        ],
     }
 }
 
@@ -256,6 +263,7 @@ pub fn render_switch_visual(checked: bool, p: &QzyriumPalette) -> impl IntoEleme
 struct SwitchVisual {
     checked: bool,
     track: [Hsla; 2],
+    border: [Hsla; 2],
     thumb: [Hsla; 2],
 }
 
@@ -283,6 +291,12 @@ impl RenderOnce for SwitchVisual {
             .h(px(20.))
             .rounded_full()
             .flex_shrink_0()
+            .border_1()
+            .border_color(crate::theme::mix_hsla(
+                self.border[1],
+                progress,
+                self.border[0],
+            ))
             .bg(crate::theme::mix_hsla(
                 self.track[1],
                 progress,
@@ -300,7 +314,7 @@ impl RenderOnce for SwitchVisual {
                         progress,
                         self.thumb[0],
                     ))
-                    .ml(px(3. + 14. * progress)),
+                    .ml(px(1. + 16. * progress)),
             )
     }
 }
@@ -321,37 +335,43 @@ pub fn render_ambient_glows(glow_color: Hsla) -> impl IntoElement {
             let ox: f32 = bounds.origin.x.into();
             let oy: f32 = bounds.origin.y.into();
 
+            let gw = (w * 0.72).clamp(320.0, 960.0);
+            let gh = 340.0_f32;
+            let rad = (gh * 0.5).min(gw * 0.5);
+
             window.paint_layer(|window| {
-                // Top-right soft ambient glow
+                // Top-right soft diagonal ambient glow (matching Electron `.app-main::before`:
+                // `radial-gradient(ellipse 70% 100% at 100% 0%, var(--glow-secondary) 0%, transparent 75%)`)
                 let tr_bounds = Bounds::new(
-                    point(px(ox + w - 120.0), px(oy - 80.0)),
-                    size(px(240.0), px(160.0)),
+                    point(px(ox + w - gw * 0.52), px(oy - gh * 0.52)),
+                    size(px(gw * 1.04), px(gh * 1.04)),
                 );
                 window.paint_drop_shadows(
                     tr_bounds,
-                    Corners::all(px(80.0)),
+                    Corners::all(px(rad)),
                     &[BoxShadow {
                         color: glow_color,
                         offset: point(px(0.0), px(0.0)),
                         blur_radius: px(160.0),
-                        spread_radius: px(24.0),
+                        spread_radius: px(0.0),
                         inset: false,
                     }],
                 );
 
-                // Bottom-left soft ambient glow
+                // Bottom-left soft diagonal ambient glow (matching Electron `.app-main::after`:
+                // `radial-gradient(ellipse 70% 100% at 0% 100%, var(--glow-secondary) 0%, transparent 75%)`)
                 let bl_bounds = Bounds::new(
-                    point(px(ox - 120.0), px(oy + h - 80.0)),
-                    size(px(240.0), px(160.0)),
+                    point(px(ox - gw * 0.52), px(oy + h - gh * 0.52)),
+                    size(px(gw * 1.04), px(gh * 1.04)),
                 );
                 window.paint_drop_shadows(
                     bl_bounds,
-                    Corners::all(px(80.0)),
+                    Corners::all(px(rad)),
                     &[BoxShadow {
                         color: glow_color,
                         offset: point(px(0.0), px(0.0)),
                         blur_radius: px(160.0),
-                        spread_radius: px(24.0),
+                        spread_radius: px(0.0),
                         inset: false,
                     }],
                 );
@@ -416,16 +436,34 @@ pub fn ease_ui(t: f32) -> f32 {
 }
 
 pub fn page_spacing(window: &Window) -> (Pixels, Pixels) {
-    if window.viewport_size().width <= px(900.) {
+    let w = window.viewport_size().width;
+    if w <= px(900.) {
         (px(18.), px(16.))
-    } else {
+    } else if w <= px(1440.) {
         (px(24.), px(20.))
+    } else if w <= px(1920.) {
+        (px(28.), px(22.))
+    } else {
+        (px(32.), px(24.))
+    }
+}
+
+/// Adaptive centered max-width for spacious form/card pages on ultra-wide screens.
+pub fn page_content_max_width(window: &Window) -> Option<Pixels> {
+    let w = window.viewport_size().width;
+    if w >= px(1800.) {
+        Some(px(1440.))
+    } else if w >= px(1440.) {
+        Some(px(1240.))
+    } else {
+        None
     }
 }
 
 pub fn page_heading(label: impl Into<SharedString>, p: &QzyriumPalette) -> impl IntoElement {
     let label = label.into();
     let heading = div()
+        .relative()
         .text_size(px(20.))
         .line_height(px(28.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -438,7 +476,7 @@ pub fn page_heading(label: impl Into<SharedString>, p: &QzyriumPalette) -> impl 
         .with_animation(
             label,
             Animation::new(Duration::from_millis(140)).with_easing(ease_ui),
-            |el, t| el.opacity(0.45 + 0.55 * t),
+            |el, t| el.top(px(3.0 * (1.0 - t))).opacity(0.45 + 0.55 * t),
         )
         .into_any_element()
 }

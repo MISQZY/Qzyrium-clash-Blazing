@@ -4,6 +4,7 @@
 
 pub mod assets;
 pub mod components;
+pub mod error_i18n;
 pub mod format;
 pub mod i18n;
 pub mod pages;
@@ -377,6 +378,18 @@ impl Render for QzyriumRootView {
                     .as_bool()
                     .unwrap_or(false)
         };
+        let page_bg = self.state.read(cx).effective_page_background();
+        let has_page_bg = page_bg.is_some();
+        let workspace_header = if has_page_bg {
+            workspace_header.bg(p.background.opacity(0.90))
+        } else {
+            workspace_header
+        };
+        let bg_scrim_opacity = if p.mode == theme::ThemeModeKind::Dark {
+            0.56
+        } else {
+            0.62
+        };
         let main_content = div()
             .relative()
             .flex_1()
@@ -387,6 +400,28 @@ impl Render for QzyriumRootView {
             .bg(p.background)
             .overflow_hidden()
             .when(!skip_glows, |el| el.child(render_ambient_glows(p.glow_secondary)))
+            // Custom or subscription-header background PNG layered ABOVE the normal theme background
+            // so semi-transparent PNGs composite cleanly over the base theme color, with an adaptive
+            // theme scrim so text, headings, and controls stay crisp over bright/busy images.
+            .when_some(page_bg, |el, bg_path| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .overflow_hidden()
+                        .child(
+                            img(bg_path)
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(p.background.opacity(bg_scrim_opacity)),
+                        ),
+                )
+            })
             .child(workspace_header)
             .child(
                 div()

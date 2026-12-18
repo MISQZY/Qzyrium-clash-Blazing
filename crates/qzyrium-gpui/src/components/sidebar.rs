@@ -169,6 +169,7 @@ pub fn render_sidebar(
         .unwrap_or(false);
     let app_update_version = s.app_update_version.clone();
     let app_downloading_update = s.app_downloading_update;
+    let app_update_progress = s.app_update_progress;
     let tour_open = s.tour_open;
 
     let animate = window.is_window_active()
@@ -204,6 +205,8 @@ pub fn render_sidebar(
         (64.0 + 192.0 * width.0, label.0, routing.0)
     });
     let show_labels = !is_horizontal && (open || label_alpha > 0.0);
+    // Switch footer & routing orientation smoothly mid-collapse instead of snapping before width shrinks.
+    let compact_vertical = !is_horizontal && width < 148.0;
     let status_text = match status_kind {
         VpnStatusKind::Starting => cx.t("common", "vpnStarting"),
         VpnStatusKind::Error => cx.t("common", "vpnError"),
@@ -331,6 +334,8 @@ pub fn render_sidebar(
                 div()
                     .h(px(44.0))
                     .flex_shrink_0()
+                    .border_b_1()
+                    .border_color(p.border)
                     .flex()
                     .items_center()
                     .child(
@@ -431,7 +436,10 @@ pub fn render_sidebar(
                                 &[("version", &ver)],
                             );
                             let dl_label = if app_downloading_update {
-                                cx.t("networksettings", "updateDownloading")
+                                match app_update_progress {
+                                    Some(pct) => format!("{} {}%", cx.t("networksettings", "updateDownloading"), pct),
+                                    None => cx.t("networksettings", "updateDownloading"),
+                                }
                             } else {
                                 format!("v{}", ver)
                             };
@@ -441,30 +449,42 @@ pub fn render_sidebar(
                                     .flex()
                                     .items_center()
                                     .gap(px(10.0))
-                                    .min_h(px(40.0))
-                                    .mb(px(6.0))
-                                    .px(px(10.0))
-                                    .when(!open, |b| {
-                                        b.flex_col().justify_center().gap(px(4.0)).px(px(0.0))
+                                    .min_h(px(44.0))
+                                    .mb(px(8.0))
+                                    .when(!is_horizontal && !compact_vertical, |b| {
+                                        b.pl(px(10.0 + 5.5 * (256.0 - width) / 192.0)).pr(px(10.0))
+                                    })
+                                    .when(compact_vertical, |b| {
+                                        b.flex_col().justify_center().gap(px(3.0)).py(px(6.0)).px(px(0.0))
                                     })
                                     .when(is_horizontal, |b| {
-                                        b.size(px(36.0)).min_h(px(36.0)).mb(px(0.0)).gap(px(2.0))
+                                        b.size(px(36.0)).min_h(px(36.0)).mb(px(0.0)).gap(px(2.0)).justify_center()
                                     })
                                     .rounded(px(8.0))
-                                    .bg(p.primary.opacity(0.14))
-                                    .border_1()
-                                    .border_color(p.primary.opacity(0.32))
+                                    .bg(p.primary.opacity(0.12))
                                     .text_xs()
                                     .font_medium()
                                     .text_color(p.primary)
-                                    .cursor_pointer()
-                                    .tooltip(app_tooltip(tip))
-                                    .hover(move |s| s.bg(hover_bg))
-                                    .on_click(move |_, _, cx| {
-                                        st.update(cx, |s, cx| s.download_and_launch_app_update(cx));
+                                    .when(!app_downloading_update, |b| {
+                                        b.cursor_pointer()
+                                            .hover(move |s| s.bg(hover_bg))
+                                            .on_click(move |_, _, cx| {
+                                                st.update(cx, |s, cx| s.download_and_launch_app_update(cx));
+                                            })
                                     })
-                                    .child(lucide_icon("download", px(14.0), p.primary))
-                                    .when(show_labels, |b| {
+                                    .tooltip(app_tooltip(tip))
+                                    .child(if app_downloading_update {
+                                        super::rotating_icon(
+                                            "sidebar-upd-spin",
+                                            "loader-circle",
+                                            px(16.0),
+                                            p.primary,
+                                        )
+                                        .into_any_element()
+                                    } else {
+                                        lucide_icon("download", px(16.0), p.primary).into_any_element()
+                                    })
+                                    .when(show_labels && !compact_vertical, |b| {
                                         b.child(
                                             div()
                                                 .flex_1()
@@ -473,6 +493,14 @@ pub fn render_sidebar(
                                                 .whitespace_nowrap()
                                                 .opacity(label_alpha)
                                                 .child(dl_label),
+                                        )
+                                    })
+                                    .when(compact_vertical && app_downloading_update, |b| {
+                                        b.child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .line_height(px(12.0))
+                                                .child(format!("{}%", app_update_progress.unwrap_or(0))),
                                         )
                                     }),
                             )
@@ -488,16 +516,20 @@ pub fn render_sidebar(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
+                .border_color(p.border)
                 .map(|f| {
                     if is_horizontal {
                         f.flex_row()
+                            .border_l_1()
                             .pl(px(12.0))
                             .gap(px(12.0))
-                    } else if open {
+                    } else if !compact_vertical {
                         f.flex_row()
+                            .border_t_1()
                             .py(px(12.0))
                     } else {
                         f.flex_col()
+                            .border_t_1()
                             .items_center()
                             .py(px(12.0))
                     }
@@ -521,12 +553,12 @@ pub fn render_sidebar(
                         .gap(px(8.0))
                         .min_h(px(36.0))
                         .px(px(8.0))
-                        .when(!open && !is_horizontal, |b| {
+                        .when(compact_vertical, |b| {
                             b.w_full().justify_center().px(px(0.0))
                         })
                         .when(!open, |b| b.tooltip(app_tooltip(status_tip)))
                         .child(ripple_dot)
-                        .when(open, |b| {
+                        .when(show_labels && !compact_vertical, |b| {
                             b.child(
                                 div()
                                     .text_size(px(11.0))
@@ -535,6 +567,7 @@ pub fn render_sidebar(
                                     .max_w(px(115.0))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
+                                    .opacity(label_alpha)
                                     .child(status_text),
                             )
                         })
@@ -550,11 +583,11 @@ pub fn render_sidebar(
                         .border_1()
                         .border_color(p.border)
                         .bg(p.background)
-                        .when(!open && !is_horizontal, |r| r.flex_col())
+                        .when(compact_vertical, |r| r.flex_col())
                         .relative()
                         .child(tour_target_probe("routing", tour_open))
                         .when(rule_active || global_active, |r| {
-                            let vertical = !open && !is_horizontal;
+                            let vertical = compact_vertical;
                             r.child(
                                 div()
                                     .absolute()

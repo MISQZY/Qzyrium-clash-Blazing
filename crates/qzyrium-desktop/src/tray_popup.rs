@@ -615,7 +615,15 @@ impl Render for TrayPopupView {
                             .justify_center()
                             .cursor_pointer()
                             .hover(move |st| st.bg(p_quit_h.destructive.opacity(0.14)))
-                            .on_click(move |_, _, cx| cx.quit())
+                            .on_click(move |_, window, cx| {
+                                window.remove_window();
+                                for handle in cx.windows() {
+                                    let _ = handle.update(cx, |_, win, _| {
+                                        win.remove_window();
+                                    });
+                                }
+                                cx.quit();
+                            })
                             .child(lucide_icon("log-out", px(14.0), p.destructive)),
                     ),
             )

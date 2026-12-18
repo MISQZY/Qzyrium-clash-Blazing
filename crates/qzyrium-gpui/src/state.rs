@@ -4,6 +4,11 @@ use crate::i18n::{ActiveI18n, I18n};
 use crate::theme::{CustomThemePack, QzyriumPalette};
 use anyhow::Result;
 use gpui::{BorrowAppContext, Context, EventEmitter, Window};
+use qzyrium_core::background::{
+    BackgroundCropRect, MAX_BACKGROUND_BLUR, PreparedBackgroundCrop, background_url_cache_path,
+    blurred_background_cache_path, download_and_sanitize_background, ensure_blurred_background,
+    import_local_background_file_cropped, prepare_local_background_crop, validate_background_url,
+};
 use qzyrium_core::backup::{export_backup_json, export_diagnostics_zip, import_backup_json};
 use qzyrium_core::converter::{
     download_emoji_svg, download_profile_logo, emoji_cache_path, is_probable_subscription_url,
@@ -22,7 +27,7 @@ use qzyrium_core::service_check::{
 };
 use qzyrium_core::updater::{
     AppReleaseTarget, check_app_update_with_proxy, check_core_release,
-    download_app_installer_with_proxy, download_geo_file, fetch_whats_new_releases,
+    download_app_installer_with_progress, download_geo_file, fetch_whats_new_releases,
     fetch_whats_new_releases_since,
 };
 use qzyrium_core::{
@@ -49,6 +54,7 @@ async fn launch_downloaded_installer(path: PathBuf) -> Result<bool> {
     tokio::task::spawn_blocking(move || -> Result<bool> {
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
             let name_lower = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -56,7 +62,24 @@ async fn launch_downloaded_installer(path: PathBuf) -> Result<bool> {
                 .to_ascii_lowercase();
             let is_setup = name_lower.ends_with(".exe") && name_lower.contains("setup");
             if is_setup {
-                std::process::Command::new(&path).spawn()?;
+                let mut cmd = std::process::Command::new(&path);
+                cmd.arg("/UPDATE");
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(dir) = exe.parent() {
+                        let dir_str = dir.to_string_lossy();
+                        let is_temp_dir = dir_str.to_ascii_lowercase().contains("\\temp\\");
+                        if !dir_str.is_empty()
+                            && !is_temp_dir
+                            && !dir_str.contains('"')
+                            && !dir_str.contains('\r')
+                            && !dir_str.contains('\n')
+                        {
+                            // NSIS requires /D= to be the final unquoted parameter.
+                            cmd.raw_arg(format!("/D={dir_str}"));
+                        }
+                    }
+                }
+                cmd.spawn()?;
                 return Ok(true);
             }
             if name_lower.ends_with(".exe") {
@@ -276,6 +299,11 @@ pub trait DesktopHooks: Send + Sync {
         Box::pin(async { None })
     }
     fn enter_core_only(&self) {}
+    /// Stop core, restore system proxy, stop watchdogs, and mark the app as shutting down
+    /// before spawning a self-update installer so no file locks or open windows conflict.
+    fn prepare_app_update_exit(&self) -> BoxFuture<Result<()>> {
+        Box::pin(async { Ok(()) })
+    }
     fn open_path(&self, path: PathBuf) -> Result<()> {
         if !path.exists() {
             anyhow::bail!("Path does not exist: {}", path.display());
@@ -538,10 +566,20 @@ pub struct AppState {
     pub app_update_installer_sha256: Option<String>,
     pub app_checking_update: bool,
     pub app_downloading_update: bool,
+    pub app_update_progress: Option<u8>,
     pub app_update_check_succeeded: bool,
     app_update_periodic_started: bool,
     pub error: Option<String>,
     pub warning: Option<String>,
+
+    pub custom_background_path: Option<PathBuf>,
+    pub background_enabled: bool,
+    pub background_blur: u32,
+    pub profile_background_paths: HashMap<String, PathBuf>,
+    pub blurred_background_paths: HashMap<(PathBuf, u32), PathBuf>,
+    pub bg_blur_gen: u64,
+    pub background_loading: bool,
+    pub bg_crop_session: Option<PreparedBackgroundCrop>,
 
     // Live metrics
     pub traffic: TrafficSample,
@@ -661,8 +699,17 @@ impl AppState {
             app_update_installer_sha256: None,
             app_checking_update: false,
             app_downloading_update: false,
+            app_update_progress: None,
             app_update_check_succeeded: false,
             app_update_periodic_started: false,
+            custom_background_path: None,
+            background_enabled: true,
+            background_blur: 0,
+            profile_background_paths: HashMap::new(),
+            blurred_background_paths: HashMap::new(),
+            bg_blur_gen: 0,
+            background_loading: false,
+            bg_crop_session: None,
             error: None,
             warning: None,
             traffic: TrafficSample::default(),
@@ -838,6 +885,7 @@ impl AppState {
                     state.load_offline_proxies_from_yaml(&active_yaml);
                 }
                 state.ensure_profile_logos_cached(cx);
+                state.ensure_backgrounds_cached(cx);
                 state.ensure_proxy_icons_and_emojis_cached(cx);
 
                 // Auto-start interactive tour on very first launch
@@ -956,6 +1004,338 @@ impl AppState {
         self.proxies_ui.nodes = nodes.into_iter().map(|n| (n.name.clone(), n)).collect();
         self.proxies_ui.groups = groups;
         self.proxies_version = self.proxies_version.wrapping_add(1);
+    }
+
+    /// Resolve the active base (unblurred) page background PNG path when display is enabled.
+    /// Custom user background ALWAYS overrides any subscription header background.
+    fn effective_base_background(&self) -> Option<PathBuf> {
+        if !self.background_enabled {
+            return None;
+        }
+        if let Some(ref path) = self.custom_background_path {
+            if path.is_file() {
+                return Some(path.clone());
+            }
+        }
+        if let Some(url) = self
+            .active_profile()
+            .and_then(|p| p.background.as_deref())
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            if let Some(path) = self.profile_background_paths.get(url) {
+                if path.is_file() {
+                    return Some(path.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolve the active page background PNG path (or its pre-baked blurred variant when blur > 0).
+    pub fn effective_page_background(&self) -> Option<PathBuf> {
+        let base = self.effective_base_background()?;
+        let blur = self.background_blur.min(MAX_BACKGROUND_BLUR);
+        if blur == 0 {
+            return Some(base);
+        }
+        if let Some(cached) = self.blurred_background_paths.get(&(base.clone(), blur)) {
+            if cached.is_file() {
+                return Some(cached.clone());
+            }
+        }
+        // While a new blur radius is being pre-baked (~5-15ms), keep showing any ready variant
+        // for the same image so the background never flashes sharp or blank.
+        if let Some((_, existing)) = self
+            .blurred_background_paths
+            .iter()
+            .find(|((src, _), p)| src == &base && p.is_file())
+        {
+            return Some(existing.clone());
+        }
+        Some(base)
+    }
+
+    /// Pre-bake the blurred PNG on disk for the active background image if `background_blur > 0`.
+    pub fn ensure_background_blur_ready(&mut self, debounce_ms: u64, cx: &mut Context<Self>) {
+        let blur = self.background_blur.min(MAX_BACKGROUND_BLUR);
+        if blur == 0 {
+            self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
+            return;
+        }
+        let Some(base) = self.effective_base_background() else {
+            return;
+        };
+        if self
+            .blurred_background_paths
+            .get(&(base.clone(), blur))
+            .is_some_and(|p| p.is_file())
+        {
+            return;
+        }
+        let bg_dir = self.services.data_dir.join("backgrounds");
+        let cached = blurred_background_cache_path(&base, blur, &bg_dir);
+        if cached.is_file() {
+            self.blurred_background_paths.insert((base, blur), cached);
+            cx.notify();
+            return;
+        }
+
+        self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
+        let my_gen = self.bg_blur_gen;
+        let tokio = self.services.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            if debounce_ms > 0 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(debounce_ms))
+                    .await;
+                let still_current = this
+                    .update(cx, |s, _| s.bg_blur_gen == my_gen)
+                    .unwrap_or(false);
+                if !still_current {
+                    return;
+                }
+            }
+            let src_for_task = base.clone();
+            let res = tokio
+                .spawn_blocking(move || ensure_blurred_background(&src_for_task, blur, &bg_dir))
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+            if let Some(path) = res {
+                let _ = this.update(cx, |s, cx| {
+                    s.blurred_background_paths.retain(|(src, _), _| src != &base);
+                    s.blurred_background_paths.insert((base, blur), path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn set_background_blur(&mut self, blur: u32, persist: bool, cx: &mut Context<Self>) {
+        let clamped = blur.min(MAX_BACKGROUND_BLUR);
+        let changed = self.background_blur != clamped;
+        self.background_blur = clamped;
+        if persist {
+            self.save_settings_patch(
+                json!({ "general": { "backgroundBlur": clamped } }),
+                cx,
+            );
+            self.ensure_background_blur_ready(0, cx);
+            cx.notify();
+        } else if changed {
+            self.ensure_background_blur_ready(90, cx);
+            cx.notify();
+        }
+    }
+
+    /// Resolve a sanitized filename stored in settings strictly inside `<data_dir>/backgrounds/`.
+    fn resolve_stored_background_file(&self, filename: &str) -> Option<PathBuf> {
+        let trimmed = filename.trim();
+        if trimmed.is_empty()
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains("..")
+            || !trimmed.ends_with(".png")
+        {
+            return None;
+        }
+        let dir = self.services.data_dir.join("backgrounds");
+        let candidate = dir.join(trimmed);
+        if candidate.is_file() {
+            Some(candidate)
+        } else {
+            None
+        }
+    }
+
+    /// Download, validate, and sanitize the active subscription header background URL.
+    pub fn ensure_backgrounds_cached(&mut self, cx: &mut Context<Self>) {
+        if !self.background_enabled {
+            return;
+        }
+        let Some(hdr_url) = self
+            .active_profile()
+            .and_then(|p| p.background.as_deref())
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(String::from)
+        else {
+            return;
+        };
+        if self.profile_background_paths.contains_key(&hdr_url)
+            || validate_background_url(&hdr_url).is_err()
+        {
+            return;
+        }
+        let bg_dir = self.services.data_dir.join("backgrounds");
+        let cached = background_url_cache_path(&hdr_url, &bg_dir);
+        if cached.is_file() {
+            self.profile_background_paths.insert(hdr_url, cached);
+            self.ensure_background_blur_ready(0, cx);
+            return;
+        }
+
+        let fallback_proxy = self.local_proxy_url();
+        let tokio = self.services.tokio.clone();
+        cx.spawn(async move |this, cx| {
+            let url_dl = hdr_url.clone();
+            let res = tokio
+                .spawn(async move {
+                    download_and_sanitize_background(&url_dl, &bg_dir, fallback_proxy.as_deref())
+                        .await
+                })
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+            if let Some(path) = res {
+                let _ = this.update(cx, |s, cx| {
+                    s.profile_background_paths.insert(hdr_url, path);
+                    s.ensure_background_blur_ready(0, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn pick_custom_background_file(&mut self, cx: &mut Context<Self>) {
+        if self.file_dialog_open || self.background_loading {
+            return;
+        }
+        self.file_dialog_open = true;
+        self.background_loading = true;
+        cx.notify();
+        let bg_dir = self.services.data_dir.join("backgrounds");
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = services
+                .tokio
+                .clone()
+                .spawn_blocking(move || -> Result<Option<PreparedBackgroundCrop>> {
+                    let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Images (PNG, JPEG, WebP)", &["png", "jpg", "jpeg", "webp"])
+                        .pick_file()
+                    else {
+                        return Ok(None);
+                    };
+                    let prepared = prepare_local_background_crop(&path, &bg_dir)?;
+                    Ok(Some(prepared))
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                s.file_dialog_open = false;
+                s.background_loading = false;
+                match res {
+                    Ok(Some(prepared)) => {
+                        if let Some(old) = s.bg_crop_session.replace(prepared) {
+                            let _ = std::fs::remove_file(old.preview_path);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn cancel_background_crop(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.bg_crop_session.take() {
+            let _ = std::fs::remove_file(session.preview_path);
+            cx.notify();
+        }
+    }
+
+    pub fn apply_cropped_background(
+        &mut self,
+        crop: Option<BackgroundCropRect>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.background_loading {
+            return;
+        }
+        let Some(session) = self.bg_crop_session.take() else {
+            return;
+        };
+        self.background_loading = true;
+        cx.notify();
+        let bg_dir = self.services.data_dir.join("backgrounds");
+        let services = self.services.clone();
+        let source_path = session.source_path;
+        let preview_path = session.preview_path;
+        cx.spawn(async move |this, cx| {
+            let res = services
+                .tokio
+                .clone()
+                .spawn_blocking(move || -> Result<PathBuf> {
+                    let _ = std::fs::remove_file(&preview_path);
+                    import_local_background_file_cropped(&source_path, crop, &bg_dir)
+                })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+            let _ = this.update(cx, |s, cx| {
+                s.background_loading = false;
+                match res {
+                    Ok(path) => {
+                        let fname = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_string();
+                        s.custom_background_path = Some(path);
+                        s.ensure_background_blur_ready(0, cx);
+                        s.save_settings_patch(
+                            json!({
+                                "general": {
+                                    "customBackgroundPath": fname
+                                }
+                            }),
+                            cx,
+                        );
+                        s.push_toast(
+                            cx.t("networksettings", "backgroundUpdated"),
+                            ToastKind::Success,
+                            cx,
+                        );
+                    }
+                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_custom_background(&mut self, cx: &mut Context<Self>) {
+        self.custom_background_path = None;
+        self.save_settings_patch(
+            json!({
+                "general": {
+                    "customBackgroundPath": ""
+                }
+            }),
+            cx,
+        );
+        self.ensure_backgrounds_cached(cx);
+        self.ensure_background_blur_ready(0, cx);
+        cx.notify();
+    }
+
+    pub fn set_background_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.background_enabled = enabled;
+        self.save_settings_patch(
+            json!({ "general": { "backgroundEnabled": enabled } }),
+            cx,
+        );
+        if enabled {
+            self.ensure_backgrounds_cached(cx);
+            self.ensure_background_blur_ready(0, cx);
+        }
+        cx.notify();
     }
 
     pub fn ensure_profile_logos_cached(&mut self, cx: &mut Context<Self>) {
@@ -1243,6 +1623,18 @@ impl AppState {
         self.only_vpn_traffic = settings["general"]["onlyVpnTraffic"]
             .as_bool()
             .unwrap_or(true);
+        self.background_enabled = settings["general"]["backgroundEnabled"]
+            .as_bool()
+            .unwrap_or(true);
+        self.background_blur = (settings["general"]["backgroundBlur"]
+            .as_u64()
+            .unwrap_or(0) as u32)
+            .min(MAX_BACKGROUND_BLUR);
+        self.custom_background_path = settings["general"]["customBackgroundPath"]
+            .as_str()
+            .and_then(|f| self.resolve_stored_background_file(f));
+        self.ensure_backgrounds_cached(cx);
+        self.ensure_background_blur_ready(0, cx);
         self.profiles_ui.view_mode = settings["general"]["profilesViewMode"]
             .as_str()
             .unwrap_or("list")
@@ -1397,6 +1789,7 @@ impl AppState {
         kind: ToastKind,
         cx: &mut Context<Self>,
     ) {
+        let message = crate::error_i18n::localize_error_message(&message, cx.i18n());
         let id = self.next_toast_id;
         self.next_toast_id += 1;
         self.toasts.push(ToastMessage {
@@ -1465,7 +1858,18 @@ impl AppState {
                 match res {
                     Ok(()) => cx.quit(),
                     Err(e) => {
-                        s.push_toast(format!("UAC: {}", e), ToastKind::Error, cx);
+                        let title = cx.t("app", "adminPrivilegesRequired");
+                        let body = cx.t("app", "adminRestartFailed");
+                        let detail =
+                            crate::error_i18n::localize_error_message(&e.to_string(), cx.i18n());
+                        s.push_rich_toast(
+                            Some(title),
+                            body,
+                            if detail.is_empty() { None } else { Some(detail) },
+                            false,
+                            ToastKind::Error,
+                            cx,
+                        );
                         cx.notify();
                     }
                 }
@@ -1658,19 +2062,28 @@ impl AppState {
                     }
                     Err(err) => {
                         let msg = err.to_string();
-                        let needs_admin = msg.to_ascii_lowercase().contains("administrator")
-                            || msg.to_ascii_lowercase().contains("elevation")
-                            || msg.to_ascii_lowercase().contains("access is denied");
+                        let needs_admin = crate::error_i18n::is_admin_required_error(&msg);
+                        let localized_msg =
+                            crate::error_i18n::localize_error_message(&msg, cx.i18n());
                         s.core_status = CoreState::Error;
                         s.clear_session();
-                        s.error = Some(msg.clone());
+                        s.error = Some(localized_msg.clone());
                         let err_title = cx.t("app", "coreErrorTitle");
                         let fallback_msg = cx.t("app", "coreStartupFailed");
-                        let first_line = msg.lines().next().unwrap_or(&fallback_msg).to_string();
+                        let first_line = localized_msg
+                            .lines()
+                            .next()
+                            .unwrap_or(&fallback_msg)
+                            .to_string();
+                        let details = if msg.contains('\n') || msg.len() > 80 {
+                            Some(msg)
+                        } else {
+                            None
+                        };
                         s.push_rich_toast(
                             Some(err_title),
                             first_line,
-                            if msg.len() > 80 { Some(msg) } else { None },
+                            details,
                             needs_admin,
                             ToastKind::Error,
                             cx,
@@ -1709,10 +2122,33 @@ impl AppState {
                         s.recompute_globe_locations();
                     }
                     Err(e) => {
+                        let msg = e.to_string();
+                        let needs_admin = crate::error_i18n::is_admin_required_error(&msg);
+                        let localized_msg =
+                            crate::error_i18n::localize_error_message(&msg, cx.i18n());
                         s.core_status = CoreState::Error;
                         s.clear_session();
-                        s.error = Some(e.to_string());
-                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        s.error = Some(localized_msg.clone());
+                        let err_title = cx.t("app", "coreErrorTitle");
+                        let fallback_msg = cx.t("app", "coreStartupFailed");
+                        let first_line = localized_msg
+                            .lines()
+                            .next()
+                            .unwrap_or(&fallback_msg)
+                            .to_string();
+                        let details = if msg.contains('\n') || msg.len() > 80 {
+                            Some(msg)
+                        } else {
+                            None
+                        };
+                        s.push_rich_toast(
+                            Some(err_title),
+                            first_line,
+                            details,
+                            needs_admin,
+                            ToastKind::Error,
+                            cx,
+                        );
                         if s.core_restart_attempts > 0 {
                             s.schedule_auto_restart(cx);
                         }
@@ -2677,8 +3113,10 @@ impl AppState {
                         }
                     }
                     Err(e) => {
-                        s.rule_editor_error = Some(e.to_string());
-                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        let localized =
+                            crate::error_i18n::localize_error_message(&e.to_string(), cx.i18n());
+                        s.rule_editor_error = Some(localized.clone());
+                        s.push_toast(localized, ToastKind::Error, cx);
                     }
                 }
                 cx.notify();
@@ -2999,13 +3437,16 @@ impl AppState {
                             s.load_offline_proxies_from_yaml(&active_yaml);
                         }
                         s.ensure_profile_logos_cached(cx);
+                        s.ensure_backgrounds_cached(cx);
                         s.ensure_proxy_icons_and_emojis_cached(cx);
                         let msg = cx.t_args("profiles", "profileAdded", &[("name", &item.name)]);
                         s.push_toast(msg, ToastKind::Success, cx);
                     }
                     Err(e) => {
-                        s.profiles_ui.add_error = Some(e.to_string());
-                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        let localized =
+                            crate::error_i18n::localize_error_message(&e.to_string(), cx.i18n());
+                        s.profiles_ui.add_error = Some(localized.clone());
+                        s.push_toast(localized, ToastKind::Error, cx);
                     }
                 }
                 cx.notify();
@@ -3056,6 +3497,7 @@ impl AppState {
                         s.set_active_profile_yaml(&yaml);
                         s.proxies_ui.expanded_groups.clear();
                         s.load_offline_proxies_from_yaml(&yaml);
+                        s.ensure_backgrounds_cached(cx);
                         s.ensure_proxy_icons_and_emojis_cached(cx);
                         if s.core_status == CoreState::Running {
                             s.fetch_proxies(cx);
@@ -3105,6 +3547,7 @@ impl AppState {
                             *p = updated.clone();
                         }
                         s.ensure_profile_logos_cached(cx);
+                        s.ensure_backgrounds_cached(cx);
                         let msg = cx.t_args("profiles", "profileUpdated", &[("name", &updated.name)]);
                         s.push_toast(msg, ToastKind::Success, cx);
                         if is_active {
@@ -3574,6 +4017,7 @@ impl AppState {
                             s.load_offline_proxies_from_yaml(&active_yaml);
                         }
                         s.ensure_profile_logos_cached(cx);
+                        s.ensure_backgrounds_cached(cx);
                         s.ensure_proxy_icons_and_emojis_cached(cx);
                         let msg = cx.t("networksettings", "backupRestored");
                         s.push_toast(msg, ToastKind::Success, cx);
@@ -3811,31 +4255,89 @@ impl AppState {
         if self.app_downloading_update {
             return;
         }
-        let Some(installer_url) = self.app_update_installer_url.clone() else {
-            if let Some(url) = self.app_update_url.clone() {
-                let _ = self.services.hooks.open_external_url(url);
-            }
-            return;
-        };
-        let expected_sha = self.app_update_installer_sha256.clone();
+        let initial_installer_url = self.app_update_installer_url.clone();
+        let initial_expected_sha = self.app_update_installer_sha256.clone();
         let fallback_proxy = self.local_proxy_url();
         self.app_downloading_update = true;
+        self.app_update_progress = Some(0);
         cx.notify();
         let services = self.services.clone();
         let dest_dir = services.data_dir.join("updates");
+        let (prog_tx, mut prog_rx) = tokio::sync::watch::channel::<u8>(0);
+
+        // Live progress listener for sidebar & settings update buttons
+        cx.spawn(async move |this, cx| {
+            while prog_rx.changed().await.is_ok() {
+                let pct = *prog_rx.borrow();
+                if this
+                    .update(cx, |s, cx| {
+                        if s.app_downloading_update {
+                            s.app_update_progress = Some(pct);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         cx.spawn(async move |this, cx| {
             let res = services
                 .tokio
                 .clone()
                 .spawn(async move {
-                    let path = download_app_installer_with_proxy(
+                    // Always resolve a real installer URL + SHA-256 instead of opening the browser releases page.
+                    let (installer_url, expected_sha) =
+                        if let (Some(u), Some(sha)) = (initial_installer_url, initial_expected_sha)
+                        {
+                            (u, Some(sha))
+                        } else {
+                            let fresh = check_app_update_with_proxy(
+                                AppReleaseTarget::Desktop,
+                                &services.app_version,
+                                fallback_proxy.as_deref(),
+                            )
+                            .await?;
+                            let url = fresh.installer_url.ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "No downloadable installer asset found for this platform in v{}",
+                                    fresh.latest_version
+                                )
+                            })?;
+                            (url, fresh.installer_sha256)
+                        };
+
+                    let progress_cb: Arc<dyn Fn(u8) + Send + Sync> = Arc::new(move |pct| {
+                        let _ = prog_tx.send(pct);
+                    });
+                    let path = download_app_installer_with_progress(
                         AppReleaseTarget::Desktop,
                         &installer_url,
                         expected_sha.as_deref(),
                         &dest_dir,
                         fallback_proxy.as_deref(),
+                        Some(progress_cb),
                     )
                     .await?;
+
+                    // On Windows setup upgrades, stop Mihomo/proxy/watchdog BEFORE spawning the installer
+                    // so the executable and sidecar files unlock cleanly without conflicts.
+                    let is_win_setup = cfg!(windows)
+                        && path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| {
+                                let l = n.to_ascii_lowercase();
+                                l.ends_with(".exe") && l.contains("setup")
+                            })
+                            .unwrap_or(false);
+                    if is_win_setup {
+                        let _ = services.hooks.prepare_app_update_exit().await;
+                    }
+
                     let should_quit = launch_downloaded_installer(path).await?;
                     Ok::<bool, anyhow::Error>(should_quit)
                 })
@@ -3843,9 +4345,18 @@ impl AppState {
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 s.app_downloading_update = false;
+                s.app_update_progress = None;
                 match res {
                     Ok(true) => {
                         cx.notify();
+                        // Close every open GPUI window immediately so the app exits cleanly
+                        // without requiring the user to close the window manually.
+                        let windows = cx.windows();
+                        for handle in windows {
+                            let _ = handle.update(cx, |_, window, _| {
+                                window.remove_window();
+                            });
+                        }
                         cx.quit();
                         return;
                     }

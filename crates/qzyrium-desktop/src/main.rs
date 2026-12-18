@@ -780,6 +780,25 @@ impl DesktopHooks for DesktopBridgeHooks {
     fn enter_core_only(&self) {
         let _ = self.core_only_tx.send(());
     }
+
+    fn prepare_app_update_exit(&self) -> BoxFuture<Result<()>> {
+        let this = self.clone();
+        Box::pin(async move {
+            this.shutting_down
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let _guard = this.operation.lock().await;
+            let _ = this.stop_core_impl().await;
+            #[cfg(windows)]
+            {
+                let _ = DesktopSysProxy::restore_if_owned_by(
+                    std::process::id(),
+                    Some(&this.data_dir),
+                );
+                win_sys::stop_proxy_watchdog();
+            }
+            Ok(())
+        })
+    }
 }
 
 impl DesktopBridgeHooks {
@@ -1157,17 +1176,24 @@ fn show_main_window(window: &gpui::Window, visible: bool) {
     }
 }
 
-fn schedule_memory_trim(cx: &mut gpui::AsyncApp, delay_ms: u64) {
+fn schedule_memory_trim_guarded(
+    cx: &mut gpui::AsyncApp,
+    delay_ms: u64,
+    gen_watch: Arc<std::sync::atomic::AtomicU64>,
+    expected_gen: u64,
+) {
     #[cfg(windows)]
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(Duration::from_millis(delay_ms))
             .await;
-        win_sys::trim_working_set();
+        if gen_watch.load(std::sync::atomic::Ordering::SeqCst) == expected_gen {
+            win_sys::trim_working_set();
+        }
     })
     .detach();
     #[cfg(not(windows))]
-    let _ = (cx, delay_ms);
+    let _ = (cx, delay_ms, gen_watch, expected_gen);
 }
 
 pub(crate) enum UiWindowCmd {
@@ -1185,6 +1211,7 @@ pub(crate) enum UiWindowCmd {
 fn open_main_window(
     state: &gpui::Entity<qzyrium_gpui::AppState>,
     has_tray: bool,
+    shutting_down: &Arc<std::sync::atomic::AtomicBool>,
     ui_cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
     cx: &mut gpui::App,
 ) -> Option<gpui::WindowHandle<Root>> {
@@ -1203,6 +1230,7 @@ fn open_main_window(
 
     let state_clone = state.clone();
     let cmd_close = ui_cmd_tx.clone();
+    let shutdown_flag = shutting_down.clone();
     cx.open_window(options, move |window, cx| {
         window.set_window_title(qzyrium_desktop::PRODUCT_NAME);
         let root_view = cx.new(|cx| {
@@ -1219,7 +1247,12 @@ fn open_main_window(
         {
             let st_close = state_clone.clone();
             let cmd_tx = cmd_close.clone();
+            let shutting_down = shutdown_flag.clone();
             window.on_window_should_close(cx, move |window, cx| {
+                if shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                    cx.quit();
+                    return true;
+                }
                 let (close_action, low_memory) = {
                     let s = st_close.read(cx);
                     (
@@ -1233,6 +1266,7 @@ fn open_main_window(
                     )
                 };
                 if close_action == "quit" || !has_tray {
+                    shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
                     cx.quit();
                     true
                 } else if close_action == "core-only" || low_memory {
@@ -1591,11 +1625,12 @@ fn run_app() -> Result<()> {
         #[cfg(windows)]
         shortcuts::install(state_entity.clone(), ui_cmd_tx.clone(), cx);
         let main_window_alive = Arc::new(std::sync::atomic::AtomicBool::new(!hidden));
+        let shutdown_flag_main = monitor.shutting_down.clone();
         let initial_main_window = if hidden {
             None
         } else {
             Some(
-                open_main_window(&state_entity, has_tray, &ui_cmd_tx, cx)
+                open_main_window(&state_entity, has_tray, &shutdown_flag_main, &ui_cmd_tx, cx)
                     .expect("Failed to open Qzyrium GPUI window"),
             )
         };
@@ -1627,7 +1662,10 @@ fn run_app() -> Result<()> {
                         UiWindowCmd::OpenMain(maybe_url) => {
                             hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             if let Some(pop) = popup_win.take() {
-                                let _ = pop.update(cx, |_, window, _| window.remove_window());
+                                let _ = pop.update(cx, |_, window, cx| {
+                                    window.replace_root(cx, |_, _| gpui::EmptyView);
+                                    window.remove_window();
+                                });
                             }
                             if cx.update(|cx| cx.graphical_environment()).is_none() {
                                 if let Err(e) = cx
@@ -1653,7 +1691,13 @@ fn run_app() -> Result<()> {
                             };
                             if !restored {
                                 main_win = cx.update(|cx| {
-                                    open_main_window(&st_win, has_tray, &cmd_tx_self, cx)
+                                    open_main_window(
+                                        &st_win,
+                                        has_tray,
+                                        &shutdown_flag_main,
+                                        &cmd_tx_self,
+                                        cx,
+                                    )
                                 });
                             }
                             main_alive_flag.store(
@@ -1674,15 +1718,30 @@ fn run_app() -> Result<()> {
                             }
                         }
                         UiWindowCmd::EnterHeadless => {
-                            hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let gen_at_cmd =
+                                hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            let had_any = popup_win.is_some() || main_win.is_some();
                             if let Some(pop) = popup_win.take() {
-                                let _ = pop.update(cx, |_, window, _| window.remove_window());
+                                let _ = pop.update(cx, |_, window, cx| {
+                                    window.replace_root(cx, |_, _| gpui::EmptyView);
+                                    window.remove_window();
+                                });
                             }
                             if let Some(win) = main_win.take() {
-                                let _ = win.update(cx, |_, window, _| window.remove_window());
+                                let _ = win.update(cx, |_, window, cx| {
+                                    window.replace_root(cx, |_, _| gpui::EmptyView);
+                                    window.remove_window();
+                                });
                             }
                             main_alive_flag.store(false, std::sync::atomic::Ordering::SeqCst);
                             st_win.update(cx, |s, cx| s.set_view_suspended(true, cx));
+                            if had_any {
+                                // Allow WindowsWindow::drop's async DestroyWindow task to release
+                                // DXGI swapchains & backbuffers before detaching the GPU device.
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(60))
+                                    .await;
+                            }
                             if cx.update(|cx| cx.windows().is_empty())
                                 && cx.update(|cx| cx.graphical_environment()).is_some()
                             {
@@ -1693,21 +1752,48 @@ fn run_app() -> Result<()> {
                                     warn!("Failed to detach GPU to headless mode: {e}");
                                 }
                             }
-                            schedule_memory_trim(cx, 250);
+                            schedule_memory_trim_guarded(cx, 180, hover_gen.clone(), gen_at_cmd);
+                            schedule_memory_trim_guarded(cx, 800, hover_gen.clone(), gen_at_cmd);
                         }
                         UiWindowCmd::HidePopup => {
-                            hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let gen_at_hide =
+                                hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            let had_popup = popup_win.is_some();
                             if let Some(pop) = popup_win.take() {
-                                let _ = pop.update(cx, |_, window, _| window.remove_window());
+                                let _ = pop.update(cx, |_, window, cx| {
+                                    window.replace_root(cx, |_, _| gpui::EmptyView);
+                                    window.remove_window();
+                                });
                             }
-                            if main_win.is_none()
-                                && cx.update(|cx| cx.windows().is_empty())
-                                && cx.update(|cx| cx.graphical_environment()).is_some()
-                            {
-                                let _ = cx
-                                    .update(|cx| cx.request_windowing(WindowingRequest::Headless))
+                            if had_popup {
+                                // Give WindowsWindow::drop's spawned DestroyWindow task a turn to
+                                // release the tray popup's swapchain/surfaces before detaching GPU
+                                // or trimming the process working set.
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(60))
                                     .await;
-                                schedule_memory_trim(cx, 250);
+                                if main_win.is_none()
+                                    && cx.update(|cx| cx.windows().is_empty())
+                                    && cx.update(|cx| cx.graphical_environment()).is_some()
+                                {
+                                    let _ = cx
+                                        .update(|cx| {
+                                            cx.request_windowing(WindowingRequest::Headless)
+                                        })
+                                        .await;
+                                }
+                                schedule_memory_trim_guarded(
+                                    cx,
+                                    180,
+                                    hover_gen.clone(),
+                                    gen_at_hide,
+                                );
+                                schedule_memory_trim_guarded(
+                                    cx,
+                                    800,
+                                    hover_gen.clone(),
+                                    gen_at_hide,
+                                );
                             }
                         }
                         UiWindowCmd::HoverEnter {
@@ -1716,9 +1802,13 @@ fn run_app() -> Result<()> {
                             width,
                             height,
                         } => {
-                            if popup_win.is_some() {
+                            if popup_win
+                                .as_ref()
+                                .is_some_and(|h| h.update(cx, |_, _, _| ()).is_ok())
+                            {
                                 continue;
                             }
+                            popup_win = None;
                             if cx.update(|cx| cx.graphical_environment()).is_none() {
                                 if let Err(e) = cx
                                     .update(|cx| {
@@ -1834,12 +1924,17 @@ fn run_app() -> Result<()> {
                                     Arc::new(move |_cx| {
                                         let _ = tx_open.send(UiWindowCmd::OpenMain(None));
                                     });
+                                let tx_close_win = tx_close.clone();
                                 let on_close: tray_popup::ClosePopupCallback =
                                     Arc::new(move |_window, _cx| {
                                         let _ = tx_close.send(UiWindowCmd::HidePopup);
                                     });
                                 cx.open_window(opts, |window, cx| {
                                     window.set_window_title(qzyrium_desktop::PRODUCT_NAME);
+                                    window.on_window_should_close(cx, move |_, _| {
+                                        let _ = tx_close_win.send(UiWindowCmd::HidePopup);
+                                        false
+                                    });
                                     let view = cx.new(|cx| {
                                         tray_popup::TrayPopupView::new(
                                             st_pop, on_open, on_close, cx,
@@ -2313,7 +2408,15 @@ fn run_app() -> Result<()> {
                             st_tray_ev.update(cx, |s, cx| s.select_proxy(group, node, cx));
                         }
                         TrayAction::Quit => {
-                            cx.update(|cx| cx.quit());
+                            cx.update(|cx| {
+                                let windows = cx.windows();
+                                for handle in windows {
+                                    let _ = handle.update(cx, |_, window, _| {
+                                        window.remove_window();
+                                    });
+                                }
+                                cx.quit();
+                            });
                             return;
                         }
                     }

@@ -509,7 +509,11 @@ impl GlobeView {
 
 // CSS media queries use the full viewport, including the sidebar.
 pub(crate) fn reserved_width(viewport_width: gpui::Pixels) -> f32 {
-    if viewport_width >= px(1200.0) {
+    if viewport_width >= px(1800.0) {
+        396.0
+    } else if viewport_width >= px(1440.0) {
+        368.0
+    } else if viewport_width >= px(1200.0) {
         336.0
     } else if viewport_width > px(1000.0) {
         312.0
