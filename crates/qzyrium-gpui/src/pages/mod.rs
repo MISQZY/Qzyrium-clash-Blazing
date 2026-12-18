@@ -8,8 +8,105 @@ pub mod rules;
 pub mod settings;
 
 use crate::AppState;
-use gpui::{AppContext, Context, Entity, Subscription, Window};
+use gpui::{AppContext, Context, Entity, SharedString, Subscription, Window};
 use gpui_component::input::{InputEvent, InputState};
+use similar::{ChangeTag, TextDiff};
+use std::borrow::Cow;
+
+pub(crate) type DiffCell = Option<(ChangeTag, SharedString)>;
+
+/// Normalize CRLF/CR line endings to LF so line-based diffs never flag every unchanged
+/// line on Windows profiles as deleted + inserted.
+pub(crate) fn normalize_newlines(input: &str) -> Cow<'_, str> {
+    if input.contains('\r') {
+        Cow::Owned(input.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(input)
+    }
+}
+
+/// Compute unified diff lines and hunk-paired side-by-side diff rows with normalized newlines.
+pub(crate) fn compute_normalized_diff(
+    orig: &str,
+    current: &str,
+) -> (Vec<(ChangeTag, SharedString)>, Vec<(DiffCell, DiffCell)>) {
+    let orig_norm = normalize_newlines(orig);
+    let curr_norm = normalize_newlines(current);
+    let diff = TextDiff::from_lines(orig_norm.as_ref(), curr_norm.as_ref());
+
+    let unified: Vec<(ChangeTag, SharedString)> = diff
+        .iter_all_changes()
+        .map(|ch| {
+            let line = ch.to_string_lossy();
+            let clean = line.trim_end_matches(['\r', '\n']);
+            (ch.tag(), SharedString::from(clean.to_owned()))
+        })
+        .collect();
+
+    let mut paired: Vec<(DiffCell, DiffCell)> = Vec::with_capacity(unified.len());
+    let mut idx = 0usize;
+    while idx < unified.len() {
+        match unified[idx].0 {
+            ChangeTag::Equal => {
+                let txt = unified[idx].1.clone();
+                paired.push((
+                    Some((ChangeTag::Equal, txt.clone())),
+                    Some((ChangeTag::Equal, txt)),
+                ));
+                idx += 1;
+            }
+            ChangeTag::Delete | ChangeTag::Insert => {
+                let mut dels = Vec::new();
+                let mut ins = Vec::new();
+                while idx < unified.len() && unified[idx].0 != ChangeTag::Equal {
+                    match unified[idx].0 {
+                        ChangeTag::Delete => dels.push(unified[idx].1.clone()),
+                        ChangeTag::Insert => ins.push(unified[idx].1.clone()),
+                        ChangeTag::Equal => break,
+                    }
+                    idx += 1;
+                }
+                let rows = dels.len().max(ins.len());
+                for r in 0..rows {
+                    let left = dels.get(r).cloned().map(|t| (ChangeTag::Delete, t));
+                    let right = ins.get(r).cloned().map(|t| (ChangeTag::Insert, t));
+                    paired.push((left, right));
+                }
+            }
+        }
+    }
+    (unified, paired)
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+
+    #[test]
+    fn crlf_and_lf_identical_yaml_has_zero_changes() {
+        let (unified, paired) = compute_normalized_diff(
+            "proxies: []\r\nrules:\r\n  - MATCH,DIRECT\r\n",
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+        );
+        assert!(unified.iter().all(|(tag, _)| *tag == ChangeTag::Equal));
+        assert_eq!(paired.len(), 3);
+    }
+
+    #[test]
+    fn side_by_side_pairs_adjacent_delete_and_insert_hunks() {
+        let (_, paired) = compute_normalized_diff(
+            "mode: rule\nlog-level: info\n",
+            "mode: global\nlog-level: debug\nipv6: true\n",
+        );
+        assert_eq!(paired.len(), 3);
+        assert_eq!(paired[0].0.as_ref().unwrap().1.as_ref(), "mode: rule");
+        assert_eq!(paired[0].1.as_ref().unwrap().1.as_ref(), "mode: global");
+        assert_eq!(paired[1].0.as_ref().unwrap().1.as_ref(), "log-level: info");
+        assert_eq!(paired[1].1.as_ref().unwrap().1.as_ref(), "log-level: debug");
+        assert!(paired[2].0.is_none());
+        assert_eq!(paired[2].1.as_ref().unwrap().1.as_ref(), "ipv6: true");
+    }
+}
 
 // Keep the query across page changes without retaining the input or its subscriptions.
 fn search_field<T: 'static>(

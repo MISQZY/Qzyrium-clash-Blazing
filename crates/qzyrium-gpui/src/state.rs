@@ -3057,12 +3057,20 @@ impl AppState {
         let services = self.services.clone();
         let pid = profile_id.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
-                    let profile = services.profiles.get_profile_by_id(&pid).await;
-                    let yaml = services.profiles.get_profile_content(&pid).await.unwrap_or_default();
-                    (profile, yaml)
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    let profile = services
+                        .profiles
+                        .get_profile_by_id(&pid)
+                        .await
+                        .ok_or_else(|| anyhow::anyhow!("Profile not found"))?;
+                    let yaml = services.profiles.get_profile_content(&pid).await?;
+                    Ok::<(ProfileItem, String), anyhow::Error>((profile, yaml))
                 })
-                .await;
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 if s.modal_open_gen != gen
                     || s.active_tab != NavTab::Profiles
@@ -3070,17 +3078,24 @@ impl AppState {
                 {
                     return;
                 }
-                if let Ok((Some(profile), yaml)) = res {
-                    let base = parse_base_rules_from_yaml(&yaml);
-                    let merged = merge_rule_overrides(&base, &profile.custom_rules);
-                    let targets = collect_proxy_groups_from_yaml(&yaml);
-                    s.visual_base_rules = base;
-                    s.visual_rules = merged;
-                    s.rule_editor_targets = targets;
-                    s.rule_editor_dirty = false;
-                    s.rule_editor_error = None;
-                    s.profiles_ui.rule_editor_profile_id = Some(profile_id);
-                    cx.notify();
+                match res {
+                    Ok((profile, yaml)) => {
+                        let base = parse_base_rules_from_yaml(&yaml);
+                        let merged = merge_rule_overrides(&base, &profile.custom_rules);
+                        let targets = collect_proxy_groups_from_yaml(&yaml);
+                        s.closing_dialog = None;
+                        s.visual_base_rules = base;
+                        s.visual_rules = merged;
+                        s.rule_editor_targets = targets;
+                        s.rule_editor_dirty = false;
+                        s.rule_editor_error = None;
+                        s.profiles_ui.rule_editor_profile_id = Some(profile_id);
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -3662,15 +3677,12 @@ impl AppState {
         let services = self.services.clone();
         let id_c = id.clone();
         cx.spawn(async move |this, cx| {
-            let content = services.tokio.clone().spawn(async move {
-                    services
-                        .profiles
-                        .get_profile_content(&id_c)
-                        .await
-                        .unwrap_or_default()
-                })
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move { services.profiles.get_profile_content(&id_c).await })
                 .await
-                .unwrap_or_default();
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 if s.modal_open_gen != gen
                     || s.active_tab != NavTab::Profiles
@@ -3678,10 +3690,18 @@ impl AppState {
                 {
                     return;
                 }
-                s.profiles_ui.editor_original = content;
-                s.profiles_ui.editor_show_diff = false;
-                s.profiles_ui.editor_side_by_side = false;
-                s.profiles_ui.editor_dialog_id = Some(id);
+                match res {
+                    Ok(content) => {
+                        s.closing_dialog = None;
+                        s.profiles_ui.editor_original = content;
+                        s.profiles_ui.editor_show_diff = false;
+                        s.profiles_ui.editor_side_by_side = false;
+                        s.profiles_ui.editor_dialog_id = Some(id);
+                    }
+                    Err(e) => {
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -3693,7 +3713,10 @@ impl AppState {
         let services = self.services.clone();
         let content_c = content.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move { services.profiles.save_profile_content(&id, &content_c).await })
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move { services.profiles.save_profile_content(&id, &content_c).await })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
@@ -3702,7 +3725,11 @@ impl AppState {
                         s.finish_close("file-editor-backdrop");
                         if is_active {
                             s.set_active_profile_yaml(&content);
-                            s.reload_core_if_running(cx);
+                            if s.core_status == CoreState::Running {
+                                s.reload_core_if_running(cx);
+                            } else {
+                                s.load_offline_proxies_from_yaml(&content);
+                            }
                         }
                         let msg = cx.t("profiles", "profileYamlSaved");
                         s.push_toast(msg, ToastKind::Success, cx);
@@ -3721,12 +3748,11 @@ impl AppState {
         let services = self.services.clone();
         let id_c = id.clone();
         cx.spawn(async move |this, cx| {
-            let (raw, rendered) = services.tokio.clone().spawn(async move {
-                    let raw = services
-                        .profiles
-                        .get_profile_content(&id_c)
-                        .await
-                        .unwrap_or_default();
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
+                    let raw = services.profiles.get_profile_content(&id_c).await?;
                     let custom_rules = services
                         .profiles
                         .get_profile_by_id(&id_c)
@@ -3738,10 +3764,10 @@ impl AppState {
                     let rendered = builder
                         .render_with_rules(&raw, &custom_rules)
                         .unwrap_or_else(|e| format!("# Render error: {}", e));
-                    (raw, rendered)
+                    Ok::<(String, String), anyhow::Error>((raw, rendered))
                 })
                 .await
-                .unwrap_or_default();
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 if s.modal_open_gen != gen
                     || s.active_tab != NavTab::Profiles
@@ -3749,9 +3775,17 @@ impl AppState {
                 {
                     return;
                 }
-                s.profiles_ui.diff_raw = raw;
-                s.profiles_ui.diff_rendered = rendered;
-                s.profiles_ui.diff_dialog_id = Some(id);
+                match res {
+                    Ok((raw, rendered)) => {
+                        s.closing_dialog = None;
+                        s.profiles_ui.diff_raw = raw;
+                        s.profiles_ui.diff_rendered = rendered;
+                        s.profiles_ui.diff_dialog_id = Some(id);
+                    }
+                    Err(e) => {
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -3805,22 +3839,19 @@ impl AppState {
         let gen = self.modal_open_gen;
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let (raw, rendered) = services.tokio.clone().spawn(async move {
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
                     let s = services.settings.get_value().await;
-                    let profile = services.profiles.get_active_profile().await;
-                    let raw = services
-                        .profiles
-                        .get_active_profile_content()
-                        .await
-                        .unwrap_or_default();
-                    let custom_rules = profile.map(|p| p.custom_rules).unwrap_or_default();
+                    let (profile, raw) = services.profiles.get_active_profile_with_content().await?;
                     let rendered = ActiveConfigBuilder::from_settings(s)
-                        .render_with_rules(&raw, &custom_rules)
+                        .render_with_rules(&raw, &profile.custom_rules)
                         .unwrap_or_else(|e| format!("# Config synthesis error: {}", e));
-                    (raw, rendered)
+                    Ok::<(String, String), anyhow::Error>((raw, rendered))
                 })
                 .await
-                .unwrap_or_default();
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |s, cx| {
                 if s.modal_open_gen != gen
                     || !matches!(
@@ -3830,10 +3861,18 @@ impl AppState {
                 {
                     return;
                 }
-                s.config_preview_raw = raw;
-                s.config_preview_yaml = rendered.into();
-                s.config_preview_diff = false;
-                s.config_preview_open = true;
+                match res {
+                    Ok((raw, rendered)) => {
+                        s.closing_dialog = None;
+                        s.config_preview_raw = raw;
+                        s.config_preview_yaml = rendered.into();
+                        s.config_preview_diff = false;
+                        s.config_preview_open = true;
+                    }
+                    Err(e) => {
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                    }
+                }
                 cx.notify();
             });
         })

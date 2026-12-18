@@ -18,8 +18,8 @@ use gpui::{
     Animation, AnimationExt as _, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ObjectFit, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, div, img, point,
-    prelude::FluentBuilder as _, px, uniform_list,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, UniformListScrollHandle, Window,
+    div, img, point, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::{Sizable, StyledExt};
 use gpui_component::button::Button;
@@ -31,7 +31,7 @@ use qzyrium_core::ServiceCheckTarget;
 use qzyrium_core::background::{BackgroundCropRect, MAX_BACKGROUND_BLUR, PreparedBackgroundCrop};
 use qzyrium_core::service_check::{default_service_check_targets, validate_service_check_targets};
 use serde_json::{Value, json};
-use similar::{ChangeTag, TextDiff};
+use similar::ChangeTag;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -76,8 +76,13 @@ pub struct SettingsPageView {
     tun_admin_prompt: bool,
     hub_scroll: ScrollHandle,
     last_tour_scroll_step: Option<usize>,
+    preview_yaml_key: u64,
+    preview_yaml_lines: Rc<Vec<SharedString>>,
+    preview_yaml_scroll: UniformListScrollHandle,
     preview_diff_key: u64,
     preview_diff_lines: Rc<Vec<(ChangeTag, SharedString)>>,
+    preview_diff_paired: Rc<Vec<(super::DiffCell, super::DiffCell)>>,
+    preview_diff_scroll: UniformListScrollHandle,
     // SysProxy inputs
     sp_host_input: Entity<InputState>,
     sp_bypass_input: Entity<TextareaState>,
@@ -199,8 +204,13 @@ impl SettingsPageView {
             tun_admin_prompt: false,
             hub_scroll: ScrollHandle::new(),
             last_tour_scroll_step: None,
+            preview_yaml_key: 0,
+            preview_yaml_lines: Rc::new(Vec::new()),
+            preview_yaml_scroll: UniformListScrollHandle::new(),
             preview_diff_key: 0,
             preview_diff_lines: Rc::new(Vec::new()),
+            preview_diff_paired: Rc::new(Vec::new()),
+            preview_diff_scroll: UniformListScrollHandle::new(),
             sp_host_input: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
             sp_bypass_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("localhost\n127.*\n192.168.*\n<local>")),
             sp_pac_input: cx.new(|cx| TextareaState::new(window, cx).placeholder(pac_ph)),
@@ -421,9 +431,14 @@ impl Render for SettingsPageView {
             let s = self.state.read(cx);
             (s.config_preview_open, s.bg_crop_session.clone())
         };
-        if !preview_open && !self.preview_diff_lines.is_empty() {
+        if !preview_open
+            && (!self.preview_diff_lines.is_empty() || !self.preview_yaml_lines.is_empty())
+        {
+            self.preview_yaml_key = 0;
+            self.preview_yaml_lines = Rc::default();
             self.preview_diff_key = 0;
             self.preview_diff_lines = Rc::default();
+            self.preview_diff_paired = Rc::default();
         }
         if crop_session.is_none() && self.crop_session_preview.is_some() {
             self.crop_session_preview = None;
@@ -4011,32 +4026,38 @@ impl SettingsPageView {
                 s.config_preview_diff,
                 s.config_preview_side_by_side,
                 s.config_preview_yaml.clone(),
-                s.config_preview_raw.as_str(),
+                s.config_preview_raw.clone(),
             )
         };
         let st_close = self.state.clone();
         let st_tab1 = self.state.clone();
         let st_tab2 = self.state.clone();
         let st_sbs = self.state.clone();
+        let st_copy = self.state.clone();
+        let yaml_for_copy = yaml.clone();
 
         if show_diff {
-            let fp = diff_fp(raw, yaml.as_ref());
+            let fp = diff_fp(&raw, yaml.as_ref());
             if self.preview_diff_key != fp {
-                let diff = TextDiff::from_lines(raw, yaml.as_ref());
-                let lines: Vec<(ChangeTag, SharedString)> = diff
-                    .iter_all_changes()
-                    .map(|ch| {
-                        (
-                            ch.tag(),
-                            SharedString::from(ch.to_string_lossy().trim_end().to_string()),
-                        )
-                    })
-                    .collect();
+                let (unified, paired) = super::compute_normalized_diff(&raw, yaml.as_ref());
                 self.preview_diff_key = fp;
-                self.preview_diff_lines = Rc::new(lines);
+                self.preview_diff_lines = Rc::new(unified);
+                self.preview_diff_paired = Rc::new(paired);
+            }
+        } else {
+            let yfp = diff_fp(yaml.as_ref(), "");
+            if self.preview_yaml_key != yfp {
+                let lines: Vec<SharedString> = yaml
+                    .lines()
+                    .map(|l| SharedString::from(l.trim_end_matches('\r').to_owned()))
+                    .collect();
+                self.preview_yaml_key = yfp;
+                self.preview_yaml_lines = Rc::new(lines);
             }
         }
+        let cached_yaml = self.preview_yaml_lines.clone();
         let cached_diff = self.preview_diff_lines.clone();
+        let cached_paired = self.preview_diff_paired.clone();
         let diff_count = cached_diff.len();
         let p_d = p.clone();
 
@@ -4077,6 +4098,15 @@ impl SettingsPageView {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
+                                    .child(pill_btn(&p, "cp-copy", cx.t("connections", "copy"), false, move |cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            yaml_for_copy.to_string(),
+                                        ));
+                                        let copied = cx.t("connections", "copied");
+                                        st_copy.update(cx, |s, cx| {
+                                            s.push_toast(copied, ToastKind::Info, cx);
+                                        });
+                                    }))
                                     .child(pill_btn(&p, "cp-yaml", cx.t("networksettings", "configPreviewYaml"), !show_diff, move |cx| {
                                         st_tab1.update(cx, |s, cx| { s.config_preview_diff = false; cx.notify(); });
                                     }))
@@ -4106,6 +4136,7 @@ impl SettingsPageView {
                     )
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_h(px(0.0))
                             .p(px(10.0))
@@ -4113,12 +4144,9 @@ impl SettingsPageView {
                             .bg(p.background)
                             .border_1()
                             .border_color(p.border)
+                            .overflow_hidden()
                             .when(!show_diff, |c| {
-                                let yaml_lines: Rc<Vec<SharedString>> = Rc::new(
-                                    yaml.lines()
-                                        .map(|l| SharedString::from(l.to_owned()))
-                                        .collect(),
-                                );
+                                let yaml_lines = cached_yaml.clone();
                                 let line_count = yaml_lines.len();
                                 let fg = p.foreground;
                                 let muted = p.muted_foreground;
@@ -4127,7 +4155,10 @@ impl SettingsPageView {
                                         range
                                             .filter_map(|i| yaml_lines.get(i).map(|l| (i, l)))
                                             .map(|(i, line)| {
+                                                let long = line.len() > 80;
+                                                let tip = line.clone();
                                                 div()
+                                                    .id(("cp-yl", i))
                                                     .h(px(19.0))
                                                     .flex()
                                                     .items_center()
@@ -4137,6 +4168,7 @@ impl SettingsPageView {
                                                     .text_size(px(11.5))
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
+                                                    .when(long, |el| el.tooltip(app_tooltip(tip)))
                                                     .child(
                                                         div()
                                                             .w(px(36.0))
@@ -4149,8 +4181,11 @@ impl SettingsPageView {
                                             })
                                             .collect()
                                     })
-                                    .size_full(),
+                                    .track_scroll(&self.preview_yaml_scroll)
+                                    .size_full()
+                                    .pr(px(10.0)),
                                 )
+                                .vertical_scrollbar(&self.preview_yaml_scroll)
                             })
                             .when(show_diff && !side_by_side, |c| {
                                 let p_u = p_d.clone();
@@ -4158,14 +4193,17 @@ impl SettingsPageView {
                                 c.child(
                                     uniform_list("cp-diff-list", diff_count, move |range, _, _| {
                                         range
-                                            .filter_map(|i| cd_u.get(i))
-                                            .map(|(tag, txt)| {
+                                            .filter_map(|i| cd_u.get(i).map(|row| (i, row)))
+                                            .map(|(i, (tag, txt))| {
                                                 let (bg, fg, pre) = match tag {
                                                     ChangeTag::Insert => (p_u.success.opacity(0.14), p_u.success, "+ "),
                                                     ChangeTag::Delete => (p_u.destructive.opacity(0.14), p_u.destructive, "- "),
                                                     ChangeTag::Equal => (gpui::transparent_black(), p_u.muted_foreground, "  "),
                                                 };
+                                                let long = txt.len() > 80;
+                                                let tip = txt.clone();
                                                 div()
+                                                    .id(("cp-dl", i))
                                                     .h(px(20.0))
                                                     .px(px(6.0))
                                                     .bg(bg)
@@ -4174,39 +4212,35 @@ impl SettingsPageView {
                                                     .text_color(fg)
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
+                                                    .when(long, |el| el.tooltip(app_tooltip(tip)))
                                                     .child(format!("{}{}", pre, txt))
                                             })
                                             .collect()
                                     })
-                                    .size_full(),
+                                    .track_scroll(&self.preview_diff_scroll)
+                                    .size_full()
+                                    .pr(px(10.0)),
                                 )
+                                .vertical_scrollbar(&self.preview_diff_scroll)
                             })
                             .when(show_diff && side_by_side, |c| {
-                                type DiffCell = Option<(ChangeTag, SharedString)>;
-                                let paired: Rc<Vec<(DiffCell, DiffCell)>> = Rc::new(
-                                    cached_diff
-                                        .iter()
-                                        .map(|(tag, txt)| match tag {
-                                            ChangeTag::Delete => (Some((*tag, txt.clone())), None),
-                                            ChangeTag::Insert => (None, Some((*tag, txt.clone()))),
-                                            ChangeTag::Equal => (Some((*tag, txt.clone())), Some((*tag, txt.clone()))),
-                                        })
-                                        .collect(),
-                                );
+                                let paired = cached_paired.clone();
                                 let p_cnt = paired.len();
                                 c.child(
                                     uniform_list("cp-diff-sbs", p_cnt, move |range, _, _| {
                                         range
-                                            .filter_map(|i| paired.get(i))
-                                            .map(|(left, right)| {
-                                                let render_cell = |opt: &Option<(ChangeTag, SharedString)>| {
-                                                    let (bg, fg, text) = match opt {
-                                                        Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}")),
-                                                        Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}")),
-                                                        Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}")),
-                                                        None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new()),
+                                            .filter_map(|i| paired.get(i).map(|row| (i, row)))
+                                            .map(|(i, (left, right))| {
+                                                let render_cell = |side: &'static str, opt: &super::DiffCell| {
+                                                    let (bg, fg, text, tip) = match opt {
+                                                        Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}"), Some(t.clone())),
+                                                        Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}"), Some(t.clone())),
+                                                        Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}"), Some(t.clone())),
+                                                        None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new(), None),
                                                     };
+                                                    let long = tip.as_ref().is_some_and(|t| t.len() > 45);
                                                     div()
+                                                        .id((side, i))
                                                         .flex_1()
                                                         .min_w(px(0.0))
                                                         .h(px(20.0))
@@ -4217,6 +4251,13 @@ impl SettingsPageView {
                                                         .text_color(fg)
                                                         .overflow_hidden()
                                                         .whitespace_nowrap()
+                                                        .when(long, |el| {
+                                                            if let Some(t) = tip {
+                                                                el.tooltip(app_tooltip(t))
+                                                            } else {
+                                                                el
+                                                            }
+                                                        })
                                                         .child(text)
                                                 };
                                                 div()
@@ -4224,13 +4265,16 @@ impl SettingsPageView {
                                                     .h(px(20.0))
                                                     .flex()
                                                     .gap(px(4.0))
-                                                    .child(render_cell(left))
-                                                    .child(render_cell(right))
+                                                    .child(render_cell("cp-sbs-l", left))
+                                                    .child(render_cell("cp-sbs-r", right))
                                             })
                                             .collect()
                                     })
-                                    .size_full(),
+                                    .track_scroll(&self.preview_diff_scroll)
+                                    .size_full()
+                                    .pr(px(10.0)),
                                 )
+                                .vertical_scrollbar(&self.preview_diff_scroll)
                             }),
                     ),
             )

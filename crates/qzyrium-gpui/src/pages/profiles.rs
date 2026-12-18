@@ -30,7 +30,7 @@ use qzyrium_core::rule_editor::{
 };
 use qzyrium_core::{AddProfileDto, ProfileItem, QuotaHealth};
 use serde_json::json;
-use similar::{ChangeTag, TextDiff};
+use similar::ChangeTag;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -77,8 +77,13 @@ pub struct ProfilesPageView {
     // Cached diffs (avoid running Myers TextDiff inside render!)
     file_diff_key: u64,
     file_diff_lines: Rc<Vec<(ChangeTag, SharedString)>>,
+    file_diff_paired: Rc<Vec<(super::DiffCell, super::DiffCell)>>,
+    file_diff_scroll: UniformListScrollHandle,
     config_diff_key: u64,
     config_diff_lines: Rc<Vec<(ChangeTag, SharedString)>>,
+    config_diff_paired: Rc<Vec<(super::DiffCell, super::DiffCell)>>,
+    config_diff_side_by_side: bool,
+    config_diff_scroll: UniformListScrollHandle,
     // AddProfileDialog state
     add_was_open: bool,
     add_mode_local: bool,
@@ -148,8 +153,13 @@ impl ProfilesPageView {
             open_announce_id: None,
             file_diff_key: 0,
             file_diff_lines: Rc::new(Vec::new()),
+            file_diff_paired: Rc::new(Vec::new()),
+            file_diff_scroll: UniformListScrollHandle::new(),
             config_diff_key: 0,
             config_diff_lines: Rc::new(Vec::new()),
+            config_diff_paired: Rc::new(Vec::new()),
+            config_diff_side_by_side: false,
+            config_diff_scroll: UniformListScrollHandle::new(),
             add_was_open: false,
             add_mode_local: false,
             add_name_input,
@@ -266,12 +276,15 @@ impl Render for ProfilesPageView {
                 self.file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
                 self.file_diff_key = 0;
                 self.file_diff_lines = Rc::default();
+                self.file_diff_paired = Rc::default();
             }
         }
 
         if diff_id.is_none() && !self.config_diff_lines.is_empty() {
             self.config_diff_key = 0;
             self.config_diff_lines = Rc::default();
+            self.config_diff_paired = Rc::default();
+            self.config_diff_side_by_side = false;
         }
 
         // Sync Profile Settings modal fields once per opened profile
@@ -2513,111 +2526,116 @@ impl ProfilesPageView {
                                 let current = self.file_editor_input.read(cx).value().to_string();
                                 let fp = diff_fingerprint(orig, &current);
                                 if self.file_diff_key != fp {
-                                    let diff = TextDiff::from_lines(orig, &current);
-                                    let lines: Vec<(ChangeTag, SharedString)> = diff
-                                        .iter_all_changes()
-                                        .map(|ch| {
-                                            (
-                                                ch.tag(),
-                                                SharedString::from(
-                                                    ch.to_string_lossy().trim_end().to_string(),
-                                                ),
-                                            )
-                                        })
-                                        .collect();
+                                    let (unified, paired) =
+                                        super::compute_normalized_diff(orig, &current);
                                     self.file_diff_key = fp;
-                                    self.file_diff_lines = Rc::new(lines);
+                                    self.file_diff_lines = Rc::new(unified);
+                                    self.file_diff_paired = Rc::new(paired);
                                 }
                                 let cached = self.file_diff_lines.clone();
+                                let cached_paired = self.file_diff_paired.clone();
                                 let count = cached.len();
                                 let p_d = p.clone();
                                 c.child(
                                     div()
+                                        .relative()
                                         .size_full()
                                         .p(px(8.0))
                                         .rounded(px(8.0))
                                         .bg(p.background)
                                         .border_1()
                                         .border_color(p.border)
+                                        .overflow_hidden()
                                         .when(!side_by_side, |box_el| {
                                             let p_u = p_d.clone();
                                             let c_u = cached.clone();
-                                            box_el.child(
-                                                uniform_list("file-ed-diff-list", count, move |range, _, _| {
-                                                    range
-                                                        .filter_map(|i| c_u.get(i))
-                                                        .map(|(tag, txt)| {
-                                                            let (bg, fg, prefix) = match tag {
-                                                                ChangeTag::Insert => (p_u.success.opacity(0.14), p_u.success, "+ "),
-                                                                ChangeTag::Delete => (p_u.destructive.opacity(0.14), p_u.destructive, "- "),
-                                                                ChangeTag::Equal => (gpui::transparent_black(), p_u.muted_foreground, "  "),
-                                                            };
-                                                            div()
-                                                                .h(px(20.0))
-                                                                .px(px(6.0))
-                                                                .bg(bg)
-                                                                .font_family("Consolas")
-                                                                .text_size(px(11.5))
-                                                                .text_color(fg)
-                                                                .overflow_hidden()
-                                                                .whitespace_nowrap()
-                                                                .child(format!("{}{}", prefix, txt))
-                                                        })
-                                                        .collect()
-                                                })
-                                                .size_full(),
-                                            )
-                                        })
-                                        .when(side_by_side, |box_el| {
-                                            type DiffCell = Option<(ChangeTag, SharedString)>;
-                                            let paired: Rc<Vec<(DiffCell, DiffCell)>> = Rc::new(
-                                                cached
-                                                    .iter()
-                                                    .map(|(tag, txt)| match tag {
-                                                        ChangeTag::Delete => (Some((*tag, txt.clone())), None),
-                                                        ChangeTag::Insert => (None, Some((*tag, txt.clone()))),
-                                                        ChangeTag::Equal => (Some((*tag, txt.clone())), Some((*tag, txt.clone()))),
-                                                    })
-                                                    .collect(),
-                                            );
-                                            let p_cnt = paired.len();
-                                            box_el.child(
-                                                uniform_list("file-ed-diff-sbs", p_cnt, move |range, _, _| {
-                                                    range
-                                                        .filter_map(|i| paired.get(i))
-                                                        .map(|(left, right)| {
-                                                            let cell = |opt: &Option<(ChangeTag, SharedString)>| {
-                                                                let (bg, fg, txt) = match opt {
-                                                                    Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}")),
-                                                                    Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}")),
-                                                                    Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}")),
-                                                                    None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new()),
+                                            box_el
+                                                .child(
+                                                    uniform_list("file-ed-diff-list", count, move |range, _, _| {
+                                                        range
+                                                            .filter_map(|i| c_u.get(i).map(|row| (i, row)))
+                                                            .map(|(i, (tag, txt))| {
+                                                                let (bg, fg, prefix) = match tag {
+                                                                    ChangeTag::Insert => (p_u.success.opacity(0.14), p_u.success, "+ "),
+                                                                    ChangeTag::Delete => (p_u.destructive.opacity(0.14), p_u.destructive, "- "),
+                                                                    ChangeTag::Equal => (gpui::transparent_black(), p_u.muted_foreground, "  "),
                                                                 };
+                                                                let long = txt.len() > 80;
+                                                                let tip = txt.clone();
                                                                 div()
-                                                                    .flex_1()
-                                                                    .min_w(px(0.0))
+                                                                    .id(("fe-dl", i))
                                                                     .h(px(20.0))
                                                                     .px(px(6.0))
                                                                     .bg(bg)
                                                                     .font_family("Consolas")
-                                                                    .text_size(px(11.0))
+                                                                    .text_size(px(11.5))
                                                                     .text_color(fg)
                                                                     .overflow_hidden()
                                                                     .whitespace_nowrap()
-                                                                    .child(txt)
-                                                            };
-                                                            div()
-                                                                .w_full()
-                                                                .h(px(20.0))
-                                                                .flex()
-                                                                .gap(px(4.0))
-                                                                .child(cell(left))
-                                                                .child(cell(right))
-                                                        })
-                                                        .collect()
-                                                })
-                                                .size_full(),
-                                            )
+                                                                    .when(long, |el| el.tooltip(app_tooltip(tip)))
+                                                                    .child(format!("{}{}", prefix, txt))
+                                                            })
+                                                            .collect()
+                                                    })
+                                                    .track_scroll(&self.file_diff_scroll)
+                                                    .size_full()
+                                                    .pr(px(10.0)),
+                                                )
+                                                .vertical_scrollbar(&self.file_diff_scroll)
+                                        })
+                                        .when(side_by_side, |box_el| {
+                                            let paired = cached_paired.clone();
+                                            let p_cnt = paired.len();
+                                            box_el
+                                                .child(
+                                                    uniform_list("file-ed-diff-sbs", p_cnt, move |range, _, _| {
+                                                        range
+                                                            .filter_map(|i| paired.get(i).map(|row| (i, row)))
+                                                            .map(|(i, (left, right))| {
+                                                                let cell = |side: &'static str, opt: &super::DiffCell| {
+                                                                    let (bg, fg, txt, tip) = match opt {
+                                                                        Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}"), Some(t.clone())),
+                                                                        Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}"), Some(t.clone())),
+                                                                        Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}"), Some(t.clone())),
+                                                                        None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new(), None),
+                                                                    };
+                                                                    let long = tip.as_ref().is_some_and(|t| t.len() > 45);
+                                                                    div()
+                                                                        .id((side, i))
+                                                                        .flex_1()
+                                                                        .min_w(px(0.0))
+                                                                        .h(px(20.0))
+                                                                        .px(px(6.0))
+                                                                        .bg(bg)
+                                                                        .font_family("Consolas")
+                                                                        .text_size(px(11.0))
+                                                                        .text_color(fg)
+                                                                        .overflow_hidden()
+                                                                        .whitespace_nowrap()
+                                                                        .when(long, |el| {
+                                                                            if let Some(t) = tip {
+                                                                                el.tooltip(app_tooltip(t))
+                                                                            } else {
+                                                                                el
+                                                                            }
+                                                                        })
+                                                                        .child(txt)
+                                                                };
+                                                                div()
+                                                                    .w_full()
+                                                                    .h(px(20.0))
+                                                                    .flex()
+                                                                    .gap(px(4.0))
+                                                                    .child(cell("fe-sbs-l", left))
+                                                                    .child(cell("fe-sbs-r", right))
+                                                            })
+                                                            .collect()
+                                                    })
+                                                    .track_scroll(&self.file_diff_scroll)
+                                                    .size_full()
+                                                    .pr(px(10.0)),
+                                                )
+                                                .vertical_scrollbar(&self.file_diff_scroll)
                                         }),
                                 )
                             }),
@@ -3760,23 +3778,19 @@ impl ProfilesPageView {
         };
         let fp = diff_fingerprint(&raw, &rendered);
         if self.config_diff_key != fp {
-            let diff = TextDiff::from_lines(&raw, &rendered);
-            let lines: Vec<(ChangeTag, SharedString)> = diff
-                .iter_all_changes()
-                .map(|ch| {
-                    (
-                        ch.tag(),
-                        SharedString::from(ch.to_string_lossy().trim_end().to_string()),
-                    )
-                })
-                .collect();
+            let (unified, paired) = super::compute_normalized_diff(&raw, &rendered);
             self.config_diff_key = fp;
-            self.config_diff_lines = Rc::new(lines);
+            self.config_diff_lines = Rc::new(unified);
+            self.config_diff_paired = Rc::new(paired);
         }
+        let side_by_side = self.config_diff_side_by_side;
         let cached = self.config_diff_lines.clone();
+        let cached_paired = self.config_diff_paired.clone();
         let count = cached.len();
         let p_d = p.clone();
         let st_close = self.state.clone();
+        let st_copy = self.state.clone();
+        let rendered_copy = rendered.clone();
 
         modal_backdrop("diff-backdrop", self.state.read(cx).closing_dialog,
                 div()
@@ -3811,22 +3825,67 @@ impl ProfilesPageView {
                             )
                             .child(
                                 div()
-                                    .id("diff-close-x")
                                     .flex_shrink_0()
-                                    .p(px(6.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted))
-                                    .on_click(move |_, _, cx| {
-                                        st_close.update(cx, |s, cx| {
-                                            s.close_active_modal(cx);
-                                        });
-                                    })
-                                    .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("diff-copy")
+                                            .px(px(10.0))
+                                            .py(px(5.0))
+                                            .rounded(px(7.0))
+                                            .bg(p.muted)
+                                            .text_xs()
+                                            .text_color(p.foreground)
+                                            .cursor_pointer()
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                    rendered_copy.clone(),
+                                                ));
+                                                let copied = cx.t("connections", "copied");
+                                                st_copy.update(cx, |s, cx| {
+                                                    s.push_toast(copied, ToastKind::Info, cx);
+                                                });
+                                            })
+                                            .child(cx.t("connections", "copy")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("diff-sbs")
+                                            .px(px(10.0))
+                                            .py(px(5.0))
+                                            .rounded(px(7.0))
+                                            .bg(if side_by_side { p.primary.opacity(0.15) } else { p.muted })
+                                            .text_xs()
+                                            .text_color(if side_by_side { p.primary } else { p.foreground })
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.config_diff_side_by_side = !this.config_diff_side_by_side;
+                                                cx.notify();
+                                            }))
+                                            .child(cx.t("profiles", "sideBySide")),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("diff-close-x")
+                                            .flex_shrink_0()
+                                            .p(px(6.0))
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .hover(move |st| st.bg(p.muted))
+                                            .on_click(move |_, _, cx| {
+                                                st_close.update(cx, |s, cx| {
+                                                    s.close_active_modal(cx);
+                                                });
+                                            })
+                                            .child(lucide_icon("x", px(16.0), p.muted_foreground)),
+                                    ),
                             ),
                     )
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_h(px(0.0))
                             .p(px(8.0))
@@ -3834,41 +3893,108 @@ impl ProfilesPageView {
                             .bg(p.background)
                             .border_1()
                             .border_color(p.border)
-                            .child(
-                                uniform_list("prof-config-diff-list", count, move |range, _, _| {
-                                    range
-                                        .filter_map(|i| cached.get(i))
-                                        .map(|(tag, txt)| {
-                                            let (bg, fg, prefix) = match tag {
-                                                ChangeTag::Insert => {
-                                                    (p_d.success.opacity(0.14), p_d.success, "+ ")
-                                                }
-                                                ChangeTag::Delete => (
-                                                    p_d.destructive.opacity(0.14),
-                                                    p_d.destructive,
-                                                    "- ",
-                                                ),
-                                                ChangeTag::Equal => (
-                                                    gpui::transparent_black(),
-                                                    p_d.muted_foreground,
-                                                    "  ",
-                                                ),
-                                            };
-                                            div()
-                                                .h(px(20.0))
-                                                .px(px(6.0))
-                                                .bg(bg)
-                                                .font_family("Consolas")
-                                                .text_size(px(11.5))
-                                                .text_color(fg)
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .child(format!("{}{}", prefix, txt))
+                            .overflow_hidden()
+                            .when(!side_by_side, |box_el| {
+                                let p_u = p_d.clone();
+                                let c_u = cached.clone();
+                                box_el
+                                    .child(
+                                        uniform_list("prof-config-diff-list", count, move |range, _, _| {
+                                            range
+                                                .filter_map(|i| c_u.get(i).map(|row| (i, row)))
+                                                .map(|(i, (tag, txt))| {
+                                                    let (bg, fg, prefix) = match tag {
+                                                        ChangeTag::Insert => {
+                                                            (p_u.success.opacity(0.14), p_u.success, "+ ")
+                                                        }
+                                                        ChangeTag::Delete => (
+                                                            p_u.destructive.opacity(0.14),
+                                                            p_u.destructive,
+                                                            "- ",
+                                                        ),
+                                                        ChangeTag::Equal => (
+                                                            gpui::transparent_black(),
+                                                            p_u.muted_foreground,
+                                                            "  ",
+                                                        ),
+                                                    };
+                                                    let long = txt.len() > 80;
+                                                    let tip = txt.clone();
+                                                    div()
+                                                        .id(("cd-dl", i))
+                                                        .h(px(20.0))
+                                                        .px(px(6.0))
+                                                        .bg(bg)
+                                                        .font_family("Consolas")
+                                                        .text_size(px(11.5))
+                                                        .text_color(fg)
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .when(long, |el| el.tooltip(app_tooltip(tip)))
+                                                        .child(format!("{}{}", prefix, txt))
+                                                })
+                                                .collect()
                                         })
-                                        .collect()
-                                })
-                                .size_full(),
-                            ),
+                                        .track_scroll(&self.config_diff_scroll)
+                                        .size_full()
+                                        .pr(px(10.0)),
+                                    )
+                                    .vertical_scrollbar(&self.config_diff_scroll)
+                            })
+                            .when(side_by_side, |box_el| {
+                                let paired = cached_paired.clone();
+                                let p_cnt = paired.len();
+                                box_el
+                                    .child(
+                                        uniform_list("prof-config-diff-sbs", p_cnt, move |range, _, _| {
+                                            range
+                                                .filter_map(|i| paired.get(i).map(|row| (i, row)))
+                                                .map(|(i, (left, right))| {
+                                                    let cell = |side: &'static str, opt: &super::DiffCell| {
+                                                        let (bg, fg, txt, tip) = match opt {
+                                                            Some((ChangeTag::Delete, t)) => (p_d.destructive.opacity(0.14), p_d.destructive, format!("- {t}"), Some(t.clone())),
+                                                            Some((ChangeTag::Insert, t)) => (p_d.success.opacity(0.14), p_d.success, format!("+ {t}"), Some(t.clone())),
+                                                            Some((ChangeTag::Equal, t)) => (gpui::transparent_black(), p_d.muted_foreground, format!("  {t}"), Some(t.clone())),
+                                                            None => (p_d.muted.opacity(0.18), p_d.muted_foreground, String::new(), None),
+                                                        };
+                                                        let long = tip.as_ref().is_some_and(|t| t.len() > 45);
+                                                        div()
+                                                            .id((side, i))
+                                                            .flex_1()
+                                                            .min_w(px(0.0))
+                                                            .h(px(20.0))
+                                                            .px(px(6.0))
+                                                            .bg(bg)
+                                                            .font_family("Consolas")
+                                                            .text_size(px(11.0))
+                                                            .text_color(fg)
+                                                            .overflow_hidden()
+                                                            .whitespace_nowrap()
+                                                            .when(long, |el| {
+                                                                if let Some(t) = tip {
+                                                                    el.tooltip(app_tooltip(t))
+                                                                } else {
+                                                                    el
+                                                                }
+                                                            })
+                                                            .child(txt)
+                                                    };
+                                                    div()
+                                                        .w_full()
+                                                        .h(px(20.0))
+                                                        .flex()
+                                                        .gap(px(4.0))
+                                                        .child(cell("cd-sbs-l", left))
+                                                        .child(cell("cd-sbs-r", right))
+                                                })
+                                                .collect()
+                                        })
+                                        .track_scroll(&self.config_diff_scroll)
+                                        .size_full()
+                                        .pr(px(10.0)),
+                                    )
+                                    .vertical_scrollbar(&self.config_diff_scroll)
+                            }),
                     ),
             )
     }
