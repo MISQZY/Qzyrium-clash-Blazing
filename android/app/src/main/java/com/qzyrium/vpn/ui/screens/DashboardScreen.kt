@@ -62,7 +62,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.RoutingMode
@@ -425,12 +428,16 @@ private fun SessionDurationText(
     inactiveAlpha: Float = 0.20f,
 ) {
     val c = LocalQzyriumColors.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var nowMs by remember(connectedSinceMs) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(connected, connectedSinceMs) {
+    LaunchedEffect(connected, connectedSinceMs, lifecycleOwner) {
         if (!connected || connectedSinceMs == null) return@LaunchedEffect
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            delay(1000L)
+        // Pause the 1-second session clock automatically while the Activity is backgrounded (0 wakeups).
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1000L)
+            }
         }
     }
     val text = if (connected && connectedSinceMs != null) {

@@ -156,6 +156,7 @@ class MihomoProcessManager(private val context: Context) {
             env["GOGC"] = if (lowRam) "50" else "80"
             env["GOMEMLIMIT"] = if (lowRam) "48MiB" else "96MiB"
             env["GOMAXPROCS"] = Runtime.getRuntime().availableProcessors().coerceIn(1, 2).toString()
+            env["MALLOC_ARENA_MAX"] = "2"
 
             val spawned = synchronized(lock) {
                 val p = pb.start()
@@ -173,6 +174,7 @@ class MihomoProcessManager(private val context: Context) {
             }
 
             thread(isDaemon = true, name = "mihomo-stdout") {
+                runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
                 runCatching {
                     BufferedReader(InputStreamReader(spawned.inputStream, Charsets.UTF_8)).use { reader ->
                         var line: String? = reader.readLine()

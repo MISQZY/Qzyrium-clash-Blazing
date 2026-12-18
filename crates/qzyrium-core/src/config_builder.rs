@@ -241,6 +241,18 @@ impl ActiveConfigBuilder {
             if doc.get("tcp-concurrent").is_none() {
                 doc["tcp-concurrent"] = json!(false);
             }
+            // HevTunBridge mapdns already handles Fake-IP in RAM on Android; avoid flash disk
+            // writes on every DNS lookup by disabling Mihomo's cache.db fake-ip persistence.
+            let profile_map = doc
+                .as_object_mut()
+                .and_then(|m| {
+                    m.entry("profile".to_string())
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                });
+            if let Some(prof) = profile_map {
+                prof.insert("store-fake-ip".to_string(), json!(false));
+            }
             // Enforce lazy health-checks and >= 600s interval on auto-testing groups/providers
             // so Mihomo never wakes the cellular radio every 60-300s while idle in Doze.
             if let Some(groups) = doc.get_mut("proxy-groups").and_then(|v| v.as_array_mut()) {
@@ -626,6 +638,7 @@ rules:
         assert_eq!(parsed["keep-alive-interval"], 60);
         assert_eq!(parsed["tcp-concurrent"], false);
         assert_eq!(parsed["geo-auto-update"], false);
+        assert_eq!(parsed["profile"]["store-fake-ip"], false);
         assert_eq!(parsed["proxy-groups"][0]["lazy"], true);
         assert_eq!(parsed["proxy-groups"][0]["interval"], 600);
         assert_eq!(parsed["proxy-providers"]["sub"]["health-check"]["lazy"], true);

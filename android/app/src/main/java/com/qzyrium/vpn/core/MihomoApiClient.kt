@@ -18,6 +18,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -38,17 +39,25 @@ class MihomoApiClient(
     private val json = Json { ignoreUnknownKeys = true }
     private val mediaTypeJson = "application/json; charset=utf-8".toMediaType()
 
-    // Loopback-only client: omit pingInterval so OkHttp does not wake up every 20s on idle.
+    // Loopback-only client: omit pingInterval and use short 30s idle keep-alive
+    // so OkHttp does not keep background cleanup threads/sockets alive for 5 minutes.
+    private val loopbackPool = ConnectionPool(2, 30, TimeUnit.SECONDS)
     private val client = NetworkClients.sharedHttpClient.newBuilder()
+        .connectionPool(loopbackPool)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val groupDelayClient = NetworkClients.sharedHttpClient.newBuilder()
+        .connectionPool(loopbackPool)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
         .callTimeout(40, TimeUnit.SECONDS)
         .build()
+
+    fun evictIdleConnections() {
+        runCatching { loopbackPool.evictAll() }
+    }
 
     private fun baseUrl(): String = "http://127.0.0.1:$port"
 

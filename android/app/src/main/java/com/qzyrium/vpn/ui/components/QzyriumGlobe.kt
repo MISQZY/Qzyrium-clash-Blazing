@@ -506,6 +506,8 @@ fun QzyriumGlobe(
     val arcPath = remember { Path() }
     val endpointsBuf = remember { ArrayList<ProjectedEndpoint>(12) }
     val placedLabelsBuf = remember { ArrayList<PlacedLabelBox>(12) }
+    val cachedDashPhaseHolder = remember { floatArrayOf(Float.NaN) }
+    val cachedDashEffectHolder = remember { arrayOf<DashPathEffect?>(null) }
 
     // Unified draw-phase VSync loop:
     // - Runs at full VSync while user is dragging, coasting, or tunnels are revealing.
@@ -811,7 +813,12 @@ fun QzyriumGlobe(
                             }
                             val dashFade = easeOutCubic((routeAge - 1.35f) / 0.75f)
                             val dashEffect = if (dashFade > 0.02f) {
-                                DashPathEffect(dashIntervals, -dashPhase * this.density)
+                                val quantized = floor(dashPhase * 4f) * 0.25f
+                                if (cachedDashEffectHolder[0] == null || cachedDashPhaseHolder[0] != quantized) {
+                                    cachedDashPhaseHolder[0] = quantized
+                                    cachedDashEffectHolder[0] = DashPathEffect(dashIntervals, -quantized * this.density)
+                                }
+                                cachedDashEffectHolder[0]
                             } else {
                                 null
                             }

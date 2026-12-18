@@ -170,6 +170,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var cachedProfileYamlText: String = ""
     @Volatile
+    private var lastGlobeResolveSignature: Int = 0
+    @Volatile
     private var initialUpdateCheckSucceeded: Boolean = false
 
     init {
@@ -1641,7 +1643,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     val (_, _, items) = apiClient.getConnections()
                     recomputeGlobeLocations(liveConnections = items)
                 }
-                delay(4000L)
+                delay(10_000L)
             }
         }
     }
@@ -1652,6 +1654,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             val st = _uiState.value
             val connected = st.vpn.state == VpnConnectionState.CONNECTED
             if (!connected) {
+                lastGlobeResolveSignature = 0
                 val cleared = GlobeLocations(origin = cachedGlobeOrigin)
                 if (st.globeLocations != cleared) {
                     _uiState.update { it.copy(globeLocations = cleared) }
@@ -1659,6 +1662,24 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             val activeId = st.activeProfile?.id
+            val conns = liveConnections ?: st.connections
+            // Skip JSON serialization + JNI roundtrip when routing inputs haven't changed.
+            var sig = activeId.hashCode()
+            sig = sig * 31 + st.settings.mode.ordinal
+            sig = sig * 31 + (cachedGlobeOrigin?.hashCode() ?: 0)
+            for (g in st.proxyGroups) {
+                sig = sig * 31 + g.name.hashCode()
+                sig = sig * 31 + g.now.hashCode()
+            }
+            val uniqueChains = HashSet<List<String>>(conns.size)
+            for (c in conns) {
+                if (c.chains.isNotEmpty()) uniqueChains.add(c.chains)
+            }
+            sig = sig * 31 + uniqueChains.hashCode()
+            if (sig == lastGlobeResolveSignature && st.globeLocations.routes.isNotEmpty()) {
+                return@launch
+            }
+
             val yaml = if (activeId != null) {
                 if (cachedProfileYamlId == activeId && cachedProfileYamlText.isNotEmpty()) {
                     cachedProfileYamlText
@@ -1671,7 +1692,6 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 ""
             }
-            val conns = liveConnections ?: st.connections
             val resolved = NativeCore.safeResolveGlobeLocations(
                 profileYaml = yaml,
                 runDir = repository.runDir.absolutePath,
@@ -1683,6 +1703,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 mode = st.settings.mode,
                 coreRunning = true,
             )
+            lastGlobeResolveSignature = sig
             if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED && _uiState.value.globeLocations != resolved) {
                 _uiState.update { it.copy(globeLocations = resolved) }
             }

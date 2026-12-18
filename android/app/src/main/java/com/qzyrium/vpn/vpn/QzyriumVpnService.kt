@@ -9,8 +9,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.IpPrefix
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import java.net.InetAddress
 import android.os.DeadObjectException
 import android.os.Handler
 import android.os.IBinder
@@ -236,14 +242,61 @@ class QzyriumVpnService : VpnService() {
     private var isScreenInteractive: Boolean = true
 
     private var screenReceiverRegistered: Boolean = false
+    private var networkCallbackRegistered: Boolean = false
+
+    private val underlyingNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            runCatching { setUnderlyingNetworks(arrayOf(network)) }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                runCatching { setUnderlyingNetworks(arrayOf(network)) }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val fallback = cm?.activeNetwork
+            runCatching {
+                setUnderlyingNetworks(if (fallback != null) arrayOf(fallback) else null)
+            }
+        }
+    }
+
+    private fun registerUnderlyingNetworkMonitor() {
+        if (networkCallbackRegistered) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(req, underlyingNetworkCallback)
+            networkCallbackRegistered = true
+            cm.activeNetwork?.let { setUnderlyingNetworks(arrayOf(it)) }
+        }
+    }
+
+    private fun unregisterUnderlyingNetworkMonitor() {
+        if (!networkCallbackRegistered) return
+        val cm = getSystemService(ConnectivityManager::class.java)
+        runCatching { cm?.unregisterNetworkCallback(underlyingNetworkCallback) }
+        networkCallbackRegistered = false
+        runCatching { setUnderlyingNetworks(null) }
+    }
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
-                    // Stop 1s WebSocket completely while the screen is asleep.
+                    // Stop 1s WebSocket & evict idle loopback sockets while the screen is asleep.
                     closeTrafficSocket("Screen off")
+                    scope.launch {
+                        apiClient.evictIdleConnections()
+                        runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
+                    }
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
@@ -255,6 +308,7 @@ class QzyriumVpnService : VpnService() {
                     val pm = getSystemService(PowerManager::class.java)
                     if (pm?.isDeviceIdleMode == true) {
                         closeTrafficSocket("Device entered Doze")
+                        apiClient.evictIdleConnections()
                         runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
                     }
                 }
@@ -339,8 +393,12 @@ class QzyriumVpnService : VpnService() {
                     logSubscribers.remove(client)
                 }
                 if (ipcClients.isEmpty()) {
-                    // Zero background polling or WebSocket wakeups when the UI is not visible.
+                    // Zero background polling, WebSocket wakeups, or idle OkHttp timers when UI is hidden.
                     closeTrafficSocket("UI detached")
+                    scope.launch {
+                        apiClient.evictIdleConnections()
+                        runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
+                    }
                 }
                 true
             }
@@ -444,6 +502,7 @@ class QzyriumVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        unregisterUnderlyingNetworkMonitor()
         if (screenReceiverRegistered) {
             runCatching { unregisterReceiver(screenStateReceiver) }
             screenReceiverRegistered = false
@@ -577,6 +636,7 @@ class QzyriumVpnService : VpnService() {
                 failAndStopLocked("Failed to establish Android TUN interface", settings, profile.name)
                 return
             }
+            registerUnderlyingNetworkMonitor()
             val bridged = HevTunBridge.start(
                 runDir = repository.runDir,
                 tunFd = pfd.fd,
@@ -655,6 +715,24 @@ class QzyriumVpnService : VpnService() {
                 runCatching {
                     builder.addAddress("fd00:1::1", 128)
                     builder.addRoute("::", 0)
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                // Keep multicast, broadcast, and link-local discovery traffic (mDNS/SSDP/IGMP)
+                // out of tun0 so LAN chatter never wakes hev-socks5-tunnel + Mihomo in the background.
+                val excludeCidrs = listOf(
+                    "169.254.0.0" to 16,
+                    "224.0.0.0" to 4,
+                    "240.0.0.0" to 4,
+                    "255.255.255.255" to 32,
+                    "fe80::" to 10,
+                    "ff00::" to 8,
+                )
+                for ((addr, prefix) in excludeCidrs) {
+                    runCatching {
+                        builder.excludeRoute(IpPrefix(InetAddress.getByName(addr), prefix))
+                    }
                 }
             }
 
@@ -765,6 +843,7 @@ class QzyriumVpnService : VpnService() {
     }
 
     private fun teardownMediaLocked() {
+        unregisterUnderlyingNetworkMonitor()
         closeTrafficSocket("Stopping VPN")
         publishTraffic(VpnTrafficSnapshot())
         lastNotificationTitle = ""
