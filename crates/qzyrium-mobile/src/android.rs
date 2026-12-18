@@ -4,6 +4,9 @@
 //! while `#[cfg(target_os = "android")]` exposes thin JNI entry points.
 
 use qzyrium_core::converter::{parse_clash_deep_link, parse_offline_proxies};
+use qzyrium_core::log_format::{
+    parse_connection_log_parts, parse_mihomo_log_line, ConnectionLogPartKind,
+};
 use qzyrium_core::rule_editor::{resolve_effective_rules, validate_rule_payload};
 use qzyrium_core::updater::{check_app_update_isolated, AppReleaseTarget, AppUpdateStatus};
 use qzyrium_core::{convert_subscription, ActiveConfigBuilder, CustomRuleItem};
@@ -122,6 +125,34 @@ pub fn bridge_resolve_effective_rules(base_rules_json: &str, custom_rules_json: 
 
 pub fn bridge_core_version() -> &'static str {
     qzyrium_core::core_version()
+}
+
+pub fn bridge_parse_mihomo_log_line(raw: &str) -> String {
+    let (level, message) = parse_mihomo_log_line(raw);
+    let parts_json: Vec<Value> = parse_connection_log_parts(&message)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|part| {
+            let kind = part.kind.map(|k| match k {
+                ConnectionLogPartKind::Source => "source",
+                ConnectionLogPartKind::Arrow => "arrow",
+                ConnectionLogPartKind::Destination => "destination",
+                ConnectionLogPartKind::Rule => "rule",
+                ConnectionLogPartKind::Proxy => "proxy",
+                ConnectionLogPartKind::Node => "node",
+            });
+            json!({
+                "text": part.text,
+                "kind": kind,
+            })
+        })
+        .collect();
+    serde_json::to_string(&json!({
+        "level": level,
+        "message": message,
+        "parts": parts_json,
+    }))
+    .unwrap_or_else(|_| r#"{"level":null,"message":"","parts":[]}"#.to_string())
 }
 
 fn run_isolated_update_check(
@@ -408,6 +439,51 @@ pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_coreVersion(
     .unwrap_or(std::ptr::null_mut())
 }
 
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_parseMihomoLogLine(
+    mut env: JNIEnv,
+    _: JClass,
+    line: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(line_opt) = jstr_checked(&mut env, &line) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_parse_mihomo_log_line(line_opt.as_deref().unwrap_or(""));
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+/// # Safety
+/// The JVM must supply a valid JNI environment and local references for this call.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_checkAppUpdate(
+    mut env: JNIEnv,
+    _: JClass,
+    target: JString,
+    current_version: JString,
+) -> jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(target_opt) = jstr_checked(&mut env, &target) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(ver_opt) = jstr_checked(&mut env, &current_version) else {
+            return std::ptr::null_mut();
+        };
+        let res = bridge_check_app_update(
+            target_opt.as_deref().unwrap_or("android"),
+            ver_opt.as_deref().unwrap_or("0.0.0"),
+        );
+        to_jstring(&mut env, &res)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +539,19 @@ mod tests {
         .unwrap();
         assert_eq!(eff, vec!["DOMAIN,a.com,DIRECT", "MATCH,PROXY"]);
         assert!(!bridge_core_version().is_empty());
+
+        let parsed_log: Value = serde_json::from_str(&bridge_parse_mihomo_log_line(
+            r#"time="2026-12-18T21:20:49Z" level=info msg="[TCP] 127.0.0.1:52341(app) --> example.com:443 match RuleSet(ai) using PROXY[DE-1]""#,
+        ))
+        .unwrap();
+        assert_eq!(parsed_log["level"], "info");
+        assert_eq!(
+            parsed_log["message"],
+            "[TCP] 127.0.0.1:52341(app) --> example.com:443 match RuleSet(ai) using PROXY[DE-1]"
+        );
+        let parts = parsed_log["parts"].as_array().unwrap();
+        assert!(parts.iter().any(|p| p["kind"] == "arrow" && p["text"] == "→"));
+        assert!(parts.iter().any(|p| p["kind"] == "destination" && p["text"] == "example.com:443"));
+        assert!(parts.iter().any(|p| p["kind"] == "node" && p["text"] == "DE-1"));
     }
 }

@@ -31,10 +31,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
@@ -205,8 +209,34 @@ fun LogsScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = lvlColor,
                             )
+                            val parsed = remember(entry.payload) {
+                                NativeCore.safeParseMihomoLogLine(entry.payload)
+                            }
+                            val highlightedPayload = remember(parsed, c) {
+                                buildAnnotatedString {
+                                    if (parsed.parts.isEmpty()) {
+                                        append(parsed.message.ifEmpty { entry.payload })
+                                    } else {
+                                        for (part in parsed.parts) {
+                                            if (part.text.isEmpty()) continue
+                                            val partColor = when (part.kind) {
+                                                "source" -> c.logInfo
+                                                "arrow" -> c.mutedForeground
+                                                "destination" -> c.logDestination
+                                                "rule" -> c.logRule
+                                                "proxy" -> c.logProxy
+                                                "node" -> c.logNode
+                                                else -> c.foreground
+                                            }
+                                            withStyle(SpanStyle(color = partColor)) {
+                                                append(part.text)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Text(
-                                text = entry.payload,
+                                text = highlightedPayload,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
                                 color = c.foreground,

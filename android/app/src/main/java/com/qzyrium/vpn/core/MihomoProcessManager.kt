@@ -152,13 +152,16 @@ class MihomoProcessManager(private val context: Context) {
                         while (line != null) {
                             val trimmed = line.trim()
                             if (trimmed.isNotEmpty()) {
-                                val lvl = when {
-                                    trimmed.contains("level=error", ignoreCase = true) -> "error"
-                                    trimmed.contains("level=warning", ignoreCase = true) -> "warning"
-                                    trimmed.contains("level=debug", ignoreCase = true) -> "debug"
-                                    else -> "info"
+                                val parsed = NativeCore.safeParseMihomoLogLine(trimmed)
+                                if (parsed.message.isNotBlank()) {
+                                    val lvl = parsed.level ?: when {
+                                        trimmed.contains("level=error", ignoreCase = true) -> "error"
+                                        trimmed.contains("level=warning", ignoreCase = true) -> "warning"
+                                        trimmed.contains("level=debug", ignoreCase = true) -> "debug"
+                                        else -> "info"
+                                    }
+                                    onLogLine(lvl, parsed.message)
                                 }
-                                onLogLine(lvl, trimmed)
                             }
                             line = reader.readLine()
                         }

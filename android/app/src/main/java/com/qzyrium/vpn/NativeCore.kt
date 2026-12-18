@@ -96,6 +96,12 @@ class NativeCore {
         @JvmStatic
         external fun coreVersion(): String?
 
+        @JvmStatic
+        external fun parseMihomoLogLine(line: String): String?
+
+        @JvmStatic
+        external fun checkAppUpdate(target: String, currentVersion: String): String?
+
         fun safeConvertSubscription(raw: String): String {
             if (isLoaded) {
                 runCatching { convertSubscription(raw) }
@@ -192,6 +198,39 @@ class NativeCore {
             return "fallback"
         }
 
+        private val LOGFMT_REGEX = Regex("""^(?:time="([^"]+)"\s+)?level=(\w+)\s+msg=("(?:[^"\\]|\\.)*"|.*)$""")
+
+        fun safeParseMihomoLogLine(raw: String): ParsedMihomoLog {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ParsedMihomoLog(level = null, message = "")
+            if (isLoaded) {
+                val native = runCatching { parseMihomoLogLine(trimmed) }.getOrNull()
+                if (!native.isNullOrBlank()) {
+                    runCatching { json.decodeFromString(ParsedMihomoLog.serializer(), native) }
+                        .getOrNull()
+                        ?.let { return it }
+                }
+            }
+            val match = LOGFMT_REGEX.matchEntire(trimmed)
+            if (match != null) {
+                val lvl = when (match.groupValues[2].lowercase()) {
+                    "trace", "debug" -> "debug"
+                    "warn", "warning" -> "warning"
+                    "fatal", "panic", "error" -> "error"
+                    else -> "info"
+                }
+                val rawMsg = match.groupValues[3]
+                val msg = if (rawMsg.startsWith("\"") && rawMsg.endsWith("\"") && rawMsg.length >= 2) {
+                    runCatching { json.parseToJsonElement(rawMsg).jsonPrimitive.content }
+                        .getOrElse { rawMsg.trim('"') }
+                } else {
+                    rawMsg
+                }
+                return ParsedMihomoLog(level = lvl, message = msg)
+            }
+            return ParsedMihomoLog(level = null, message = trimmed)
+        }
+
         private fun shouldStripTopLevelKey(key: String): Boolean {
             return key in TOP_LEVEL_OVERRIDE_KEYS ||
                 key.startsWith("external-controller") ||
@@ -247,6 +286,19 @@ class NativeCore {
         }
     }
 }
+
+@Serializable
+data class ParsedLogPart(
+    val text: String = "",
+    val kind: String? = null,
+)
+
+@Serializable
+data class ParsedMihomoLog(
+    val level: String? = null,
+    val message: String = "",
+    val parts: List<ParsedLogPart> = emptyList(),
+)
 
 @Serializable
 private data class RuleValidationDto(
