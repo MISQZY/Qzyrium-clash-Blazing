@@ -1,0 +1,365 @@
+package com.qzyrium.vpn.ui.components
+
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.core.ProfileLogoCache
+import com.qzyrium.vpn.data.SubscriptionUsage
+import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.formatBytes
+import com.qzyrium.vpn.tv.SimpleQrEncoder
+import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.tr
+
+/**
+ * Exact Desktop Sidebar VPN ripple dot rendered in draw phase (zero layout/recomposition per frame).
+ */
+@Composable
+fun VpnStatusDot(
+    state: VpnConnectionState,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    val dotColor = when (state) {
+        VpnConnectionState.CONNECTED -> c.success
+        VpnConnectionState.CONNECTING -> c.warning
+        VpnConnectionState.ERROR -> c.destructive
+        VpnConnectionState.DISCONNECTED -> c.mutedForeground
+    }
+    // Animate ripple only during transient CONNECTING state; keep CONNECTED static (0 FPS idle
+    // so mobile LTPO displays & GPU drop to idle power state instead of spinning 60-120fps forever).
+    val hasRipple = state == VpnConnectionState.CONNECTING
+
+    val progressState = if (hasRipple) {
+        val rippleAnim = rememberInfiniteTransition(label = "vpnRipple")
+        rippleAnim.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1250),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "rippleProgress",
+        )
+    } else {
+        null
+    }
+
+    Canvas(modifier = modifier.size(18.dp)) {
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        if (progressState != null) {
+            val p = progressState.value
+            val ringRadius = (4.5f + 4.0f * p).dp.toPx()
+            drawCircle(
+                color = dotColor.copy(alpha = 0.6f * (1f - p)),
+                radius = ringRadius,
+                center = center,
+                style = Stroke(width = 1.dp.toPx()),
+            )
+        } else if (state == VpnConnectionState.CONNECTED) {
+            drawCircle(
+                color = dotColor.copy(alpha = 0.22f),
+                radius = 7.dp.toPx(),
+                center = center,
+            )
+        }
+        drawCircle(
+            color = dotColor,
+            radius = 4.dp.toPx(),
+            center = center,
+        )
+    }
+}
+
+@Composable
+fun SubscriptionUsageBar(
+    usage: SubscriptionUsage,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    val ratio = usage.ratio
+    val barColor = when {
+        ratio >= 0.9f -> c.destructive
+        ratio >= 0.75f -> c.warning
+        else -> c.primary
+    }
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = tr("Использовано трафика", "Traffic used"),
+                fontSize = 13.sp,
+                color = c.mutedForeground,
+                maxLines = 1,
+            )
+            Text(
+                text = if (usage.total > 0) {
+                    "${formatBytes(usage.used)} / ${formatBytes(usage.total)}"
+                } else {
+                    tr("Безлимит", "Unlimited")
+                },
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+                color = if (usage.total > 0) c.mutedForeground else barColor,
+                maxLines = 1,
+            )
+        }
+        if (usage.total > 0) {
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(c.muted),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(ratio.coerceIn(0.02f, 1f))
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(barColor),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun QrCodeCanvas(
+    content: String,
+    size: Dp = 180.dp,
+    modifier: Modifier = Modifier,
+) {
+    val matrix = remember(content) { SimpleQrEncoder.encode(content) }
+    if (matrix == null || matrix.isEmpty()) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.White),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(content, color = Color.Black, fontSize = 14.sp, modifier = Modifier.padding(12.dp))
+        }
+        return
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White)
+            .padding(10.dp),
+    ) {
+        Canvas(modifier = Modifier.size(size - 20.dp)) {
+            val n = matrix.size
+            val cell = this.size.width / n.toFloat()
+            for (r in 0 until n) {
+                for (col in 0 until n) {
+                    if (matrix[r][col]) {
+                        drawRect(
+                            color = Color.Black,
+                            topLeft = Offset(col * cell, r * cell),
+                            size = Size(cell + 0.5f, cell + 0.5f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DelayBadge(delayMs: Int?) {
+    val c = LocalQzyriumColors.current
+    val (text, color) = when {
+        delayMs == null -> "—" to c.mutedForeground.copy(alpha = 0.65f)
+        delayMs <= 0 -> tr("Таймаут", "Timeout") to c.destructive
+        delayMs < 180 -> "${delayMs} ms" to c.primary
+        delayMs < 450 -> "${delayMs} ms" to c.warning
+        else -> "${delayMs} ms" to c.destructive
+    }
+    Text(
+        text = text,
+        fontSize = 13.sp,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+    )
+}
+
+/**
+ * Subscription/Profile icon rendering the provider logo from `profile-logo` / `x-profile-logo`
+ * HTTP headers when available (cached via `ProfileLogoCache`), falling back seamlessly to the
+ * remote/local vector icon.
+ */
+@Composable
+fun ProfileAvatar(
+    logo: String?,
+    isRemote: Boolean,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    showBadgeBackground: Boolean = false,
+) {
+    val c = LocalQzyriumColors.current
+    val context = LocalContext.current
+    var bitmap by remember(logo) { mutableStateOf(ProfileLogoCache.peek(logo)) }
+
+    LaunchedEffect(logo) {
+        if (!logo.isNullOrBlank() && bitmap == null) {
+            bitmap = ProfileLogoCache.loadOrFetch(context, logo)
+        }
+    }
+
+    val loaded = bitmap
+    if (loaded != null) {
+        Image(
+            bitmap = loaded,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(if (size >= 30.dp) 10.dp else 6.dp)),
+        )
+    } else if (showBadgeBackground) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background((if (isRemote) c.primary else c.warning).copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (isRemote) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_tabler_world),
+                    contentDescription = null,
+                    tint = c.primary,
+                    modifier = Modifier.size(size * 0.56f),
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Rounded.Code,
+                    contentDescription = null,
+                    tint = c.warning,
+                    modifier = Modifier.size(size * 0.56f),
+                )
+            }
+        }
+    } else if (isRemote) {
+        Icon(
+            painter = painterResource(id = R.drawable.ic_tabler_world),
+            contentDescription = null,
+            tint = c.primary,
+            modifier = modifier.size(size),
+        )
+    } else {
+        Icon(
+            imageVector = Icons.Rounded.Code,
+            contentDescription = null,
+            tint = c.warning,
+            modifier = modifier.size(size),
+        )
+    }
+}
+
+/**
+ * Cached remote icon for Clash proxy groups and nested-group proxy tiles
+ * (matches Desktop `crates/qzyrium-gpui/src/pages/proxies.rs` group & node icons).
+ */
+@Composable
+fun ProxyIconImage(
+    iconUrl: String?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 6.dp,
+    proxyPort: Int? = null,
+    showFallbackPlaceholder: Boolean = false,
+) {
+    val c = LocalQzyriumColors.current
+    val context = LocalContext.current
+    var bitmap by remember(iconUrl) { mutableStateOf(ProfileLogoCache.peek(iconUrl)) }
+
+    LaunchedEffect(iconUrl, proxyPort) {
+        if (!iconUrl.isNullOrBlank() && bitmap == null) {
+            bitmap = ProfileLogoCache.loadOrFetch(
+                context = context,
+                logoSource = iconUrl,
+                proxyPort = proxyPort,
+            )
+        }
+    }
+
+    val loaded = bitmap
+    if (loaded != null) {
+        Image(
+            bitmap = loaded,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius)),
+        )
+    } else if (showFallbackPlaceholder) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(c.muted.copy(alpha = 0.65f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(id = R.drawable.ic_tabler_world),
+                contentDescription = null,
+                tint = c.mutedForeground,
+                modifier = Modifier.size(size * 0.54f),
+            )
+        }
+    }
+}
