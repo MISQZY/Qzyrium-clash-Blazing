@@ -1116,123 +1116,155 @@ impl SettingsPageView {
                             let st_toggle = this.state.clone();
                             let blur_tip = cx.t("networksettings", "backgroundBlur");
 
-                            setting_row(
-                                &p,
-                                cx.t("networksettings", "pageBackground"),
-                                cx.t("networksettings", "pageBackgroundHint"),
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .justify_end()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .id("set-bg-pick")
-                                            .h(px(30.0))
-                                            .px(px(10.0))
-                                            .rounded(px(7.0))
-                                            .bg(p.card.opacity(0.88))
-                                            .border_1()
-                                            .border_color(p.border)
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .text_xs()
-                                            .text_color(p.foreground)
-                                            .when(bg_loading, |b| b.opacity(0.5))
-                                            .when(!bg_loading, |b| {
-                                                b.cursor_pointer()
-                                                    .hover(move |st| st.bg(p.muted))
-                                                    .on_click(move |_, _, cx| {
-                                                        st_pick.update(cx, |s, cx| {
-                                                            s.pick_custom_background_file(cx);
-                                                        });
-                                                    })
-                                            })
-                                            .child(lucide_icon("image", px(13.0), p.muted_foreground))
-                                            .child(cx.t("networksettings", "chooseBackgroundImage")),
-                                    )
-                                    .when(has_custom_bg, |row| {
-                                        let clear_tip = cx.t("networksettings", "clearBackground");
-                                        row.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .py(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(160.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
                                             div()
-                                                .id("set-bg-clear")
-                                                .size(px(30.0))
+                                                .text_xs()
+                                                .font_medium()
+                                                .text_color(p.foreground)
+                                                .child(cx.t("networksettings", "pageBackground")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.muted_foreground)
+                                                .child(cx.t("networksettings", "pageBackgroundHint")),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .max_w_full()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_end()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .id("set-bg-pick")
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .h(px(30.0))
+                                                .px(px(9.0))
                                                 .rounded(px(7.0))
-                                                .bg(crate::theme::mix_hsla(
-                                                    p.destructive,
-                                                    0.18,
-                                                    p.card,
-                                                ))
+                                                .bg(p.card.opacity(0.88))
                                                 .border_1()
-                                                .border_color(p.destructive.opacity(0.4))
+                                                .border_color(p.border)
                                                 .flex()
                                                 .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .tooltip(app_tooltip(clear_tip))
-                                                .hover(move |st| {
-                                                    st.bg(crate::theme::mix_hsla(
+                                                .gap(px(6.0))
+                                                .text_xs()
+                                                .text_color(p.foreground)
+                                                .when(bg_loading, |b| b.opacity(0.5))
+                                                .when(!bg_loading, |b| {
+                                                    b.cursor_pointer()
+                                                        .hover(move |st| st.bg(p.muted))
+                                                        .on_click(move |_, _, cx| {
+                                                            st_pick.update(cx, |s, cx| {
+                                                                s.pick_custom_background_file(cx);
+                                                            });
+                                                        })
+                                                })
+                                                .child(lucide_icon("image", px(13.0), p.muted_foreground))
+                                                .child(cx.t("networksettings", "chooseBackgroundImage")),
+                                        )
+                                        .when(has_custom_bg, |row| {
+                                            let clear_tip = cx.t("networksettings", "clearBackground");
+                                            row.child(
+                                                div()
+                                                    .id("set-bg-clear")
+                                                    .flex_shrink_0()
+                                                    .size(px(30.0))
+                                                    .rounded(px(7.0))
+                                                    .bg(crate::theme::mix_hsla(
                                                         p.destructive,
-                                                        0.30,
+                                                        0.18,
                                                         p.card,
                                                     ))
-                                                })
-                                                .on_click(move |_, _, cx| {
-                                                    st_clear.update(cx, |s, cx| {
-                                                        s.clear_custom_background(cx);
-                                                    });
-                                                })
-                                                .child(lucide_icon("trash", px(14.0), p.destructive)),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .id("set-bg-blur")
-                                            .h(px(30.0))
-                                            .px(px(10.0))
-                                            .rounded(px(7.0))
-                                            .bg(p.card.opacity(0.88))
-                                            .border_1()
-                                            .border_color(p.border)
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .tooltip(app_tooltip(blur_tip))
-                                            .when(!bg_enabled, |el| el.opacity(0.45))
-                                            .child(lucide_icon(
-                                                "sparkles",
-                                                px(12.0),
-                                                p.muted_foreground,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .px(px(8.0))
+                                                    .border_1()
+                                                    .border_color(p.destructive.opacity(0.4))
                                                     .flex()
                                                     .items_center()
-                                                    .child(
-                                                        Slider::new(&this.bg_blur_slider)
-                                                            .w(px(84.0))
-                                                            .disabled(!bg_enabled),
-                                                    ),
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .tooltip(app_tooltip(clear_tip))
+                                                    .hover(move |st| {
+                                                        st.bg(crate::theme::mix_hsla(
+                                                            p.destructive,
+                                                            0.30,
+                                                            p.card,
+                                                        ))
+                                                    })
+                                                    .on_click(move |_, _, cx| {
+                                                        st_clear.update(cx, |s, cx| {
+                                                            s.clear_custom_background(cx);
+                                                        });
+                                                    })
+                                                    .child(lucide_icon("trash", px(14.0), p.destructive)),
                                             )
-                                            .child(
-                                                div()
-                                                    .w(px(30.0))
-                                                    .text_right()
-                                                    .font_family("Consolas")
-                                                    .text_size(px(11.0))
-                                                    .text_color(p.muted_foreground)
-                                                    .child(format!("{bg_blur}px")),
-                                            ),
-                                    )
-                                    .child(toggle_pill(&p, "set-bg-enabled", bg_enabled, move |cx| {
-                                        st_toggle.update(cx, |s, cx| {
-                                            s.set_background_enabled(!s.background_enabled, cx);
-                                        });
-                                    })),
-                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id("set-bg-blur")
+                                                .flex_shrink_0()
+                                                .h(px(30.0))
+                                                .px(px(8.0))
+                                                .rounded(px(7.0))
+                                                .bg(p.card.opacity(0.88))
+                                                .border_1()
+                                                .border_color(p.border)
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .tooltip(app_tooltip(blur_tip))
+                                                .when(!bg_enabled, |el| el.opacity(0.45))
+                                                .child(lucide_icon(
+                                                    "sparkles",
+                                                    px(12.0),
+                                                    p.muted_foreground,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .pl(px(4.0))
+                                                        .pr(px(2.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .child(
+                                                            Slider::new(&this.bg_blur_slider)
+                                                                .w(px(76.0))
+                                                                .disabled(!bg_enabled),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w(px(26.0))
+                                                        .text_right()
+                                                        .font_family("Consolas")
+                                                        .text_size(px(11.0))
+                                                        .text_color(p.muted_foreground)
+                                                        .child(format!("{bg_blur}px")),
+                                                ),
+                                        )
+                                        .child(toggle_pill(&p, "set-bg-enabled", bg_enabled, move |cx| {
+                                            st_toggle.update(cx, |s, cx| {
+                                                s.set_background_enabled(!s.background_enabled, cx);
+                                            });
+                                        })),
+                                )
                         })
                         // Sidebar Position
                         .child(setting_row(
