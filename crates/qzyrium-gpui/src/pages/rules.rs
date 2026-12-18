@@ -169,33 +169,37 @@ impl Render for RulesPageView {
                                     .cursor_pointer()
                                     .hover(move |st| st.bg(p.muted).text_color(p.foreground))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let entries = this
-                                            .state
-                                            .read(cx)
-                                            .active_profile()
-                                            .map(|prof| {
-                                                prof.custom_rules
-                                                    .iter()
-                                                    .filter(|r| {
-                                                        r.source_rule.is_none()
-                                                            && matches!(
-                                                                r.rule_type.as_str(),
-                                                                "PROCESS-NAME" | "PROCESS-PATH"
-                                                            )
-                                                            && !r.is_deleted
-                                                    })
-                                                    .map(|r| {
-                                                        (
-                                                            r.rule_type.clone(),
-                                                            r.payload.clone(),
-                                                            r.proxy.clone(),
-                                                        )
-                                                    })
-                                                    .collect()
+                                        let Some(prof) = this.state.read(cx).active_profile().cloned() else {
+                                            let msg = cx.t("rules", "selectProfileForApps");
+                                            this.state.update(cx, |s, cx| {
+                                                s.push_toast(msg, ToastKind::Warning, cx);
+                                            });
+                                            return;
+                                        };
+                                        let entries = prof
+                                            .custom_rules
+                                            .iter()
+                                            .filter(|r| {
+                                                r.source_rule.is_none()
+                                                    && !r.is_deleted
+                                                    && r.enabled
+                                                    && r.position.as_deref() != Some("bottom")
+                                                    && matches!(
+                                                        r.rule_type.as_str(),
+                                                        "PROCESS-NAME" | "PROCESS-PATH"
+                                                    )
                                             })
-                                            .unwrap_or_default();
+                                            .map(|r| {
+                                                (
+                                                    r.rule_type.clone(),
+                                                    r.payload.clone(),
+                                                    r.proxy.clone(),
+                                                )
+                                            })
+                                            .collect();
                                         this.split_entries = entries;
                                         this.state.update(cx, |s, cx| {
+                                            s.closing_dialog = None;
                                             s.split_tunnel_open = true;
                                             if s.core_status == crate::state::CoreState::Running {
                                                 s.fetch_connections(cx);
@@ -573,7 +577,10 @@ impl RulesPageView {
         let s = self.state.read(cx);
         let mut route_options = vec!["DIRECT".to_string(), "REJECT".to_string()];
         for g in &s.proxies_ui.groups {
-            if !g.hidden && !g.name.eq_ignore_ascii_case("GLOBAL") {
+            if !g.hidden
+                && !g.name.eq_ignore_ascii_case("GLOBAL")
+                && !route_options.iter().any(|existing| existing == &g.name)
+            {
                 route_options.push(g.name.clone());
             }
         }
@@ -693,7 +700,13 @@ impl RulesPageView {
                                                     this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
                                                     return;
                                                 }
-                                                if !this.split_entries.iter().any(|(_, p, _)| p.eq_ignore_ascii_case(&val)) {
+                                                if let Err(err) = qzyrium_core::rule_editor::validate_rule_proxy(&selected_route) {
+                                                    this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+                                                    return;
+                                                }
+                                                if !this.split_entries.iter().any(|(existing_rt, p, _)| {
+                                                    existing_rt == &rt && p.eq_ignore_ascii_case(&val)
+                                                }) {
                                                     this.split_entries.push((rt, val, selected_route.clone()));
                                                 }
                                                 this.split_app_input.update(cx, |inp, cx| inp.set_value("", window, cx));
@@ -788,7 +801,13 @@ impl RulesPageView {
                                                         this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
                                                         return;
                                                     }
-                                                    if !this.split_entries.iter().any(|(_, p, _)| p.eq_ignore_ascii_case(&pn)) {
+                                                    if let Err(err) = qzyrium_core::rule_editor::validate_rule_proxy(&r_c) {
+                                                        this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+                                                        return;
+                                                    }
+                                                    if !this.split_entries.iter().any(|(existing_rt, p, _)| {
+                                                        existing_rt == "PROCESS-NAME" && p.eq_ignore_ascii_case(&pn)
+                                                    }) {
                                                         this.split_entries.push(("PROCESS-NAME".into(), pn.clone(), r_c.clone()));
                                                         cx.notify();
                                                     }

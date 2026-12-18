@@ -27,6 +27,7 @@ use qzyrium_core::converter::compute_subscription_health;
 use qzyrium_core::rule_editor::{
     RULE_DEFINITIONS, VisualRuleItem, convert_visual_rule_to_string, parse_yaml_to_visual_rules,
     serialize_rules_to_yaml, supports_no_resolve, supports_src, validate_rule_payload,
+    validate_rule_proxy,
 };
 use qzyrium_core::{AddProfileDto, ProfileItem, QuotaHealth};
 use serde_json::json;
@@ -247,11 +248,19 @@ impl Render for ProfilesPageView {
             self.add_yaml_input.update(cx, |inp, cx| inp.set_value("", window, cx));
         }
 
-        // Reset ProfileEditorDialog YAML mode and edit state when switching profiles or closing
+        // Reset ProfileEditorDialog state when switching profiles or closing
         if rule_editor_id != self.rule_editor_loaded_id {
             self.rule_editor_loaded_id = rule_editor_id.clone();
             self.rule_yaml_mode = false;
             self.editing_rule_id = None;
+            self.rule_target_idx = 0;
+            self.rule_no_resolve = false;
+            self.rule_src = false;
+            self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            self.rule_search_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+            if rule_editor_id.is_none() {
+                self.rule_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+            }
         }
         if let Some(ref edit_id) = self.editing_rule_id {
             if !self
@@ -2986,6 +2995,12 @@ impl ProfilesPageView {
                                                                             .on_click(move |_, _, cx| {
                                                                                 view_c.update(cx, |this, cx| {
                                                                                     this.rule_type_idx = i;
+                                                                                    if !supports_no_resolve(d.name) {
+                                                                                        this.rule_no_resolve = false;
+                                                                                    }
+                                                                                    if !supports_src(d.name) {
+                                                                                        this.rule_src = false;
+                                                                                    }
                                                                                     cx.notify();
                                                                                 });
                                                                             }),
@@ -3214,6 +3229,8 @@ impl ProfilesPageView {
                                                                 .cursor_pointer()
                                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                                     this.editing_rule_id = None;
+                                                                    this.rule_no_resolve = false;
+                                                                    this.rule_src = false;
                                                                     this.rule_payload_input.update(cx, |i, cx| i.set_value("", window, cx));
                                                                     cx.notify();
                                                                 }))
@@ -3253,13 +3270,13 @@ impl ProfilesPageView {
                                                         }
                                                     })
                                                     .collect();
-                                                let total_rules = rules.len();
                                                 let rules_rc = Rc::new(rules.clone());
                                                 let idx_rc = Rc::new(filtered_indices);
                                                 let list_len = idx_rc.len();
                                                 let st_list = self.state.clone();
                                                 let page_weak = cx.entity().downgrade();
                                                 let invalid_tip = cx.t("profiles", "ruleValidationError");
+                                                let i18n_snap = cx.i18n().clone();
                                                 let p_r = p.clone();
 
                                                 div()
@@ -3278,6 +3295,8 @@ impl ProfilesPageView {
                                                             let Some(r) = rules_rc.get(orig_idx) else {
                                                                 continue;
                                                             };
+                                                            let prev_orig_idx = pos.checked_sub(1).and_then(|p| idx_rc.get(p).copied());
+                                                            let next_orig_idx = idx_rc.get(pos + 1).copied();
                                                             let st_up = st_list.clone();
                                                             let st_dn = st_list.clone();
                                                             let st_del = st_list.clone();
@@ -3290,7 +3309,10 @@ impl ProfilesPageView {
                                                             let is_del = r.is_deleted;
                                                             let is_cust = r.is_custom;
                                                             let is_enabled = r.enabled;
-                                                            let val_err = r.validation_error.clone();
+                                                            let extra_params = r.additional_params.clone();
+                                                            let val_err = r.validation_error.as_deref().map(|e| {
+                                                                crate::error_i18n::localize_error_message(e, &i18n_snap)
+                                                            });
                                                             let inv_tip_c = invalid_tip.clone();
                                                             let p_c = p_r.clone();
                                                             let drag_label = SharedString::from(convert_visual_rule_to_string(r));
@@ -3319,14 +3341,28 @@ impl ProfilesPageView {
                                                                     .on_drop::<DraggedRule>(move |drag, _, cx| {
                                                                         let from = drag.index;
                                                                         let to = orig_idx;
-                                                                        if from == to {
+                                                                        let insert_idx = if from < to { to.saturating_sub(1) } else { to };
+                                                                        if from == insert_idx {
                                                                             return;
                                                                         }
                                                                         st_drop.update(cx, |s, cx| {
-                                                                            if from < s.visual_rules.len() && to < s.visual_rules.len() {
+                                                                            let len = s.visual_rules.len();
+                                                                            if from < len && insert_idx < len {
                                                                                 let mut moved = s.visual_rules.remove(from);
                                                                                 moved.is_moved = true;
-                                                                                s.visual_rules.insert(to, moved);
+                                                                                if moved.source_rule.is_none() {
+                                                                                    let match_idx = s
+                                                                                        .visual_rules
+                                                                                        .iter()
+                                                                                        .rposition(|r| r.rule_type.eq_ignore_ascii_case("MATCH"))
+                                                                                        .unwrap_or(s.visual_rules.len());
+                                                                                    if insert_idx >= match_idx {
+                                                                                        moved.position = Some("bottom".to_string());
+                                                                                    } else {
+                                                                                        moved.position = Some("top".to_string());
+                                                                                    }
+                                                                                }
+                                                                                s.visual_rules.insert(insert_idx, moved);
                                                                                 s.rule_editor_dirty = true;
                                                                                 cx.notify();
                                                                             }
@@ -3361,6 +3397,7 @@ impl ProfilesPageView {
                                                                                 div()
                                                                                     .flex_1()
                                                                                     .min_w(px(0.0))
+                                                                                    .when(!is_enabled && !is_del, |el| el.opacity(0.5))
                                                                                     .flex()
                                                                                     .items_center()
                                                                                     .gap(px(6.0))
@@ -3416,6 +3453,18 @@ impl ProfilesPageView {
                                                                                                 .child("!"),
                                                                                         )
                                                                                     })
+                                                                                    .children(extra_params.into_iter().filter(|p| !p.is_empty()).map(|param| {
+                                                                                        div()
+                                                                                            .flex_shrink_0()
+                                                                                            .px(px(5.0))
+                                                                                            .py(px(1.0))
+                                                                                            .rounded(px(4.0))
+                                                                                            .bg(p_c.muted.opacity(0.85))
+                                                                                            .text_size(px(9.5))
+                                                                                            .font_family("Consolas")
+                                                                                            .text_color(p_c.muted_foreground)
+                                                                                            .child(param)
+                                                                                    }))
                                                                                     .child(
                                                                                         div()
                                                                                             .px(px(6.0))
@@ -3470,7 +3519,7 @@ impl ProfilesPageView {
                                                                                             })
                                                                                             .child(lucide_icon("pencil", px(12.0), p_c.muted_foreground))
                                                                                     })
-                                                                                    .when(orig_idx > 0, |row| {
+                                                                                    .when_some(prev_orig_idx, |row, target_idx| {
                                                                                         let p_h = p_c.clone();
                                                                                         row.child(
                                                                                             div()
@@ -3481,9 +3530,12 @@ impl ProfilesPageView {
                                                                                                 .hover(move |st| st.bg(p_h.muted))
                                                                                                 .on_click(move |_, _, cx| {
                                                                                                     st_up.update(cx, |s, cx| {
-                                                                                                        if orig_idx > 0 && orig_idx < s.visual_rules.len() {
-                                                                                                            s.visual_rules.swap(orig_idx, orig_idx - 1);
-                                                                                                            s.visual_rules[orig_idx - 1].is_moved = true;
+                                                                                                        if orig_idx < s.visual_rules.len() && target_idx < s.visual_rules.len() {
+                                                                                                            s.visual_rules.swap(orig_idx, target_idx);
+                                                                                                            s.visual_rules[target_idx].is_moved = true;
+                                                                                                            if orig_idx.abs_diff(target_idx) > 1 {
+                                                                                                                s.visual_rules[orig_idx].is_moved = true;
+                                                                                                            }
                                                                                                             s.rule_editor_dirty = true;
                                                                                                             cx.notify();
                                                                                                         }
@@ -3492,7 +3544,7 @@ impl ProfilesPageView {
                                                                                                 .child(lucide_icon("arrow-up", px(12.0), p_c.muted_foreground)),
                                                                                         )
                                                                                     })
-                                                                                    .when(orig_idx + 1 < total_rules, |row| {
+                                                                                    .when_some(next_orig_idx, |row, target_idx| {
                                                                                         let p_h = p_c.clone();
                                                                                         row.child(
                                                                                             div()
@@ -3503,9 +3555,12 @@ impl ProfilesPageView {
                                                                                                 .hover(move |st| st.bg(p_h.muted))
                                                                                                 .on_click(move |_, _, cx| {
                                                                                                     st_dn.update(cx, |s, cx| {
-                                                                                                        if orig_idx + 1 < s.visual_rules.len() {
-                                                                                                            s.visual_rules.swap(orig_idx, orig_idx + 1);
-                                                                                                            s.visual_rules[orig_idx + 1].is_moved = true;
+                                                                                                        if orig_idx < s.visual_rules.len() && target_idx < s.visual_rules.len() {
+                                                                                                            s.visual_rules.swap(orig_idx, target_idx);
+                                                                                                            s.visual_rules[target_idx].is_moved = true;
+                                                                                                            if orig_idx.abs_diff(target_idx) > 1 {
+                                                                                                                s.visual_rules[orig_idx].is_moved = true;
+                                                                                                            }
                                                                                                             s.rule_editor_dirty = true;
                                                                                                             cx.notify();
                                                                                                         }
@@ -3625,6 +3680,16 @@ impl ProfilesPageView {
                                                     let base = this.state.read(cx).visual_base_rules.clone();
                                                     match parse_yaml_to_visual_rules(&yaml, &base) {
                                                         Ok(parsed) => {
+                                                            if let Some(bad) = parsed
+                                                                .iter()
+                                                                .find(|r| !r.is_deleted && r.enabled && r.validation_error.is_some())
+                                                            {
+                                                                let err_msg = bad.validation_error.clone().unwrap_or_default();
+                                                                st_save.update(cx, |s, cx| {
+                                                                    s.push_toast(err_msg, ToastKind::Error, cx);
+                                                                });
+                                                                return;
+                                                            }
                                                             st_save.update(cx, |s, cx| {
                                                                 s.visual_rules = parsed;
                                                                 s.save_profile_visual_rules(cx);
@@ -3663,6 +3728,10 @@ impl ProfilesPageView {
             .get(self.rule_target_idx % targets.len().max(1))
             .cloned()
             .unwrap_or_else(|| "DIRECT".to_string());
+        if let Err(err) = validate_rule_proxy(&proxy) {
+            self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+            return;
+        }
         let mut additional_params = Vec::new();
         if self.rule_no_resolve && supports_no_resolve(def.name) {
             additional_params.push("no-resolve".to_string());
@@ -3704,24 +3773,33 @@ impl ProfilesPageView {
     }
 
     fn begin_visual_rule_edit(&mut self, rule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (rule_opt, targets) = {
-            let s = self.state.read(cx);
-            (
-                s.visual_rules.iter().find(|r| r.id == rule_id).cloned(),
-                s.rule_editor_targets.clone(),
-            )
-        };
-        let Some(r) = rule_opt else {
+        let Some(r) = self
+            .state
+            .read(cx)
+            .visual_rules
+            .iter()
+            .find(|r| r.id == rule_id)
+            .cloned()
+        else {
             return;
         };
         if let Some(ti) = RULE_DEFINITIONS.iter().position(|d| d.name.eq_ignore_ascii_case(&r.rule_type)) {
             self.rule_type_idx = ti;
         }
-        if let Some(pi) = targets.iter().position(|t| t == &r.proxy) {
-            self.rule_target_idx = pi;
-        }
-        self.rule_no_resolve = r.additional_params.iter().any(|p| p == "no-resolve");
-        self.rule_src = r.additional_params.iter().any(|p| p == "src");
+        // Preserve existing rule proxy target even if it comes from a proxy-provider or external group
+        let target_idx = self.state.update(cx, |s, _| {
+            if let Some(pi) = s.rule_editor_targets.iter().position(|t| t == &r.proxy) {
+                pi
+            } else if !r.proxy.trim().is_empty() {
+                s.rule_editor_targets.push(r.proxy.clone());
+                s.rule_editor_targets.len() - 1
+            } else {
+                0
+            }
+        });
+        self.rule_target_idx = target_idx;
+        self.rule_no_resolve = r.additional_params.iter().any(|p| p.eq_ignore_ascii_case("no-resolve"));
+        self.rule_src = r.additional_params.iter().any(|p| p.eq_ignore_ascii_case("src"));
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value(r.payload, window, cx));
         self.editing_rule_id = Some(r.id);
         cx.notify();
@@ -3743,6 +3821,10 @@ impl ProfilesPageView {
             .get(self.rule_target_idx % targets.len().max(1))
             .cloned()
             .unwrap_or_else(|| "DIRECT".to_string());
+        if let Err(err) = validate_rule_proxy(&proxy) {
+            self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+            return;
+        }
         let mut additional_params = Vec::new();
         if self.rule_no_resolve && supports_no_resolve(def.name) {
             additional_params.push("no-resolve".to_string());
@@ -3756,7 +3838,10 @@ impl ProfilesPageView {
                 item.payload = payload;
                 item.proxy = proxy;
                 item.additional_params = additional_params;
-                item.is_custom = true;
+                if item.source_rule.is_none() {
+                    item.is_custom = true;
+                }
+                item.is_deleted = false;
                 item.enabled = true;
                 item.validation_error = None;
                 s.rule_editor_dirty = true;
@@ -3764,6 +3849,8 @@ impl ProfilesPageView {
             }
         });
         self.editing_rule_id = None;
+        self.rule_no_resolve = false;
+        self.rule_src = false;
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
     }
 

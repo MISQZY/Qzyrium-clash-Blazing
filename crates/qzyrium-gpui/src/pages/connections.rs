@@ -1178,7 +1178,11 @@ impl Render for ConnectionsPageView {
                                         let cid_close = conn.id.clone();
                                         let host_copy = host_disp.clone();
                                         let qt = QuickRuleTarget {
-                                            host: conn.host.clone(),
+                                            host: if !conn.host.is_empty() {
+                                                conn.host.clone()
+                                            } else {
+                                                conn.sniff_host.clone()
+                                            },
                                             process: conn.process.clone(),
                                             process_path: conn.process_path.clone(),
                                             dest_ip: conn.destination_ip.clone(),
@@ -1555,11 +1559,21 @@ impl ConnectionsPageView {
         let cur_pos = self.quick_rule_position.clone();
         let has_active_profile = self.state.read(cx).profiles_ui.active_id.is_some();
         let payload_now = self.quick_payload_input.read(cx).value().trim().to_string();
-        let payload_valid = !payload_now.is_empty()
-            && !payload_now.contains([',', '\r', '\n'])
-            && qzyrium_core::rule_editor::validate_rule_payload(&cur_type, &payload_now).is_ok();
+        let live_validation_err = if payload_now.is_empty() {
+            None
+        } else {
+            qzyrium_core::rule_editor::validate_rule_payload(&cur_type, &payload_now)
+                .and_then(|()| qzyrium_core::rule_editor::validate_rule_proxy(&cur_proxy))
+                .err()
+                .map(|e| crate::error_i18n::localize_error_message(&e, cx.i18n()))
+        };
+        let payload_valid = !payload_now.is_empty() && live_validation_err.is_none();
         let can_save = has_active_profile && payload_valid;
-        let inline_error = self.quick_rule_error.clone();
+        let inline_error = self
+            .quick_rule_error
+            .as_deref()
+            .map(|e| crate::error_i18n::localize_error_message(e, cx.i18n()))
+            .or(live_validation_err);
 
         let title = cx.t("connections", "quickRule");
         let type_lbl = cx.t("connections", "ruleType");
@@ -1599,12 +1613,20 @@ impl ConnectionsPageView {
             .unwrap_or_else(|| type_label_for(&cur_type, cx));
 
         let mut action_options: Vec<(String, String)> = Vec::with_capacity(available_groups.len() + 3);
+        let mut seen_actions = std::collections::HashSet::new();
+        seen_actions.insert("DIRECT".to_string());
         action_options.push(("DIRECT".to_string(), direct_lbl.clone()));
         for g in available_groups {
-            action_options.push((g.clone(), g));
+            if seen_actions.insert(g.clone()) {
+                action_options.push((g.clone(), g));
+            }
         }
-        action_options.push(("GLOBAL".to_string(), "GLOBAL".to_string()));
-        action_options.push(("REJECT".to_string(), reject_lbl.clone()));
+        if seen_actions.insert("GLOBAL".to_string()) {
+            action_options.push(("GLOBAL".to_string(), "GLOBAL".to_string()));
+        }
+        if seen_actions.insert("REJECT".to_string()) {
+            action_options.push(("REJECT".to_string(), reject_lbl.clone()));
+        }
         let cur_action_lbl = action_options
             .iter()
             .find(|(val, _)| *val == cur_proxy)
@@ -2005,7 +2027,8 @@ impl ConnectionsPageView {
 
 fn quick_rule_candidates(target: &QuickRuleTarget) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    if !target.host.is_empty() {
+    let host_ip = target.host.trim().parse::<std::net::IpAddr>().ok();
+    if !target.host.is_empty() && host_ip.is_none() {
         out.push(("DOMAIN-SUFFIX".to_string(), extract_domain_suffix(&target.host)));
         out.push(("DOMAIN".to_string(), target.host.clone()));
     }
@@ -2015,11 +2038,18 @@ fn quick_rule_candidates(target: &QuickRuleTarget) -> Vec<(String, String)> {
     if !target.process_path.is_empty() {
         out.push(("PROCESS-PATH".to_string(), target.process_path.clone()));
     }
-    if !target.dest_ip.is_empty() {
-        if target.dest_ip.contains(':') {
-            out.push(("IP-CIDR6".to_string(), format!("{}/128", target.dest_ip)));
+    let ip_candidate = if !target.dest_ip.is_empty() {
+        Some(target.dest_ip.as_str())
+    } else if host_ip.is_some() {
+        Some(target.host.trim())
+    } else {
+        None
+    };
+    if let Some(ip) = ip_candidate {
+        if ip.contains(':') {
+            out.push(("IP-CIDR6".to_string(), format!("{}/128", ip)));
         } else {
-            out.push(("IP-CIDR".to_string(), format!("{}/32", target.dest_ip)));
+            out.push(("IP-CIDR".to_string(), format!("{}/32", ip)));
         }
     }
     if out.is_empty() {
@@ -2040,7 +2070,11 @@ fn render_connection_details_dialog(
     let cid = conn.id.clone();
 
     let qt = QuickRuleTarget {
-        host: conn.host.clone(),
+        host: if !conn.host.is_empty() {
+            conn.host.clone()
+        } else {
+            conn.sniff_host.clone()
+        },
         process: conn.process.clone(),
         process_path: conn.process_path.clone(),
         dest_ip: conn.destination_ip.clone(),

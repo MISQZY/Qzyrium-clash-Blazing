@@ -87,5 +87,11 @@
   "errInvalidNumber": "Некорректное число: {value}",
   "errValueOutOfBounds": "Значение должно быть в пределах {range}.",
   "errInvalidYaml": "Некорректный YAML: {detail}",
-  "errYamlMissingRules": "YAML должен содержать список «rules:»."
+  "errYamlMissingRules": "YAML должен содержать список «rules:».",
+  "errProxyRequired": "Укажите целевую группу или узел.",
+  "errProxyInvalidChars": "Имя цели не может содержать запятые или управляющие символы.",
+  "errUnsupportedRuleType": "Неподдерживаемый тип правила: {ruleType}",
+  "errLogicalClauseFormat": "Условие логического правила должно иметь вид (ТИП,ЗНАЧЕНИЕ).",
+  "errLogicalNestingTooDeep": "Слишком глубокая вложенность логического правила.",
+  "errUnsupportedRuleParam": "Неподдерживаемый параметр правила: {param}"
 }

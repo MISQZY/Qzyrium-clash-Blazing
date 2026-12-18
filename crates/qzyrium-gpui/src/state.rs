@@ -550,6 +550,8 @@ pub struct AppState {
     // Core / network / mode state
     pub core_status: CoreState,
     pub busy: bool,
+    pending_reload: bool,
+    pending_reload_confirm: bool,
     pub mode: TunnelMode,
     pub tun_enabled: bool,
     pub sys_proxy_enabled: bool,
@@ -683,6 +685,8 @@ impl AppState {
             only_vpn_traffic: true,
             core_status: CoreState::Stopped,
             busy: false,
+            pending_reload: false,
+            pending_reload_confirm: false,
             mode: TunnelMode::Rule,
             tun_enabled: false,
             sys_proxy_enabled: false,
@@ -2090,6 +2094,7 @@ impl AppState {
                         );
                     }
                 }
+                s.drain_pending_reload(cx);
                 cx.notify();
             });
         })
@@ -2154,6 +2159,7 @@ impl AppState {
                         }
                     }
                 }
+                s.drain_pending_reload(cx);
                 cx.notify();
             });
         })
@@ -2166,6 +2172,17 @@ impl AppState {
         });
     }
 
+    fn drain_pending_reload(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.core_installing || !self.pending_reload {
+            return;
+        }
+        self.pending_reload = false;
+        let confirm = std::mem::take(&mut self.pending_reload_confirm);
+        if self.core_status == CoreState::Running {
+            self.reload_after_save(confirm, cx);
+        }
+    }
+
     pub fn reload_core_if_running(&mut self, cx: &mut Context<Self>) {
         self.reload_after_save(false, cx);
     }
@@ -2176,7 +2193,8 @@ impl AppState {
             return;
         }
         if self.busy || self.core_installing {
-            if confirm { self.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
+            self.pending_reload = true;
+            self.pending_reload_confirm |= confirm;
             return;
         }
         self.busy = true;
@@ -2200,6 +2218,7 @@ impl AppState {
                         s.push_toast(msg, ToastKind::Error, cx);
                     }
                 }
+                s.drain_pending_reload(cx);
                 cx.notify();
             });
         })
@@ -2283,6 +2302,7 @@ impl AppState {
                     },
                     Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
                 }
+                s.drain_pending_reload(cx);
                 cx.notify();
             });
         }).detach();
@@ -2335,6 +2355,7 @@ impl AppState {
                     }
                     Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
                 }
+                s.drain_pending_reload(cx);
                 cx.notify();
             });
         })
@@ -3042,6 +3063,11 @@ impl AppState {
                     return;
                 }
                 if let Ok(rules) = res {
+                    if s.rule_type_filter != "all"
+                        && !rules.iter().any(|r| r.rule_type == s.rule_type_filter)
+                    {
+                        s.rule_type_filter = "all".into();
+                    }
                     s.rules = Arc::new(rules);
                     s.rules_version = s.rules_version.wrapping_add(1);
                     cx.notify();
@@ -3154,20 +3180,26 @@ impl AppState {
             self.push_toast(msg, ToastKind::Warning, cx);
             return;
         };
+        if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload(&rule_type, &payload) {
+            self.push_toast(err, ToastKind::Error, cx);
+            return;
+        }
+        if let Err(err) = qzyrium_core::rule_editor::validate_rule_proxy(&proxy) {
+            self.push_toast(err, ToastKind::Error, cx);
+            return;
+        }
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
-                    let mut profile = services
-                        .profiles
-                        .get_profile_by_id(&active_id)
-                        .await
-                        .ok_or_else(|| anyhow::anyhow!("Active profile not found"))?;
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
                     let is_bottom = position == "bottom";
                     let item = qzyrium_core::CustomRuleItem {
                         id: uuid::Uuid::new_v4().to_string(),
-                        rule_type: rule_type.to_ascii_uppercase(),
-                        payload,
-                        proxy,
+                        rule_type: rule_type.trim().to_ascii_uppercase(),
+                        payload: payload.trim().to_string(),
+                        proxy: proxy.trim().to_string(),
                         additional_params: Vec::new(),
                         position: Some(position),
                         offset: if is_bottom { None } else { Some(0) },
@@ -3178,21 +3210,22 @@ impl AppState {
                         enabled: true,
                         validation_error: None,
                     };
-                    if is_bottom {
-                        profile.custom_rules.push(item);
-                    } else {
-                        for existing in &mut profile.custom_rules {
-                            if existing.position.as_deref() != Some("bottom") {
-                                if let Some(off) = existing.offset {
-                                    existing.offset = Some(off + 1);
-                                }
-                            }
-                        }
-                        profile.custom_rules.insert(0, item);
-                    }
                     services
                         .profiles
-                        .save_custom_rules(&active_id, profile.custom_rules)
+                        .mutate_custom_rules(&active_id, move |rules| {
+                            if is_bottom {
+                                rules.push(item);
+                            } else {
+                                for existing in rules.iter_mut() {
+                                    if existing.position.as_deref() != Some("bottom") {
+                                        if let Some(off) = existing.offset {
+                                            existing.offset = Some(off + 1);
+                                        }
+                                    }
+                                }
+                                rules.insert(0, item);
+                            }
+                        })
                         .await
                 })
                 .await
@@ -3227,48 +3260,77 @@ impl AppState {
             self.push_toast(msg, ToastKind::Warning, cx);
             return;
         };
-        for (rt, payload, _) in &entries {
+        for (rt, payload, proxy) in &entries {
             if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload(rt, payload) {
+                self.push_toast(err, ToastKind::Error, cx);
+                return;
+            }
+            if let Err(err) = qzyrium_core::rule_editor::validate_rule_proxy(proxy) {
                 self.push_toast(err, ToastKind::Error, cx);
                 return;
             }
         }
         let services = self.services.clone();
         cx.spawn(async move |this, cx| {
-            let res = services.tokio.clone().spawn(async move {
-                    let mut profile = services
-                        .profiles
-                        .get_profile_by_id(&active_id)
-                        .await
-                        .ok_or_else(|| anyhow::anyhow!("Active profile not found"))?;
-                    // Replace existing custom PROCESS-NAME / PROCESS-PATH top rules
-                    profile.custom_rules.retain(|r| {
-                        !(r.source_rule.is_none()
-                            && matches!(r.rule_type.as_str(), "PROCESS-NAME" | "PROCESS-PATH"))
-                    });
-                    for (idx, (rt, payload, proxy)) in entries.into_iter().enumerate() {
-                        profile.custom_rules.insert(
-                            idx,
-                            qzyrium_core::CustomRuleItem {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                rule_type: rt,
-                                payload,
-                                proxy,
-                                additional_params: Vec::new(),
-                                position: Some("top".into()),
-                                offset: Some(idx),
-                                source_rule: None,
-                                source_occurrence: None,
-                                replacement_rule: None,
-                                is_deleted: false,
-                                enabled: true,
-                                validation_error: None,
-                            },
-                        );
-                    }
+            let res = services
+                .tokio
+                .clone()
+                .spawn(async move {
                     services
                         .profiles
-                        .save_custom_rules(&active_id, profile.custom_rules)
+                        .mutate_custom_rules(&active_id, move |rules| {
+                            let is_managed_split = |r: &qzyrium_core::CustomRuleItem| {
+                                r.source_rule.is_none()
+                                    && !r.is_deleted
+                                    && r.enabled
+                                    && r.position.as_deref() != Some("bottom")
+                                    && matches!(
+                                        r.rule_type.as_str(),
+                                        "PROCESS-NAME" | "PROCESS-PATH"
+                                    )
+                            };
+                            let removed_offsets: Vec<Option<usize>> = rules
+                                .iter()
+                                .filter(|r| is_managed_split(r))
+                                .map(|r| r.offset)
+                                .collect();
+                            rules.retain(|r| !is_managed_split(r));
+
+                            let new_count = entries.len();
+                            for existing in rules.iter_mut() {
+                                if existing.position.as_deref() != Some("bottom") {
+                                    if let Some(off) = existing.offset {
+                                        let removed_before = removed_offsets
+                                            .iter()
+                                            .filter(|ro| ro.is_none_or(|v| v < off))
+                                            .count();
+                                        existing.offset =
+                                            Some(off.saturating_sub(removed_before) + new_count);
+                                    }
+                                }
+                            }
+
+                            for (idx, (rt, payload, proxy)) in entries.into_iter().enumerate() {
+                                rules.insert(
+                                    idx,
+                                    qzyrium_core::CustomRuleItem {
+                                        id: uuid::Uuid::new_v4().to_string(),
+                                        rule_type: rt,
+                                        payload: payload.trim().to_string(),
+                                        proxy: proxy.trim().to_string(),
+                                        additional_params: Vec::new(),
+                                        position: Some("top".into()),
+                                        offset: Some(idx),
+                                        source_rule: None,
+                                        source_occurrence: None,
+                                        replacement_rule: None,
+                                        is_deleted: false,
+                                        enabled: true,
+                                        validation_error: None,
+                                    },
+                                );
+                            }
+                        })
                         .await
                 })
                 .await
@@ -3524,6 +3586,7 @@ impl AppState {
                         s.push_toast(e.to_string(), ToastKind::Error, cx);
                     }
                 }
+                s.drain_pending_reload(cx);
                 cx.notify();
             });
         })
@@ -4213,6 +4276,7 @@ impl AppState {
                     }
                     Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
                 }
+                s.drain_pending_reload(cx);
                 cx.notify();
             });
         })
@@ -4248,6 +4312,7 @@ impl AppState {
                     Err(e) => s.push_toast(e.to_string(), ToastKind::Warning, cx),
                     _ => {}
                 }
+                s.drain_pending_reload(cx);
                 cx.notify();
             });
         })

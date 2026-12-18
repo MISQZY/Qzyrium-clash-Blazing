@@ -87,5 +87,11 @@
   "errInvalidNumber": "Invalid number: {value}",
   "errValueOutOfBounds": "Value must be within {range}.",
   "errInvalidYaml": "Invalid YAML: {detail}",
-  "errYamlMissingRules": "YAML must contain a 'rules:' sequence."
+  "errYamlMissingRules": "YAML must contain a 'rules:' sequence.",
+  "errProxyRequired": "Proxy target is required.",
+  "errProxyInvalidChars": "Proxy target cannot contain commas or control characters.",
+  "errUnsupportedRuleType": "Unsupported rule type: {ruleType}",
+  "errLogicalClauseFormat": "Logical rule clause must be formatted as (TYPE,PAYLOAD).",
+  "errLogicalNestingTooDeep": "Logical rule nesting is too deep.",
+  "errUnsupportedRuleParam": "Unsupported rule parameter: {param}"
 }

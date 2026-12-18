@@ -221,7 +221,23 @@ pub fn localize_error_message(raw: &str, i18n: &I18n) -> String {
         "YAML must contain a 'rules:' sequence" => {
             return i18n.t("rules", "errYamlMissingRules");
         }
+        "Proxy target is required" => return i18n.t("rules", "errProxyRequired"),
+        "Proxy target cannot contain commas or control characters" => {
+            return i18n.t("rules", "errProxyInvalidChars");
+        }
+        "Logical rule clause must be formatted as (TYPE,PAYLOAD)" => {
+            return i18n.t("rules", "errLogicalClauseFormat");
+        }
+        "Logical rule nesting is too deep" => {
+            return i18n.t("rules", "errLogicalNestingTooDeep");
+        }
         _ => {}
+    }
+    if let Some(rt) = trimmed.strip_prefix("Unsupported rule type:") {
+        return i18n.t_args("rules", "errUnsupportedRuleType", &[("ruleType", rt.trim())]);
+    }
+    if let Some(param) = trimmed.strip_prefix("Unsupported rule parameter:") {
+        return i18n.t_args("rules", "errUnsupportedRuleParam", &[("param", param.trim())]);
     }
     if let Some(rt) = trimmed.strip_suffix(" rule expects at least 2 clauses") {
         return i18n.t_args("rules", "errLogicalMinCount", &[("ruleType", rt.trim())]);
