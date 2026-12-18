@@ -1,0 +1,340 @@
+use super::SettingsPageView;
+use crate::components::lucide_icon;
+use crate::i18n::ActiveI18n;
+use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
+use gpui::{
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::StyledExt;
+use gpui_component::scroll::ScrollableElement as _;
+use serde_json::json;
+
+impl SettingsPageView {
+    pub(super) fn pack_manager(
+        &self,
+        themes: bool,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let key = if themes {
+            "customThemesTitle"
+        } else {
+            "customLocalizationTitle"
+        };
+        let open = self.expanded_groups.contains(key);
+        let p = cx.palette().clone();
+        let (count, active_theme_id, active_loc_id) = {
+            let st = self.state.read(cx);
+            let cnt = if themes {
+                st.custom_themes.len()
+            } else {
+                st.custom_localizations.len()
+            };
+            let cur_theme = st.settings["general"]["theme"]
+                .as_str()
+                .unwrap_or("dark")
+                .to_string();
+            let cur_loc = st.settings["general"]["customLocalization"]
+                .as_str()
+                .map(String::from);
+            (cnt, cur_theme, cur_loc)
+        };
+        let container = div()
+            .flex()
+            .flex_col()
+            .ml(px(12.))
+            .pl(px(12.))
+            .mb(px(4.))
+            .border_l_2()
+            .border_color(if open {
+                p.primary.opacity(0.45)
+            } else {
+                p.border.opacity(0.75)
+            })
+            .text_xs()
+            .text_color(p.muted_foreground)
+            .child(
+                div()
+                    .id(key)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(5.))
+                    .px(px(6.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |el| {
+                        el.bg(crate::theme::mix_hsla(p.muted, 0.45, p.card))
+                            .text_color(p.foreground)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded_groups.remove(key) {
+                            this.expanded_groups.insert(key);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(cx.t("networksettings", key))
+                            .when(count > 0, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded(px(999.))
+                                        .bg(p.muted)
+                                        .text_size(px(10.))
+                                        .text_color(p.muted_foreground)
+                                        .child(count.to_string()),
+                                )
+                            }),
+                    )
+                    .child(lucide_icon(
+                        if open { "chevron-down" } else { "chevron-right" },
+                        px(14.),
+                        p.muted_foreground,
+                    )),
+            );
+        if !open {
+            return container;
+        }
+
+        let mut actions = div().flex().flex_wrap().gap(px(8.));
+        for upload in [false, true] {
+            let state = self.state.clone();
+            let label = if !upload {
+                "downloadExample"
+            } else if themes {
+                "upload"
+            } else {
+                "uploadLocalization"
+            };
+            actions = actions.child(
+                div()
+                    .id(SharedString::from(format!("{key}-{label}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .text_color(p.foreground)
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(p.muted))
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| match (themes, upload) {
+                            (true, true) => s.import_custom_theme(appearance, cx),
+                            (true, false) => s.download_theme_example(cx),
+                            (false, true) => s.import_custom_localization(appearance, cx),
+                            (false, false) => s.download_localization_example(cx),
+                        })
+                    })
+                    .child(lucide_icon(
+                        if upload { "upload" } else { "download" },
+                        px(13.),
+                        p.foreground,
+                    ))
+                    .child(cx.t("networksettings", label)),
+            );
+        }
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pt(px(6.))
+            .pb(px(4.))
+            .px(px(6.))
+            .when(!themes, |el| {
+                el.child(
+                    div()
+                        .line_height(px(18.))
+                        .child(cx.t("networksettings", "customLocalizationHint")),
+                )
+            })
+            .child(actions);
+        let state = self.state.read(cx);
+        let mut list = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(5.));
+        let row = |id: &str, name: &str, active: bool, base_lang: Option<String>, detail: gpui::Div| {
+            let state_sel = self.state.clone();
+            let state_del = self.state.clone();
+            let id_sel = id.to_owned();
+            let id_del = id.to_owned();
+            let prompt = cx.t_args("networksettings", "deleteConfirm", &[("name", name)]);
+            let p_row = p.clone();
+            div()
+                .id(SharedString::from(format!("select-{key}-{id}")))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(5.))
+                .bg(if active {
+                    crate::theme::mix_hsla(p.primary, 0.14, p.card)
+                } else {
+                    p.card
+                })
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if active {
+                    p.primary.opacity(0.6)
+                } else {
+                    p.border
+                })
+                .cursor_pointer()
+                .hover(move |el| {
+                    el.bg(crate::theme::mix_hsla(p_row.muted, 0.65, p_row.card))
+                })
+                .on_click(move |_, _, cx| {
+                    state_sel.update(cx, |s, cx| {
+                        let mut next = s.settings.clone();
+                        if themes {
+                            next["general"]["theme"] = json!(id_sel);
+                            s.apply_settings_snapshot(&next, appearance, cx);
+                            s.save_settings_patch(json!({ "general": { "theme": id_sel } }), cx);
+                        } else {
+                            let base = base_lang.as_deref().unwrap_or("ru");
+                            next["general"]["language"] = json!(base);
+                            next["general"]["customLocalization"] = json!(id_sel);
+                            let patch = json!({ "general": { "language": base, "customLocalization": id_sel } });
+                            s.apply_settings_snapshot(&next, appearance, cx);
+                            s.save_settings_patch(patch, cx);
+                        }
+                    });
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .font_medium()
+                        .text_color(if active { p.primary } else { p.foreground })
+                        .child(name.to_owned()),
+                )
+                .child(detail)
+                .child(
+                    div()
+                        .id(SharedString::from(format!("delete-{key}-{id}")))
+                        .p(px(4.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(move |el| el.bg(p.destructive.opacity(0.15)))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            if !themes {
+                                state_del.update(cx, |s, cx| {
+                                    s.delete_custom_localization(id_del.clone(), appearance, cx);
+                                });
+                                return;
+                            }
+                            let st = state_del.clone();
+                            let id_for_del = id_del.clone();
+                            let prompt_c = prompt.clone();
+                            let tokio_rt = st.read(cx).services.tokio.clone();
+                            cx.spawn(async move |cx| {
+                                let confirmed = tokio_rt
+                                    .spawn_blocking(move || {
+                                        rfd::MessageDialog::new()
+                                            .set_description(&prompt_c)
+                                            .set_buttons(rfd::MessageButtons::OkCancel)
+                                            .show()
+                                            == rfd::MessageDialogResult::Ok
+                                    })
+                                    .await
+                                    .unwrap_or(false);
+                                if confirmed {
+                                    st.update(cx, |s, cx| {
+                                        s.delete_custom_theme(id_for_del, appearance, cx);
+                                    });
+                                }
+                            })
+                            .detach();
+                        })
+                        .child(lucide_icon("trash", px(13.), p.destructive)),
+                )
+        };
+        if themes && !state.custom_themes.is_empty() {
+            let item_count = state.custom_themes.len();
+            for theme in &state.custom_themes {
+                let colors = QzyriumPalette::from_pack(theme);
+                let preview = div().flex().gap(px(4.)).children(
+                    [colors.background, colors.card, colors.primary, colors.foreground].map(|color| {
+                        div()
+                            .size(px(14.))
+                            .rounded_full()
+                            .bg(color)
+                            .border_1()
+                            .border_color(p.border)
+                    }),
+                );
+                let is_active = active_theme_id == theme.id;
+                list = list.child(row(&theme.id, &theme.name, is_active, None, preview));
+            }
+            if item_count > 6 {
+                let list_h = px(220.);
+                body = body.child(
+                    div()
+                        .id(SharedString::from(format!("{key}-list-wrap")))
+                        .w_full()
+                        .h(list_h)
+                        .occlude()
+                        .child(
+                            list.h(list_h)
+                                .pr(px(10.))
+                                .overflow_y_scrollbar()
+                                .id(SharedString::from(format!("{key}-list"))),
+                        ),
+                );
+            } else {
+                body = body.child(list);
+            }
+        } else if !themes && !state.custom_localizations.is_empty() {
+            let item_count = state.custom_localizations.len();
+            for loc in &state.custom_localizations {
+                let locale = if loc.locale.is_empty() {
+                    &loc.base_language
+                } else {
+                    &loc.locale
+                };
+                let is_active = active_loc_id.as_deref() == Some(loc.id.as_str());
+                list = list.child(row(
+                    &loc.id,
+                    &loc.name,
+                    is_active,
+                    Some(loc.base_language.clone()),
+                    div().text_size(px(10.)).child(locale.clone()),
+                ));
+            }
+            if item_count > 6 {
+                let list_h = px(220.);
+                body = body.child(
+                    div()
+                        .id(SharedString::from(format!("{key}-list-wrap")))
+                        .w_full()
+                        .h(list_h)
+                        .occlude()
+                        .child(
+                            list.h(list_h)
+                                .pr(px(10.))
+                                .overflow_y_scrollbar()
+                                .id(SharedString::from(format!("{key}-list"))),
+                        ),
+                );
+            } else {
+                body = body.child(list);
+            }
+        }
+        container.child(body)
+    }
+}
