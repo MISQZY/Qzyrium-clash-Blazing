@@ -85,6 +85,13 @@ class NativeCore {
         ): String?
 
         @JvmStatic
+        external fun buildConfigWithSettingsResult(
+            profileYaml: String,
+            settingsJson: String,
+            customRulesJson: String,
+        ): String?
+
+        @JvmStatic
         external fun parseOfflineProxies(
             profileYaml: String,
             runDir: String,
@@ -102,6 +109,36 @@ class NativeCore {
             baseRulesJson: String,
             customRulesJson: String,
         ): String?
+
+        @JvmStatic
+        external fun resolveEffectiveRulesChecked(
+            baseRulesJson: String,
+            customRulesJson: String,
+        ): String?
+
+        @JvmStatic
+        external fun parseBaseRulesFromYaml(profileYaml: String): String?
+
+        @JvmStatic
+        external fun mergeRuleOverrides(
+            baseRulesJson: String,
+            customRulesJson: String,
+        ): String?
+
+        @JvmStatic
+        external fun toCustomRules(visualRulesJson: String): String?
+
+        @JvmStatic
+        external fun serializeRulesToYaml(visualRulesJson: String): String?
+
+        @JvmStatic
+        external fun parseYamlToVisualRules(
+            yamlText: String,
+            baseRulesJson: String,
+        ): String?
+
+        @JvmStatic
+        external fun collectProxyGroupsFromYaml(profileYaml: String): String?
 
         @JvmStatic
         external fun coreVersion(): String?
@@ -143,7 +180,28 @@ class NativeCore {
             customRulesJson: String = "[]",
         ): String {
             if (isLoaded) {
-                // Never fall back to secret-less buildConfig() (which strips secret/rules and enables root TUN).
+                // Prefer structured result API so exact YAML/settings/rules errors surface to UI/logs.
+                val structured = try {
+                    buildConfigWithSettingsResult(profileYaml, settingsJson, customRulesJson)
+                } catch (_: UnsatisfiedLinkError) {
+                    null
+                }
+                if (!structured.isNullOrBlank()) {
+                    val parsed = runCatching {
+                        json.decodeFromString<ConfigBuildResultDto>(structured)
+                    }.getOrNull()
+                    if (parsed != null) {
+                        if (parsed.ok && !parsed.yaml.isNullOrBlank()) {
+                            return parsed.yaml
+                        }
+                        val errMsg = parsed.error?.takeIf { it.isNotBlank() }
+                            ?: "Failed to build Mihomo configuration from profile YAML."
+                        Log.e(TAG, "buildConfigWithSettingsResult failed: $errMsg")
+                        throw IllegalStateException(errMsg)
+                    }
+                }
+
+                // Fallback for older prebuilt libqzyrium_mobile.so without *Result symbol.
                 val result = runCatching {
                     buildConfigWithSettings(profileYaml, settingsJson, customRulesJson)
                 }
@@ -159,6 +217,83 @@ class NativeCore {
                 )
             }
             return buildFallbackConfig(profileYaml, mixedPort, controllerPort)
+        }
+
+        fun safeResolveEffectiveRulesChecked(
+            baseRulesJson: String,
+            customRulesJson: String,
+        ): Result<List<String>> {
+            if (!isLoaded) {
+                return Result.failure(IllegalStateException("Native core library not loaded"))
+            }
+            val raw = try {
+                resolveEffectiveRulesChecked(baseRulesJson, customRulesJson)
+            } catch (e: UnsatisfiedLinkError) {
+                return runCatching {
+                    val legacy = resolveEffectiveRules(baseRulesJson, customRulesJson) ?: "[]"
+                    json.decodeFromString<List<String>>(legacy)
+                }
+            }
+            if (raw.isNullOrBlank()) {
+                return Result.failure(IllegalStateException("Failed to resolve effective rules"))
+            }
+            return runCatching {
+                val parsed = json.decodeFromString<RulesCheckedResultDto>(raw)
+                if (parsed.ok) {
+                    parsed.rules
+                } else {
+                    throw IllegalStateException(parsed.error ?: "Failed to resolve effective rules")
+                }
+            }
+        }
+
+        fun safeParseBaseRulesFromYaml(profileYaml: String): String {
+            if (!isLoaded) return "[]"
+            return runCatching { parseBaseRulesFromYaml(profileYaml) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: "[]"
+        }
+
+        fun safeSerializeRulesToYaml(visualRulesJson: String): Result<String> {
+            if (!isLoaded) {
+                return Result.failure(IllegalStateException("Native core library not loaded"))
+            }
+            val raw = runCatching { serializeRulesToYaml(visualRulesJson) }.getOrNull()
+                ?: return Result.failure(IllegalStateException("Failed to serialize rules to YAML"))
+            return runCatching {
+                val parsed = json.decodeFromString<ConfigBuildResultDto>(raw)
+                if (parsed.ok && parsed.yaml != null) {
+                    parsed.yaml
+                } else {
+                    throw IllegalStateException(parsed.error ?: "Failed to serialize rules to YAML")
+                }
+            }
+        }
+
+        fun safeParseYamlToVisualRules(yamlText: String, baseRulesJson: String): Result<String> {
+            if (!isLoaded) {
+                return Result.failure(IllegalStateException("Native core library not loaded"))
+            }
+            val raw = runCatching { parseYamlToVisualRules(yamlText, baseRulesJson) }.getOrNull()
+                ?: return Result.failure(IllegalStateException("Failed to parse rules YAML"))
+            return runCatching {
+                val obj = json.decodeFromString<JsonObject>(raw)
+                if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+                    obj["rules"]?.toString() ?: "[]"
+                } else {
+                    val err = obj["error"]?.jsonPrimitive?.contentOrNull ?: "Invalid YAML"
+                    throw IllegalStateException(err)
+                }
+            }
+        }
+
+        fun safeCollectProxyGroupsFromYaml(profileYaml: String): List<String> {
+            if (!isLoaded) return listOf("DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL")
+            val raw = runCatching { collectProxyGroupsFromYaml(profileYaml) }.getOrNull()
+            if (raw.isNullOrBlank()) return listOf("DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL")
+            return runCatching { json.decodeFromString<List<String>>(raw) }
+                .getOrDefault(listOf("DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL"))
         }
 
         fun safeParseOfflineProxies(
@@ -279,6 +414,28 @@ class NativeCore {
                     "Некорректные настройки: ${trimmed.substringAfter(':').trim()}"
                 trimmed.startsWith("Invalid customRules JSON:") ->
                     "Некорректный JSON пользовательских правил: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Unknown rule type:") ->
+                    "Неизвестный тип правила: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "Rule type is required" ->
+                    "Укажите тип правила"
+                trimmed == "Proxy target is required" ->
+                    "Укажите целевой прокси или группу"
+                trimmed == "Proxy target cannot contain commas or control characters" ->
+                    "Целевой прокси не может содержать запятые или управляющие символы"
+                trimmed.startsWith("Unsupported rule parameter:") ->
+                    "Неподдерживаемый параметр правила: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("SUB-RULE payload must be wrapped") ->
+                    "Значение SUB-RULE должно быть в скобках, например (NETWORK,tcp)"
+                trimmed.startsWith("Invalid SUB-RULE inner rule:") ->
+                    "Некорректное внутреннее правило SUB-RULE: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Invalid logical clause:") ->
+                    "Некорректное условие в логическом правиле: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "Profile YAML is empty" ->
+                    "YAML профиля пуст"
+                trimmed == "Profile YAML must be a mapping" ->
+                    "YAML профиля должен быть словарём"
+                trimmed.startsWith("Port collision:") ->
+                    "Конфликт портов: ${trimmed.substringAfter(':').trim()}"
                 trimmed == "Validation failed" ->
                     "Ошибка проверки правила"
                 else -> raw
@@ -441,5 +598,19 @@ data class ParsedMihomoLog(
 @Serializable
 private data class RuleValidationDto(
     val valid: Boolean = false,
+    val error: String? = null,
+)
+
+@Serializable
+private data class ConfigBuildResultDto(
+    val ok: Boolean = false,
+    val yaml: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+private data class RulesCheckedResultDto(
+    val ok: Boolean = false,
+    val rules: List<String> = emptyList(),
     val error: String? = null,
 )

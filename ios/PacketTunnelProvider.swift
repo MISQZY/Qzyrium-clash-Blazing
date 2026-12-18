@@ -17,16 +17,23 @@ final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
         let settingsJson = (options?["settingsJson"] as? String) ?? ""
         let customRulesJson = (options?["customRulesJson"] as? String) ?? "[]"
 
-        guard !profileYaml.isEmpty,
-              let renderedConfig = QzyriumNativeBridge.buildConfigWithSettings(
-                  profileYaml: profileYaml,
-                  settingsJson: settingsJson,
-                  customRulesJson: customRulesJson
-              )
-        else {
+        guard !profileYaml.isEmpty else {
             completionHandler(NSError(domain: "com.qzyrium.vpn", code: 1001, userInfo: [
-                NSLocalizedDescriptionKey: "Active profile YAML is empty or invalid."
+                NSLocalizedDescriptionKey: "Active profile YAML is empty."
             ]))
+            return
+        }
+
+        let renderedConfig: String
+        switch QzyriumNativeBridge.buildConfigWithSettingsResult(
+            profileYaml: profileYaml,
+            settingsJson: settingsJson,
+            customRulesJson: customRulesJson
+        ) {
+        case .success(let yaml):
+            renderedConfig = yaml
+        case .failure(let error):
+            completionHandler(error)
             return
         }
 

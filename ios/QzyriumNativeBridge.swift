@@ -50,6 +50,40 @@ public enum QzyriumNativeBridge {
         }
     }
 
+    public static func buildConfigWithSettingsResult(
+        profileYaml: String,
+        settingsJson: String = "",
+        customRulesJson: String = "[]"
+    ) -> Result<String, NSError> {
+        guard !containsInteriorNul(profileYaml, settingsJson, customRulesJson) else {
+            return .failure(NSError(domain: "com.qzyrium.vpn", code: 1002, userInfo: [
+                NSLocalizedDescriptionKey: "Input contains an unexpected NUL byte."
+            ]))
+        }
+        let rawJson = profileYaml.withCString { cYaml in
+            settingsJson.withCString { cSettings in
+                customRulesJson.withCString { cRules in
+                    takeCString(qzyrium_build_config_with_settings_result(cYaml, cSettings, cRules))
+                }
+            }
+        }
+        guard let rawJson,
+              let data = rawJson.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return .failure(NSError(domain: "com.qzyrium.vpn", code: 1001, userInfo: [
+                NSLocalizedDescriptionKey: "Failed to build Mihomo configuration from profile YAML."
+            ]))
+        }
+        if let ok = obj["ok"] as? Bool, ok, let yaml = obj["yaml"] as? String, !yaml.isEmpty {
+            return .success(yaml)
+        }
+        let message = (obj["error"] as? String) ?? "Failed to build Mihomo configuration from profile YAML."
+        return .failure(NSError(domain: "com.qzyrium.vpn", code: 1001, userInfo: [
+            NSLocalizedDescriptionKey: message
+        ]))
+    }
+
     public static func parseOfflineProxies(
         profileYaml: String,
         runDir: String,
@@ -92,6 +126,101 @@ public enum QzyriumNativeBridge {
             customRulesJson.withCString { cCustom in
                 takeCString(qzyrium_resolve_effective_rules(cBase, cCustom)) ?? "[]"
             }
+        }
+    }
+
+    public static func resolveEffectiveRulesChecked(
+        baseRulesJson: String,
+        customRulesJson: String
+    ) -> Result<[String], NSError> {
+        guard !containsInteriorNul(baseRulesJson, customRulesJson) else {
+            return .failure(NSError(domain: "com.qzyrium.vpn", code: 1002, userInfo: [
+                NSLocalizedDescriptionKey: "Input contains an unexpected NUL byte."
+            ]))
+        }
+        let rawJson = baseRulesJson.withCString { cBase in
+            customRulesJson.withCString { cCustom in
+                takeCString(qzyrium_resolve_effective_rules_checked(cBase, cCustom))
+            }
+        }
+        guard let rawJson,
+              let data = rawJson.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return .failure(NSError(domain: "com.qzyrium.vpn", code: 1003, userInfo: [
+                NSLocalizedDescriptionKey: "Failed to resolve effective rules."
+            ]))
+        }
+        if let ok = obj["ok"] as? Bool, ok, let rules = obj["rules"] as? [String] {
+            return .success(rules)
+        }
+        let message = (obj["error"] as? String) ?? "Failed to resolve effective rules."
+        return .failure(NSError(domain: "com.qzyrium.vpn", code: 1003, userInfo: [
+            NSLocalizedDescriptionKey: message
+        ]))
+    }
+
+    public static func parseBaseRulesFromYaml(_ profileYaml: String) -> String {
+        guard !containsInteriorNul(profileYaml) else { return "[]" }
+        return profileYaml.withCString { cYaml in
+            takeCString(qzyrium_parse_base_rules_from_yaml(cYaml)) ?? "[]"
+        }
+    }
+
+    public static func mergeRuleOverrides(
+        baseRulesJson: String,
+        customRulesJson: String
+    ) -> String {
+        guard !containsInteriorNul(baseRulesJson, customRulesJson) else {
+            return #"{"ok":false,"error":"Invalid input"}"#
+        }
+        return baseRulesJson.withCString { cBase in
+            customRulesJson.withCString { cCustom in
+                takeCString(qzyrium_merge_rule_overrides(cBase, cCustom))
+                    ?? #"{"ok":false,"error":"Merge failed"}"#
+            }
+        }
+    }
+
+    public static func toCustomRules(_ visualRulesJson: String) -> String {
+        guard !containsInteriorNul(visualRulesJson) else {
+            return #"{"ok":false,"error":"Invalid input"}"#
+        }
+        return visualRulesJson.withCString { cVis in
+            takeCString(qzyrium_to_custom_rules(cVis))
+                ?? #"{"ok":false,"error":"Conversion failed"}"#
+        }
+    }
+
+    public static func serializeRulesToYaml(_ visualRulesJson: String) -> String {
+        guard !containsInteriorNul(visualRulesJson) else {
+            return #"{"ok":false,"error":"Invalid input"}"#
+        }
+        return visualRulesJson.withCString { cVis in
+            takeCString(qzyrium_serialize_rules_to_yaml(cVis))
+                ?? #"{"ok":false,"error":"Serialization failed"}"#
+        }
+    }
+
+    public static func parseYamlToVisualRules(
+        yamlText: String,
+        baseRulesJson: String
+    ) -> String {
+        guard !containsInteriorNul(yamlText, baseRulesJson) else {
+            return #"{"ok":false,"error":"Invalid input"}"#
+        }
+        return yamlText.withCString { cYaml in
+            baseRulesJson.withCString { cBase in
+                takeCString(qzyrium_parse_yaml_to_visual_rules(cYaml, cBase))
+                    ?? #"{"ok":false,"error":"Parse failed"}"#
+            }
+        }
+    }
+
+    public static func collectProxyGroupsFromYaml(_ profileYaml: String) -> String {
+        guard !containsInteriorNul(profileYaml) else { return "[]" }
+        return profileYaml.withCString { cYaml in
+            takeCString(qzyrium_collect_proxy_groups_from_yaml(cYaml)) ?? "[]"
         }
     }
 
