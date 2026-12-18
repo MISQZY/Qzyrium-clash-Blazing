@@ -113,6 +113,7 @@ pub struct ProfilesPageView {
     rule_editor_loaded_id: Option<String>,
     rule_yaml_mode: bool,
     rule_yaml_input: Entity<EditorState>,
+    rule_yaml_snapshot: String,
     rule_type_idx: usize,
     rule_payload_input: Entity<InputState>,
     rule_target_idx: usize,
@@ -214,6 +215,7 @@ impl ProfilesPageView {
             rule_editor_loaded_id: None,
             rule_yaml_mode: false,
             rule_yaml_input,
+            rule_yaml_snapshot: String::new(),
             rule_type_idx: 1, // DOMAIN-SUFFIX
             rule_payload_input,
             rule_target_idx: 0,
@@ -296,6 +298,7 @@ impl Render for ProfilesPageView {
         if rule_editor_id != self.rule_editor_loaded_id {
             self.rule_editor_loaded_id = rule_editor_id.clone();
             self.rule_yaml_mode = false;
+            self.rule_yaml_snapshot.clear();
             self.editing_rule_id = None;
             self.edit_open_t = 1.0;
             self.closing_edit_rule_id = None;
@@ -2873,7 +2876,6 @@ impl ProfilesPageView {
         let rules = s.visual_rules.clone();
         let targets = s.rule_editor_targets.clone();
         let emoji_rc = Rc::new(s.emoji_paths.clone());
-        let rule_editor_dirty = s.rule_editor_dirty;
         let rule_editor_error = s.rule_editor_error.clone();
         let discard_confirm = self.rule_discard_confirm;
         let yaml_mode = self.rule_yaml_mode;
@@ -3015,12 +3017,17 @@ impl ProfilesPageView {
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         if this.rule_yaml_mode {
                                                             let yaml = this.rule_yaml_input.read(cx).value().to_string();
+                                                            if yaml == this.rule_yaml_snapshot {
+                                                                this.rule_yaml_mode = false;
+                                                                cx.notify();
+                                                                return;
+                                                            }
                                                             let base = this.state.read(cx).visual_base_rules.clone();
                                                             match parse_yaml_to_visual_rules(&yaml, &base) {
                                                                 Ok(parsed) => {
                                                                     this.state.update(cx, |s, cx| {
                                                                         s.visual_rules = parsed;
-                                                                        s.rule_editor_dirty = true;
+                                                                        s.sync_rule_editor_dirty();
                                                                         cx.notify();
                                                                     });
                                                                     this.editing_rule_id = None;
@@ -3057,6 +3064,7 @@ impl ProfilesPageView {
                                                             this.rule_yaml_input.update(cx, |inp, cx| {
                                                                 inp.set_value(yaml, window, cx);
                                                             });
+                                                            this.rule_yaml_snapshot = this.rule_yaml_input.read(cx).value().to_string();
                                                             this.editing_rule_id = None;
                                                             this.closing_edit_rule_id = None;
                                                             this.edit_anim_gen = this.edit_anim_gen.wrapping_add(1);
@@ -3074,7 +3082,8 @@ impl ProfilesPageView {
                                             .rounded(px(6.0))
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if rule_editor_dirty && !this.rule_discard_confirm {
+                                                let dirty = this.is_rule_editor_dirty(cx);
+                                                if dirty && !this.rule_discard_confirm {
                                                     this.rule_discard_confirm = true;
                                                     cx.notify();
                                                 } else {
@@ -3966,7 +3975,7 @@ impl ProfilesPageView {
                                                                                         }
                                                                                     }
                                                                                     s.visual_rules.insert(insert_idx, moved);
-                                                                                    s.rule_editor_dirty = true;
+                                                                                    s.sync_rule_editor_dirty();
                                                                                     cx.notify();
                                                                                 }
                                                                             });
@@ -4110,7 +4119,7 @@ impl ProfilesPageView {
                                                                                             st_en.update(cx, |s, cx| {
                                                                                                 if let Some(item) = s.visual_rules.get_mut(orig_idx) {
                                                                                                     item.enabled = !item.enabled;
-                                                                                                    s.rule_editor_dirty = true;
+                                                                                                    s.sync_rule_editor_dirty();
                                                                                                     cx.notify();
                                                                                                 }
                                                                                             });
@@ -4139,7 +4148,7 @@ impl ProfilesPageView {
                                                                                                         if orig_idx.abs_diff(target_idx) > 1 {
                                                                                                             s.visual_rules[orig_idx].is_moved = true;
                                                                                                         }
-                                                                                                        s.rule_editor_dirty = true;
+                                                                                                        s.sync_rule_editor_dirty();
                                                                                                         cx.notify();
                                                                                                     }
                                                                                                 });
@@ -4165,7 +4174,7 @@ impl ProfilesPageView {
                                                                                                         if orig_idx.abs_diff(target_idx) > 1 {
                                                                                                             s.visual_rules[orig_idx].is_moved = true;
                                                                                                         }
-                                                                                                        s.rule_editor_dirty = true;
+                                                                                                        s.sync_rule_editor_dirty();
                                                                                                         cx.notify();
                                                                                                     }
                                                                                                 });
@@ -4193,7 +4202,7 @@ impl ProfilesPageView {
                                                                                                         s.visual_rules[p_idx].is_deleted = !s.visual_rules[p_idx].is_deleted;
                                                                                                         removed_or_deleted = s.visual_rules[p_idx].is_deleted;
                                                                                                     }
-                                                                                                    s.rule_editor_dirty = true;
+                                                                                                    s.sync_rule_editor_dirty();
                                                                                                     cx.notify();
                                                                                                 }
                                                                                             });
@@ -4306,7 +4315,7 @@ impl ProfilesPageView {
                                                 .text_color(p.foreground)
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if rule_editor_dirty {
+                                                    if this.is_rule_editor_dirty(cx) {
                                                         this.rule_discard_confirm = true;
                                                         cx.notify();
                                                     } else {
@@ -4331,8 +4340,21 @@ impl ProfilesPageView {
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.rule_discard_confirm = false;
+                                                let has_error_or_quarantine = {
+                                                    let s = this.state.read(cx);
+                                                    s.rule_editor_error.is_some()
+                                                        || s.visual_rules.iter().any(|r| r.validation_error.is_some())
+                                                };
+                                                if !this.is_rule_editor_dirty(cx) && !has_error_or_quarantine {
+                                                    st_save.update(cx, |s, cx| s.close_active_modal(cx));
+                                                    return;
+                                                }
                                                 if this.rule_yaml_mode {
                                                     let yaml = this.rule_yaml_input.read(cx).value().to_string();
+                                                    if yaml == this.rule_yaml_snapshot {
+                                                        st_save.update(cx, |s, cx| s.save_profile_visual_rules(cx));
+                                                        return;
+                                                    }
                                                     let base = this.state.read(cx).visual_base_rules.clone();
                                                     match parse_yaml_to_visual_rules(&yaml, &base) {
                                                         Ok(parsed) => {
@@ -4466,10 +4488,56 @@ impl ProfilesPageView {
                     .unwrap_or(s.visual_rules.len());
                 s.visual_rules.insert(match_idx, item);
             }
-            s.rule_editor_dirty = true;
+            s.sync_rule_editor_dirty();
             cx.notify();
         });
         self.rule_payload_input.update(cx, |inp, cx| inp.set_value("", window, cx));
+    }
+
+    fn is_rule_editor_dirty(&self, cx: &App) -> bool {
+        let s = self.state.read(cx);
+        if AppState::visual_rules_fingerprint(&s.visual_rules) != s.visual_rules_initial_fingerprint
+        {
+            return true;
+        }
+        if self.rule_yaml_mode {
+            let cur_yaml = self.rule_yaml_input.read(cx).value();
+            if cur_yaml.as_str() != self.rule_yaml_snapshot.as_str() {
+                return true;
+            }
+        }
+        if let Some(ref edit_id) = self.editing_rule_id {
+            if let Some(r) = s.visual_rules.iter().find(|item| &item.id == edit_id) {
+                let is_match = self.edit_rule_type.eq_ignore_ascii_case("MATCH");
+                let cur_payload = if is_match {
+                    String::new()
+                } else {
+                    self.edit_rule_payload_input.read(cx).value().trim().to_string()
+                };
+                let orig_no_resolve = r
+                    .additional_params
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case("no-resolve"))
+                    && supports_no_resolve(&r.rule_type);
+                let orig_src = r
+                    .additional_params
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case("src"))
+                    && supports_src(&r.rule_type);
+                let cur_no_resolve =
+                    self.edit_rule_no_resolve && supports_no_resolve(&self.edit_rule_type);
+                let cur_src = self.edit_rule_src && supports_src(&self.edit_rule_type);
+                if !r.rule_type.eq_ignore_ascii_case(self.edit_rule_type.trim())
+                    || r.payload.trim() != cur_payload
+                    || r.proxy.trim() != self.edit_rule_proxy.trim()
+                    || orig_no_resolve != cur_no_resolve
+                    || orig_src != cur_src
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn find_filtered_rule_pos(&self, rule_id: &str, cx: &App) -> Option<usize> {
@@ -4670,18 +4738,49 @@ impl ProfilesPageView {
 
         self.state.update(cx, |s, cx| {
             if let Some(item) = s.visual_rules.iter_mut().find(|r| r.id == rule_id) {
-                item.rule_type = rule_type_name.clone();
-                item.payload = payload;
-                item.proxy = proxy;
-                item.additional_params = additional_params;
-                if item.source_rule.is_none() {
-                    item.is_custom = true;
+                let orig_no_resolve = item
+                    .additional_params
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case("no-resolve"))
+                    && supports_no_resolve(&item.rule_type);
+                let orig_src = item
+                    .additional_params
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case("src"))
+                    && supports_src(&item.rule_type);
+                let new_no_resolve = self.edit_rule_no_resolve && supports_no_resolve(&rule_type_name);
+                let new_src = self.edit_rule_src && supports_src(&rule_type_name);
+                let changed = !item.rule_type.eq_ignore_ascii_case(&rule_type_name)
+                    || item.payload.trim() != payload
+                    || item.proxy.trim() != proxy
+                    || orig_no_resolve != new_no_resolve
+                    || orig_src != new_src
+                    || item.is_deleted
+                    || !item.enabled;
+                if changed {
+                    let mut preserved_extra: Vec<String> = item
+                        .additional_params
+                        .iter()
+                        .filter(|p| {
+                            !p.eq_ignore_ascii_case("no-resolve") && !p.eq_ignore_ascii_case("src")
+                        })
+                        .cloned()
+                        .collect();
+                    let mut merged_params = additional_params;
+                    merged_params.append(&mut preserved_extra);
+                    item.rule_type = rule_type_name.clone();
+                    item.payload = payload;
+                    item.proxy = proxy;
+                    item.additional_params = merged_params;
+                    if item.source_rule.is_none() {
+                        item.is_custom = true;
+                    }
+                    item.is_deleted = false;
+                    item.enabled = true;
+                    item.validation_error = None;
+                    s.sync_rule_editor_dirty();
+                    cx.notify();
                 }
-                item.is_deleted = false;
-                item.enabled = true;
-                item.validation_error = None;
-                s.rule_editor_dirty = true;
-                cx.notify();
             }
         });
         let closing_id = self.editing_rule_id.take();

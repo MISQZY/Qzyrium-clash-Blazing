@@ -641,6 +641,7 @@ pub struct AppState {
     pub rule_type_filter: String,
     pub visual_rules: Vec<VisualRuleItem>,
     pub visual_base_rules: Vec<VisualRuleItem>,
+    pub visual_rules_initial_fingerprint: u64,
     pub rule_editor_targets: Vec<String>,
     pub rule_editor_dirty: bool,
     pub rule_editor_error: Option<String>,
@@ -773,6 +774,7 @@ impl AppState {
             rule_type_filter: "all".to_string(),
             visual_rules: Vec::new(),
             visual_base_rules: Vec::new(),
+            visual_rules_initial_fingerprint: 0,
             rule_editor_targets: vec![
                 "DIRECT".into(),
                 "REJECT".into(),
@@ -3107,6 +3109,29 @@ impl AppState {
         .detach();
     }
 
+    /// Deterministic semantic fingerprint of the visual rule list so dirty detection
+    /// accurately reflects real changes (and clears automatically if a user reverts an edit).
+    pub fn visual_rules_fingerprint(rules: &[VisualRuleItem]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        rules.len().hash(&mut h);
+        for r in rules {
+            r.rule_type.hash(&mut h);
+            r.payload.hash(&mut h);
+            r.proxy.hash(&mut h);
+            r.additional_params.hash(&mut h);
+            r.is_deleted.hash(&mut h);
+            r.enabled.hash(&mut h);
+            r.validation_error.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    pub fn sync_rule_editor_dirty(&mut self) {
+        self.rule_editor_dirty =
+            Self::visual_rules_fingerprint(&self.visual_rules) != self.visual_rules_initial_fingerprint;
+    }
+
     pub fn open_profile_rule_editor(&mut self, profile_id: String, cx: &mut Context<Self>) {
         self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
         let gen = self.modal_open_gen;
@@ -3141,6 +3166,7 @@ impl AppState {
                         let targets = collect_proxy_groups_from_yaml(&yaml);
                         s.closing_dialog = None;
                         s.visual_base_rules = base;
+                        s.visual_rules_initial_fingerprint = Self::visual_rules_fingerprint(&merged);
                         s.visual_rules = merged;
                         s.rule_editor_targets = targets;
                         s.rule_editor_dirty = false;
@@ -3191,6 +3217,7 @@ impl AppState {
                 match res {
                     Ok((updated, quarantined_count)) => {
                         let merged = merge_rule_overrides(&s.visual_base_rules, &updated.custom_rules);
+                        s.visual_rules_initial_fingerprint = Self::visual_rules_fingerprint(&merged);
                         s.visual_rules = merged;
                         if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id) {
                             *p = updated;
@@ -4996,7 +5023,10 @@ impl AppState {
                 self.profiles_ui.rule_editor_profile_id = None;
                 self.visual_base_rules = Default::default();
                 self.visual_rules = Default::default();
+                self.visual_rules_initial_fingerprint = 0;
                 self.rule_editor_targets = Default::default();
+                self.rule_editor_dirty = false;
+                self.rule_editor_error = None;
             }
             "file-editor-backdrop" => {
                 self.profiles_ui.editor_dialog_id = None;
@@ -5012,5 +5042,44 @@ impl AppState {
             "add-prof-backdrop" => self.profiles_ui.add_dialog_open = false,
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod rule_editor_dirty_tests {
+    use super::AppState;
+    use qzyrium_core::rule_editor::{parse_base_rules_from_yaml, parse_yaml_to_visual_rules, serialize_rules_to_yaml};
+
+    #[test]
+    fn fingerprint_stays_clean_for_no_op_and_reverted_edits() {
+        let yaml = "rules:\n  - DOMAIN-SUFFIX,google.com,DIRECT\n  - RULE-SET,private,DIRECT,no-resolve\n  - MATCH,PROXY\n";
+        let base = parse_base_rules_from_yaml(yaml);
+        let initial = AppState::visual_rules_fingerprint(&base);
+
+        // Untouched YAML round-trip keeps the exact same fingerprint.
+        let mut rules = base.clone();
+        let serialized = serialize_rules_to_yaml(&rules);
+        let reparsed = parse_yaml_to_visual_rules(&serialized, &base).expect("valid yaml");
+        assert_eq!(AppState::visual_rules_fingerprint(&reparsed), initial);
+
+        // Toggle off -> dirty, toggle back on -> clean.
+        rules[0].enabled = false;
+        assert_ne!(AppState::visual_rules_fingerprint(&rules), initial);
+        rules[0].enabled = true;
+        assert_eq!(AppState::visual_rules_fingerprint(&rules), initial);
+
+        // Swap -> dirty, swap back -> clean (even if `is_moved` was flipped).
+        rules.swap(0, 1);
+        rules[0].is_moved = true;
+        assert_ne!(AppState::visual_rules_fingerprint(&rules), initial);
+        rules.swap(0, 1);
+        rules[0].is_moved = true;
+        assert_eq!(AppState::visual_rules_fingerprint(&rules), initial);
+
+        // Soft-delete -> dirty, restore -> clean.
+        rules[1].is_deleted = true;
+        assert_ne!(AppState::visual_rules_fingerprint(&rules), initial);
+        rules[1].is_deleted = false;
+        assert_eq!(AppState::visual_rules_fingerprint(&rules), initial);
     }
 }
