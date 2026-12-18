@@ -299,6 +299,9 @@ fun DashboardScreen(
             val isCollapsedLayerVisible by remember {
                 derivedStateOf { sheetProgress.value < 0.45f }
             }
+            val isExpandedLayerActive by remember {
+                derivedStateOf { sheetProgress.value > 0.02f }
+            }
 
             val dragModifier = Modifier.pointerInput(travelPx) {
                 val velocityTracker = VelocityTracker()
@@ -385,6 +388,7 @@ fun DashboardScreen(
                             onToggleVpn = onToggleVpn,
                             onNavigate = onNavigate,
                             compact = true,
+                            liveMetricsActive = isExpandedLayerActive,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState()),
@@ -595,6 +599,7 @@ private fun DesktopControlPanelBody(
     onNavigate: (NavDestination) -> Unit,
     compact: Boolean,
     modifier: Modifier = Modifier,
+    liveMetricsActive: Boolean = true,
 ) {
     val c = LocalQzyriumColors.current
     val running = state.vpn.state == VpnConnectionState.CONNECTED
@@ -638,7 +643,7 @@ private fun DesktopControlPanelBody(
             )
 
             SessionDurationText(
-                connected = running,
+                connected = running && liveMetricsActive,
                 connectedSinceMs = state.vpn.connectedSinceMs,
                 fontSize = if (compact) 21.sp else 24.sp,
                 inactiveAlpha = 0.18f,
@@ -661,7 +666,7 @@ private fun DesktopControlPanelBody(
                 maxLines = 1,
             )
 
-            SessionTrafficColumns(running = running)
+            SessionTrafficColumns(running = running && liveMetricsActive)
         }
 
         // 3. Proxy Node Selector (moved cleanly inside main panel)

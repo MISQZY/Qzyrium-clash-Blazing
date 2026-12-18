@@ -137,6 +137,7 @@ class QzyriumVpnService : VpnService() {
         }
 
         private fun publishTraffic(next: VpnTrafficSnapshot) {
+            if (_traffic.value == next) return
             _traffic.value = next
             broadcastTraffic(next)
         }
@@ -244,23 +245,41 @@ class QzyriumVpnService : VpnService() {
     private var screenReceiverRegistered: Boolean = false
     private var networkCallbackRegistered: Boolean = false
 
+    @Volatile
+    private var lastUnderlyingNetwork: Network? = null
+
+    private fun updateUnderlyingNetwork(network: Network?, closeStaleOnSwitch: Boolean) {
+        val prev = lastUnderlyingNetwork
+        if (network == prev) return
+        lastUnderlyingNetwork = network
+        runCatching {
+            setUnderlyingNetworks(if (network != null) arrayOf(network) else null)
+        }
+        if (closeStaleOnSwitch && prev != null && network != null && _snapshot.value.state == VpnConnectionState.CONNECTED) {
+            // Drop dead sockets bound to the previous interface (e.g. Wi-Fi -> 5G handoff)
+            // so apps reconnect immediately instead of spinning retries against timed-out sockets.
+            scope.launch {
+                apiClient.closeAllConnections()
+            }
+        }
+    }
+
     private val underlyingNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            runCatching { setUnderlyingNetworks(arrayOf(network)) }
+            updateUnderlyingNetwork(network, closeStaleOnSwitch = true)
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
             if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                runCatching { setUnderlyingNetworks(arrayOf(network)) }
+                updateUnderlyingNetwork(network, closeStaleOnSwitch = true)
             }
         }
 
         override fun onLost(network: Network) {
+            if (lastUnderlyingNetwork != network) return
             val cm = getSystemService(ConnectivityManager::class.java)
-            val fallback = cm?.activeNetwork
-            runCatching {
-                setUnderlyingNetworks(if (fallback != null) arrayOf(fallback) else null)
-            }
+            val fallback = cm?.activeNetwork?.takeIf { it != network }
+            updateUnderlyingNetwork(fallback, closeStaleOnSwitch = true)
         }
     }
 
@@ -274,7 +293,7 @@ class QzyriumVpnService : VpnService() {
         runCatching {
             cm.registerNetworkCallback(req, underlyingNetworkCallback)
             networkCallbackRegistered = true
-            cm.activeNetwork?.let { setUnderlyingNetworks(arrayOf(it)) }
+            updateUnderlyingNetwork(cm.activeNetwork, closeStaleOnSwitch = false)
         }
     }
 
@@ -283,6 +302,7 @@ class QzyriumVpnService : VpnService() {
         val cm = getSystemService(ConnectivityManager::class.java)
         runCatching { cm?.unregisterNetworkCallback(underlyingNetworkCallback) }
         networkCallbackRegistered = false
+        lastUnderlyingNetwork = null
         runCatching { setUnderlyingNetworks(null) }
     }
 
@@ -709,26 +729,24 @@ class QzyriumVpnService : VpnService() {
             if (settings.ipv6) {
                 builder.addAddress("fdfe:dcba:9876::1", 126)
                 builder.addRoute("::", 0)
-            } else {
-                // Sinkhole IPv6 into TUN while HevTunBridge keeps IPv6 disabled/dropped so
-                // IPv6 traffic cannot leak outside the VPN on dual-stack Wi-Fi / 5G networks.
-                runCatching {
-                    builder.addAddress("fd00:1::1", 128)
-                    builder.addRoute("::", 0)
-                }
             }
+            // When IPv6 is disabled, omit IPv6 address/route and do not call allowFamily(AF_INET6).
+            // Android's VpnService natively blocks IPv6 with immediate ENETUNREACH (zero IPv6 leak,
+            // zero AAAA queries, zero SYN retransmission storms against a TUN blackhole).
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 // Keep multicast, broadcast, and link-local discovery traffic (mDNS/SSDP/IGMP)
                 // out of tun0 so LAN chatter never wakes hev-socks5-tunnel + Mihomo in the background.
-                val excludeCidrs = listOf(
+                val excludeCidrs = mutableListOf(
                     "169.254.0.0" to 16,
                     "224.0.0.0" to 4,
                     "240.0.0.0" to 4,
                     "255.255.255.255" to 32,
-                    "fe80::" to 10,
-                    "ff00::" to 8,
                 )
+                if (settings.ipv6) {
+                    excludeCidrs.add("fe80::" to 10)
+                    excludeCidrs.add("ff00::" to 8)
+                }
                 for ((addr, prefix) in excludeCidrs) {
                     runCatching {
                         builder.excludeRoute(IpPrefix(InetAddress.getByName(addr), prefix))
@@ -737,7 +755,11 @@ class QzyriumVpnService : VpnService() {
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                builder.setMetered(false)
+                // Inherit actual cellular/Wi-Fi metered status so Android does not trigger
+                // unmetered cloud backups / Play Store updates / media prefetch over LTE/5G.
+                val cm = getSystemService(ConnectivityManager::class.java)
+                val isMetered = cm?.isActiveNetworkMetered == true
+                builder.setMetered(isMetered)
             }
 
             // VpnService.Builder forbids mixing addAllowedApplication and addDisallowedApplication.

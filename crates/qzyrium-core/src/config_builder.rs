@@ -275,11 +275,29 @@ impl ActiveConfigBuilder {
             }
             if let Some(providers) = doc.get_mut("proxy-providers").and_then(|v| v.as_object_mut()) {
                 for (_name, prov) in providers.iter_mut() {
-                    if let Some(hc) = prov.get_mut("health-check").and_then(|v| v.as_object_mut()) {
-                        hc.insert("lazy".to_string(), json!(true));
-                        if let Some(interval) = hc.get("interval").and_then(|v| v.as_u64()) {
-                            if interval > 0 && interval < 600 {
-                                hc.insert("interval".to_string(), json!(600));
+                    if let Some(obj) = prov.as_object_mut() {
+                        if let Some(interval) = obj.get("interval").and_then(|v| v.as_u64()) {
+                            if interval > 0 && interval < 21600 {
+                                obj.insert("interval".to_string(), json!(21600));
+                            }
+                        }
+                        if let Some(hc) = obj.get_mut("health-check").and_then(|v| v.as_object_mut()) {
+                            hc.insert("lazy".to_string(), json!(true));
+                            if let Some(interval) = hc.get("interval").and_then(|v| v.as_u64()) {
+                                if interval > 0 && interval < 600 {
+                                    hc.insert("interval".to_string(), json!(600));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(rule_providers) = doc.get_mut("rule-providers").and_then(|v| v.as_object_mut()) {
+                for (_name, prov) in rule_providers.iter_mut() {
+                    if let Some(obj) = prov.as_object_mut() {
+                        if let Some(interval) = obj.get("interval").and_then(|v| v.as_u64()) {
+                            if interval > 0 && interval < 21600 {
+                                obj.insert("interval".to_string(), json!(21600));
                             }
                         }
                     }
@@ -611,10 +629,17 @@ proxy-providers:
   sub:
     type: http
     url: https://example.com/sub.yaml
+    interval: 600
     health-check:
       enable: true
       interval: 120
       lazy: false
+rule-providers:
+  ads:
+    type: http
+    behavior: domain
+    url: https://example.com/ads.yaml
+    interval: 1800
 rules:
   - MATCH,Auto
 "#;
@@ -641,7 +666,9 @@ rules:
         assert_eq!(parsed["profile"]["store-fake-ip"], false);
         assert_eq!(parsed["proxy-groups"][0]["lazy"], true);
         assert_eq!(parsed["proxy-groups"][0]["interval"], 600);
+        assert_eq!(parsed["proxy-providers"]["sub"]["interval"], 21600);
         assert_eq!(parsed["proxy-providers"]["sub"]["health-check"]["lazy"], true);
         assert_eq!(parsed["proxy-providers"]["sub"]["health-check"]["interval"], 600);
+        assert_eq!(parsed["rule-providers"]["ads"]["interval"], 21600);
     }
 }
