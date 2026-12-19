@@ -74,9 +74,37 @@ def verify_sha256(data: bytes, expected_hex: str | None, label: str) -> None:
     print(f"Verified SHA-256 for {label}: {actual[:12]}…")
 
 
-def fetch_mihomo_android(abis: list[str]) -> None:
-    print("Fetching latest MetaCubeX/mihomo Android binaries...")
-    rel = json.loads(http_get_bytes("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"))
+def load_core_spec(
+    preset: str | None = None,
+    repo: str | None = None,
+    prefix: str | None = None,
+    tag: str | None = None,
+) -> tuple[str, str, str]:
+    lock = json.loads(RESOURCES_LOCK_PATH.read_text(encoding="utf-8"))
+    cfg = dict(lock.get("core") or {})
+    presets = cfg.get("presets") or {}
+    if preset:
+        if preset not in presets:
+            raise RuntimeError(f"Unknown core preset {preset!r} (available: {', '.join(sorted(presets))})")
+        cfg.update(presets[preset])
+    resolved_repo = (repo or cfg.get("repo") or "MetaCubeX/mihomo").strip()
+    resolved_prefix = (prefix or cfg.get("asset_prefix") or resolved_repo.split("/")[-1].lower()).strip()
+    resolved_tag = (tag or cfg.get("tag") or "latest").strip()
+    return resolved_repo, resolved_prefix, resolved_tag
+
+
+def fetch_mihomo_android(
+    abis: list[str],
+    core_spec: tuple[str, str, str] | None = None,
+) -> None:
+    repo, asset_prefix, wanted_tag = core_spec or load_core_spec()
+    print(f"Fetching {repo} ({wanted_tag}) Android binaries...")
+    endpoint = (
+        f"https://api.github.com/repos/{repo}/releases/latest"
+        if not wanted_tag or wanted_tag.lower() == "latest"
+        else f"https://api.github.com/repos/{repo}/releases/tags/{wanted_tag}"
+    )
+    rel = json.loads(http_get_bytes(endpoint))
     assets = rel.get("assets", [])
 
     # Load optional checksums.txt if present
@@ -90,10 +118,14 @@ def fetch_mihomo_android(abis: list[str]) -> None:
                     checksums[parts[-1].lstrip("*")] = parts[0].lower()
             break
 
+    esc = re.escape(asset_prefix)
     patterns = {
-        "arm64-v8a": re.compile(r"^mihomo-android-arm64-v8-v[\d.]+\.gz$"),
-        "armeabi-v7a": re.compile(r"^mihomo-android-armv7-v[\d.]+\.gz$"),
-        "x86_64": re.compile(r"^mihomo-android-amd64-compatible-v[\d.]+\.gz$|^mihomo-android-amd64-v[\d.]+\.gz$"),
+        "arm64-v8a": re.compile(rf"^{esc}-android-arm64-v8-v[\d.A-Za-z-]+\.gz$", re.IGNORECASE),
+        "armeabi-v7a": re.compile(rf"^{esc}-android-armv7-v[\d.A-Za-z-]+\.gz$", re.IGNORECASE),
+        "x86_64": re.compile(
+            rf"^{esc}-android-amd64-compatible-v[\d.A-Za-z-]+\.gz$|^{esc}-android-amd64-v[\d.A-Za-z-]+\.gz$",
+            re.IGNORECASE,
+        ),
     }
 
     for abi in abis:
@@ -104,22 +136,22 @@ def fetch_mihomo_android(abis: list[str]) -> None:
         if not asset:
             # Relaxed fallback excluding go1xx variants
             prefix = {
-                "arm64-v8a": "mihomo-android-arm64",
-                "armeabi-v7a": "mihomo-android-armv7",
-                "x86_64": "mihomo-android-amd64",
-            }[abi]
+                "arm64-v8a": f"{asset_prefix}-android-arm64",
+                "armeabi-v7a": f"{asset_prefix}-android-armv7",
+                "x86_64": f"{asset_prefix}-android-amd64",
+            }[abi].lower()
             asset = next(
                 (
                     a
                     for a in assets
-                    if a.get("name", "").startswith(prefix)
-                    and a.get("name", "").endswith(".gz")
-                    and "-go1" not in a.get("name", "")
+                    if a.get("name", "").lower().startswith(prefix)
+                    and a.get("name", "").lower().endswith(".gz")
+                    and "-go1" not in a.get("name", "").lower()
                 ),
                 None,
             )
         if not asset:
-            raise RuntimeError(f"Could not find Mihomo Android asset for ABI {abi}")
+            raise RuntimeError(f"Could not find {repo} Android asset for ABI {abi}")
 
         name = asset["name"]
         print(f"Downloading {name} -> jniLibs/{abi}/libmihomo.so")
@@ -313,6 +345,26 @@ def main() -> int:
         help="Optional directory with prebuilt mihomo-android-* binaries to bundle as libmihomo.so",
     )
     parser.add_argument(
+        "--core-preset",
+        default=os.environ.get("CORE_PRESET"),
+        help="Core preset from scripts/resources.lock.json (e.g. mihomo, prizrak)",
+    )
+    parser.add_argument(
+        "--core-repo",
+        default=os.environ.get("CORE_REPO"),
+        help="Override GitHub repository for Android core download (owner/repo)",
+    )
+    parser.add_argument(
+        "--core-prefix",
+        default=os.environ.get("CORE_PREFIX"),
+        help="Override release asset prefix (e.g. mihomo, prizrak-core)",
+    )
+    parser.add_argument(
+        "--core-tag",
+        default=os.environ.get("CORE_TAG"),
+        help="Override release tag (default: latest)",
+    )
+    parser.add_argument(
         "--hev-dir",
         type=Path,
         default=None,
@@ -332,7 +384,8 @@ def main() -> int:
         build_rust_jni(args.abis, args.release)
     copy_geo_assets()
     if args.fetch_deps:
-        fetch_mihomo_android(args.abis)
+        core_spec = load_core_spec(args.core_preset, args.core_repo, args.core_prefix, args.core_tag)
+        fetch_mihomo_android(args.abis, core_spec)
         fetch_hev_socks5_tunnel(args.abis, strict=args.release)
         fetch_geodata_assets()
     copy_mihomo_binaries(args.mihomo_dir, args.abis)

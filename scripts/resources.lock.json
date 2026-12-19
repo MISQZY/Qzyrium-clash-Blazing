@@ -1,5 +1,22 @@
 {
   "version": 1,
+  "core": {
+    "repo": "MetaCubeX/mihomo",
+    "asset_prefix": "mihomo",
+    "tag": "latest",
+    "presets": {
+      "mihomo": {
+        "repo": "MetaCubeX/mihomo",
+        "asset_prefix": "mihomo",
+        "tag": "latest"
+      },
+      "prizrak": {
+        "repo": "legiz-ru/Prizrak-Core",
+        "asset_prefix": "prizrak-core",
+        "tag": "latest"
+      }
+    }
+  },
   "geodata": {
     "commit": "7a54c461fff10e272c404c49a1d6dc3b9cc9a9f0",
     "files": [

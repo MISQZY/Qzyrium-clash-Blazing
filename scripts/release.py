@@ -45,7 +45,21 @@ def fetch(url, expected):
         return path.read_bytes()
 
 
-def latest_core():
+def resolve_core_spec(preset=None, repo=None, prefix=None, tag=None):
+    core_cfg = dict(LOCK.get("core") or {})
+    presets = core_cfg.get("presets") or {}
+    if preset:
+        if preset not in presets:
+            raise ValueError(f"Unknown core preset {preset!r} (available: {', '.join(sorted(presets))})")
+        core_cfg.update(presets[preset])
+    resolved_repo = (repo or core_cfg.get("repo") or "MetaCubeX/mihomo").strip()
+    resolved_prefix = (prefix or core_cfg.get("asset_prefix") or resolved_repo.split("/")[-1].lower()).strip()
+    resolved_tag = (tag or core_cfg.get("tag") or "latest").strip()
+    return resolved_repo, resolved_prefix, resolved_tag
+
+
+def latest_core(core_spec=None):
+    repo, asset_prefix, wanted_tag = core_spec or resolve_core_spec()
     cmd = [
         "curl.exe" if OS == "windows" else "curl", "-fsSL", "--proto", "=https",
         "--retry", "3", "--max-time", "60",
@@ -58,13 +72,18 @@ def latest_core():
         # Pass Authorization header via stdin config so token never appears in process argv
         cmd.extend(["-K", "-"])
         stdin_cfg = f'header = "Authorization: Bearer {token}"\n'.encode("utf-8")
-    cmd.append("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")
+    endpoint = (
+        f"https://api.github.com/repos/{repo}/releases/latest"
+        if not wanted_tag or wanted_tag.lower() == "latest"
+        else f"https://api.github.com/repos/{repo}/releases/tags/{wanted_tag}"
+    )
+    cmd.append(endpoint)
     release = json.loads(subprocess.check_output(cmd, input=stdin_cfg))
     tag = release["tag_name"]
-    filename = f"mihomo-{OS}-amd64-v1-{tag}" + (".zip" if OS == "windows" else ".gz")
+    filename = f"{asset_prefix}-{OS}-amd64-v1-{tag}" + (".zip" if OS == "windows" else ".gz")
     asset = next((a for a in release["assets"] if a["name"] == filename), None)
     if not asset or not (asset.get("digest") or "").startswith("sha256:"):
-        raise ValueError(f"No verified {filename} asset available. Supply --mihomo PATH.")
+        raise ValueError(f"No verified {filename} asset available in {repo}. Supply --mihomo PATH.")
     archive = fetch(asset["browser_download_url"], asset["digest"][7:])
     if OS == "windows":
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
@@ -73,25 +92,25 @@ def latest_core():
     return gzip.decompress(archive)
 
 
-def prepare_core(dest, source):
+def prepare_core(dest, source, core_spec=None):
     target = dest / "sidecar" / CORE
     target.parent.mkdir(parents=True, exist_ok=True)
     local = source or ROOT / "resources/sidecar" / CORE
     if not target.exists():
-        data = local.read_bytes() if source or local.is_file() else latest_core()
+        data = local.read_bytes() if source or local.is_file() else latest_core(core_spec)
         with target.open("xb") as stream:
             stream.write(data)
     if source and digest(target) != digest(source):
         raise ValueError(f"Existing {target} differs from {source}. Use a separate --dest.")
     target.chmod(0o755)
-    version = subprocess.check_output([target.resolve(), "-v"], timeout=30, text=True)
-    if "mihomo" not in version.lower():
-        raise ValueError(f"Invalid Mihomo executable: {target}")
-    print("Mihomo:", version.splitlines()[0], "SHA-256:", digest(target))
+    version = subprocess.check_output([target.resolve(), "-v"], timeout=30, text=True).strip()
+    if not version or not any(tok in version.lower() for tok in ("mihomo", "prizrak", "clash", "meta")):
+        raise ValueError(f"Invalid Mihomo-compatible executable: {target}")
+    print("Core:", version.splitlines()[0], "SHA-256:", digest(target))
 
 
-def prepare(dest, source=None):
-    prepare_core(dest, source)
+def prepare(dest, source=None, core_spec=None):
+    prepare_core(dest, source, core_spec)
     entries = [(Path("files") / g["name"], g) for g in LOCK["geodata"]["files"]]
     for rel, item in entries:
         target = dest / rel
@@ -230,10 +249,19 @@ def main():
     parser.add_argument("--tag", default=os.environ.get("RELEASE_TAG"))
     parser.add_argument("--dest", type=Path, default=ROOT / "resources")
     parser.add_argument("--mihomo", type=Path, default=os.environ.get("MIHOMO_BINARY"),
-                        help="Trusted local Mihomo executable for this build")
+                        help="Trusted local Mihomo-compatible executable for this build")
+    parser.add_argument("--core-preset", default=os.environ.get("CORE_PRESET"),
+                        help="Core preset from scripts/resources.lock.json (e.g. mihomo, prizrak)")
+    parser.add_argument("--core-repo", default=os.environ.get("CORE_REPO"),
+                        help="Override GitHub repository for core download (owner/repo)")
+    parser.add_argument("--core-prefix", default=os.environ.get("CORE_PREFIX"),
+                        help="Override release asset prefix (e.g. mihomo, prizrak-core)")
+    parser.add_argument("--core-tag", default=os.environ.get("CORE_TAG"),
+                        help="Override release tag (default: latest)")
     args = parser.parse_args()
+    core_spec = resolve_core_spec(args.core_preset, args.core_repo, args.core_prefix, args.core_tag)
     if args.command == "prepare":
-        prepare(args.dest, args.mihomo)
+        prepare(args.dest, args.mihomo, core_spec)
         return
     expected_tags = (f"desktop-v{VERSION}", f"v{VERSION}")
     if args.tag not in expected_tags:
