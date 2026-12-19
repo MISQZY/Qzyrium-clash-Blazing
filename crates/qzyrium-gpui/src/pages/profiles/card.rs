@@ -1,12 +1,16 @@
 use super::ProfilesPageView;
-use crate::components::{app_tooltip, lucide_icon, render_emoji_text};
+use crate::components::form::popover_menu_item;
+use crate::components::toolbar::icon_btn;
+use crate::components::{
+    app_tooltip, lucide_icon, pulse_alpha, render_emoji_text, spinning_icon,
+};
 use crate::format::{format_bytes_locale, format_unix_date, format_unix_timestamp};
 use crate::i18n::ActiveI18n;
-use crate::theme::ActiveQzyriumPalette;
+use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, deferred, div, img,
-    prelude::FluentBuilder as _, px,
+    Animation, AnimationExt, Context, Div, Hsla, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledImage, deferred, div,
+    img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use qzyrium_core::converter::compute_subscription_health;
@@ -101,15 +105,16 @@ impl ProfilesPageView {
             .when(is_activating && animate, |card| {
                 let primary = p.primary;
                 card.child(
-                    div().absolute().inset_0().rounded(px(12.0)).border_1()
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(12.0))
+                        .border_1()
                         .border_color(primary.opacity(0.65))
                         .with_animation(
                             "profile-switching",
                             Animation::new(std::time::Duration::from_millis(1600)).repeat(),
-                            |el, t| {
-                                let phase = 1.0 - (2.0 * t - 1.0).abs();
-                                el.opacity(0.25 + 0.70 * crate::components::cubic_bezier(phase, 0.42, 0.0, 0.58, 1.0))
-                            },
+                            |el, t| el.opacity(pulse_alpha(t, 1.0)),
                         ),
                 )
             })
@@ -232,37 +237,32 @@ impl ProfilesPageView {
                                         .when(!is_updating, |button| button.on_click(move |_, _, cx| {
                                             st_upd.update(cx, |s, cx| s.update_profile(id_upd.clone(), cx));
                                         }))
-                                        .child(if is_updating && animate {
-                                            crate::components::rotating_icon("refresh-spin", "refresh-cw", px(14.0), p.muted_foreground).into_any_element()
-                                        } else {
-                                            lucide_icon("refresh-cw", px(14.0), p.muted_foreground).into_any_element()
-                                        }),
+                                        .child(spinning_icon(
+                                            "refresh-spin",
+                                            "refresh-cw",
+                                            is_updating && animate,
+                                            px(14.0),
+                                            p.muted_foreground,
+                                        )),
                                 )
                             })
                             .child(
-                                div()
-                                    .id(SharedString::from(format!("prof-more-{}", pid_menu.clone())))
-                                    .size(px(28.0))
-                                    .rounded(px(7.0))
-                                    .bg(p.card.opacity(0.88))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .tooltip(app_tooltip(cx.t("profiles", "moreActions")))
-                                    .hover(move |st| st.bg(p.muted))
-                                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.open_menu_id.as_deref() == Some(pid_menu.as_str()) {
-                                            this.open_menu_id = None;
-                                        } else {
-                                            this.open_menu_id = Some(pid_menu.clone());
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(lucide_icon("ellipsis-vertical", px(14.0), p.muted_foreground)),
+                                icon_btn(
+                                    &p,
+                                    SharedString::from(format!("prof-more-{}", pid_menu.clone())),
+                                    "ellipsis-vertical",
+                                    28.0,
+                                )
+                                .tooltip(app_tooltip(cx.t("profiles", "moreActions")))
+                                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.open_menu_id.as_deref() == Some(pid_menu.as_str()) {
+                                        this.open_menu_id = None;
+                                    } else {
+                                        this.open_menu_id = Some(pid_menu.clone());
+                                    }
+                                    cx.notify();
+                                })),
                             )
                             // Overflow Menu Popover (deferred so it always paints above sibling cards & never clips)
                             .when(menu_open, |bar| {
@@ -287,134 +287,78 @@ impl ProfilesPageView {
                                             .flex()
                                             .flex_col()
                                             .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("prof-settings-{}", id_info.clone())))
-                                                    .px(px(10.0))
-                                                    .py(px(7.0))
-                                                    .rounded(px(6.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .text_xs()
-                                                    .whitespace_nowrap()
-                                                    .text_color(p.popover_foreground)
-                                                    .cursor_pointer()
-                                                    .hover(move |st| st.bg(p.muted))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_menu_id = None;
-                                                        st_info.update(cx, |s, cx| {
-                                                            s.profiles_ui.info_dialog_id = Some(id_info.clone());
-                                                            cx.notify();
-                                                        });
-                                                    }))
-                                                    .child(lucide_icon("sliders-horizontal", px(13.0), p.muted_foreground))
-                                                    .child(cx.t("profiles", "profileSettings")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("prof-file-{}", id_file.clone())))
-                                                    .px(px(10.0))
-                                                    .py(px(7.0))
-                                                    .rounded(px(6.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .text_xs()
-                                                    .whitespace_nowrap()
-                                                    .text_color(p.popover_foreground)
-                                                    .cursor_pointer()
-                                                    .hover(move |st| st.bg(p.muted))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_menu_id = None;
-                                                        st_file.update(cx, |s, cx| s.open_profile_editor(id_file.clone(), cx));
-                                                    }))
-                                                    .child(lucide_icon("file-code", px(13.0), p.muted_foreground))
-                                                    .child(cx.t("profiles", "editProfileFile")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("prof-diff-{}", id_diff.clone())))
-                                                    .px(px(10.0))
-                                                    .py(px(7.0))
-                                                    .rounded(px(6.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .text_xs()
-                                                    .whitespace_nowrap()
-                                                    .text_color(p.popover_foreground)
-                                                    .cursor_pointer()
-                                                    .hover(move |st| st.bg(p.muted))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_menu_id = None;
-                                                        st_diff.update(cx, |s, cx| s.open_profile_diff(id_diff.clone(), cx));
-                                                    }))
-                                                    .child(lucide_icon("git-compare", px(13.0), p.muted_foreground))
-                                                    .child(cx.t("networksettings", "configPreviewDiff")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("prof-toggle-mode-{}", pid.clone())))
-                                                    .px(px(10.0))
-                                                    .py(px(7.0))
-                                                    .rounded(px(6.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .text_xs()
-                                                    .whitespace_nowrap()
-                                                    .text_color(p.popover_foreground)
-                                                    .cursor_pointer()
-                                                    .hover(move |st| st.bg(p.muted))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_menu_id = None;
-                                                        let mut next = prof_for_mode.clone();
-                                                        next.display_mode = Some(if dm == "single" {
-                                                            "full".into()
-                                                        } else {
-                                                            "single".into()
-                                                        });
-                                                        st_mode.update(cx, |s, cx| s.save_profile_item(next, cx));
-                                                    }))
-                                                    .child(lucide_icon("layout-grid", px(13.0), p.muted_foreground))
-                                                    .child(if disp_mode == "single" {
-                                                        cx.t("profiles", "switchToFullMode")
-                                                    } else {
-                                                        cx.t("profiles", "switchToSingleMode")
-                                                    }),
-                                            )
-                                            .child(div().h(px(1.0)).my(px(2.0)).bg(p.border))
-                                            .child(
-                                                div()
-                                                    .id(SharedString::from(format!("prof-del-{}", id_del.clone())))
-                                                    .px(px(10.0))
-                                                    .py(px(7.0))
-                                                    .rounded(px(6.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(8.0))
-                                                    .text_xs()
-                                                    .whitespace_nowrap()
-                                                    .text_color(p.destructive)
-                                                    .cursor_pointer()
-                                                    .hover(move |st| {
-                                            st.bg(crate::theme::mix_hsla(
-                                                p.destructive,
-                                                0.22,
-                                                p.card,
+                                            .child(popover_menu_item(
+                                                &p,
+                                                SharedString::from(format!("prof-settings-{}", id_info.clone())),
+                                                "sliders-horizontal",
+                                                cx.t("profiles", "profileSettings"),
+                                                false,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_menu_id = None;
+                                                    st_info.update(cx, |s, cx| {
+                                                        s.profiles_ui.info_dialog_id = Some(id_info.clone());
+                                                        cx.notify();
+                                                    });
+                                                }),
                                             ))
-                                        })
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.open_menu_id = None;
-                                                        st_del.update(cx, |s, cx| {
-                                                            s.profiles_ui.delete_confirm_id = Some(id_del.clone());
-                                                            cx.notify();
-                                                        });
-                                                    }))
-                                                    .child(lucide_icon("trash", px(13.0), p.destructive))
-                                                    .child(cx.t("profiles", "delete")),
-                                            ),
+                                            .child(popover_menu_item(
+                                                &p,
+                                                SharedString::from(format!("prof-file-{}", id_file.clone())),
+                                                "file-code",
+                                                cx.t("profiles", "editProfileFile"),
+                                                false,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_menu_id = None;
+                                                    st_file.update(cx, |s, cx| s.open_profile_editor(id_file.clone(), cx));
+                                                }),
+                                            ))
+                                            .child(popover_menu_item(
+                                                &p,
+                                                SharedString::from(format!("prof-diff-{}", id_diff.clone())),
+                                                "git-compare",
+                                                cx.t("networksettings", "configPreviewDiff"),
+                                                false,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_menu_id = None;
+                                                    st_diff.update(cx, |s, cx| s.open_profile_diff(id_diff.clone(), cx));
+                                                }),
+                                            ))
+                                            .child(popover_menu_item(
+                                                &p,
+                                                SharedString::from(format!("prof-toggle-mode-{}", pid.clone())),
+                                                "layout-grid",
+                                                if disp_mode == "single" {
+                                                    cx.t("profiles", "switchToFullMode")
+                                                } else {
+                                                    cx.t("profiles", "switchToSingleMode")
+                                                },
+                                                false,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_menu_id = None;
+                                                    let mut next = prof_for_mode.clone();
+                                                    next.display_mode = Some(if dm == "single" {
+                                                        "full".into()
+                                                    } else {
+                                                        "single".into()
+                                                    });
+                                                    st_mode.update(cx, |s, cx| s.save_profile_item(next, cx));
+                                                }),
+                                            ))
+                                            .child(div().h(px(1.0)).my(px(2.0)).bg(p.border))
+                                            .child(popover_menu_item(
+                                                &p,
+                                                SharedString::from(format!("prof-del-{}", id_del.clone())),
+                                                "trash",
+                                                cx.t("profiles", "delete"),
+                                                true,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.open_menu_id = None;
+                                                    st_del.update(cx, |s, cx| {
+                                                        s.profiles_ui.delete_confirm_id = Some(id_del.clone());
+                                                        cx.notify();
+                                                    });
+                                                }),
+                                            )),
                                     )
                                     .with_priority(20),
                                 )
@@ -607,23 +551,7 @@ impl ProfilesPageView {
                                         ),
                                 )
                                 .when_some(bar_data, |c, (pct, bar_color)| {
-                                    c.child(
-                                        div()
-                                            .w_full()
-                                            .h(px(6.0))
-                                            .rounded_full()
-                                            .bg(p.muted)
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .h_full()
-                                                    .w(gpui::relative(
-                                                        (pct as f32 / 100.0).clamp(0.0, 1.0),
-                                                    ))
-                                                    .rounded_full()
-                                                    .bg(bar_color),
-                                            ),
-                                    )
+                                    c.child(quota_progress_bar(&p, pct, bar_color))
                                 })
                                 .child(
                                     div()
@@ -637,74 +565,26 @@ impl ProfilesPageView {
                                             div()
                                                 .flex()
                                                 .gap(px(10.0))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w(px(0.0))
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(px(3.0))
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(4.0))
-                                                                .text_size(px(10.0))
-                                                                .text_color(p.muted_foreground)
-                                                                .child(lucide_icon(
-                                                                    "clock-3",
-                                                                    px(11.0),
-                                                                    p.muted_foreground,
-                                                                ))
-                                                                .child(cx.t("profiles", "daysRemaining")),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .font_medium()
-                                                                .text_color(
-                                                                    if is_expired || is_expiring_soon {
-                                                                        p.warning
-                                                                    } else {
-                                                                        p.foreground
-                                                                    },
-                                                                )
-                                                                .child(days_str),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w(px(0.0))
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(px(3.0))
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(4.0))
-                                                                .text_size(px(10.0))
-                                                                .text_color(p.muted_foreground)
-                                                                .child(lucide_icon(
-                                                                    "calendar-days",
-                                                                    px(11.0),
-                                                                    p.muted_foreground,
-                                                                ))
-                                                                .child(cx.t("profiles", "expiresOn")),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .font_medium()
-                                                                .text_color(if is_expired {
-                                                                    p.warning
-                                                                } else {
-                                                                    p.foreground
-                                                                })
-                                                                .child(exp_date),
-                                                        ),
-                                                ),
+                                                .child(stat_cell(
+                                                    &p,
+                                                    "clock-3",
+                                                    cx.t("profiles", "daysRemaining"),
+                                                    days_str,
+                                                    if is_expired || is_expiring_soon {
+                                                        p.warning
+                                                    } else {
+                                                        p.foreground
+                                                    },
+                                                    false,
+                                                ))
+                                                .child(stat_cell(
+                                                    &p,
+                                                    "calendar-days",
+                                                    cx.t("profiles", "expiresOn"),
+                                                    exp_date,
+                                                    if is_expired { p.warning } else { p.foreground },
+                                                    false,
+                                                )),
                                         )
                                         .when(dl_opt.is_some() || ul_opt.is_some(), |grid| {
                                             grid.child(
@@ -712,66 +592,24 @@ impl ProfilesPageView {
                                                     .flex()
                                                     .gap(px(10.0))
                                                     .when_some(dl_opt, |row, dl| {
-                                                        row.child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w(px(0.0))
-                                                                .flex()
-                                                                .flex_col()
-                                                                .gap(px(3.0))
-                                                                .child(
-                                                                    div()
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .gap(px(4.0))
-                                                                        .text_size(px(10.0))
-                                                                        .text_color(p.muted_foreground)
-                                                                        .child(lucide_icon(
-                                                                            "arrow-down",
-                                                                            px(11.0),
-                                                                            p.muted_foreground,
-                                                                        ))
-                                                                        .child(cx.t("profiles", "trafficDownload")),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .font_medium()
-                                                                        .text_color(p.foreground)
-                                                                        .child(format_bytes_locale(dl, &locale)),
-                                                                ),
-                                                        )
+                                                        row.child(stat_cell(
+                                                            &p,
+                                                            "arrow-down",
+                                                            cx.t("profiles", "trafficDownload"),
+                                                            format_bytes_locale(dl, &locale),
+                                                            p.foreground,
+                                                            false,
+                                                        ))
                                                     })
                                                     .when_some(ul_opt, |row, ul| {
-                                                        row.child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w(px(0.0))
-                                                                .flex()
-                                                                .flex_col()
-                                                                .gap(px(3.0))
-                                                                .child(
-                                                                    div()
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .gap(px(4.0))
-                                                                        .text_size(px(10.0))
-                                                                        .text_color(p.muted_foreground)
-                                                                        .child(lucide_icon(
-                                                                            "arrow-up",
-                                                                            px(11.0),
-                                                                            p.muted_foreground,
-                                                                        ))
-                                                                        .child(cx.t("profiles", "trafficUpload")),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .font_medium()
-                                                                        .text_color(p.foreground)
-                                                                        .child(format_bytes_locale(ul, &locale)),
-                                                                ),
-                                                        )
+                                                        row.child(stat_cell(
+                                                            &p,
+                                                            "arrow-up",
+                                                            cx.t("profiles", "trafficUpload"),
+                                                            format_bytes_locale(ul, &locale),
+                                                            p.foreground,
+                                                            false,
+                                                        ))
                                                     }),
                                             )
                                         }),
@@ -854,111 +692,39 @@ impl ProfilesPageView {
                                     div()
                                         .flex()
                                         .gap(px(10.0))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(2.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.0))
-                                                        .text_color(p.muted_foreground)
-                                                        .child(cx.t("profiles", "autoUpdate")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .text_color(p.foreground)
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .child(auto_upd_val),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(2.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.0))
-                                                        .text_color(p.muted_foreground)
-                                                        .child(cx.t("profiles", "displayMode")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .text_color(p.foreground)
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .child(if disp_mode == "single" {
-                                                            cx.t("profiles", "displayModeSingle")
-                                                        } else {
-                                                            cx.t("profiles", "displayModeFull")
-                                                        }),
-                                                ),
-                                        ),
+                                        .child(meta_cell(
+                                            &p,
+                                            cx.t("profiles", "autoUpdate"),
+                                            auto_upd_val,
+                                        ))
+                                        .child(meta_cell(
+                                            &p,
+                                            cx.t("profiles", "displayMode"),
+                                            if disp_mode == "single" {
+                                                cx.t("profiles", "displayModeSingle")
+                                            } else {
+                                                cx.t("profiles", "displayModeFull")
+                                            },
+                                        )),
                                 )
                                 .child(
                                     div()
                                         .flex()
                                         .gap(px(10.0))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(2.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.0))
-                                                        .text_color(p.muted_foreground)
-                                                        .child(cx.t("profiles", "customRulesTab")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .text_color(p.foreground)
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .child(custom_rules_val),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(2.0))
-                                                .child(
-                                                    div()
-                                                        .text_size(px(10.0))
-                                                        .text_color(p.muted_foreground)
-                                                        .child(cx.t("profiles", "updateViaProxy")),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .text_color(p.foreground)
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
-                                                        .child(if prof.update_via_proxy.unwrap_or(false) {
-                                                            cx.t("profiles", "enabledShort")
-                                                        } else {
-                                                            cx.t("profiles", "disabledShort")
-                                                        }),
-                                                ),
-                                        ),
+                                        .child(meta_cell(
+                                            &p,
+                                            cx.t("profiles", "customRulesTab"),
+                                            custom_rules_val,
+                                        ))
+                                        .child(meta_cell(
+                                            &p,
+                                            cx.t("profiles", "updateViaProxy"),
+                                            if prof.update_via_proxy.unwrap_or(false) {
+                                                cx.t("profiles", "enabledShort")
+                                            } else {
+                                                cx.t("profiles", "disabledShort")
+                                            },
+                                        )),
                                 ),
                         )
                         .into_any_element()
@@ -986,141 +752,37 @@ impl ProfilesPageView {
                                             .flex()
                                             .items_start()
                                             .gap(px(12.0))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w(px(0.0))
-                                                    .flex()
-                                                    .items_start()
-                                                    .gap(px(8.0))
-                                                    .child(
-                                                        div().mt(px(2.0)).child(lucide_icon(
-                                                            "gauge",
-                                                            px(13.0),
-                                                            p.muted_foreground,
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_col()
-                                                            .gap(px(3.0))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(10.0))
-                                                                    .text_color(p.muted_foreground)
-                                                                    .child(cx.t("profiles", "trafficRemaining")),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_xs()
-                                                                    .font_medium()
-                                                                    .text_color(if is_quota_zero {
-                                                                        p.warning
-                                                                    } else {
-                                                                        p.foreground
-                                                                    })
-                                                                    .child(rem_str),
-                                                            ),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w(px(0.0))
-                                                    .flex()
-                                                    .items_start()
-                                                    .gap(px(8.0))
-                                                    .child(
-                                                        div().mt(px(2.0)).child(lucide_icon(
-                                                            "clock-3",
-                                                            px(13.0),
-                                                            p.muted_foreground,
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_col()
-                                                            .gap(px(3.0))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(10.0))
-                                                                    .text_color(p.muted_foreground)
-                                                                    .child(cx.t("profiles", "daysRemaining")),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_xs()
-                                                                    .font_medium()
-                                                                    .text_color(
-                                                                        if is_expired || is_expiring_soon {
-                                                                            p.warning
-                                                                        } else {
-                                                                            p.foreground
-                                                                        },
-                                                                    )
-                                                                    .child(days_str),
-                                                            ),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w(px(0.0))
-                                                    .flex()
-                                                    .items_start()
-                                                    .gap(px(8.0))
-                                                    .child(
-                                                        div().mt(px(2.0)).child(lucide_icon(
-                                                            "calendar-days",
-                                                            px(13.0),
-                                                            p.muted_foreground,
-                                                        )),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex()
-                                                            .flex_col()
-                                                            .gap(px(3.0))
-                                                            .child(
-                                                                div()
-                                                                    .text_size(px(10.0))
-                                                                    .text_color(p.muted_foreground)
-                                                                    .child(cx.t("profiles", "expiresOn")),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .text_xs()
-                                                                    .font_medium()
-                                                                    .text_color(if is_expired {
-                                                                        p.warning
-                                                                    } else {
-                                                                        p.foreground
-                                                                    })
-                                                                    .child(exp_date),
-                                                            ),
-                                                    ),
-                                            ),
+                                            .child(stat_cell(
+                                                &p,
+                                                "gauge",
+                                                cx.t("profiles", "trafficRemaining"),
+                                                rem_str,
+                                                if is_quota_zero { p.warning } else { p.foreground },
+                                                true,
+                                            ))
+                                            .child(stat_cell(
+                                                &p,
+                                                "clock-3",
+                                                cx.t("profiles", "daysRemaining"),
+                                                days_str,
+                                                if is_expired || is_expiring_soon {
+                                                    p.warning
+                                                } else {
+                                                    p.foreground
+                                                },
+                                                true,
+                                            ))
+                                            .child(stat_cell(
+                                                &p,
+                                                "calendar-days",
+                                                cx.t("profiles", "expiresOn"),
+                                                exp_date,
+                                                if is_expired { p.warning } else { p.foreground },
+                                                true,
+                                            )),
                                     )
                                     .when_some(bar_data, |c, (pct, bar_color)| {
-                                        c.child(
-                                            div()
-                                                .w_full()
-                                                .h(px(6.0))
-                                                .rounded_full()
-                                                .bg(p.muted)
-                                                .overflow_hidden()
-                                                .child(
-                                                    div()
-                                                        .h_full()
-                                                        .w(gpui::relative(
-                                                            (pct as f32 / 100.0).clamp(0.0, 1.0),
-                                                        ))
-                                                        .rounded_full()
-                                                        .bg(bar_color),
-                                                ),
-                                        )
+                                        c.child(quota_progress_bar(&p, pct, bar_color))
                                     }),
                             )
                         })
@@ -1185,26 +847,19 @@ impl ProfilesPageView {
                             .child(select_lbl),
                     )
                     .child(
-                        div()
-                            .id(SharedString::from(format!("prof-edit-rules-{}", id_rules.clone())))
-                            .size(if is_cards { px(36.0) } else { px(28.0) })
-                            .flex_shrink_0()
-                            .rounded(px(7.0))
-                            .bg(p.card.opacity(0.88))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .tooltip(app_tooltip(cx.t("profiles", "editRules")))
-                            .hover(move |st| st.bg(p.muted))
-                            .on_click(move |_, _, cx| {
-                                st_rules.update(cx, |s, cx| {
-                                    s.open_profile_rule_editor(id_rules.clone(), cx);
-                                });
-                            })
-                            .child(lucide_icon("route", px(14.0), p.muted_foreground)),
+                        icon_btn(
+                            &p,
+                            SharedString::from(format!("prof-edit-rules-{}", id_rules.clone())),
+                            "route",
+                            if is_cards { 36.0 } else { 28.0 },
+                        )
+                        .rounded(px(7.0))
+                        .tooltip(app_tooltip(cx.t("profiles", "editRules")))
+                        .on_click(move |_, _, cx| {
+                            st_rules.update(cx, |s, cx| {
+                                s.open_profile_rule_editor(id_rules.clone(), cx);
+                            });
+                        }),
                     );
 
                 if is_cards {
@@ -1249,4 +904,84 @@ impl ProfilesPageView {
                 }
             })
     }
+}
+
+fn quota_progress_bar(p: &QzyriumPalette, pct: f64, bar_color: Hsla) -> Div {
+    div()
+        .w_full()
+        .h(px(6.0))
+        .rounded_full()
+        .bg(p.muted)
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative((pct as f32 / 100.0).clamp(0.0, 1.0)))
+                .rounded_full()
+                .bg(bar_color),
+        )
+}
+
+fn stat_cell(
+    p: &QzyriumPalette,
+    icon: &str,
+    label: String,
+    value: String,
+    value_color: Hsla,
+    side_icon: bool,
+) -> Div {
+    if side_icon {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .items_start()
+            .gap(px(8.0))
+            .child(div().mt(px(2.0)).child(lucide_icon(icon, px(13.0), p.muted_foreground)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(div().text_size(px(10.0)).text_color(p.muted_foreground).child(label))
+                    .child(div().text_xs().font_medium().text_color(value_color).child(value)),
+            )
+    } else {
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_size(px(10.0))
+                    .text_color(p.muted_foreground)
+                    .child(lucide_icon(icon, px(11.0), p.muted_foreground))
+                    .child(label),
+            )
+            .child(div().text_xs().font_medium().text_color(value_color).child(value))
+    }
+}
+
+fn meta_cell(p: &QzyriumPalette, label: String, value: String) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(div().text_size(px(10.0)).text_color(p.muted_foreground).child(label))
+        .child(
+            div()
+                .text_xs()
+                .font_medium()
+                .text_color(p.foreground)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(value),
+        )
 }

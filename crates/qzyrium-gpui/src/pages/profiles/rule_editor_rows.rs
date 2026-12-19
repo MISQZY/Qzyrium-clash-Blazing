@@ -1,6 +1,6 @@
 use super::{DraggedRule, DraggedRulePreview, ProfilesPageView};
-use crate::components::form::emoji_select;
-use crate::components::{app_tooltip, lucide_icon, render_emoji_text};
+use crate::components::form::{SelectConfig, emoji_select, plain_select};
+use crate::components::{app_tooltip, lucide_icon, proxy_target_colors, render_emoji_text};
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
@@ -8,9 +8,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, div, list, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use gpui_component::button::Button;
 use gpui_component::input::Input;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::rule_editor::{
     RULE_DEFINITIONS, VisualRuleItem, convert_visual_rule_to_string, supports_no_resolve,
@@ -167,17 +165,18 @@ impl ProfilesPageView {
                                                         r.payload.clone()
                                                     }),
                                             )
-                                            .child(
+                                            .child({
+                                                let (bg, fg) = proxy_target_colors(&p_c, &r.proxy);
                                                 div()
                                                     .flex_shrink_0()
                                                     .px(px(5.0))
                                                     .py(px(1.0))
                                                     .rounded(px(4.0))
-                                                    .bg(p_c.primary.opacity(0.14))
+                                                    .bg(bg)
                                                     .text_size(px(10.5))
-                                                    .text_color(p_c.primary)
-                                                    .child(render_emoji_text(&r.proxy, &em_row, 11.5)),
-                                            ),
+                                                    .text_color(fg)
+                                                    .child(render_emoji_text(&r.proxy, &em_row, 11.5))
+                                            }),
                                     ),
                             )
                             .into_any_element();
@@ -198,12 +197,19 @@ impl ProfilesPageView {
                         let view_cancel = page_entity.clone();
                         let view_save = page_entity.clone();
                         let targets_ed = targets_rc.clone();
-                        let edit_type_menu = edit_type_cur.clone();
                         let edit_proxy_menu = edit_proxy_cur.clone();
                         let emoji_ed_menu = emoji_list.clone();
                         let p_save = p_c.clone();
                         let p_can = p_c.clone();
                         let open_t = edit_open_t_snap.clamp(0.0, 1.0);
+                        let mut edit_type_items: Vec<(String, String)> = RULE_DEFINITIONS
+                            .iter()
+                            .map(|d| (d.name.to_string(), d.name.to_string()))
+                            .collect();
+                        let edit_type_upper = edit_type_cur.to_ascii_uppercase();
+                        if !edit_type_items.iter().any(|(v, _)| v == &edit_type_upper) {
+                            edit_type_items.insert(0, (edit_type_upper.clone(), edit_type_cur));
+                        }
 
                         return div()
                             .id(("re-row-edit", orig_idx))
@@ -232,46 +238,31 @@ impl ProfilesPageView {
                                             .flex_wrap()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .child(
-                                                Button::new(("re-ed-type", orig_idx))
-                                                    .w(px(142.0))
-                                                    .flex_shrink_0()
-                                                    .h(px(30.0))
-                                                    .px(px(8.0))
-                                                    .text_xs()
-                                                    .font_family("Consolas")
-                                                    .outline()
-                                                    .dropdown_caret(true)
-                                                    .label(edit_type_cur.clone())
-                                                    .dropdown_menu(move |mut menu, _, _| {
-                                                        menu = menu
-                                                            .min_w(px(200.0))
-                                                            .max_h(px(240.0))
-                                                            .scrollable(true);
-                                                        for d in RULE_DEFINITIONS.iter() {
-                                                            let v = view_t.clone();
-                                                            let name = d.name;
-                                                            menu = menu.item(
-                                                                PopupMenuItem::new(name)
-                                                                    .checked(edit_type_menu.eq_ignore_ascii_case(name))
-                                                                    .on_click(move |_, _, cx| {
-                                                                        v.update(cx, |this, cx| {
-                                                                            this.edit_rule_type = name.to_string();
-                                                                            if !supports_no_resolve(name) {
-                                                                                this.edit_rule_no_resolve = false;
-                                                                            }
-                                                                            if !supports_src(name) {
-                                                                                this.edit_rule_src = false;
-                                                                            }
-                                                                            this.splice_rule_row(pos);
-                                                                            cx.notify();
-                                                                        });
-                                                                    }),
-                                                            );
+                                            .child(plain_select(
+                                                ("re-ed-type", orig_idx),
+                                                edit_type_upper,
+                                                edit_type_items,
+                                                SelectConfig {
+                                                    width: Some(px(142.0)),
+                                                    height: px(30.0),
+                                                    menu_min_w: px(200.0),
+                                                    menu_max_h: px(240.0),
+                                                    ..Default::default()
+                                                },
+                                                move |name, cx| {
+                                                    view_t.update(cx, |this, cx| {
+                                                        if !supports_no_resolve(&name) {
+                                                            this.edit_rule_no_resolve = false;
                                                         }
-                                                        menu
-                                                    }),
-                                            )
+                                                        if !supports_src(&name) {
+                                                            this.edit_rule_src = false;
+                                                        }
+                                                        this.edit_rule_type = name;
+                                                        this.splice_rule_row(pos);
+                                                        cx.notify();
+                                                    });
+                                                },
+                                            ))
                                             .when(!is_match, |row| {
                                                 row.child(
                                                     div()
@@ -615,7 +606,8 @@ impl ProfilesPageView {
                                                 .text_color(p_c.muted_foreground)
                                                 .child(param)
                                         }))
-                                        .child(
+                                        .child({
+                                            let (bg, fg) = proxy_target_colors(&p_c, &r.proxy);
                                             div()
                                                 .flex_shrink_0()
                                                 .max_w(px(110.0))
@@ -624,27 +616,11 @@ impl ProfilesPageView {
                                                 .px(px(5.0))
                                                 .py(px(1.0))
                                                 .rounded(px(4.0))
-                                                .bg(if r.proxy.eq_ignore_ascii_case("DIRECT") {
-                                                    p_c.muted
-                                                } else if r.proxy.eq_ignore_ascii_case("REJECT")
-                                                    || r.proxy.eq_ignore_ascii_case("REJECT-DROP")
-                                                {
-                                                    p_c.destructive.opacity(0.15)
-                                                } else {
-                                                    p_c.primary.opacity(0.14)
-                                                })
+                                                .bg(bg)
                                                 .text_size(px(10.5))
-                                                .text_color(if r.proxy.eq_ignore_ascii_case("DIRECT") {
-                                                    p_c.muted_foreground
-                                                } else if r.proxy.eq_ignore_ascii_case("REJECT")
-                                                    || r.proxy.eq_ignore_ascii_case("REJECT-DROP")
-                                                {
-                                                    p_c.destructive
-                                                } else {
-                                                    p_c.primary
-                                                })
-                                                .child(render_emoji_text(&r.proxy, &emoji_list, 11.5)),
-                                        ),
+                                                .text_color(fg)
+                                                .child(render_emoji_text(&r.proxy, &emoji_list, 11.5))
+                                        }),
                                 )
                                 .child(
                                     div()

@@ -11,9 +11,14 @@ mod info_dialog;
 mod rule_editor;
 mod rule_editor_rows;
 
+use crate::components::dialog::{
+    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_footer,
+};
 use crate::components::diff_viewer::DiffCache;
+use crate::components::toolbar::icon_btn;
 use crate::components::{
-    app_tooltip, lucide_icon, modal_backdrop, page_heading, page_spacing, tour_target_probe,
+    app_tooltip, empty_state, lucide_icon, modal_backdrop, page_heading, page_spacing,
+    tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -393,40 +398,28 @@ impl Render for ProfilesPageView {
                             .gap(px(8.0))
                             // Single 32x32 view-mode toggle button (matching Electron)
                             .child(
-                                div()
-                                    .id("profiles-view-toggle")
-                                    .size(px(32.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .cursor_pointer()
-                                    .tooltip(app_tooltip(if is_cards {
-                                        cx.t("profiles", "viewModeListTooltip")
-                                    } else {
-                                        cx.t("profiles", "viewModeCardsTooltip")
-                                    }))
-                                    .hover(move |st| st.bg(p.muted))
-                                    .on_click(move |_, _, cx| {
-                                        let next = if is_cards { "list" } else { "cards" };
-                                        st_view_toggle.update(cx, |s, cx| {
-                                            s.profiles_ui.view_mode = next.into();
-                                            s.save_settings_patch(
-                                                json!({ "general": { "profilesViewMode": next } }),
-                                                cx,
-                                            );
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(lucide_icon(
-                                        if is_cards { "layout-list" } else { "layout-grid" },
-                                        px(15.0),
-                                        p.muted_foreground,
-                                    )),
+                                icon_btn(
+                                    &p,
+                                    "profiles-view-toggle",
+                                    if is_cards { "layout-list" } else { "layout-grid" },
+                                    32.0,
+                                )
+                                .tooltip(app_tooltip(if is_cards {
+                                    cx.t("profiles", "viewModeListTooltip")
+                                } else {
+                                    cx.t("profiles", "viewModeCardsTooltip")
+                                }))
+                                .on_click(move |_, _, cx| {
+                                    let next = if is_cards { "list" } else { "cards" };
+                                    st_view_toggle.update(cx, |s, cx| {
+                                        s.profiles_ui.view_mode = next.into();
+                                        s.save_settings_patch(
+                                            json!({ "general": { "profilesViewMode": next } }),
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    });
+                                }),
                             )
                             // Primary Add Subscription CTA button
                             .child(
@@ -467,29 +460,21 @@ impl Render for ProfilesPageView {
                         col.h_full()
                             .flex()
                             .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .p(px(48.0))
                             .rounded(px(14.0))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.card.opacity(0.86))
-                            .child(lucide_icon("globe", px(36.0), p.muted_foreground))
-                            .child(
-                                div()
-                                    .mt(px(12.0))
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .child(cx.t("profiles", "noSubscriptionsLoaded")),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(4.0))
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(cx.t("profiles", "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML")),
-                            )
+                            .child(empty_state(
+                                &p,
+                                "globe",
+                                false,
+                                cx.t("profiles", "noSubscriptionsLoaded"),
+                                Some(cx.t(
+                                    "profiles",
+                                    "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML",
+                                )),
+                                None,
+                            ))
                     })
                     .when(!items.is_empty(), |container| {
                         container
@@ -524,29 +509,21 @@ impl Render for ProfilesPageView {
                     .when(items.is_empty(), |col| {
                         col.flex()
                             .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .p(px(48.0))
                             .rounded(px(14.0))
                             .border_1()
                             .border_color(p.border)
                             .bg(p.card.opacity(0.86))
-                            .child(lucide_icon("globe", px(36.0), p.muted_foreground))
-                            .child(
-                                div()
-                                    .mt(px(12.0))
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .child(cx.t("profiles", "noSubscriptionsLoaded")),
-                            )
-                            .child(
-                                div()
-                                    .mt(px(4.0))
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(cx.t("profiles", "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML")),
-                            )
+                            .child(empty_state(
+                                &p,
+                                "globe",
+                                false,
+                                cx.t("profiles", "noSubscriptionsLoaded"),
+                                Some(cx.t(
+                                    "profiles",
+                                    "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML",
+                                )),
+                                None,
+                            ))
                     })
                     .when(!items.is_empty(), |container| {
                         let max_w = crate::components::page_content_max_width(window);
@@ -618,75 +595,43 @@ fn render_delete_dialog(
     let st_cancel = state_entity.clone();
     let st_confirm = state_entity.clone();
 
-    modal_backdrop("del-prof-backdrop", state_entity.read(cx).closing_dialog,
-            div()
-                .w(px(448.0))
-                .max_w_full()
-                .overflow_hidden()
-                .p(px(24.0))
-                .rounded(px(12.0))
-                .bg(p.card)
-                .border_1()
-                .border_color(p.border)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(16.0))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(p.foreground)
-                        .child(cx.t("profiles", "deleteProfile")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(p.muted_foreground)
-                        .child(crate::components::flag_text(&format!(
-                            "{} ({})",
-                            cx.t("profiles", "areYouSureYouWantToDeleteThisProfile"),
-                            name
-                        ))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .id("del-cancel")
-                                .px(px(14.0))
-                                .py(px(7.0))
-                                .rounded(px(8.0))
-                                .bg(p.muted)
-                                .text_xs()
-                                .text_color(p.foreground)
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    st_cancel.update(cx, |s, cx| {
-                                        s.close_active_modal(cx);
-                                    });
-                                })
-                                .child(cx.t("profiles", "cancel")),
-                        )
-                        .child(
-                            div()
-                                .id("del-confirm")
-                                .px(px(14.0))
-                                .py(px(7.0))
-                                .rounded(px(8.0))
-                                .bg(p.destructive)
-                                .text_xs()
-                                .font_medium()
-                                .text_color(p.destructive_foreground)
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    st_confirm.update(cx, |s, cx| s.delete_profile(id.clone(), cx));
-                                })
-                                .child(cx.t("profiles", "delete")),
-                        ),
-                ),
-        )
+    modal_backdrop(
+        "del-prof-backdrop",
+        state_entity.read(cx).closing_dialog,
+        dialog_card(&p, px(448.0), 12.0, px(24.0), px(16.0))
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(p.foreground)
+                    .child(cx.t("profiles", "deleteProfile")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted_foreground)
+                    .child(crate::components::flag_text(&format!(
+                        "{} ({})",
+                        cx.t("profiles", "areYouSureYouWantToDeleteThisProfile"),
+                        name
+                    ))),
+            )
+            .child(dialog_footer(
+                None,
+                [
+                    dialog_cancel_btn(&p, "del-cancel", cx.t("profiles", "cancel"), st_cancel)
+                        .into_any_element(),
+                    dialog_action_btn(
+                        &p,
+                        "del-confirm",
+                        cx.t("profiles", "delete"),
+                        DialogBtnTone::Destructive,
+                        move |_, _, cx| {
+                            st_confirm.update(cx, |s, cx| s.delete_profile(id.clone(), cx));
+                        },
+                    )
+                    .into_any_element(),
+                ],
+            )),
+    )
 }

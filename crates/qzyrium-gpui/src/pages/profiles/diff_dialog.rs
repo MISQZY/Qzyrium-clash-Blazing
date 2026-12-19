@@ -1,15 +1,15 @@
 use super::ProfilesPageView;
-use crate::components::dialog::{dialog_card, dialog_close_btn, dialog_header};
+use crate::components::dialog::{
+    dialog_card, dialog_close_btn, dialog_header, dialog_title_block,
+};
 use crate::components::diff_viewer::render_diff_pane;
-use crate::components::modal_backdrop;
+use crate::components::{copy_with_toast, modal_backdrop};
 use crate::i18n::ActiveI18n;
-use crate::state::ToastKind;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     Window, div, px,
 };
-use gpui_component::StyledExt;
 
 impl ProfilesPageView {
     pub(super) fn render_config_diff_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -42,11 +42,7 @@ impl ProfilesPageView {
             .h(window.viewport_size().height * 0.92)
             .max_h_full()
             .child(dialog_header(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .text_color(p.foreground)
-                    .child(cx.t("networksettings", "configPreviewDiff")),
+                dialog_title_block(&p, cx.t("networksettings", "configPreviewDiff"), None),
                 div()
                     .flex()
                     .items_center()
@@ -62,13 +58,8 @@ impl ProfilesPageView {
                             .text_color(p.foreground)
                             .cursor_pointer()
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    rendered_copy.clone(),
-                                ));
                                 let copied = cx.t("connections", "copied");
-                                st_copy.update(cx, |s, cx| {
-                                    s.push_toast(copied, ToastKind::Info, cx);
-                                });
+                                copy_with_toast(&st_copy, rendered_copy.clone(), copied, cx);
                             })
                             .child(cx.t("connections", "copy")),
                     )

@@ -1,4 +1,8 @@
 use super::ProfilesPageView;
+use crate::components::dialog::{
+    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
+    dialog_footer, dialog_header, dialog_title_block,
+};
 use crate::components::diff_viewer::render_diff_pane;
 use crate::components::{lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
@@ -7,7 +11,6 @@ use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::Editor;
 
 impl ProfilesPageView {
@@ -31,53 +34,30 @@ impl ProfilesPageView {
         let st_line_copy = self.state.clone();
         let copied_msg = cx.t("connections", "copied");
 
-        modal_backdrop("file-editor-backdrop", self.state.read(cx).closing_dialog,
-                div()
-                    .w((window.viewport_size().width * 0.96).min(px(1152.0)))
-                    .max_w_full()
-                    .h(window.viewport_size().height * 0.92)
-                    .max_h_full()
-                    .overflow_hidden()
-                    .p(px(if window.viewport_size().width < px(640.) { 16. } else { 20. }))
-                    .rounded(px(12.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .child(cx.t("profiles", "editProfileFile")),
-                            )
-                            .child(
-                                div()
-                                    .id("file-ed-x")
-                                    .flex_shrink_0()
-                                    .p(px(6.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted))
-                                    .on_click(move |_, _, cx| {
-                                        st_close.update(cx, |s, cx| {
-                                            s.close_active_modal(cx);
-                                        });
-                                    })
-                                    .child(lucide_icon("x", px(16.0), p.muted_foreground)),
-                            ),
-                    )
+        modal_backdrop(
+            "file-editor-backdrop",
+            self.state.read(cx).closing_dialog,
+            dialog_card(
+                &p,
+                (window.viewport_size().width * 0.96).min(px(1152.0)),
+                12.0,
+                px(if window.viewport_size().width < px(640.) {
+                    16.
+                } else {
+                    20.
+                }),
+                px(12.0),
+            )
+            .h(window.viewport_size().height * 0.92)
+            .max_h_full()
+            .child(dialog_header(
+                dialog_title_block(&p, cx.t("profiles", "editProfileFile"), None),
+                dialog_close_btn(&p, "file-ed-x", move |cx| {
+                    st_close.update(cx, |s, cx| {
+                        s.close_active_modal(cx);
+                    });
+                }),
+            ))
                     .when(custom_rules_count > 0, |dlg| {
                         let cnt_s = custom_rules_count.to_string();
                         dlg.child(
@@ -131,97 +111,88 @@ impl ProfilesPageView {
                                 )
                             }),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
+            .child(dialog_footer(
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("file-ed-show-diff")
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(7.0))
+                                .bg(if show_diff {
+                                    p.primary.opacity(0.15)
+                                } else {
+                                    p.muted
+                                })
+                                .text_xs()
+                                .text_color(if show_diff {
+                                    p.primary
+                                } else {
+                                    p.foreground
+                                })
+                                .cursor_pointer()
+                                .on_click(move |_, _, cx| {
+                                    st_diff_toggle.update(cx, |s, cx| {
+                                        s.profiles_ui.editor_show_diff =
+                                            !s.profiles_ui.editor_show_diff;
+                                        cx.notify();
+                                    });
+                                })
+                                .child(cx.t("profiles", "showChanges")),
+                        )
+                        .when(show_diff, |bar| {
+                            bar.child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .id("file-ed-show-diff")
-                                            .px(px(10.0))
-                                            .py(px(6.0))
-                                            .rounded(px(7.0))
-                                            .bg(if show_diff { p.primary.opacity(0.15) } else { p.muted })
-                                            .text_xs()
-                                            .text_color(if show_diff { p.primary } else { p.foreground })
-                                            .cursor_pointer()
-                                            .on_click(move |_, _, cx| {
-                                                st_diff_toggle.update(cx, |s, cx| {
-                                                    s.profiles_ui.editor_show_diff = !s.profiles_ui.editor_show_diff;
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(cx.t("profiles", "showChanges")),
-                                    )
-                                    .when(show_diff, |bar| {
-                                        bar.child(
-                                            div()
-                                                .id("file-ed-sbs")
-                                                .px(px(10.0))
-                                                .py(px(6.0))
-                                                .rounded(px(7.0))
-                                                .bg(if side_by_side { p.primary.opacity(0.15) } else { p.muted })
-                                                .text_xs()
-                                                .text_color(if side_by_side { p.primary } else { p.foreground })
-                                                .cursor_pointer()
-                                                .on_click(move |_, _, cx| {
-                                                    st_sbs_toggle.update(cx, |s, cx| {
-                                                        s.profiles_ui.editor_side_by_side = !s.profiles_ui.editor_side_by_side;
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .child(cx.t("profiles", "sideBySide")),
-                                        )
-                                    }),
+                                    .id("file-ed-sbs")
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(7.0))
+                                    .bg(if side_by_side {
+                                        p.primary.opacity(0.15)
+                                    } else {
+                                        p.muted
+                                    })
+                                    .text_xs()
+                                    .text_color(if side_by_side {
+                                        p.primary
+                                    } else {
+                                        p.foreground
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(move |_, _, cx| {
+                                        st_sbs_toggle.update(cx, |s, cx| {
+                                            s.profiles_ui.editor_side_by_side =
+                                                !s.profiles_ui.editor_side_by_side;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(cx.t("profiles", "sideBySide")),
                             )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .id("file-ed-cancel")
-                                            .px(px(14.0))
-                                            .py(px(7.0))
-                                            .rounded(px(8.0))
-                                            .bg(p.muted)
-                                            .text_xs()
-                                            .text_color(p.foreground)
-                                            .cursor_pointer()
-                                            .on_click(move |_, _, cx| {
-                                                st_cancel.update(cx, |s, cx| {
-                                                    s.close_active_modal(cx);
-                                                });
-                                            })
-                                            .child(cx.t("profiles", "cancel")),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("file-ed-save")
-                                            .px(px(16.0))
-                                            .py(px(7.0))
-                                            .rounded(px(8.0))
-                                            .bg(p.primary)
-                                            .text_xs()
-                                            .font_medium()
-                                            .text_color(p.primary_foreground)
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let yaml = this.file_editor_input.read(cx).value().to_string();
-                                                this.state.update(cx, |s, cx| {
-                                                    s.save_profile_editor(id.clone(), yaml, cx);
-                                                });
-                                            }))
-                                            .child(cx.t("profiles", "saveAndApply")),
-                                    ),
-                            ),
-                    ),
-            )
+                        })
+                        .into_any_element(),
+                ),
+                [
+                    dialog_cancel_btn(&p, "file-ed-cancel", cx.t("profiles", "cancel"), st_cancel)
+                        .into_any_element(),
+                    dialog_action_btn(
+                        &p,
+                        "file-ed-save",
+                        cx.t("profiles", "saveAndApply"),
+                        DialogBtnTone::Primary,
+                        cx.listener(move |this, _, _, cx| {
+                            let yaml = this.file_editor_input.read(cx).value().to_string();
+                            this.state.update(cx, |s, cx| {
+                                s.save_profile_editor(id.clone(), yaml, cx);
+                            });
+                        }),
+                    )
+                    .into_any_element(),
+                ],
+            )),
+        )
     }
 }
