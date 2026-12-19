@@ -5,8 +5,8 @@ mod imp {
         ServiceStatus, PROTOCOL_VERSION, SERVICE_NAME, SERVICE_PIPE_NAME,
     };
     use crate::security::{
-        load_manifest, pipe_sddl_for_owner, service_root_dir, service_run_dir,
-        verify_manifest_and_mihomo, KillOnCloseJob,
+        load_manifest, pipe_sddl_for_owner, service_root_dir, verify_manifest_and_mihomo,
+        KillOnCloseJob,
     };
     use anyhow::{bail, Context, Result};
     use qzyrium_core::atomic::write_atomic;
@@ -19,7 +19,7 @@ mod imp {
     use std::path::PathBuf;
     use std::sync::{Arc, OnceLock};
     use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
     use tokio::net::windows::named_pipe::ServerOptions;
     use tokio::process::Child;
     use tokio::sync::{watch, Mutex};
@@ -74,6 +74,7 @@ mod imp {
     }
 
     struct CoreManager {
+        root_dir: PathBuf,
         running: Option<RunningCore>,
         logs: Arc<Mutex<VecDeque<String>>>,
         mihomo_sha256: String,
@@ -81,8 +82,9 @@ mod imp {
     }
 
     impl CoreManager {
-        fn new(mihomo_sha256: String) -> Self {
+        fn new(root_dir: PathBuf, mihomo_sha256: String) -> Self {
             Self {
+                root_dir,
                 running: None,
                 logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
                 mihomo_sha256,
@@ -163,8 +165,7 @@ mod imp {
             required_ctrl_port: Option<u16>,
         ) -> Result<Option<PreparedConfig>> {
             // Verify pinned admin-only mihomo.exe SHA-256 before touching any running core
-            let root = service_root_dir();
-            let (mihomo_bin, manifest) = verify_manifest_and_mihomo(&root)?;
+            let (mihomo_bin, manifest) = verify_manifest_and_mihomo(&self.root_dir)?;
             self.mihomo_sha256 = manifest.mihomo_sha256;
 
             validate_settings_value(&settings)?;
@@ -185,7 +186,7 @@ mod imp {
                 }
             }
 
-            let run_dir = service_run_dir();
+            let run_dir = self.root_dir.join("run");
             std::fs::create_dir_all(&run_dir)?;
             let candidate_path = run_dir.join("config.candidate.yaml");
             let config_path = run_dir.join("config.yaml");
@@ -212,6 +213,9 @@ mod imp {
             settings: serde_json::Value,
             custom_rules: &[qzyrium_core::models::CustomRuleItem],
         ) -> Result<CoreHandleInfo> {
+            let low_mem = settings["general"]["lowMemoryMode"]
+                .as_bool()
+                .unwrap_or(false);
             let runtime_secret = generate_controller_secret();
             let prepared = self
                 .prepare_and_validate_config(
@@ -238,6 +242,10 @@ mod imp {
                 .arg(&prepared.run_dir)
                 .arg("-f")
                 .arg(&prepared.config_path)
+                .arg("-ext-ctl")
+                .arg(format!("127.0.0.1:{}", prepared.effective.controller_port))
+                .env("GOGC", if low_mem { "20" } else { "35" })
+                .env("GOMEMLIMIT", if low_mem { "32MiB" } else { "48MiB" })
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
@@ -378,6 +386,7 @@ mod imp {
     }
 
     fn create_secured_pipe(
+        pipe_name: &str,
         sddl: &str,
         first_instance: bool,
     ) -> Result<tokio::net::windows::named_pipe::NamedPipeServer> {
@@ -401,10 +410,7 @@ mod imp {
         opts.first_pipe_instance(first_instance)
             .reject_remote_clients(true);
         let res = unsafe {
-            opts.create_with_security_attributes_raw(
-                SERVICE_PIPE_NAME,
-                &mut sa as *mut _ as *mut _,
-            )
+            opts.create_with_security_attributes_raw(pipe_name, &mut sa as *mut _ as *mut _)
         };
         unsafe {
             let _ = LocalFree(HLOCAL(sd.0));
@@ -416,7 +422,7 @@ mod imp {
         mut pipe: tokio::net::windows::named_pipe::NamedPipeServer,
         manager: Arc<Mutex<CoreManager>>,
     ) {
-        let res: Result<()> = tokio::time::timeout(Duration::from_secs(25), async {
+        let res: Result<()> = tokio::time::timeout(Duration::from_secs(45), async {
             let req: ServiceRequest = read_framed_json(&mut pipe).await?;
 
             let resp = match req {
@@ -476,6 +482,10 @@ mod imp {
             };
 
             write_framed_json(&mut pipe, &resp).await?;
+            // Wait for the client to finish reading the response and close its end before
+            // disconnecting the pipe — DisconnectNamedPipe discards unread kernel buffer bytes!
+            let mut eof = [0u8; 1];
+            let _ = tokio::time::timeout(Duration::from_secs(2), pipe.read(&mut eof)).await;
             Ok(())
         })
         .await
@@ -487,14 +497,17 @@ mod imp {
         let _ = pipe.disconnect();
     }
 
-    async fn run_ipc_loop(mut shutdown_rx: watch::Receiver<bool>) -> Result<()> {
-        let root = service_root_dir();
+    pub async fn run_ipc_server(
+        root: PathBuf,
+        pipe_name: &str,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> Result<()> {
         let manifest = load_manifest(&root).context("Failed to load service-manifest.json")?;
         let sddl = pipe_sddl_for_owner(manifest.owner_sid.as_deref());
-        let manager = Arc::new(Mutex::new(CoreManager::new(manifest.mihomo_sha256)));
+        let manager = Arc::new(Mutex::new(CoreManager::new(root, manifest.mihomo_sha256)));
 
-        let mut server = create_secured_pipe(&sddl, true)?;
-        info!("Qzyrium TUN Service listening on {}", SERVICE_PIPE_NAME);
+        let mut server = create_secured_pipe(pipe_name, &sddl, true)?;
+        info!("Qzyrium TUN Service listening on {}", pipe_name);
 
         loop {
             tokio::select! {
@@ -510,7 +523,7 @@ mod imp {
                         continue;
                     }
                     let connected = server;
-                    server = create_secured_pipe(&sddl, false)?;
+                    server = create_secured_pipe(pipe_name, &sddl, false)?;
                     let mgr = manager.clone();
                     tokio::spawn(async move {
                         handle_pipe_client(connected, mgr).await;
@@ -522,6 +535,10 @@ mod imp {
         info!("Qzyrium TUN Service stopping core...");
         manager.lock().await.stop_core().await;
         Ok(())
+    }
+
+    async fn run_ipc_loop(shutdown_rx: watch::Receiver<bool>) -> Result<()> {
+        run_ipc_server(service_root_dir(), SERVICE_PIPE_NAME, shutdown_rx).await
     }
 
     pub fn run_console() -> Result<()> {
@@ -640,7 +657,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{run_console, run_windows_service};
+pub use imp::{run_console, run_ipc_server, run_windows_service};
 
 #[cfg(not(windows))]
 pub fn run_console() -> anyhow::Result<()> {

@@ -5852,14 +5852,17 @@ name = "qzyrium-service"
 version = "0.2.3"
 dependencies = [
  "anyhow",
+ "futures-util",
  "hex",
  "qzyrium-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "urlencoding",
  "windows 0.58.0",
 ]
 

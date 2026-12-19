@@ -5,8 +5,12 @@ use serde_json::Value;
 use std::time::Duration;
 
 #[cfg(windows)]
-pub async fn send_request(req: &ServiceRequest, timeout: Duration) -> Result<ServiceResponse> {
-    use crate::protocol::{read_framed_json, write_framed_json, SERVICE_PIPE_NAME};
+pub async fn send_request_on_pipe(
+    pipe_name: &str,
+    req: &ServiceRequest,
+    timeout: Duration,
+) -> Result<ServiceResponse> {
+    use crate::protocol::{read_framed_json, write_framed_json};
     use anyhow::Context;
     use tokio::net::windows::named_pipe::ClientOptions;
 
@@ -16,9 +20,9 @@ pub async fn send_request(req: &ServiceRequest, timeout: Duration) -> Result<Ser
         let mut client = {
             let mut attempts = 0u32;
             loop {
-                match ClientOptions::new().open(SERVICE_PIPE_NAME) {
+                match ClientOptions::new().open(pipe_name) {
                     Ok(c) => break c,
-                    Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 30 => {
+                    Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 40 => {
                         attempts += 1;
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
@@ -36,9 +40,39 @@ pub async fn send_request(req: &ServiceRequest, timeout: Duration) -> Result<Ser
     .context("Timed out waiting for Qzyrium TUN Service")?
 }
 
+#[cfg(windows)]
+pub async fn send_request(req: &ServiceRequest, timeout: Duration) -> Result<ServiceResponse> {
+    send_request_on_pipe(crate::protocol::SERVICE_PIPE_NAME, req, timeout).await
+}
+
+#[cfg(not(windows))]
+pub async fn send_request_on_pipe(
+    _pipe_name: &str,
+    _req: &ServiceRequest,
+    _timeout: Duration,
+) -> Result<ServiceResponse> {
+    bail!("Qzyrium TUN Service is only supported on Windows")
+}
+
 #[cfg(not(windows))]
 pub async fn send_request(_req: &ServiceRequest, _timeout: Duration) -> Result<ServiceResponse> {
     bail!("Qzyrium TUN Service is only supported on Windows")
+}
+
+async fn call_on_pipe<T>(
+    pipe_name: &str,
+    req: &ServiceRequest,
+    timeout: Duration,
+    op: &str,
+    extract: impl FnOnce(ServiceResponse) -> std::result::Result<T, ServiceResponse>,
+) -> Result<T> {
+    match send_request_on_pipe(pipe_name, req, timeout).await? {
+        ServiceResponse::Error { message } => bail!("{}", message),
+        resp => match extract(resp) {
+            Ok(val) => Ok(val),
+            Err(other) => bail!("Unexpected response to {}: {:?}", op, other),
+        },
+    }
 }
 
 async fn call<T>(
@@ -47,13 +81,14 @@ async fn call<T>(
     op: &str,
     extract: impl FnOnce(ServiceResponse) -> std::result::Result<T, ServiceResponse>,
 ) -> Result<T> {
-    match send_request(req, timeout).await? {
-        ServiceResponse::Error { message } => bail!("{}", message),
-        resp => match extract(resp) {
-            Ok(val) => Ok(val),
-            Err(other) => bail!("Unexpected response to {}: {:?}", op, other),
-        },
-    }
+    call_on_pipe(
+        crate::protocol::SERVICE_PIPE_NAME,
+        req,
+        timeout,
+        op,
+        extract,
+    )
+    .await
 }
 
 pub async fn ping() -> Result<ServiceStatus> {
@@ -89,7 +124,7 @@ pub async fn start_core(
         settings,
         custom_rules,
     };
-    call(&req, Duration::from_secs(20), "StartCore", |r| match r {
+    call(&req, Duration::from_secs(35), "StartCore", |r| match r {
         ServiceResponse::CoreStarted(info) => Ok(info),
         other => Err(other),
     })
@@ -106,7 +141,7 @@ pub async fn reload_core(
         settings,
         custom_rules,
     };
-    call(&req, Duration::from_secs(20), "ReloadCore", |r| match r {
+    call(&req, Duration::from_secs(35), "ReloadCore", |r| match r {
         ServiceResponse::CoreReloaded(info) => Ok(info),
         other => Err(other),
     })
@@ -116,7 +151,7 @@ pub async fn reload_core(
 pub async fn stop_core() -> Result<()> {
     call(
         &ServiceRequest::StopCore,
-        Duration::from_secs(10),
+        Duration::from_secs(15),
         "StopCore",
         |r| match r {
             ServiceResponse::Stopped => Ok(()),
