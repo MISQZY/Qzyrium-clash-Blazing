@@ -87,6 +87,9 @@ pub fn default_app_config_json() -> Value {
             "allowLan": false,
             "ipv6": false,
             "coreDownloadMirror": "",
+            "coreCustomRepo": "",
+            "coreCustomAssetPrefix": "",
+            "coreCustomTag": "",
             "mirrorRuleProviders": false,
             "subscriptionTimeoutSeconds": 60,
             "options": {},
@@ -230,7 +233,11 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
             }
         }
         require_u64_range(kernel, "subscriptionTimeoutSeconds", 5, 300, " s")?;
-        require_enum(kernel, "channel", &["stable", "alpha"])?;
+        require_enum(
+            kernel,
+            "channel",
+            &["stable", "alpha", "prizrak", "custom", "local"],
+        )?;
         require_enum(kernel, "mode", &["rule", "global", "direct"])?;
         require_enum(
             kernel,
@@ -256,6 +263,36 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
                 }
             } else if !mirror_val.is_null() {
                 bail!("coreDownloadMirror must be a string");
+            }
+        }
+        if let Some(repo_val) = kernel.get("coreCustomRepo") {
+            if let Some(repo) = repo_val.as_str() {
+                let r = repo.trim();
+                if !r.is_empty() && !crate::updater::is_valid_github_repo(r) {
+                    bail!("coreCustomRepo must be a valid GitHub 'owner/repo'");
+                }
+            } else if !repo_val.is_null() {
+                bail!("coreCustomRepo must be a string");
+            }
+        }
+        if let Some(pref_val) = kernel.get("coreCustomAssetPrefix") {
+            if let Some(pref) = pref_val.as_str() {
+                let p = pref.trim();
+                if !p.is_empty() && !crate::updater::is_valid_asset_prefix(p) {
+                    bail!("coreCustomAssetPrefix contains invalid characters");
+                }
+            } else if !pref_val.is_null() {
+                bail!("coreCustomAssetPrefix must be a string");
+            }
+        }
+        if let Some(tag_val) = kernel.get("coreCustomTag") {
+            if let Some(tag) = tag_val.as_str() {
+                let t = tag.trim();
+                if !t.is_empty() && !crate::updater::is_valid_release_tag(t) {
+                    bail!("coreCustomTag contains invalid characters");
+                }
+            } else if !tag_val.is_null() {
+                bail!("coreCustomTag must be a string");
             }
         }
         if let Some(tun) = kernel.get("tun") {

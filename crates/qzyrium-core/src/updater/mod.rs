@@ -10,7 +10,12 @@ pub use app::{
     check_app_update_with_options, check_app_update_with_proxy, download_app_installer,
     download_app_installer_with_progress, download_app_installer_with_proxy,
 };
-pub use core_binary::{check_core_release, download_and_install_core};
+pub use core_binary::{
+    check_core_release, check_core_release_for_source, download_and_install_core,
+    download_and_install_core_for_source, is_valid_asset_prefix, is_valid_github_repo,
+    is_valid_release_tag, resolve_core_source, resolve_core_source_from_settings, CoreSourceSpec,
+    DEFAULT_MIHOMO_REPO, PRIZRAK_CORE_REPO,
+};
 pub use geo::download_geo_file;
 pub use http::apply_mirror;
 pub use types::{AppReleaseTarget, AppUpdateStatus};
