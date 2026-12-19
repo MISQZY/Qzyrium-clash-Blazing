@@ -301,7 +301,7 @@ impl DesktopSysProxy {
                     .output();
             } else if let Some(ref server) = target.proxy_server {
                 let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", "7895"));
-                let host_clean = host.trim_matches(|c| c == '[' || c == ']');
+                let host_clean = host.trim_matches(['[', ']']);
                 let _ = std::process::Command::new("networksetup")
                     .args(["-setwebproxy", svc, host_clean, port])
                     .output();
@@ -363,7 +363,7 @@ impl DesktopSysProxy {
             run_gsettings(&["set", "org.gnome.system.proxy", "mode", "auto"])?;
         } else if let Some(ref server) = target.proxy_server {
             let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", "7895"));
-            let host_clean = host.trim_matches(|c| c == '[' || c == ']');
+            let host_clean = host.trim_matches(['[', ']']);
             for schema in [
                 "org.gnome.system.proxy.http",
                 "org.gnome.system.proxy.https",

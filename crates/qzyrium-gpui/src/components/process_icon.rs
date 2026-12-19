@@ -1,4 +1,6 @@
-use gpui::{px, App, Hsla, IntoElement, RenderOnce, Styled, Window};
+#[cfg(windows)]
+use gpui::Styled;
+use gpui::{px, App, Hsla, IntoElement, RenderOnce, Window};
 
 #[derive(IntoElement)]
 struct ProcessIcon {
