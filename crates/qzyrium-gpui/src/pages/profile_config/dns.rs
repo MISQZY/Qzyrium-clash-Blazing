@@ -2,7 +2,7 @@
 
 use super::ProfileConfigPageView;
 use crate::components::form::{
-    accent_chip, field_block, join_json_string_list, multiline_field, parse_string_list,
+    accent_chip, join_json_string_list, multiline_field, parse_string_list, setting_input_row,
 };
 use crate::components::render_switch_visual;
 use crate::i18n::ActiveI18n;
@@ -556,38 +556,34 @@ impl ProfileConfigPageView {
                                         })),
                                 ),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(10.0))
-                                .child(div().flex_1().min_w(px(180.0)).child(field_block(
-                                    &p,
-                                    cx.t("profileconfig", "dnsListen"),
-                                    &self.dns_listen_input,
-                                )))
-                                .child(div().w(px(150.0)).child(field_block(
-                                    &p,
-                                    cx.t("profileconfig", "dnsIpv6Timeout"),
-                                    &self.dns_ipv6_timeout_input,
-                                ))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(10.0))
-                                .child(div().flex_1().min_w(px(180.0)).child(field_block(
-                                    &p,
-                                    cx.t("profileconfig", "dnsFakeIpRange"),
-                                    &self.dns_fakeip_range_input,
-                                )))
-                                .child(div().flex_1().min_w(px(180.0)).child(field_block(
-                                    &p,
-                                    cx.t("profileconfig", "dnsFakeIpRange6"),
-                                    &self.dns_fakeip_range6_input,
-                                ))),
-                        )
+                        .child(setting_input_row(
+                            &p,
+                            cx.t("profileconfig", "dnsListen"),
+                            String::new(),
+                            &self.dns_listen_input,
+                            240.0,
+                        ))
+                        .child(setting_input_row(
+                            &p,
+                            cx.t("profileconfig", "dnsIpv6Timeout"),
+                            String::new(),
+                            &self.dns_ipv6_timeout_input,
+                            220.0,
+                        ))
+                        .child(setting_input_row(
+                            &p,
+                            cx.t("profileconfig", "dnsFakeIpRange"),
+                            String::new(),
+                            &self.dns_fakeip_range_input,
+                            240.0,
+                        ))
+                        .child(setting_input_row(
+                            &p,
+                            cx.t("profileconfig", "dnsFakeIpRange6"),
+                            String::new(),
+                            &self.dns_fakeip_range6_input,
+                            240.0,
+                        ))
                         .child(multiline_field(
                             &p,
                             cx.t("profileconfig", "dnsDefaultNameserver"),

@@ -1,6 +1,6 @@
-use super::{SettingsPageView, persist_capture_settings, subpage_footer_bar, subpage_header};
+use super::{SettingsPageView, persist_capture_settings, subpage_footer_bar, subpage_header_with_reset};
 use crate::components::form::{
-    accent_chip, field_block, setting_row, settings_input, settings_select, toggle_pill,
+    accent_chip, setting_input_row, setting_row, settings_input, settings_select, toggle_pill,
     warning_banner,
 };
 use crate::components::{app_tooltip, lucide_icon, page_spacing, spinning_icon};
@@ -82,6 +82,35 @@ impl SettingsPageView {
         let busy = s.busy;
         let core_actions_busy = busy || installing;
         let eff = s.effective_core.clone();
+        let saved_k = s.settings["kernel"].clone();
+        let mihomo_dirty = {
+            let opt_str = |k: &str| kopts[k].as_str().unwrap_or("");
+            let opt_u64_s = |k: &str| kopts[k].as_u64().map(|v| v.to_string()).unwrap_or_default();
+            self.mixed_port_input.read(cx).value().trim()
+                != saved_k["mixedPort"].as_u64().unwrap_or(7895).to_string()
+                || self.ctrl_port_input.read(cx).value().trim()
+                    != saved_k["controllerPort"].as_u64().unwrap_or(9095).to_string()
+                || self.ctrl_secret_input.read(cx).value().as_str()
+                    != saved_k["controllerSecret"].as_str().unwrap_or("")
+                || self.mirror_input.read(cx).value().trim()
+                    != saved_k["coreDownloadMirror"].as_str().unwrap_or("")
+                || self.sub_timeout_input.read(cx).value().trim()
+                    != saved_k["subscriptionTimeoutSeconds"].as_u64().unwrap_or(60).to_string()
+                || (channel == "custom"
+                    && (self.core_custom_repo_input.read(cx).value().trim()
+                        != saved_k["coreCustomRepo"].as_str().unwrap_or("")
+                        || self.core_custom_prefix_input.read(cx).value().trim()
+                            != saved_k["coreCustomAssetPrefix"].as_str().unwrap_or("")
+                        || self.core_custom_tag_input.read(cx).value().trim()
+                            != saved_k["coreCustomTag"].as_str().unwrap_or("")))
+                || self.core_iface_input.read(cx).value().trim() != opt_str("interface-name")
+                || self.core_fp_input.read(cx).value().trim() != opt_str("global-client-fingerprint")
+                || self.core_bind_addr_input.read(cx).value().trim() != opt_str("bind-address")
+                || self.core_http_port_input.read(cx).value().trim() != opt_u64_s("port")
+                || self.core_socks_port_input.read(cx).value().trim() != opt_u64_s("socks-port")
+                || self.core_ka_idle_input.read(cx).value().trim() != opt_u64_s("keep-alive-idle")
+                || self.core_ka_interval_input.read(cx).value().trim() != opt_u64_s("keep-alive-interval")
+        };
 
         let st_back = self.state.clone();
         let st_inst = self.state.clone();
@@ -118,9 +147,46 @@ impl SettingsPageView {
                         el.w_full().max_w(mw).mx_auto()
                     })
                     .overflow_y_scrollbar()
-            .child(subpage_header(&p, cx.t("networksettings", "mihomoCore"), cx.t("networksettings", "backToSettings"), move |cx| {
-                st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
-            }))
+            .child(subpage_header_with_reset(
+                &p,
+                cx.t("networksettings", "mihomoCore"),
+                "core-reset-btn",
+                cx.t("networksettings", "resetSection"),
+                cx.listener(move |this, _, _, cx| {
+                    // Only reset Mihomo subpage fields — never wipe TUN, DNS, Sniffer, Resources, mode, or channel!
+                    let def_k = qzyrium_core::settings::default_app_config_json()["kernel"].clone();
+                    let scoped = json!({
+                        "kernel": {
+                            "mixedPort": def_k["mixedPort"],
+                            "controllerPort": def_k["controllerPort"],
+                            "controllerSecret": def_k["controllerSecret"],
+                            "logLevel": def_k["logLevel"],
+                            "allowLan": def_k["allowLan"],
+                            "ipv6": def_k["ipv6"],
+                            "inheritMixedPort": def_k["inheritMixedPort"],
+                            "inheritLogLevel": def_k["inheritLogLevel"],
+                            "mirrorRuleProviders": def_k["mirrorRuleProviders"],
+                            "geoAutoUpdate": def_k["geoAutoUpdate"],
+                            "coreDownloadMirror": def_k["coreDownloadMirror"],
+                            "coreCustomRepo": def_k["coreCustomRepo"],
+                            "coreCustomAssetPrefix": def_k["coreCustomAssetPrefix"],
+                            "coreCustomTag": def_k["coreCustomTag"],
+                            "subscriptionTimeoutSeconds": def_k["subscriptionTimeoutSeconds"],
+                            "options": def_k["options"],
+                        }
+                    });
+                    this.reset_settings_section(scoped, appearance, cx, |s, cx| {
+                        s.core_update_info = None;
+                        s.core_checking = false;
+                        s.core_check_gen = s.core_check_gen.wrapping_add(1);
+                        s.reload_core_if_running(cx);
+                    });
+                }),
+                cx.t("networksettings", "backToSettings"),
+                move |cx| {
+                    st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
+                },
+            ))
             // CoreVersionSection Card
             .child(
                 div()
@@ -132,77 +198,194 @@ impl SettingsPageView {
                     .border_color(p.border)
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(px(10.0))
+                    // Header row: title + badge + subtitle on left, action buttons on right
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(px(3.0))
+                            .flex_wrap()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(220.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .text_color(p.foreground)
+                                                    .child(cx.t("networksettings", "coreChannelTitle")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px(px(7.0))
+                                                    .py(px(1.5))
+                                                    .rounded(px(5.0))
+                                                    .bg(if is_alpha {
+                                                        mix_hsla(p.warning, 0.16, p.card)
+                                                    } else {
+                                                        p.primary.opacity(0.14)
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if is_alpha {
+                                                        p.warning.opacity(0.38)
+                                                    } else {
+                                                        p.primary.opacity(0.32)
+                                                    })
+                                                    .text_size(px(10.5))
+                                                    .font_semibold()
+                                                    .text_color(if is_alpha { p.warning } else { p.primary })
+                                                    .child(core_badge_label),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.muted_foreground)
+                                            .child(cx.t("networksettings", "coreChannelExplanation")),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .flex()
                                     .flex_wrap()
                                     .items_center()
                                     .gap(px(8.0))
+                                    .when(channel != "local", |row| {
+                                        let check_disabled = checking || core_actions_busy;
+                                        row.child(
+                                            div()
+                                                .id("core-check-upd")
+                                                .flex_shrink_0()
+                                                .whitespace_nowrap()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(spinning_icon(
+                                                    "core-update-spin",
+                                                    "refresh-cw",
+                                                    checking,
+                                                    px(14.0),
+                                                    p.muted_foreground,
+                                                ))
+                                                .px(px(11.0))
+                                                .py(px(6.0))
+                                                .rounded(px(7.0))
+                                                .bg(p.muted)
+                                                .border_1()
+                                                .border_color(p.border)
+                                                .text_xs()
+                                                .text_color(p.foreground)
+                                                .when(check_disabled, |d| d.opacity(0.6))
+                                                .when(!check_disabled, |d| d.cursor_pointer().hover(move |s| s.bg(p.border)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if check_disabled {
+                                                        return;
+                                                    }
+                                                    let repo = this.core_custom_repo_input.read(cx).value().trim().to_string();
+                                                    let prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
+                                                    let tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
+                                                    this.state.update(cx, |s, cx| {
+                                                        let active_ch = s.settings["kernel"]["channel"]
+                                                            .as_str()
+                                                            .unwrap_or("stable")
+                                                            .trim()
+                                                            .to_ascii_lowercase();
+                                                        if active_ch == "custom" {
+                                                            if let Err(err) = qzyrium_core::updater::resolve_core_source(
+                                                                "custom",
+                                                                Some(&repo),
+                                                                Some(&prefix),
+                                                                Some(&tag),
+                                                            ) {
+                                                                s.push_toast(err.to_string(), ToastKind::Error, cx);
+                                                                return;
+                                                            }
+                                                            s.core_update_info = None;
+                                                            s.save_settings_patch_then(
+                                                                json!({
+                                                                    "kernel": {
+                                                                        "coreCustomRepo": repo,
+                                                                        "coreCustomAssetPrefix": prefix,
+                                                                        "coreCustomTag": tag,
+                                                                    }
+                                                                }),
+                                                                cx,
+                                                                |saved, s, cx| {
+                                                                    if saved {
+                                                                        s.check_for_core_updates(cx);
+                                                                    }
+                                                                },
+                                                            );
+                                                        } else {
+                                                            s.check_for_core_updates(cx);
+                                                        }
+                                                    });
+                                                }))
+                                                .child(if checking {
+                                                    cx.t("networksettings", "checkingForCoreUpdates")
+                                                } else {
+                                                    cx.t("networksettings", "checkForCoreUpdates")
+                                                }),
+                                        )
+                                    })
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .text_color(p.foreground)
-                                            .child(cx.t("networksettings", "coreChannelTitle")),
-                                    )
-                                    .child(
-                                        div()
+                                            .id("core-import-local")
                                             .flex_shrink_0()
-                                            .px(px(7.0))
-                                            .py(px(1.5))
-                                            .rounded(px(5.0))
-                                            .bg(if is_alpha {
-                                                mix_hsla(p.warning, 0.16, p.card)
-                                            } else {
-                                                p.primary.opacity(0.14)
-                                            })
+                                            .whitespace_nowrap()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .px(px(11.0))
+                                            .py(px(6.0))
+                                            .rounded(px(7.0))
+                                            .bg(p.muted)
                                             .border_1()
-                                            .border_color(if is_alpha {
-                                                p.warning.opacity(0.38)
-                                            } else {
-                                                p.primary.opacity(0.32)
+                                            .border_color(p.border)
+                                            .text_xs()
+                                            .text_color(p.foreground)
+                                            .when(core_actions_busy, |d| d.opacity(0.6))
+                                            .when(!core_actions_busy, |d| d.cursor_pointer().hover(move |s| s.bg(p.border)))
+                                            .on_click(move |_, _, cx| {
+                                                if !core_actions_busy {
+                                                    st_imp_bin.update(cx, |s, cx| s.import_local_core_binary(cx));
+                                                }
                                             })
-                                            .text_size(px(10.5))
-                                            .font_semibold()
-                                            .text_color(if is_alpha { p.warning } else { p.primary })
-                                            .child(core_badge_label),
+                                            .child(lucide_icon("upload", px(13.0), p.muted_foreground))
+                                            .child(cx.t("networksettings", "importLocalCoreBinary")),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(cx.t("networksettings", "coreChannelExplanation")),
                             ),
                     )
-                    // Two-selector Core Type + Variant picker
+                    // Setting rows for Core Type + Variant (aligned with all other settings rows)
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
-                            .items_end()
-                            .gap(px(10.0))
+                            .flex_col()
+                            .border_t_1()
+                            .border_color(p.border.opacity(0.5))
+                            .pt(px(4.0))
                             .when(core_actions_busy, |d| d.opacity(0.6))
                             .child({
                                 let st_type = self.state.clone();
                                 let cur_type = core_type.to_string();
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.muted_foreground)
-                                            .child(cx.t("networksettings", "coreTypeTitle")),
-                                    )
-                                    .child(settings_select(
+                                setting_row(
+                                    &p,
+                                    cx.t("networksettings", "coreTypeTitle"),
+                                    String::new(),
+                                    settings_select(
                                         "set-core-type",
                                         cur_type.clone(),
                                         vec![
@@ -223,63 +406,55 @@ impl SettingsPageView {
                                                 s.switch_core_channel(target_ch.to_string(), cx);
                                             });
                                         },
-                                    ))
+                                    ),
+                                )
                             })
-                            .when(!core_variants.is_empty(), |row| {
+                            .when(!core_variants.is_empty(), |col| {
                                 let st_var = self.state.clone();
                                 let items: Vec<(&'static str, String)> = core_variants
                                     .iter()
                                     .map(|(val, key)| (*val, cx.t("networksettings", key)))
                                     .collect();
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.muted_foreground)
-                                                .child(cx.t("networksettings", "coreVariantTitle")),
-                                        )
-                                        .child(settings_select(
-                                            "set-core-variant",
-                                            active_variant.to_string(),
-                                            items,
-                                            move |val, cx| {
-                                                st_var.update(cx, |s, cx| {
-                                                    s.switch_core_channel(val.to_string(), cx);
-                                                });
-                                            },
-                                        )),
-                                )
+                                col.child(setting_row(
+                                    &p,
+                                    cx.t("networksettings", "coreVariantTitle"),
+                                    String::new(),
+                                    settings_select(
+                                        "set-core-variant",
+                                        active_variant.to_string(),
+                                        items,
+                                        move |val, cx| {
+                                            st_var.update(cx, |s, cx| {
+                                                s.switch_core_channel(val.to_string(), cx);
+                                            });
+                                        },
+                                    ),
+                                ))
+                            })
+                            .when(channel == "custom", |col| {
+                                col.child(setting_input_row(
+                                    &p,
+                                    cx.t("networksettings", "coreCustomRepo"),
+                                    String::new(),
+                                    &self.core_custom_repo_input,
+                                    260.0,
+                                ))
+                                .child(setting_input_row(
+                                    &p,
+                                    cx.t("networksettings", "coreCustomAssetPrefix"),
+                                    String::new(),
+                                    &self.core_custom_prefix_input,
+                                    260.0,
+                                ))
+                                .child(setting_input_row(
+                                    &p,
+                                    cx.t("networksettings", "coreCustomTag"),
+                                    String::new(),
+                                    &self.core_custom_tag_input,
+                                    260.0,
+                                ))
                             }),
                     )
-                    .when(channel == "custom", |card| {
-                        card.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_end()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(200.0))
-                                        .child(field_block(&p, cx.t("networksettings", "coreCustomRepo"), &self.core_custom_repo_input)),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(160.0))
-                                        .child(field_block(&p, cx.t("networksettings", "coreCustomAssetPrefix"), &self.core_custom_prefix_input)),
-                                )
-                                .child(
-                                    div()
-                                        .w(px(130.0))
-                                        .child(field_block(&p, cx.t("networksettings", "coreCustomTag"), &self.core_custom_tag_input)),
-                                ),
-                        )
-                    })
                     // Highlighted warning callout when core binary is missing, or crisp version info box when installed
                     .when(core_not_installed, |card| {
                         card.child(warning_banner(&p, core_not_installed_msg.clone()))
@@ -407,117 +582,6 @@ impl SettingsPageView {
                                     ),
                             )
                         },
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.0))
-                            .when(channel != "local", |row| {
-                                let check_disabled = checking || core_actions_busy;
-                                row.child(
-                                    div()
-                                        .id("core-check-upd")
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(spinning_icon(
-                                            "core-update-spin",
-                                            "refresh-cw",
-                                            checking,
-                                            px(14.0),
-                                            p.muted_foreground,
-                                        ))
-                                        .px(px(12.0))
-                                        .py(px(6.0))
-                                        .rounded(px(7.0))
-                                        .bg(p.muted)
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .text_xs()
-                                        .text_color(p.foreground)
-                                        .when(check_disabled, |d| d.opacity(0.6))
-                                        .when(!check_disabled, |d| d.cursor_pointer().hover(move |s| s.bg(p.border)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if check_disabled {
-                                                return;
-                                            }
-                                            let repo = this.core_custom_repo_input.read(cx).value().trim().to_string();
-                                            let prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
-                                            let tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
-                                            this.state.update(cx, |s, cx| {
-                                                let active_ch = s.settings["kernel"]["channel"]
-                                                    .as_str()
-                                                    .unwrap_or("stable")
-                                                    .trim()
-                                                    .to_ascii_lowercase();
-                                                if active_ch == "custom" {
-                                                    if let Err(err) = qzyrium_core::updater::resolve_core_source(
-                                                        "custom",
-                                                        Some(&repo),
-                                                        Some(&prefix),
-                                                        Some(&tag),
-                                                    ) {
-                                                        s.push_toast(err.to_string(), ToastKind::Error, cx);
-                                                        return;
-                                                    }
-                                                    s.core_update_info = None;
-                                                    s.save_settings_patch_then(
-                                                        json!({
-                                                            "kernel": {
-                                                                "coreCustomRepo": repo,
-                                                                "coreCustomAssetPrefix": prefix,
-                                                                "coreCustomTag": tag,
-                                                            }
-                                                        }),
-                                                        cx,
-                                                        |saved, s, cx| {
-                                                            if saved {
-                                                                s.check_for_core_updates(cx);
-                                                            }
-                                                        },
-                                                    );
-                                                } else {
-                                                    s.check_for_core_updates(cx);
-                                                }
-                                            });
-                                        }))
-                                        .child(if checking {
-                                            cx.t("networksettings", "checkingForCoreUpdates")
-                                        } else {
-                                            cx.t("networksettings", "checkForCoreUpdates")
-                                        }),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id("core-import-local")
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .px(px(12.0))
-                                    .py(px(6.0))
-                                    .rounded(px(7.0))
-                                    .bg(p.muted)
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .text_xs()
-                                    .text_color(p.foreground)
-                                    .when(core_actions_busy, |d| d.opacity(0.6))
-                                    .when(!core_actions_busy, |d| d.cursor_pointer().hover(move |s| s.bg(p.border)))
-                                    .on_click(move |_, _, cx| {
-                                        if !core_actions_busy {
-                                            st_imp_bin.update(cx, |s, cx| s.import_local_core_binary(cx));
-                                        }
-                                    })
-                                    .child(lucide_icon("upload", px(13.0), p.muted_foreground))
-                                    .child(cx.t("networksettings", "importLocalCoreBinary")),
-                            ),
                     ),
             )
             // EffectiveCoreSummary + ConfigPreviewDialog Trigger
@@ -604,14 +668,31 @@ impl SettingsPageView {
                     .gap(px(12.0))
                     .child(
                         div()
-                            .flex()
-                            .gap(px(10.0))
-                            .child(div().flex_1().min_w(px(0.)).when(inherit_mp, |el| el.opacity(0.5)).child(field_block(&p, cx.t("networksettings", "mixedPortHTTPSOCKS5"), &self.mixed_port_input)))
-                            .child(div().flex_1().min_w(px(0.)).child(field_block(&p, cx.t("networksettings", "controllerPort"), &self.ctrl_port_input))),
+                            .when(inherit_mp, |el| el.opacity(0.5))
+                            .child(setting_input_row(
+                                &p,
+                                cx.t("networksettings", "mixedPortHTTPSOCKS5"),
+                                String::new(),
+                                &self.mixed_port_input,
+                                220.0,
+                            )),
                     )
-                    .child(div().flex().flex_col().gap(px(4.))
-                        .child(div().text_xs().text_color(p.muted_foreground).child(cx.t("networksettings", "controllerSecret")))
-                        .child(settings_input(&self.ctrl_secret_input).mask_toggle()))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "controllerPort"),
+                        String::new(),
+                        &self.ctrl_port_input,
+                        220.0,
+                    ))
+                    .child(setting_row(
+                        &p,
+                        cx.t("networksettings", "controllerSecret"),
+                        String::new(),
+                        div()
+                            .w(px(260.0))
+                            .max_w_full()
+                            .child(settings_input(&self.ctrl_secret_input).mask_toggle()),
+                    ))
                     .child(setting_row(
                         &p,
                         cx.t("networksettings", "logLevel"),
@@ -654,21 +735,20 @@ impl SettingsPageView {
                     .child(setting_row(&p, cx.t("networksettings", "geoAutoUpdate"), cx.t("networksettings", "geoAutoUpdateDescription"), toggle_pill(&p, "k-gau", geo_auto_upd, move |cx| {
                         st_gau.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "geoAutoUpdate": !geo_auto_upd } }), cx));
                     })))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_end()
-                            .gap(px(10.0))
-                            .child(div().flex_1().min_w(px(200.)).child(field_block(&p, cx.t("networksettings", "coreDownloadMirror"), &self.mirror_input)))
-                            .child(div().w(px(180.0)).child(field_block(&p, cx.t("networksettings", "subscriptionTimeout"), &self.sub_timeout_input))),
-                    )
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "coreDownloadMirror"),
+                        cx.t("networksettings", "coreDownloadMirrorDescription"),
+                        &self.mirror_input,
+                        260.0,
+                    ))
                     // Mirror preset chips
                     .child({
                         let cur_mirror = self.mirror_input.read(cx).value().trim().to_string();
                         div()
                             .flex()
                             .flex_wrap()
+                            .justify_end()
                             .gap(px(6.0))
                             .children([
                                 ("direct", cx.t("networksettings", "coreMirrorDirect"), ""),
@@ -692,6 +772,13 @@ impl SettingsPageView {
                                 .text_size(px(11.0))
                             }))
                     })
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "subscriptionTimeout"),
+                        cx.t("networksettings", "subscriptionTimeoutDescription"),
+                        &self.sub_timeout_input,
+                        220.0,
+                    ))
                     // Collapsible Advanced Core (kernel.options)
                     .child(
                         div()
@@ -756,208 +843,178 @@ impl SettingsPageView {
                                                 },
                                             ),
                                         ))
-                                        .child(
-                                            div().flex().flex_wrap().items_end().gap(px(8.0))
-                                                .child(div().flex_1().min_w(px(150.0)).child(field_block(&p, cx.t("networksettings", "coreInterfaceName"), &self.core_iface_input)))
-                                                .child(div().flex_1().min_w(px(150.0)).child(field_block(&p, cx.t("networksettings", "coreClientFingerprint"), &self.core_fp_input)))
-                                                .child(div().flex_1().min_w(px(140.0)).child(field_block(&p, cx.t("networksettings", "coreBindAddress"), &self.core_bind_addr_input))),
-                                        )
-                                        .child(
-                                            div().flex().flex_wrap().items_end().gap(px(8.0))
-                                                .child(div().w(px(135.0)).child(field_block(&p, cx.t("networksettings", "coreHttpPort"), &self.core_http_port_input)))
-                                                .child(div().w(px(135.0)).child(field_block(&p, cx.t("networksettings", "coreSocksPort"), &self.core_socks_port_input)))
-                                                .child(div().w(px(145.0)).child(field_block(&p, cx.t("networksettings", "coreKeepAliveIdle"), &self.core_ka_idle_input)))
-                                                .child(div().w(px(155.0)).child(field_block(&p, cx.t("networksettings", "coreKeepAliveInterval"), &self.core_ka_interval_input))),
-                                        ),
+                                        .child(setting_input_row(&p, cx.t("networksettings", "coreInterfaceName"), String::new(), &self.core_iface_input, 220.0))
+                                        .child(setting_input_row(&p, cx.t("networksettings", "coreClientFingerprint"), String::new(), &self.core_fp_input, 220.0))
+                                        .child(setting_input_row(&p, cx.t("networksettings", "coreBindAddress"), String::new(), &self.core_bind_addr_input, 220.0))
+                                        .child(setting_input_row(&p, cx.t("networksettings", "coreHttpPort"), String::new(), &self.core_http_port_input, 220.0))
+                                        .child(setting_input_row(&p, cx.t("networksettings", "coreSocksPort"), String::new(), &self.core_socks_port_input, 220.0))
+                                        .child(setting_input_row(&p, cx.t("networksettings", "coreKeepAliveIdle"), String::new(), &self.core_ka_idle_input, 220.0))
+                                        .child(setting_input_row(&p, cx.t("networksettings", "coreKeepAliveInterval"), String::new(), &self.core_ka_interval_input, 220.0)),
                                 )
                             }),
                     ),
             )
             )
-            // Sticky footer Save/Reset bar
-            .child(subpage_footer_bar(
-                &p,
-                pad,
-                Some(cx.t("networksettings", "savingCoreSettingsRestartsMihomoExistingSessionsWillReconnect")),
-                "core-reset-btn",
-                cx.t("networksettings", "resetSection"),
-                cx.listener(move |this, _, _, cx| {
-                    // Only reset Mihomo subpage fields — never wipe TUN, DNS, Sniffer, Resources, mode, or channel!
-                    let def_k = qzyrium_core::settings::default_app_config_json()["kernel"].clone();
-                    let scoped = json!({
-                        "kernel": {
-                            "mixedPort": def_k["mixedPort"],
-                            "controllerPort": def_k["controllerPort"],
-                            "controllerSecret": def_k["controllerSecret"],
-                            "logLevel": def_k["logLevel"],
-                            "allowLan": def_k["allowLan"],
-                            "ipv6": def_k["ipv6"],
-                            "inheritMixedPort": def_k["inheritMixedPort"],
-                            "inheritLogLevel": def_k["inheritLogLevel"],
-                            "mirrorRuleProviders": def_k["mirrorRuleProviders"],
-                            "geoAutoUpdate": def_k["geoAutoUpdate"],
-                            "coreDownloadMirror": def_k["coreDownloadMirror"],
-                            "coreCustomRepo": def_k["coreCustomRepo"],
-                            "coreCustomAssetPrefix": def_k["coreCustomAssetPrefix"],
-                            "coreCustomTag": def_k["coreCustomTag"],
-                            "subscriptionTimeoutSeconds": def_k["subscriptionTimeoutSeconds"],
-                            "options": def_k["options"],
+            // Sticky footer Save/Discard bar — shown only when there are unapplied changes
+            .when(mihomo_dirty, |page| {
+                page.child(subpage_footer_bar(
+                    &p,
+                    pad,
+                    Some(cx.t("networksettings", "savingCoreSettingsRestartsMihomoExistingSessionsWillReconnect")),
+                    "core-discard-btn",
+                    cx.t("networksettings", "discard"),
+                    cx.listener(|this, _, window, cx| {
+                        this.sync_inputs_from_settings(window, cx);
+                        cx.notify();
+                    }),
+                    "core-save-btn",
+                    cx.t("networksettings", "saveChanges"),
+                    cx.listener(|this, _, _, cx| {
+                        let mp_raw = this.mixed_port_input.read(cx).value().trim().to_string();
+                        let Some(mp) = mp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
+                            this.state.update(cx, |s, cx| {
+                                s.push_toast(cx.t("networksettings", "mixedPortInvalid"), ToastKind::Error, cx);
+                            });
+                            return;
+                        };
+                        let cp_raw = this.ctrl_port_input.read(cx).value().trim().to_string();
+                        let Some(cp) = cp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
+                            this.state.update(cx, |s, cx| {
+                                s.push_toast(cx.t("networksettings", "controllerPortInvalid"), ToastKind::Error, cx);
+                            });
+                            return;
+                        };
+                        if mp == cp {
+                            this.state.update(cx, |s, cx| {
+                                s.push_toast(cx.t("networksettings", "mixedAndControllerPortsMustBeDifferent"), ToastKind::Error, cx);
+                            });
+                            return;
                         }
-                    });
-                    this.reset_settings_section(scoped, appearance, cx, |s, cx| {
-                        s.core_update_info = None;
-                        s.core_checking = false;
-                        s.core_check_gen = s.core_check_gen.wrapping_add(1);
-                        s.reload_core_if_running(cx);
-                    });
-                }),
-                "core-save-btn",
-                cx.t("networksettings", "saveChanges"),
-                cx.listener(|this, _, _, cx| {
-                    let mp_raw = this.mixed_port_input.read(cx).value().trim().to_string();
-                    let Some(mp) = mp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
-                        this.state.update(cx, |s, cx| {
-                            s.push_toast(cx.t("networksettings", "mixedPortInvalid"), ToastKind::Error, cx);
-                        });
-                        return;
-                    };
-                    let cp_raw = this.ctrl_port_input.read(cx).value().trim().to_string();
-                    let Some(cp) = cp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
-                        this.state.update(cx, |s, cx| {
-                            s.push_toast(cx.t("networksettings", "controllerPortInvalid"), ToastKind::Error, cx);
-                        });
-                        return;
-                    };
-                    if mp == cp {
-                        this.state.update(cx, |s, cx| {
-                            s.push_toast(cx.t("networksettings", "mixedAndControllerPortsMustBeDifferent"), ToastKind::Error, cx);
-                        });
-                        return;
-                    }
-                    let sec = this.ctrl_secret_input.read(cx).value().to_string();
-                    let mir = this.mirror_input.read(cx).value().trim().to_string();
-                    let to_raw = this.sub_timeout_input.read(cx).value().trim().to_string();
-                    let to = if to_raw.is_empty() {
-                        60
-                    } else if let Ok(v) = to_raw.parse::<u64>() {
-                        v.clamp(5, 300)
-                    } else {
-                        this.state.update(cx, |s, cx| {
-                            s.push_toast(cx.t("networksettings", "subscriptionTimeoutInvalid"), ToastKind::Error, cx);
-                        });
-                        return;
-                    };
-                    let mut opts = this.state.read(cx).settings["kernel"]["options"]
-                        .as_object()
-                        .cloned()
-                        .unwrap_or_default();
-                    let set_opt_str = |map: &mut serde_json::Map<String, Value>, k: &str, v: String| {
-                        if v.is_empty() { map.remove(k); } else { map.insert(k.into(), json!(v)); }
-                    };
-                    let http_port_raw = this.core_http_port_input.read(cx).value().trim().to_string();
-                    if http_port_raw.is_empty() {
-                        opts.remove("port");
-                    } else if let Ok(p) = http_port_raw.parse::<u16>() {
-                        opts.insert("port".into(), json!(p));
-                    } else {
-                        this.state.update(cx, |s, cx| {
-                            s.push_toast(cx.t("networksettings", "httpPortInvalid"), ToastKind::Error, cx);
-                        });
-                        return;
-                    }
-                    let socks_port_raw = this.core_socks_port_input.read(cx).value().trim().to_string();
-                    if socks_port_raw.is_empty() {
-                        opts.remove("socks-port");
-                    } else if let Ok(p) = socks_port_raw.parse::<u16>() {
-                        opts.insert("socks-port".into(), json!(p));
-                    } else {
-                        this.state.update(cx, |s, cx| {
-                            s.push_toast(cx.t("networksettings", "socksPortInvalid"), ToastKind::Error, cx);
-                        });
-                        return;
-                    }
-                    let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &'static str, raw: String| -> Result<(), &'static str> {
-                        if raw.is_empty() {
-                            map.remove(k);
-                            Ok(())
-                        } else if let Ok(n) = raw.parse::<u64>() {
-                            map.insert(k.into(), json!(n));
-                            Ok(())
+                        let sec = this.ctrl_secret_input.read(cx).value().to_string();
+                        let mir = this.mirror_input.read(cx).value().trim().to_string();
+                        let to_raw = this.sub_timeout_input.read(cx).value().trim().to_string();
+                        let to = if to_raw.is_empty() {
+                            60
+                        } else if let Ok(v) = to_raw.parse::<u64>() {
+                            v.clamp(5, 300)
                         } else {
-                            Err(k)
+                            this.state.update(cx, |s, cx| {
+                                s.push_toast(cx.t("networksettings", "subscriptionTimeoutInvalid"), ToastKind::Error, cx);
+                            });
+                            return;
+                        };
+                        let mut opts = this.state.read(cx).settings["kernel"]["options"]
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default();
+                        let set_opt_str = |map: &mut serde_json::Map<String, Value>, k: &str, v: String| {
+                            if v.is_empty() { map.remove(k); } else { map.insert(k.into(), json!(v)); }
+                        };
+                        let http_port_raw = this.core_http_port_input.read(cx).value().trim().to_string();
+                        if http_port_raw.is_empty() {
+                            opts.remove("port");
+                        } else if let Ok(p) = http_port_raw.parse::<u16>() {
+                            opts.insert("port".into(), json!(p));
+                        } else {
+                            this.state.update(cx, |s, cx| {
+                                s.push_toast(cx.t("networksettings", "httpPortInvalid"), ToastKind::Error, cx);
+                            });
+                            return;
                         }
-                    };
-                    if let Err(field) = set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string())
-                        .and_then(|_| set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string()))
-                    {
+                        let socks_port_raw = this.core_socks_port_input.read(cx).value().trim().to_string();
+                        if socks_port_raw.is_empty() {
+                            opts.remove("socks-port");
+                        } else if let Ok(p) = socks_port_raw.parse::<u16>() {
+                            opts.insert("socks-port".into(), json!(p));
+                        } else {
+                            this.state.update(cx, |s, cx| {
+                                s.push_toast(cx.t("networksettings", "socksPortInvalid"), ToastKind::Error, cx);
+                            });
+                            return;
+                        }
+                        let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &'static str, raw: String| -> Result<(), &'static str> {
+                            if raw.is_empty() {
+                                map.remove(k);
+                                Ok(())
+                            } else if let Ok(n) = raw.parse::<u64>() {
+                                map.insert(k.into(), json!(n));
+                                Ok(())
+                            } else {
+                                Err(k)
+                            }
+                        };
+                        if let Err(field) = set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string())
+                            .and_then(|_| set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string()))
+                        {
+                            this.state.update(cx, |s, cx| {
+                                let msg = cx.t_args("networksettings", "invalidNumericOption", &[("field", field)]);
+                                s.push_toast(msg, ToastKind::Error, cx);
+                            });
+                            return;
+                        }
+                        set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
+                        set_opt_str(&mut opts, "global-client-fingerprint", this.core_fp_input.read(cx).value().trim().to_string());
+                        set_opt_str(&mut opts, "bind-address", this.core_bind_addr_input.read(cx).value().trim().to_string());
+                        let custom_repo = this.core_custom_repo_input.read(cx).value().trim().to_string();
+                        let custom_prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
+                        let custom_tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
                         this.state.update(cx, |s, cx| {
-                            let msg = cx.t_args("networksettings", "invalidNumericOption", &[("field", field)]);
-                            s.push_toast(msg, ToastKind::Error, cx);
+                            let cur_k = &s.settings["kernel"];
+                            let active_ch = cur_k["channel"]
+                                .as_str()
+                                .unwrap_or("stable")
+                                .trim()
+                                .to_ascii_lowercase();
+                            let runtime_changed = cur_k["mixedPort"].as_u64() != Some(mp as u64)
+                                || cur_k["controllerPort"].as_u64() != Some(cp as u64)
+                                || cur_k["controllerSecret"].as_str().unwrap_or("") != sec
+                                || cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir
+                                || cur_k["subscriptionTimeoutSeconds"].as_u64() != Some(to)
+                                || cur_k["options"] != json!(opts);
+                            let mut kernel_patch = serde_json::Map::new();
+                            kernel_patch.insert("mixedPort".into(), json!(mp));
+                            kernel_patch.insert("controllerPort".into(), json!(cp));
+                            kernel_patch.insert("controllerSecret".into(), json!(sec));
+                            kernel_patch.insert("coreDownloadMirror".into(), json!(mir));
+                            kernel_patch.insert("subscriptionTimeoutSeconds".into(), json!(to));
+                            kernel_patch.insert("options".into(), json!(opts));
+                            let mut source_changed =
+                                cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir;
+                            if active_ch == "custom" {
+                                if cur_k["coreCustomRepo"].as_str().unwrap_or("") != custom_repo
+                                    || cur_k["coreCustomAssetPrefix"].as_str().unwrap_or("") != custom_prefix
+                                    || cur_k["coreCustomTag"].as_str().unwrap_or("") != custom_tag
+                                {
+                                    source_changed = true;
+                                }
+                                kernel_patch.insert("coreCustomRepo".into(), json!(custom_repo));
+                                kernel_patch.insert("coreCustomAssetPrefix".into(), json!(custom_prefix));
+                                kernel_patch.insert("coreCustomTag".into(), json!(custom_tag));
+                            }
+                            let patch = json!({ "kernel": Value::Object(kernel_patch) });
+                            s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
+                                if !saved {
+                                    return;
+                                }
+                                if source_changed {
+                                    s.core_update_info = None;
+                                    s.core_checking = false;
+                                    s.core_check_gen = s.core_check_gen.wrapping_add(1);
+                                }
+                                if runtime_changed {
+                                    s.reload_core_if_running(cx);
+                                }
+                                if !runtime_changed || s.core_status != CoreState::Running {
+                                    s.push_toast(
+                                        cx.t("networksettings", "changesSaved"),
+                                        ToastKind::Success,
+                                        cx,
+                                    );
+                                }
+                            });
                         });
-                        return;
-                    }
-                    set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
-                    set_opt_str(&mut opts, "global-client-fingerprint", this.core_fp_input.read(cx).value().trim().to_string());
-                    set_opt_str(&mut opts, "bind-address", this.core_bind_addr_input.read(cx).value().trim().to_string());
-                    let custom_repo = this.core_custom_repo_input.read(cx).value().trim().to_string();
-                    let custom_prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
-                    let custom_tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
-                    this.state.update(cx, |s, cx| {
-                        let cur_k = &s.settings["kernel"];
-                        let active_ch = cur_k["channel"]
-                            .as_str()
-                            .unwrap_or("stable")
-                            .trim()
-                            .to_ascii_lowercase();
-                        let runtime_changed = cur_k["mixedPort"].as_u64() != Some(mp as u64)
-                            || cur_k["controllerPort"].as_u64() != Some(cp as u64)
-                            || cur_k["controllerSecret"].as_str().unwrap_or("") != sec
-                            || cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir
-                            || cur_k["subscriptionTimeoutSeconds"].as_u64() != Some(to)
-                            || cur_k["options"] != json!(opts);
-                        let mut kernel_patch = serde_json::Map::new();
-                        kernel_patch.insert("mixedPort".into(), json!(mp));
-                        kernel_patch.insert("controllerPort".into(), json!(cp));
-                        kernel_patch.insert("controllerSecret".into(), json!(sec));
-                        kernel_patch.insert("coreDownloadMirror".into(), json!(mir));
-                        kernel_patch.insert("subscriptionTimeoutSeconds".into(), json!(to));
-                        kernel_patch.insert("options".into(), json!(opts));
-                        let mut source_changed =
-                            cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir;
-                        if active_ch == "custom" {
-                            if cur_k["coreCustomRepo"].as_str().unwrap_or("") != custom_repo
-                                || cur_k["coreCustomAssetPrefix"].as_str().unwrap_or("") != custom_prefix
-                                || cur_k["coreCustomTag"].as_str().unwrap_or("") != custom_tag
-                            {
-                                source_changed = true;
-                            }
-                            kernel_patch.insert("coreCustomRepo".into(), json!(custom_repo));
-                            kernel_patch.insert("coreCustomAssetPrefix".into(), json!(custom_prefix));
-                            kernel_patch.insert("coreCustomTag".into(), json!(custom_tag));
-                        }
-                        let patch = json!({ "kernel": Value::Object(kernel_patch) });
-                        s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
-                            if !saved {
-                                return;
-                            }
-                            if source_changed {
-                                s.core_update_info = None;
-                                s.core_checking = false;
-                                s.core_check_gen = s.core_check_gen.wrapping_add(1);
-                            }
-                            if runtime_changed {
-                                s.reload_core_if_running(cx);
-                            }
-                            if !runtime_changed || s.core_status != CoreState::Running {
-                                s.push_toast(
-                                    cx.t("networksettings", "changesSaved"),
-                                    ToastKind::Success,
-                                    cx,
-                                );
-                            }
-                        });
-                    });
-                }),
-            ))
+                    }),
+                ))
+            })
     }
 }

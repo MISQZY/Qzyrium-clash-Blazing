@@ -1,6 +1,7 @@
-use super::{SettingsPageView, persist_proxy_settings, subpage_footer_bar, subpage_header};
+use super::{SettingsPageView, persist_proxy_settings, subpage_footer_bar, subpage_header_with_reset};
 use crate::components::form::{
-    field_block, multiline_field, parse_string_list, setting_row, settings_select, warning_banner,
+    join_json_string_list, multiline_field, parse_string_list, setting_input_row, setting_row,
+    settings_select, warning_banner,
 };
 use crate::components::{page_spacing, render_switch_visual};
 use crate::i18n::ActiveI18n;
@@ -27,6 +28,12 @@ impl SettingsPageView {
         let st_toggle = self.state.clone();
         let st_mode = self.state.clone();
         let host = s.settings["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1").to_owned();
+        let saved_bypass = join_json_string_list(&s.settings["sysProxy"]["bypass"]);
+        let saved_pac = s.settings["sysProxy"]["pacScript"].as_str().unwrap_or("").to_owned();
+        let sp_dirty = self.sp_host_input.read(cx).value().trim() != host
+            || parse_string_list(&self.sp_bypass_input.read(cx).value())
+                != parse_string_list(&saved_bypass)
+            || self.sp_pac_input.read(cx).value().as_str() != saved_pac;
         let disabled = tun_en || s.busy;
 
         let (pad, _gap) = page_spacing(window);
@@ -47,9 +54,27 @@ impl SettingsPageView {
                         el.w_full().max_w(mw).mx_auto()
                     })
                     .overflow_y_scrollbar()
-                    .child(subpage_header(&p, cx.t("networksettings", "systemProxy"), cx.t("networksettings", "backToSettings"), move |cx| {
-                        st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
-                    }))
+                    .child(subpage_header_with_reset(
+                        &p,
+                        cx.t("networksettings", "systemProxy"),
+                        "sp-reset-btn",
+                        cx.t("networksettings", "resetSection"),
+                        cx.listener(move |this, _, _, cx| {
+                            let was_sp = this.state.read(cx).sys_proxy_enabled;
+                            let def_sp = qzyrium_core::settings::default_app_config_json()["sysProxy"].clone();
+                            this.reset_settings_section(json!({ "sysProxy": def_sp }), appearance, cx, move |s, cx| {
+                                if was_sp && !s.sys_proxy_enabled && s.core_status == crate::state::CoreState::Running {
+                                    s.disable_sys_proxy_now(cx);
+                                } else {
+                                    s.reapply_sys_proxy_if_active(cx);
+                                }
+                            });
+                        }),
+                        cx.t("networksettings", "backToSettings"),
+                        move |cx| {
+                            st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
+                        },
+                    ))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -82,7 +107,7 @@ impl SettingsPageView {
                                 settings_select("sp-mode", sp_mode.clone(), vec![("manual", cx.t("networksettings", "manualProxy")), ("pac", "PAC".into())],
                                     move |mode, cx| st_mode.update(cx, |s, cx| persist_proxy_settings(s, json!({"sysProxy":{"mode":mode}}), cx))),
                             ))
-                            .child(field_block(&p, cx.t("networksettings", "proxyHost"), &self.sp_host_input))
+                            .child(setting_input_row(&p, cx.t("networksettings", "proxyHost"), String::new(), &self.sp_host_input, 220.0))
                             .when(sp_mode == "pac", |c| {
                                 c.child(multiline_field(&p, cx.t("networksettings", "pacScript"),
                                     cx.t("networksettings", "pacScriptHint"), &self.sp_pac_input, 7))
@@ -94,36 +119,31 @@ impl SettingsPageView {
                                 &self.sp_bypass_input, 9)),
                     ),
             )
-            // Sticky footer Save/Reset bar
-            .child(subpage_footer_bar(
-                &p,
-                pad,
-                None,
-                "sp-reset-btn",
-                cx.t("networksettings", "resetSection"),
-                cx.listener(move |this, _, _, cx| {
-                    let was_sp = this.state.read(cx).sys_proxy_enabled;
-                    let def_sp = qzyrium_core::settings::default_app_config_json()["sysProxy"].clone();
-                    this.reset_settings_section(json!({ "sysProxy": def_sp }), appearance, cx, move |s, cx| {
-                        if was_sp && !s.sys_proxy_enabled && s.core_status == crate::state::CoreState::Running {
-                            s.disable_sys_proxy_now(cx);
-                        } else {
-                            s.reapply_sys_proxy_if_active(cx);
-                        }
-                    });
-                }),
-                "sp-save-btn",
-                cx.t("networksettings", "saveChanges"),
-                cx.listener(|this, _, _, cx| {
-                    let host = this.sp_host_input.read(cx).value().trim().to_string();
-                    let bypass = parse_string_list(&this.sp_bypass_input.read(cx).value());
-                    let pac = this.sp_pac_input.read(cx).value().to_string();
-                    this.state.update(cx, |s, cx| {
-                        persist_proxy_settings(s, json!({
-                            "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
-                        }), cx);
-                    });
-                }),
-            ))
+            // Sticky footer Save/Discard bar — shown only when there are unapplied changes
+            .when(sp_dirty, |page| {
+                page.child(subpage_footer_bar(
+                    &p,
+                    pad,
+                    Some(cx.t("networksettings", "unsavedChangesNotice")),
+                    "sp-discard-btn",
+                    cx.t("networksettings", "discard"),
+                    cx.listener(|this, _, window, cx| {
+                        this.sync_inputs_from_settings(window, cx);
+                        cx.notify();
+                    }),
+                    "sp-save-btn",
+                    cx.t("networksettings", "saveChanges"),
+                    cx.listener(|this, _, _, cx| {
+                        let host = this.sp_host_input.read(cx).value().trim().to_string();
+                        let bypass = parse_string_list(&this.sp_bypass_input.read(cx).value());
+                        let pac = this.sp_pac_input.read(cx).value().to_string();
+                        this.state.update(cx, |s, cx| {
+                            persist_proxy_settings(s, json!({
+                                "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
+                            }), cx);
+                        });
+                    }),
+                ))
+            })
     }
 }

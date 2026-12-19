@@ -134,6 +134,7 @@ pub struct SettingsPageView {
     crop_drag: Option<CropDragState>,
     bg_blur_slider: Entity<SliderState>,
     _bg_blur_sub: Subscription,
+    _input_subs: Vec<Subscription>,
     _sub: Subscription,
 }
 
@@ -186,6 +187,65 @@ impl SettingsPageView {
             }
         });
 
+        let sp_host_input = cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1"));
+        let sp_bypass_input = cx.new(|cx| TextareaState::new(window, cx).placeholder("localhost\n127.*\n192.168.*\n<local>"));
+        let sp_pac_input = cx.new(|cx| TextareaState::new(window, cx).placeholder(pac_ph));
+        let tun_mtu_input = cx.new(|cx| InputState::new(window, cx).placeholder("9000"));
+        let tun_hijack_input = cx.new(|cx| TextareaState::new(window, cx).placeholder("any:53\ntcp://any:53"));
+        let mixed_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("7895"));
+        let ctrl_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("9095"));
+        let ctrl_secret_input = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let mirror_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://gh-proxy.com"));
+        let core_custom_repo_input = cx.new(|cx| InputState::new(window, cx).placeholder("legiz-ru/Prizrak-Core"));
+        let core_custom_prefix_input = cx.new(|cx| InputState::new(window, cx).placeholder("prizrak-core"));
+        let core_custom_tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("latest"));
+        let sub_timeout_input = cx.new(|cx| InputState::new(window, cx).placeholder("60"));
+        let tun_device_input = cx.new(|cx| InputState::new(window, cx).placeholder("Qzyrium"));
+        let tun_udp_timeout_input = cx.new(|cx| InputState::new(window, cx).placeholder("300"));
+        let tun_route_addr_input = cx.new(|cx| TextareaState::new(window, cx).placeholder("0.0.0.0/1\n128.0.0.0/1"));
+        let tun_route_excl_input = cx.new(|cx| TextareaState::new(window, cx).placeholder("192.168.0.0/16\n10.0.0.0/8"));
+        let core_iface_input = cx.new(|cx| InputState::new(window, cx).placeholder("Ethernet"));
+        let core_fp_input = cx.new(|cx| InputState::new(window, cx).placeholder("chrome"));
+        let core_ka_idle_input = cx.new(|cx| InputState::new(window, cx).placeholder("600"));
+        let core_ka_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("15"));
+        let core_http_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+        let core_socks_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("0"));
+        let core_bind_addr_input = cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1"));
+
+        let mut input_subs: Vec<Subscription> = Vec::new();
+        for inp in [
+            &sp_host_input,
+            &tun_mtu_input,
+            &mixed_port_input,
+            &ctrl_port_input,
+            &ctrl_secret_input,
+            &mirror_input,
+            &core_custom_repo_input,
+            &core_custom_prefix_input,
+            &core_custom_tag_input,
+            &sub_timeout_input,
+            &tun_device_input,
+            &tun_udp_timeout_input,
+            &core_iface_input,
+            &core_fp_input,
+            &core_ka_idle_input,
+            &core_ka_interval_input,
+            &core_http_port_input,
+            &core_socks_port_input,
+            &core_bind_addr_input,
+        ] {
+            input_subs.push(cx.observe(inp, |_, _, cx| cx.notify()));
+        }
+        for ta in [
+            &sp_bypass_input,
+            &sp_pac_input,
+            &tun_hijack_input,
+            &tun_route_addr_input,
+            &tun_route_excl_input,
+        ] {
+            input_subs.push(cx.observe(ta, |_, _, cx| cx.notify()));
+        }
+
         Self {
             state,
             expanded_groups,
@@ -196,19 +256,19 @@ impl SettingsPageView {
             last_tour_scroll_step: None,
             preview_yaml_cache: YamlLinesCache::new(),
             preview_diff_cache: DiffCache::new(),
-            sp_host_input: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
-            sp_bypass_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("localhost\n127.*\n192.168.*\n<local>")),
-            sp_pac_input: cx.new(|cx| TextareaState::new(window, cx).placeholder(pac_ph)),
-            tun_mtu_input: cx.new(|cx| InputState::new(window, cx).placeholder("9000")),
-            tun_hijack_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("any:53\ntcp://any:53")),
-            mixed_port_input: cx.new(|cx| InputState::new(window, cx).placeholder("7895")),
-            ctrl_port_input: cx.new(|cx| InputState::new(window, cx).placeholder("9095")),
-            ctrl_secret_input: cx.new(|cx| InputState::new(window, cx).masked(true)),
-            mirror_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://gh-proxy.com")),
-            core_custom_repo_input: cx.new(|cx| InputState::new(window, cx).placeholder("legiz-ru/Prizrak-Core")),
-            core_custom_prefix_input: cx.new(|cx| InputState::new(window, cx).placeholder("prizrak-core")),
-            core_custom_tag_input: cx.new(|cx| InputState::new(window, cx).placeholder("latest")),
-            sub_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("60")),
+            sp_host_input,
+            sp_bypass_input,
+            sp_pac_input,
+            tun_mtu_input,
+            tun_hijack_input,
+            mixed_port_input,
+            ctrl_port_input,
+            ctrl_secret_input,
+            mirror_input,
+            core_custom_repo_input,
+            core_custom_prefix_input,
+            core_custom_tag_input,
+            sub_timeout_input,
             ua_input: cx.new(|cx| InputState::new(window, cx).placeholder("clash.meta/qzyrium")),
             delay_url_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://www.gstatic.com/generate_204")),
             delay_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("5000")),
@@ -227,17 +287,17 @@ impl SettingsPageView {
             conn_log_mb_input: cx.new(|cx| InputState::new(window, cx).placeholder("10")),
             conn_log_arch_input: cx.new(|cx| InputState::new(window, cx).placeholder("20")),
             conn_log_days_input: cx.new(|cx| InputState::new(window, cx).placeholder("30")),
-            tun_device_input: cx.new(|cx| InputState::new(window, cx).placeholder("Qzyrium")),
-            tun_udp_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("300")),
-            tun_route_addr_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("0.0.0.0/1\n128.0.0.0/1")),
-            tun_route_excl_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("192.168.0.0/16\n10.0.0.0/8")),
-            core_iface_input: cx.new(|cx| InputState::new(window, cx).placeholder("Ethernet")),
-            core_fp_input: cx.new(|cx| InputState::new(window, cx).placeholder("chrome")),
-            core_ka_idle_input: cx.new(|cx| InputState::new(window, cx).placeholder("600")),
-            core_ka_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("15")),
-            core_http_port_input: cx.new(|cx| InputState::new(window, cx).placeholder("0")),
-            core_socks_port_input: cx.new(|cx| InputState::new(window, cx).placeholder("0")),
-            core_bind_addr_input: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
+            tun_device_input,
+            tun_udp_timeout_input,
+            tun_route_addr_input,
+            tun_route_excl_input,
+            core_iface_input,
+            core_fp_input,
+            core_ka_idle_input,
+            core_ka_interval_input,
+            core_http_port_input,
+            core_socks_port_input,
+            core_bind_addr_input,
             svc_name_input: cx.new(|cx| InputState::new(window, cx).placeholder(svc_name_ph)),
             svc_url_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/")),
             svc_codes_input: cx.new(|cx| InputState::new(window, cx).placeholder("200-399")),
@@ -251,11 +311,12 @@ impl SettingsPageView {
             crop_drag: None,
             bg_blur_slider,
             _bg_blur_sub: bg_blur_sub,
+            _input_subs: input_subs,
             _sub: sub,
         }
     }
 
-    fn sync_inputs_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_inputs_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cur_blur = self.state.read(cx).background_blur.min(MAX_BACKGROUND_BLUR) as f32;
         if (self.bg_blur_slider.read(cx).value().end() - cur_blur).abs() > 0.01 {
             self.bg_blur_slider
@@ -570,6 +631,40 @@ pub(super) fn subpage_header(
         .child(
             toolbar_btn(p, "subpage-back-btn", Some("arrow-left"), back_label)
                 .on_click(move |_, _, cx| on_back(cx)),
+        )
+}
+
+pub(super) fn subpage_header_with_reset(
+    p: &QzyriumPalette,
+    title: String,
+    reset_id: &'static str,
+    reset_label: String,
+    on_reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    back_label: String,
+    on_back: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .justify_between()
+        .gap(px(14.0))
+        .child(page_heading(title, p))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    toolbar_btn(p, reset_id, Some("rotate-ccw"), reset_label)
+                        .on_click(on_reset),
+                )
+                .child(
+                    toolbar_btn(p, "subpage-back-btn", Some("arrow-left"), back_label)
+                        .on_click(move |_, _, cx| on_back(cx)),
+                ),
         )
 }
 

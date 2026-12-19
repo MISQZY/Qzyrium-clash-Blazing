@@ -1,7 +1,7 @@
 //! Resources & GeoData section loading, patch serialization, and rendering for ProfileConfigPageView.
 
 use super::ProfileConfigPageView;
-use crate::components::form::{accent_chip, field_block, parse_clamped_u64};
+use crate::components::form::{accent_chip, parse_clamped_u64, setting_input_row};
 use crate::components::lucide_icon;
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -202,25 +202,33 @@ impl ProfileConfigPageView {
                                     .child(lbl)
                             })),
                     )
-                    .child(field_block(
+                    .child(setting_input_row(
                         p,
                         cx.t("profileconfig", "resGeoUpdateInterval"),
+                        String::new(),
                         &self.res_geo_interval_input,
+                        220.0,
                     ))
-                    .child(field_block(
+                    .child(setting_input_row(
                         p,
                         cx.t("profileconfig", "resGeoxMmdb"),
+                        String::new(),
                         &self.res_geox_mmdb_input,
+                        320.0,
                     ))
-                    .child(field_block(
+                    .child(setting_input_row(
                         p,
                         cx.t("profileconfig", "resGeoxGeoip"),
+                        String::new(),
                         &self.res_geox_geoip_input,
+                        320.0,
                     ))
-                    .child(field_block(
+                    .child(setting_input_row(
                         p,
                         cx.t("profileconfig", "resGeoxGeosite"),
+                        String::new(),
                         &self.res_geox_geosite_input,
+                        320.0,
                     )),
             )
         })

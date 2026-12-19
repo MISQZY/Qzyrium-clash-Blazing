@@ -1,6 +1,6 @@
 use super::{SettingsPageView, inline_save_btn};
 use crate::components::form::{
-    field_block, parse_clamped_u64, setting_row, settings_select, toggle_pill,
+    icon_select, parse_clamped_u64, setting_input_row, setting_row, settings_select, toggle_pill,
 };
 use crate::components::{app_tooltip, lucide_icon};
 use crate::i18n::ActiveI18n;
@@ -39,7 +39,13 @@ impl SettingsPageView {
                 s.lite_dashboard,
                 sorted_themes
                     .into_iter()
-                    .map(|theme| (theme.id.clone(), theme.name.clone()))
+                    .map(|theme| {
+                        let icon = match theme.mode {
+                            crate::theme::ThemeModeKind::Dark => "moon",
+                            crate::theme::ThemeModeKind::Light => "sun",
+                        };
+                        (theme.id.clone(), theme.name.clone(), Some(icon))
+                    })
                     .collect::<Vec<_>>(),
                 s.custom_localizations
                     .iter()
@@ -80,9 +86,9 @@ impl SettingsPageView {
                 ];
                 languages.extend(custom_locs);
                 let mut themes = vec![
-                    ("dark".to_owned(), cx.t("networksettings", "dark")),
-                    ("light".to_owned(), cx.t("networksettings", "light")),
-                    ("system".to_owned(), cx.t("networksettings", "system")),
+                    ("dark".to_owned(), cx.t("networksettings", "dark"), Some("moon")),
+                    ("light".to_owned(), cx.t("networksettings", "light"), Some("sun")),
+                    ("system".to_owned(), cx.t("networksettings", "system"), Some("monitor")),
                 ];
                 themes.extend(custom_themes);
 
@@ -131,7 +137,7 @@ impl SettingsPageView {
                                 &p,
                                 cx.t("networksettings", "themeLabel"),
                                 cx.t("networksettings", "followYourSystemThemeOrChooseOneExplicitly"),
-                                settings_select("set-theme", theme_pref.clone(), themes, move |val, cx| {
+                                icon_select(&p, "set-theme", theme_pref.clone(), themes, move |val, cx| {
                                     st_theme.update(cx, |s, cx| {
                                         let mut next = s.settings.clone();
                                         next["general"]["theme"] = json!(val);
@@ -547,46 +553,47 @@ impl SettingsPageView {
                             });
                         }),
                     ))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "connectionInterval"),
+                        String::new(),
+                        &this.conn_interval_input,
+                        220.0,
+                    ))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "maxLogs"),
+                        String::new(),
+                        &this.max_logs_input,
+                        220.0,
+                    ))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "autoReleaseWindowMinutes"),
+                        String::new(),
+                        &this.auto_release_mins_input,
+                        220.0,
+                    ))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_end()
-                            .gap(px(8.0))
-                            .child(div().w(px(190.0)).child(field_block(
-                                &p,
-                                cx.t("networksettings", "connectionInterval"),
-                                &this.conn_interval_input,
-                            )))
-                            .child(div().w(px(160.0)).child(field_block(
-                                &p,
-                                cx.t("networksettings", "maxLogs"),
-                                &this.max_logs_input,
-                            )))
-                            .child(div().w(px(160.0)).child(field_block(
-                                &p,
-                                cx.t("networksettings", "autoReleaseWindowMinutes"),
-                                &this.auto_release_mins_input,
-                            )))
-                            .child(inline_save_btn(
-                                &p,
-                                "save-perf-nums",
-                                cx.t("common", "save"),
-                                cx.listener(|this, _, _, cx| {
-                                    let ci = parse_clamped_u64(&this.conn_interval_input, 2000, 500, 15000, cx);
-                                    let ml = parse_clamped_u64(&this.max_logs_input, 500, 100, 10000, cx);
-                                    let arm = parse_clamped_u64(&this.auto_release_mins_input, 10, 1, 240, cx);
-                                    this.state.update(cx, |s, cx| {
-                                        s.save_settings_with_toast(json!({
-                                            "general": {
-                                                "connectionInterval": ci,
-                                                "maxLogs": ml,
-                                                "autoReleaseWindowMinutes": arm
-                                            }
-                                        }), cx);
-                                    });
-                                }),
-                            )),
+                        div().flex().justify_end().pt(px(2.0)).child(inline_save_btn(
+                            &p,
+                            "save-perf-nums",
+                            cx.t("common", "save"),
+                            cx.listener(|this, _, _, cx| {
+                                let ci = parse_clamped_u64(&this.conn_interval_input, 2000, 500, 15000, cx);
+                                let ml = parse_clamped_u64(&this.max_logs_input, 500, 100, 10000, cx);
+                                let arm = parse_clamped_u64(&this.auto_release_mins_input, 10, 1, 240, cx);
+                                this.state.update(cx, |s, cx| {
+                                    s.save_settings_with_toast(json!({
+                                        "general": {
+                                            "connectionInterval": ci,
+                                            "maxLogs": ml,
+                                            "autoReleaseWindowMinutes": arm
+                                        }
+                                    }), cx);
+                                });
+                            }),
+                        )),
                     )
                     .child(setting_row(
                         &p,
@@ -652,31 +659,38 @@ impl SettingsPageView {
                     .child(setting_row(&p, cx.t("networksettings", "subscriptionNotifications"), cx.t("networksettings", "subscriptionNotificationsDescription"), toggle_pill(&p, "set-snot", sub_notifs, move |cx| {
                         st3.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "subscriptionNotifications": !sub_notifs } }), cx));
                     })))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "profileUpdateInterval"),
+                        String::new(),
+                        &this.prof_upd_interval_input,
+                        220.0,
+                    ))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "profileStartupMaxAgeHours"),
+                        String::new(),
+                        &this.prof_stale_hours_input,
+                        220.0,
+                    ))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_end()
-                            .gap(px(8.0))
-                            .child(div().w(px(210.0)).child(field_block(&p, cx.t("networksettings", "profileUpdateInterval"), &this.prof_upd_interval_input)))
-                            .child(div().w(px(210.0)).child(field_block(&p, cx.t("networksettings", "profileStartupMaxAgeHours"), &this.prof_stale_hours_input)))
-                            .child(inline_save_btn(
-                                &p,
-                                "save-sub-nums",
-                                cx.t("common", "save"),
-                                cx.listener(|this, _, _, cx| {
-                                    let iv = parse_clamped_u64(&this.prof_upd_interval_input, 60, 5, 10080, cx);
-                                    let mh = parse_clamped_u64(&this.prof_stale_hours_input, 24, 1, 720, cx);
-                                    this.state.update(cx, |s, cx| {
-                                        s.save_settings_with_toast(json!({
-                                            "general": {
-                                                "profileUpdateInterval": iv,
-                                                "profileStartupMaxAgeHours": mh
-                                            }
-                                        }), cx);
-                                    });
-                                }),
-                            )),
+                        div().flex().justify_end().pt(px(2.0)).child(inline_save_btn(
+                            &p,
+                            "save-sub-nums",
+                            cx.t("common", "save"),
+                            cx.listener(|this, _, _, cx| {
+                                let iv = parse_clamped_u64(&this.prof_upd_interval_input, 60, 5, 10080, cx);
+                                let mh = parse_clamped_u64(&this.prof_stale_hours_input, 24, 1, 720, cx);
+                                this.state.update(cx, |s, cx| {
+                                    s.save_settings_with_toast(json!({
+                                        "general": {
+                                            "profileUpdateInterval": iv,
+                                            "profileStartupMaxAgeHours": mh
+                                        }
+                                    }), cx);
+                                });
+                            }),
+                        )),
                     )
             },
         )

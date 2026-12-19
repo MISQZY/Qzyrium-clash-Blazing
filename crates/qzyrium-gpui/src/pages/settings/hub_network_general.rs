@@ -1,6 +1,6 @@
 use super::{SettingsPageView, inline_save_btn};
 use crate::components::form::{
-    field_block, parse_clamped_u64, setting_row, settings_input, toggle_pill,
+    parse_clamped_u64, setting_input_row, setting_row, settings_input, toggle_pill,
 };
 use crate::components::lucide_icon;
 use crate::i18n::ActiveI18n;
@@ -59,35 +59,47 @@ impl SettingsPageView {
                     .child(setting_row(&p, cx.t("networksettings", "autoRestartCore"), cx.t("networksettings", "autoRestartCoreDescription"), toggle_pill(&p, "set-arc", auto_restart, move |cx| {
                         st7.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "autoRestartCore": !auto_restart } }), cx));
                     })))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "resumeDelaySeconds"),
+                        String::new(),
+                        &this.resume_delay_input,
+                        220.0,
+                    ))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "coreRestartDelaySeconds"),
+                        String::new(),
+                        &this.restart_delay_input,
+                        220.0,
+                    ))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "coreRestartMaxAttempts"),
+                        String::new(),
+                        &this.restart_max_input,
+                        220.0,
+                    ))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_end()
-                            .gap(px(8.0))
-                            .pt(px(4.0))
-                            .child(div().w(px(175.0)).child(field_block(&p, cx.t("networksettings", "resumeDelaySeconds"), &this.resume_delay_input)))
-                            .child(div().w(px(195.0)).child(field_block(&p, cx.t("networksettings", "coreRestartDelaySeconds"), &this.restart_delay_input)))
-                            .child(div().w(px(185.0)).child(field_block(&p, cx.t("networksettings", "coreRestartMaxAttempts"), &this.restart_max_input)))
-                            .child(inline_save_btn(
-                                &p,
-                                "save-conn-nums",
-                                cx.t("common", "save"),
-                                cx.listener(|this, _, _, cx| {
-                                    let rd = parse_clamped_u64(&this.resume_delay_input, 5, 0, 30, cx);
-                                    let cd = parse_clamped_u64(&this.restart_delay_input, 3, 1, 60, cx);
-                                    let ma = parse_clamped_u64(&this.restart_max_input, 3, 1, 20, cx);
-                                    this.state.update(cx, |s, cx| {
-                                        s.save_settings_with_toast(json!({
-                                            "general": {
-                                                "resumeDelaySeconds": rd,
-                                                "coreRestartDelaySeconds": cd,
-                                                "coreRestartMaxAttempts": ma
-                                            }
-                                        }), cx);
-                                    });
-                                }),
-                            )),
+                        div().flex().justify_end().pt(px(2.0)).child(inline_save_btn(
+                            &p,
+                            "save-conn-nums",
+                            cx.t("common", "save"),
+                            cx.listener(|this, _, _, cx| {
+                                let rd = parse_clamped_u64(&this.resume_delay_input, 5, 0, 30, cx);
+                                let cd = parse_clamped_u64(&this.restart_delay_input, 3, 1, 60, cx);
+                                let ma = parse_clamped_u64(&this.restart_max_input, 3, 1, 20, cx);
+                                this.state.update(cx, |s, cx| {
+                                    s.save_settings_with_toast(json!({
+                                        "general": {
+                                            "resumeDelaySeconds": rd,
+                                            "coreRestartDelaySeconds": cd,
+                                            "coreRestartMaxAttempts": ma
+                                        }
+                                    }), cx);
+                                });
+                            }),
+                        )),
                     )
             },
         )
@@ -101,52 +113,73 @@ impl SettingsPageView {
             cx.t("networksettings", "latencyDescription"),
             cx,
             |this, cx| {
-                div().flex().flex_col()
+                div().flex().flex_col().gap(px(2.0))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "userAgentLabel"),
+                        String::new(),
+                        &this.ua_input,
+                        280.0,
+                    ))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "delayTestUrlLabel"),
+                        String::new(),
+                        &this.delay_url_input,
+                        280.0,
+                    ))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "delayTestTimeoutLabel"),
+                        String::new(),
+                        &this.delay_timeout_input,
+                        220.0,
+                    ))
+                    .child(setting_input_row(
+                        &p,
+                        cx.t("networksettings", "delayTestConcurrencyLabel"),
+                        String::new(),
+                        &this.delay_conc_input,
+                        220.0,
+                    ))
                     .child(
-                        div()
-                            .flex_wrap().items_end().flex()
-                            .gap(px(8.0))
-                            .child(div().flex_1().min_w(px(200.)).child(field_block(&p, cx.t("networksettings", "userAgentLabel"), &this.ua_input)))
-                            .child(div().flex_1().min_w(px(200.)).child(field_block(&p, cx.t("networksettings", "delayTestUrlLabel"), &this.delay_url_input)))
-                            .child(div().w(px(120.)).child(field_block(&p, cx.t("networksettings", "delayTestTimeoutLabel"), &this.delay_timeout_input)))
-                            .child(div().w(px(110.)).child(field_block(&p, cx.t("networksettings", "delayTestConcurrencyLabel"), &this.delay_conc_input)))
-                            .child(inline_save_btn(
-                                &p,
-                                "save-latency-ua",
-                                cx.t("common", "save"),
-                                cx.listener(|this, _, window, cx| {
-                                    let ua = this.ua_input.read(cx).value().trim().to_string();
-                                    let url = this.delay_url_input.read(cx).value().trim().to_string();
-                                    let to_raw = this.delay_timeout_input.read(cx).value().trim().to_string();
-                                    let Ok(to_parsed) = to_raw.parse::<u64>() else {
-                                        this.state.update(cx, |s, cx| {
-                                            s.push_toast(cx.t("networksettings", "delayTestTimeoutInvalid"), ToastKind::Error, cx);
-                                        });
-                                        return;
-                                    };
-                                    let conc_raw = this.delay_conc_input.read(cx).value().trim().to_string();
-                                    let Ok(conc_parsed) = conc_raw.parse::<u64>() else {
-                                        this.state.update(cx, |s, cx| {
-                                            s.push_toast(cx.t("networksettings", "delayTestConcurrencyInvalid"), ToastKind::Error, cx);
-                                        });
-                                        return;
-                                    };
-                                    let to = to_parsed.clamp(500, 30000);
-                                    let conc = conc_parsed.clamp(1, 32);
-                                    this.delay_timeout_input.update(cx, |i, cx| i.set_value(to.to_string(), window, cx));
-                                    this.delay_conc_input.update(cx, |i, cx| i.set_value(conc.to_string(), window, cx));
+                        div().flex().justify_end().pt(px(6.0)).child(inline_save_btn(
+                            &p,
+                            "save-latency-ua",
+                            cx.t("common", "save"),
+                            cx.listener(|this, _, window, cx| {
+                                let ua = this.ua_input.read(cx).value().trim().to_string();
+                                let url = this.delay_url_input.read(cx).value().trim().to_string();
+                                let to_raw = this.delay_timeout_input.read(cx).value().trim().to_string();
+                                let Ok(to_parsed) = to_raw.parse::<u64>() else {
                                     this.state.update(cx, |s, cx| {
-                                        s.save_settings_with_toast(json!({
-                                            "general": {
-                                                "userAgent": ua,
-                                                "delayTestUrl": url,
-                                                "delayTestTimeout": to,
-                                                "delayTestConcurrency": conc
-                                            }
-                                        }), cx);
+                                        s.push_toast(cx.t("networksettings", "delayTestTimeoutInvalid"), ToastKind::Error, cx);
                                     });
-                                }),
-                            )),
+                                    return;
+                                };
+                                let conc_raw = this.delay_conc_input.read(cx).value().trim().to_string();
+                                let Ok(conc_parsed) = conc_raw.parse::<u64>() else {
+                                    this.state.update(cx, |s, cx| {
+                                        s.push_toast(cx.t("networksettings", "delayTestConcurrencyInvalid"), ToastKind::Error, cx);
+                                    });
+                                    return;
+                                };
+                                let to = to_parsed.clamp(500, 30000);
+                                let conc = conc_parsed.clamp(1, 32);
+                                this.delay_timeout_input.update(cx, |i, cx| i.set_value(to.to_string(), window, cx));
+                                this.delay_conc_input.update(cx, |i, cx| i.set_value(conc.to_string(), window, cx));
+                                this.state.update(cx, |s, cx| {
+                                    s.save_settings_with_toast(json!({
+                                        "general": {
+                                            "userAgent": ua,
+                                            "delayTestUrl": url,
+                                            "delayTestTimeout": to,
+                                            "delayTestConcurrency": conc
+                                        }
+                                    }), cx);
+                                });
+                            }),
+                        )),
                     )
             },
         )
@@ -317,10 +350,15 @@ impl SettingsPageView {
                     })))
                     .when(app_log_en, |col| {
                         col.child(
-                            div().flex().flex_wrap().gap(px(8.0))
-                                .child(div().w(px(140.0)).child(field_block(&p, cx.t("networksettings", "logMaxSizeMb"), &this.app_log_mb_input)))
-                                .child(div().w(px(120.0)).child(field_block(&p, cx.t("networksettings", "logArchives"), &this.app_log_arch_input)))
-                                .child(div().w(px(130.0)).child(field_block(&p, cx.t("networksettings", "logRetentionDays"), &this.app_log_days_input))),
+                            div()
+                                .pl(px(12.0))
+                                .border_l_2()
+                                .border_color(p.border.opacity(0.6))
+                                .flex()
+                                .flex_col()
+                                .child(setting_input_row(&p, cx.t("networksettings", "logMaxSizeMb"), String::new(), &this.app_log_mb_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "logArchives"), String::new(), &this.app_log_arch_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "logRetentionDays"), String::new(), &this.app_log_days_input, 220.0)),
                         )
                     })
                     .child(setting_row(&p, cx.t("networksettings", "connectionLogEnabled"), cx.t("networksettings", "connectionLogEnabledDescription"), toggle_pill(&p, "set-cle", conn_log_en, move |cx| {
@@ -328,10 +366,15 @@ impl SettingsPageView {
                     })))
                     .when(conn_log_en, |col| {
                         col.child(
-                            div().flex().flex_wrap().gap(px(8.0))
-                                .child(div().w(px(140.0)).child(field_block(&p, cx.t("networksettings", "logMaxSizeMb"), &this.conn_log_mb_input)))
-                                .child(div().w(px(120.0)).child(field_block(&p, cx.t("networksettings", "logArchives"), &this.conn_log_arch_input)))
-                                .child(div().w(px(130.0)).child(field_block(&p, cx.t("networksettings", "logRetentionDays"), &this.conn_log_days_input))),
+                            div()
+                                .pl(px(12.0))
+                                .border_l_2()
+                                .border_color(p.border.opacity(0.6))
+                                .flex()
+                                .flex_col()
+                                .child(setting_input_row(&p, cx.t("networksettings", "logMaxSizeMb"), String::new(), &this.conn_log_mb_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "logArchives"), String::new(), &this.conn_log_arch_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "logRetentionDays"), String::new(), &this.conn_log_days_input, 220.0)),
                         )
                     })
                     .child(

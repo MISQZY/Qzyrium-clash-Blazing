@@ -1,11 +1,11 @@
 //! Shared form and control factories used across GPUI settings and page views.
 
 use crate::components::{lucide_icon, render_emoji_text, render_switch_visual};
-use crate::theme::QzyriumPalette;
+use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
     App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
     Pixels, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
-    px,
+    px, svg,
 };
 use gpui_component::{Sizable as _, StyledExt as _};
 use gpui_component::button::Button;
@@ -197,6 +197,22 @@ pub fn field_block(p: &QzyriumPalette, label: String, input: &Entity<InputState>
         .child(settings_input(input))
 }
 
+/// Horizontal setting row pairing a left title/description with a right-aligned single-line input.
+pub fn setting_input_row(
+    p: &QzyriumPalette,
+    title: String,
+    desc: String,
+    input: &Entity<InputState>,
+    width_px: f32,
+) -> impl IntoElement {
+    setting_row(
+        p,
+        title,
+        desc,
+        div().w(px(width_px)).max_w_full().child(settings_input(input)),
+    )
+}
+
 /// Labeled monospace multiline textarea block.
 pub fn multiline_field(
     p: &QzyriumPalette,
@@ -228,6 +244,108 @@ pub fn multiline_field(
         )
 }
 
+fn render_select_menu_row(
+    label: String,
+    icon: Option<&'static str>,
+    checked: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let p = cx.palette().clone();
+    let fg = if checked { p.primary } else { p.foreground };
+    let hover_fg = if checked {
+        p.foreground
+    } else {
+        p.accent_foreground
+    };
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .w_full()
+        .h_full()
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .text_xs()
+        .text_color(fg)
+        .when(checked, |el| el.font_semibold())
+        .hover(move |st| st.text_color(hover_fg))
+        .when_some(icon, |el, ic| {
+            el.child(
+                svg()
+                    .path(format!("icons/{}.svg", ic))
+                    .size(px(13.0))
+                    .flex_shrink_0(),
+            )
+        })
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+}
+
+/// Dropdown select factory with optional leading icons per item, accent-highlighted selected value,
+/// and inverted text color on hover.
+pub fn icon_select<T: AsRef<str> + Clone + 'static>(
+    p: &QzyriumPalette,
+    id: &'static str,
+    selected: String,
+    items: Vec<(T, String, Option<&'static str>)>,
+    on_change: impl Fn(T, &mut App) + 'static,
+) -> impl IntoElement {
+    let (trigger_label, trigger_icon) = items
+        .iter()
+        .find(|(value, _, _)| value.as_ref() == selected)
+        .map(|(_, label, icon)| (label.clone(), *icon))
+        .unwrap_or_else(|| (selected.clone(), None));
+    let on_change = Rc::new(on_change);
+    let fg_rest = p.primary;
+    let fg_hover = p.foreground;
+    Button::new(id)
+        .xsmall()
+        .w(px(220.))
+        .h(px(32.))
+        .px(px(10.))
+        .outline()
+        .dropdown_caret(true)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .text_xs()
+                .font_medium()
+                .text_color(fg_rest)
+                .hover(move |st| st.text_color(fg_hover))
+                .when_some(trigger_icon, |el, ic| {
+                    el.child(
+                        svg()
+                            .path(format!("icons/{}.svg", ic))
+                            .size(px(13.0))
+                            .flex_shrink_0(),
+                    )
+                })
+                .child(div().flex_1().min_w(px(0.)).truncate().child(trigger_label)),
+        )
+        .dropdown_menu(move |mut menu, _, _| {
+            menu = menu.min_w(px(220.)).max_h(px(340.)).scrollable(true);
+            for (value, label, icon) in &items {
+                let checked = value.as_ref() == selected;
+                let value = value.clone();
+                let item_label = label.clone();
+                let item_icon = *icon;
+                let on_change = on_change.clone();
+                menu = menu.item(
+                    PopupMenuItem::element(move |_, cx| {
+                        render_select_menu_row(item_label.clone(), item_icon, checked, cx)
+                    })
+                    .checked(checked)
+                    .on_click(move |_, _, cx| on_change(value.clone(), cx)),
+                );
+            }
+            menu
+        })
+}
+
 /// Dropdown select factory for plain string labels.
 pub fn settings_select<T: AsRef<str> + Clone + 'static>(
     id: &'static str,
@@ -252,12 +370,16 @@ pub fn settings_select<T: AsRef<str> + Clone + 'static>(
         .dropdown_menu(move |mut menu, _, _| {
             menu = menu.min_w(px(220.)).max_h(px(340.)).scrollable(true);
             for (value, label) in &items {
+                let checked = value.as_ref() == selected;
                 let value = value.clone();
+                let item_label = label.clone();
                 let on_change = on_change.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(value.as_ref() == selected)
-                        .on_click(move |_, _, cx| on_change(value.clone(), cx)),
+                    PopupMenuItem::element(move |_, cx| {
+                        render_select_menu_row(item_label.clone(), None, checked, cx)
+                    })
+                    .checked(checked)
+                    .on_click(move |_, _, cx| on_change(value.clone(), cx)),
                 );
             }
             menu
@@ -326,11 +448,14 @@ pub fn plain_select<T: PartialEq + Clone + 'static>(
         for (value, label) in &items {
             let checked = value == &selected;
             let value = value.clone();
+            let item_label = label.clone();
             let on_select = on_select.clone();
             menu = menu.item(
-                PopupMenuItem::new(label.clone())
-                    .checked(checked)
-                    .on_click(move |_, _, cx| on_select(value.clone(), cx)),
+                PopupMenuItem::element(move |_, cx| {
+                    render_select_menu_row(item_label.clone(), None, checked, cx)
+                })
+                .checked(checked)
+                .on_click(move |_, _, cx| on_select(value.clone(), cx)),
             );
         }
         menu
