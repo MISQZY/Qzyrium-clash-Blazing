@@ -430,6 +430,8 @@
   "errCoreInvalidBinary": "Выбранный файл не является совместимым исполняемым файлом ядра Mihomo.",
   "errCoreNotFile": "Выбранный путь к ядру не является обычным файлом.",
   "errCoreBinaryTooLarge": "Недопустимый размер бинарного файла ядра (максимум 200 МБ).",
+  "errServiceExeMissing": "Служба Qzyrium TUN установлена, но файл qzyrium-service.exe не найден для синхронизации ядра.",
+  "errServiceDidNotStart": "Бинарник службы TUN обновлён, но служба не перешла в состояние RUNNING.",
   "errUacCancelled": "Запрос прав администратора (UAC) был отменён или не удалось запустить установщик службы TUN.",
   "coreChannelNotInstalledRunning": "Не установлено (работает предыдущее ядро)",
   "errDelayUrlScheme": "URL проверки задержки должен начинаться с http:// или https://.",

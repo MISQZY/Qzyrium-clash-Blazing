@@ -318,19 +318,26 @@ impl SettingsPageView {
                                     .child(channel_label)
                             }),
                     )
-                    .child(
+                    .child({
+                        let core_running =
+                            self.state.read(cx).core_status == crate::state::CoreState::Running;
+                        let display_ver = if core_ver.is_empty() {
+                            cx.t("profiles", "notProvided")
+                        } else if core_ver == "not installed" && core_running {
+                            cx.t("networksettings", "coreChannelNotInstalledRunning")
+                        } else if core_ver == "not installed" {
+                            cx.t("networksettings", "coreChannelNotInstalled")
+                        } else {
+                            core_ver
+                        };
                         div()
                             .text_size(px(11.5))
                             .font_family("Consolas")
                             .text_color(p.muted_foreground)
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .child(if core_ver.is_empty() {
-                                cx.t("profiles", "notProvided")
-                            } else {
-                                core_ver
-                            }),
-                    )
+                            .child(display_ver)
+                    })
                     .child(
                         div()
                             .id("overview-open-core")

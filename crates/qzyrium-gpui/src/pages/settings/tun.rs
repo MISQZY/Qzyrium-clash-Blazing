@@ -22,7 +22,7 @@ impl SettingsPageView {
         let s = self.state.read(cx);
         let sp_en = s.sys_proxy_enabled;
         let tun_en = s.tun_enabled;
-        let is_elevated = s.is_elevated;
+        let can_use_tun = s.can_use_tun;
         let tun_disabled = sp_en || s.busy;
         let stack = s.settings["kernel"]["tun"]["stack"].as_str().unwrap_or("gvisor").to_string();
         let auto_route = s.settings["kernel"]["tun"]["autoRoute"].as_bool().unwrap_or(true);
@@ -68,7 +68,7 @@ impl SettingsPageView {
             .child(subpage_header(&p, cx.t("networksettings", "tUNInterface"), cx.t("networksettings", "backToSettings"), move |cx| {
                 st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
             }))
-            .when(!is_elevated, |col| {
+            .when(!can_use_tun, |col| {
                 col.child(
                     div()
                         .flex_shrink_0()

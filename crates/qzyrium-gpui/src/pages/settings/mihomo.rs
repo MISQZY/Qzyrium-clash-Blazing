@@ -605,6 +605,7 @@ impl SettingsPageView {
                     });
                     this.reset_settings_section(scoped, appearance, cx, |s, cx| {
                         s.core_update_info = None;
+                        s.core_checking = false;
                         s.core_check_gen = s.core_check_gen.wrapping_add(1);
                         s.reload_core_if_running(cx);
                     });
@@ -733,24 +734,27 @@ impl SettingsPageView {
                             kernel_patch.insert("coreCustomAssetPrefix".into(), json!(custom_prefix));
                             kernel_patch.insert("coreCustomTag".into(), json!(custom_tag));
                         }
-                        if source_changed {
-                            s.core_update_info = None;
-                            s.core_check_gen = s.core_check_gen.wrapping_add(1);
-                        }
                         let patch = json!({ "kernel": Value::Object(kernel_patch) });
-                        if runtime_changed {
-                            s.save_and_reload(patch, cx);
-                        } else {
-                            s.save_settings_patch_then(patch, cx, |saved, s, cx| {
-                                if saved {
-                                    s.push_toast(
-                                        cx.t("networksettings", "changesSaved"),
-                                        ToastKind::Success,
-                                        cx,
-                                    );
-                                }
-                            });
-                        }
+                        s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
+                            if !saved {
+                                return;
+                            }
+                            if source_changed {
+                                s.core_update_info = None;
+                                s.core_checking = false;
+                                s.core_check_gen = s.core_check_gen.wrapping_add(1);
+                            }
+                            if runtime_changed {
+                                s.reload_core_if_running(cx);
+                            }
+                            if !runtime_changed || s.core_status != CoreState::Running {
+                                s.push_toast(
+                                    cx.t("networksettings", "changesSaved"),
+                                    ToastKind::Success,
+                                    cx,
+                                );
+                            }
+                        });
                     });
                 }),
             ))

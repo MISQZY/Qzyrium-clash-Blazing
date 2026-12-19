@@ -445,6 +445,15 @@ pub fn localize_error_message(raw: &str, i18n: &I18n) -> String {
         "Selected core binary size is invalid (max 200 MiB)" => {
             return i18n.t("networksettings", "errCoreBinaryTooLarge");
         }
+        "Core binary for the selected channel is not installed" => {
+            return i18n.t("networksettings", "coreChannelNotInstalled");
+        }
+        "Qzyrium TUN Service is installed but qzyrium-service.exe could not be located to sync the core binary" => {
+            return i18n.t("networksettings", "errServiceExeMissing");
+        }
+        "Updated service mihomo.exe but Qzyrium TUN Service did not reach RUNNING state" => {
+            return i18n.t("networksettings", "errServiceDidNotStart");
+        }
         "User cancelled UAC or failed to launch qzyrium-service installer" => {
             return i18n.t("networksettings", "errUacCancelled");
         }

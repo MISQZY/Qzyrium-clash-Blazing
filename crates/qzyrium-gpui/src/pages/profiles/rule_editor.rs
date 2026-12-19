@@ -381,6 +381,7 @@ impl ProfilesPageView {
                         .into_any_element(),
                     );
                 }
+                let is_saving = self.state.read(cx).rule_editor_saving;
                 footer_right.push(
                     dialog_action_btn(
                         &p,
@@ -388,6 +389,9 @@ impl ProfilesPageView {
                         cx.t("profiles", "saveAndApply"),
                         DialogBtnTone::Primary,
                         cx.listener(move |this, _, window, cx| {
+                            if this.state.read(cx).rule_editor_saving {
+                                return;
+                            }
                             this.rule_discard_confirm = false;
                             let has_error_or_quarantine = {
                                 let s = this.state.read(cx);
@@ -431,6 +435,7 @@ impl ProfilesPageView {
                             }
                         }),
                     )
+                    .when(is_saving, |b| b.opacity(0.6))
                     .into_any_element(),
                 );
                 dialog_footer(

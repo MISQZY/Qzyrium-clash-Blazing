@@ -33,7 +33,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
-        self.settings_snapshot_gen = self.settings_snapshot_gen.wrapping_add(1);
+        self.settings_applied_gen = self.settings_save_gen;
         self.settings = settings.clone();
         self.mode = TunnelMode::from_setting(settings["kernel"]["mode"].as_str().unwrap_or("rule"));
         self.tun_enabled = settings["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
@@ -206,17 +206,24 @@ impl AppState {
     ) {
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
         let gen = self.settings_save_gen;
-        let write_lock = self.settings_write_lock.clone();
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        // Enqueue synchronously on the UI thread so disk writes strictly preserve call order (FIFO).
+        let enqueued = self.settings_write_tx.send((patch, reply_tx)).is_ok();
         self.spawn_tokio_ok(
             cx,
-            move |services| async move {
-                let _guard = write_lock.lock().await;
-                services.settings.update_value(patch).await
+            move |_| async move {
+                if !enqueued {
+                    anyhow::bail!("Settings writer channel closed");
+                }
+                reply_rx
+                    .await
+                    .map_err(|_| anyhow::anyhow!("Settings writer task cancelled"))?
             },
             move |res, s, cx| {
                 let saved = res.is_some();
                 if let Some(v) = res {
-                    if s.settings_save_gen == gen {
+                    if gen > s.settings_applied_gen {
+                        s.settings_applied_gen = gen;
                         s.settings = v.clone();
                         s.effective_core = ActiveConfigBuilder::from_settings(v)
                             .resolve_effective_core_from_header(
@@ -369,6 +376,7 @@ impl AppState {
                     s.reload_custom_themes();
                     s.reload_custom_localizations();
                     s.apply_settings_snapshot(&settings, appearance, cx);
+                    s.settings_snapshot_gen = s.settings_snapshot_gen.wrapping_add(1);
                     s.profiles_ui.items = profs;
                     s.profiles_ui.active_id = active;
                     s.set_active_profile_yaml(&active_yaml);

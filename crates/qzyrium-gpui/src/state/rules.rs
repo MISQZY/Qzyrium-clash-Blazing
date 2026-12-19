@@ -130,6 +130,7 @@ impl AppState {
         normalize_moved_flags(&mut self.visual_rules, &self.visual_base_rules);
         let overrides = to_custom_rules(&self.visual_rules);
         let is_active = self.profiles_ui.active_id.as_deref() == Some(profile_id.as_str());
+        let saved_profile_id = profile_id.clone();
         self.spawn_tokio(
             cx,
             move |services| async move {
@@ -150,20 +151,24 @@ impl AppState {
             },
             move |res, s, cx| {
                 s.rule_editor_saving = false;
+                let same_editor_open =
+                    s.profiles_ui.rule_editor_profile_id.as_deref() == Some(saved_profile_id.as_str());
                 match res {
                     Ok((updated, quarantined_count)) => {
-                        let merged =
-                            merge_rule_overrides(&s.visual_base_rules, &updated.custom_rules);
-                        s.visual_rules_initial_fingerprint =
-                            Self::visual_rules_fingerprint(&merged);
-                        s.visual_rules = merged;
                         if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id)
                         {
-                            *p = updated;
+                            *p = updated.clone();
                         }
-                        s.rule_editor_dirty = false;
-                        s.rule_editor_error = None;
-                        s.finish_close("prof-rule-ed-backdrop");
+                        if same_editor_open {
+                            let merged =
+                                merge_rule_overrides(&s.visual_base_rules, &updated.custom_rules);
+                            s.visual_rules_initial_fingerprint =
+                                Self::visual_rules_fingerprint(&merged);
+                            s.visual_rules = merged;
+                            s.rule_editor_dirty = false;
+                            s.rule_editor_error = None;
+                            s.finish_close("prof-rule-ed-backdrop");
+                        }
                         if quarantined_count > 0 {
                             let count_s = quarantined_count.to_string();
                             let msg = cx.t_args(
@@ -181,7 +186,9 @@ impl AppState {
                         }
                     }
                     Err(e) => {
-                        s.rule_editor_error = Some(Self::localize_error(&e, cx));
+                        if same_editor_open {
+                            s.rule_editor_error = Some(Self::localize_error(&e, cx));
+                        }
                         s.push_toast(e.to_string(), ToastKind::Error, cx);
                     }
                 }

@@ -430,6 +430,8 @@
   "errCoreInvalidBinary": "Selected file is not a valid Mihomo-compatible core executable.",
   "errCoreNotFile": "Selected core path is not a regular file.",
   "errCoreBinaryTooLarge": "Selected core binary size is invalid (max 200 MiB).",
+  "errServiceExeMissing": "Qzyrium TUN Service is installed, but qzyrium-service.exe could not be located to sync the core binary.",
+  "errServiceDidNotStart": "Updated the TUN service core binary, but the service did not reach RUNNING state.",
   "errUacCancelled": "Administrator prompt (UAC) was cancelled or the TUN service installer failed to launch.",
   "coreChannelNotInstalledRunning": "Not installed (previous core active)",
   "errDelayUrlScheme": "Delay test URL must start with http:// or https://.",

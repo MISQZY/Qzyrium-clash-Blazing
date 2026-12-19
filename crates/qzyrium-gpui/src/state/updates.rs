@@ -6,7 +6,7 @@ use anyhow::Result;
 use gpui::Context;
 use qzyrium_core::geo::LocalGeoIp;
 use qzyrium_core::updater::{
-    AppReleaseTarget, check_app_update_with_proxy, check_core_release_for_source,
+    AppReleaseTarget, check_app_update_with_proxy, check_core_release_for_source_with_proxy,
     download_app_installer_with_progress, download_geo_file, fetch_whats_new_releases,
     resolve_core_source_from_settings,
 };
@@ -145,12 +145,19 @@ impl AppState {
             .as_str()
             .unwrap_or("")
             .to_string();
+        let fallback_proxy = self.local_proxy_url();
 
         self.spawn_tokio_ok(
             cx,
             move |_| async move {
                 let source = resolve_core_source_from_settings(&settings_snapshot, None)?;
-                check_core_release_for_source(&installed, &source, &mirror).await
+                check_core_release_for_source_with_proxy(
+                    &installed,
+                    &source,
+                    &mirror,
+                    fallback_proxy.as_deref(),
+                )
+                .await
             },
             move |res, s, cx| {
                 if s.core_check_gen != check_gen {
@@ -231,27 +238,37 @@ impl AppState {
                         services.hooks.import_local_core_binary(path).await
                     },
                     |res, s, cx| {
-                        s.busy = false;
-                        s.core_installing = false;
                         if let Some(new_ver) = res {
                             s.core_version = new_ver.clone();
                             s.core_update_info = None;
-                            s.save_settings_patch(json!({ "kernel": { "channel": "local" } }), cx);
-                            if s.core_status == super::CoreState::Running {
-                                s.fetch_proxies(cx);
-                                s.fetch_rules(cx);
-                                s.fetch_connections(cx);
-                                s.recompute_globe_locations();
-                            }
-                            let msg = cx.t_args(
-                                "networksettings",
-                                "coreUpdated",
-                                &[("version", &new_ver)],
+                            s.save_settings_patch_then(
+                                json!({ "kernel": { "channel": "local" } }),
+                                cx,
+                                move |_, s, cx| {
+                                    s.busy = false;
+                                    s.core_installing = false;
+                                    if s.core_status == super::CoreState::Running {
+                                        s.fetch_proxies(cx);
+                                        s.fetch_rules(cx);
+                                        s.fetch_connections(cx);
+                                        s.recompute_globe_locations();
+                                    }
+                                    let msg = cx.t_args(
+                                        "networksettings",
+                                        "coreUpdated",
+                                        &[("version", &new_ver)],
+                                    );
+                                    s.push_toast(msg, ToastKind::Success, cx);
+                                    s.drain_pending_reload(cx);
+                                    cx.notify();
+                                },
                             );
-                            s.push_toast(msg, ToastKind::Success, cx);
+                        } else {
+                            s.busy = false;
+                            s.core_installing = false;
+                            s.drain_pending_reload(cx);
+                            cx.notify();
                         }
-                        s.drain_pending_reload(cx);
-                        cx.notify();
                     },
                 );
             },
@@ -325,6 +342,14 @@ impl AppState {
             _ => "stable",
         }
         .to_string();
+        let current_ch = self.settings["kernel"]["channel"]
+            .as_str()
+            .unwrap_or("stable")
+            .trim()
+            .to_ascii_lowercase();
+        if current_ch == normalized && self.core_version != "not installed" {
+            return;
+        }
         self.busy = true;
         self.core_installing = true;
         self.core_checking = false;

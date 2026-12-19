@@ -35,7 +35,7 @@ impl SettingsPageView {
             settings,
             tun_en,
             sp_en,
-            is_elevated,
+            can_use_tun,
             mixed_port,
             tour_open,
             tour_step,
@@ -45,7 +45,7 @@ impl SettingsPageView {
                 s.settings.clone(),
                 s.tun_enabled,
                 s.sys_proxy_enabled,
-                s.is_elevated,
+                s.can_use_tun,
                 s.effective_core.mixed_port,
                 s.tour_open,
                 s.tour_step,
@@ -344,7 +344,7 @@ impl SettingsPageView {
                                                         cur_routing == "tun",
                                                         true,
                                                         cx.listener(move |this, _, _, cx| {
-                                                            if !is_elevated {
+                                                            if !can_use_tun {
                                                                 this.tun_admin_prompt = true;
                                                                 cx.notify();
                                                             }
@@ -353,7 +353,7 @@ impl SettingsPageView {
                                                     )),
                                             ),
                                     )
-                                    .when(!is_elevated && (tun_en || self.tun_admin_prompt), |card| {
+                                    .when(!can_use_tun && (tun_en || self.tun_admin_prompt), |card| {
                                         card.child(
                                             div()
                                                 .w_full()

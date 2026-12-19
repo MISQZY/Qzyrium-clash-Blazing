@@ -157,8 +157,12 @@ pub struct AppState {
     // Async safety / generation / re-entry guards
     modal_open_gen: u64,
     settings_save_gen: u64,
+    settings_applied_gen: u64,
     pub(crate) settings_snapshot_gen: u64,
-    settings_write_lock: Arc<tokio::sync::Mutex<()>>,
+    settings_write_tx: tokio::sync::mpsc::UnboundedSender<(
+        Value,
+        tokio::sync::oneshot::Sender<anyhow::Result<Value>>,
+    )>,
     session_gen: u64,
     pub(crate) file_dialog_open: bool,
     geodata_downloading: HashSet<String>,
@@ -170,6 +174,17 @@ impl AppState {
     pub fn new(services: Arc<CoreServices>, _cx: &mut Context<Self>) -> Self {
         let is_elevated = services.hooks.is_elevated();
         let can_use_tun = services.hooks.can_use_tun();
+        let (settings_write_tx, mut settings_write_rx) = tokio::sync::mpsc::unbounded_channel::<(
+            Value,
+            tokio::sync::oneshot::Sender<anyhow::Result<Value>>,
+        )>();
+        let settings_svc = services.settings.clone();
+        services.tokio.spawn(async move {
+            while let Some((patch, reply)) = settings_write_rx.recv().await {
+                let res = settings_svc.update_value(patch).await;
+                let _ = reply.send(res);
+            }
+        });
         let custom_themes: Vec<CustomThemePack> = ThemeStore::new(&services.data_dir)
             .load_all()
             .into_iter()
@@ -293,8 +308,9 @@ impl AppState {
             emoji_paths: HashMap::new(),
             modal_open_gen: 0,
             settings_save_gen: 0,
+            settings_applied_gen: 0,
             settings_snapshot_gen: 0,
-            settings_write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            settings_write_tx,
             session_gen: 0,
             file_dialog_open: false,
             geodata_downloading: HashSet::new(),

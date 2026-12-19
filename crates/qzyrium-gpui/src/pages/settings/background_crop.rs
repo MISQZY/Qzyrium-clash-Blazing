@@ -107,19 +107,19 @@ impl SettingsPageView {
             let s = self.state.read(cx);
             (s.sidebar_position, !s.sidebar_open)
         };
-        let sidebar_w = match sb_pos {
+        let (sidebar_w, sidebar_h) = match sb_pos {
             SidebarPosition::Left | SidebarPosition::Right => {
-                if sb_collapsed { 64.0 } else { 256.0 }
+                (if sb_collapsed { 64.0 } else { 256.0 }, 0.0)
             }
-            SidebarPosition::Top | SidebarPosition::Bottom => 0.0,
+            SidebarPosition::Top | SidebarPosition::Bottom => (0.0, 48.0),
         };
         let avail_w = (win_w - sidebar_w - 32.0).max(380.0);
-        let avail_h = (win_h - 112.0).max(340.0);
+        let avail_h = (win_h - sidebar_h - 112.0).max(300.0);
 
         let img_w = session.width.max(1) as f32;
         let img_h = session.height.max(1) as f32;
         let max_stage_w = (avail_w - 72.0).clamp(240.0, 580.0);
-        let max_stage_h = (avail_h - 245.0).clamp(120.0, 320.0);
+        let max_stage_h = (avail_h - 245.0).clamp(110.0, 320.0);
         let scale = (max_stage_w / img_w).min(max_stage_h / img_h);
         let stage_w = (img_w * scale).max(60.0);
         let stage_h = (img_h * scale).max(60.0);
@@ -231,7 +231,7 @@ impl SettingsPageView {
                     Some(cx.t("networksettings", "cropBackgroundHint")),
                 ),
                 dialog_close_btn(&p, "bg-crop-close", move |cx| {
-                    st_cancel_hdr.update(cx, |s, cx| s.cancel_background_crop(cx));
+                    st_cancel_hdr.update(cx, |s, cx| s.close_active_modal(cx));
                 }),
             ))
             // Aspect presets + pixel readout
@@ -474,7 +474,7 @@ impl SettingsPageView {
                         cx.t("networksettings", "cancel"),
                         DialogBtnTone::Secondary,
                         move |_, _, cx| {
-                            st_cancel_btn.update(cx, |s, cx| s.cancel_background_crop(cx));
+                            st_cancel_btn.update(cx, |s, cx| s.close_active_modal(cx));
                         },
                     )
                     .into_any_element(),
