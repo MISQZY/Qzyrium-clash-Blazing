@@ -89,7 +89,15 @@ impl SettingsPageView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
-        let (core_ver, app_checking, app_downloading, app_dl_progress, app_upd_ver, app_ver) = {
+        let (
+            core_ver,
+            app_checking,
+            app_downloading,
+            app_dl_progress,
+            app_upd_ver,
+            app_upd_ready,
+            app_ver,
+        ) = {
             let s = self.state.read(cx);
             (
                 s.core_version.clone(),
@@ -97,6 +105,7 @@ impl SettingsPageView {
                 s.app_downloading_update,
                 s.app_update_progress,
                 s.app_update_version.clone(),
+                s.has_ready_app_update(),
                 s.services.app_version.clone(),
             )
         };
@@ -217,6 +226,8 @@ impl SettingsPageView {
                                                 Some(pct) => format!("{} {}%", cx.t("networksettings", "updateDownloading"), pct),
                                                 None => cx.t("networksettings", "updateDownloading"),
                                             }
+                                        } else if app_upd_ready {
+                                            cx.t("networksettings", "restartToUpdate")
                                         } else {
                                             cx.t("networksettings", "downloadUpdate")
                                         }),

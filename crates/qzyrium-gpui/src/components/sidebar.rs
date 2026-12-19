@@ -230,14 +230,21 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
     let s = frame.state.read(cx);
     let app_downloading_update = s.app_downloading_update;
     let app_update_progress = s.app_update_progress;
+    let app_update_ready = s.has_ready_app_update();
     let st = frame.state.clone();
     let hover_bg = p.primary.opacity(0.22);
-    let tip = cx.t_args("networksettings", "updateAvailable", &[("version", &ver)]);
+    let tip = if app_update_ready {
+        cx.t_args("networksettings", "updateReadyToRestart", &[("version", &ver)])
+    } else {
+        cx.t_args("networksettings", "updateAvailable", &[("version", &ver)])
+    };
     let dl_label = if app_downloading_update {
         match app_update_progress {
             Some(pct) => format!("{} {}%", cx.t("networksettings", "updateDownloading"), pct),
             None => cx.t("networksettings", "updateDownloading"),
         }
+    } else if app_update_ready {
+        cx.t("networksettings", "restartToUpdate")
     } else {
         format!("v{}", ver)
     };
@@ -283,6 +290,8 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
         .child(if app_downloading_update {
             super::rotating_icon("sidebar-upd-spin", "loader-circle", px(16.0), p.primary)
                 .into_any_element()
+        } else if app_update_ready {
+            lucide_icon("rotate-cw", px(16.0), p.primary).into_any_element()
         } else {
             lucide_icon("download", px(16.0), p.primary).into_any_element()
         })

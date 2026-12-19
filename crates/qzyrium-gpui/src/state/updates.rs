@@ -511,16 +511,111 @@ impl AppState {
         .detach();
     }
 
+    pub fn has_ready_app_update(&self) -> bool {
+        self.app_update_ready_version.is_some()
+            && self.app_update_ready_version == self.app_update_version
+            && self
+                .app_update_ready_path
+                .as_ref()
+                .is_some_and(|p| p.is_file())
+    }
+
+    pub fn preload_app_update_in_background(&mut self, cx: &mut Context<Self>) {
+        if self.app_downloading_update || self.has_ready_app_update() {
+            return;
+        }
+        let (Some(target_version), Some(installer_url), Some(expected_sha)) = (
+            self.app_update_version.clone(),
+            self.app_update_installer_url.clone(),
+            self.app_update_installer_sha256.clone(),
+        ) else {
+            return;
+        };
+        let fallback_proxy = self.local_proxy_url();
+        let dest_dir = self.services.data_dir.join("updates");
+        self.app_downloading_update = true;
+        self.app_update_progress = Some(0);
+        cx.notify();
+
+        let (prog_tx, mut prog_rx) = tokio::sync::watch::channel::<u8>(0);
+        cx.spawn(async move |this, cx| {
+            while prog_rx.changed().await.is_ok() {
+                let pct = *prog_rx.borrow();
+                if this
+                    .update(cx, |s, cx| {
+                        if s.app_downloading_update {
+                            s.app_update_progress = Some(pct);
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        self.spawn_tokio(
+            cx,
+            move |_| async move {
+                let progress_cb: Arc<dyn Fn(u8) + Send + Sync> = Arc::new(move |pct| {
+                    let _ = prog_tx.send(pct);
+                });
+                download_app_installer_with_progress(
+                    AppReleaseTarget::Desktop,
+                    &installer_url,
+                    Some(expected_sha.as_str()),
+                    &dest_dir,
+                    fallback_proxy.as_deref(),
+                    Some(progress_cb),
+                )
+                .await
+            },
+            move |res, s, cx| {
+                s.app_downloading_update = false;
+                s.app_update_progress = None;
+                match res {
+                    Ok(path) => {
+                        if s.app_update_version.as_deref() == Some(target_version.as_str()) {
+                            s.app_update_ready_path = Some(path);
+                            s.app_update_ready_version = Some(target_version.clone());
+                            let msg = cx.t_args(
+                                "networksettings",
+                                "updateReadyToRestart",
+                                &[("version", &target_version)],
+                            );
+                            s.push_toast(msg, ToastKind::Info, cx);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("Background app update pre-download failed: {e}");
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
     pub fn download_and_launch_app_update(&mut self, cx: &mut Context<Self>) {
         if self.app_downloading_update {
             return;
         }
+        let preloaded_path = if self.has_ready_app_update() {
+            self.app_update_ready_path.clone()
+        } else {
+            None
+        };
         let initial_installer_url = self.app_update_installer_url.clone();
         let initial_expected_sha = self.app_update_installer_sha256.clone();
         let fallback_proxy = self.local_proxy_url();
         let relaunch_silent = self.view_suspended;
         self.app_downloading_update = true;
-        self.app_update_progress = Some(0);
+        self.app_update_progress = if preloaded_path.is_some() {
+            Some(100)
+        } else {
+            Some(0)
+        };
         cx.notify();
         let dest_dir = self.services.data_dir.join("updates");
         let (prog_tx, mut prog_rx) = tokio::sync::watch::channel::<u8>(0);
@@ -547,38 +642,60 @@ impl AppState {
         self.spawn_tokio_ok(
             cx,
             move |services| async move {
-                // Always resolve a real installer URL + SHA-256 instead of opening the browser releases page.
-                let (installer_url, expected_sha) =
-                    if let (Some(u), Some(sha)) = (initial_installer_url, initial_expected_sha) {
-                        (u, Some(sha))
-                    } else {
-                        let fresh = check_app_update_with_proxy(
-                            AppReleaseTarget::Desktop,
-                            &services.app_version,
-                            fallback_proxy.as_deref(),
-                        )
-                        .await?;
-                        let url = fresh.installer_url.ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "No downloadable installer asset found for this platform in v{}",
-                                fresh.latest_version
-                            )
-                        })?;
-                        (url, fresh.installer_sha256)
-                    };
+                // Re-verify preloaded installer SHA-256 before launch to prevent TOCTOU tampering;
+                // fall back to fresh download if missing or hash-mismatched.
+                let verified_preloaded = match (preloaded_path, initial_expected_sha.as_deref()) {
+                    (Some(p), Some(expected)) if p.is_file() => {
+                        let p_check = p.clone();
+                        let expected_owned = expected.to_string();
+                        let ok = tokio::task::spawn_blocking(move || {
+                            qzyrium_core::atomic::sha256_file(&p_check)
+                                .is_ok_and(|actual| actual.eq_ignore_ascii_case(&expected_owned))
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if ok { Some(p) } else { None }
+                    }
+                    _ => None,
+                };
 
-                let progress_cb: Arc<dyn Fn(u8) + Send + Sync> = Arc::new(move |pct| {
-                    let _ = prog_tx.send(pct);
-                });
-                let path = download_app_installer_with_progress(
-                    AppReleaseTarget::Desktop,
-                    &installer_url,
-                    expected_sha.as_deref(),
-                    &dest_dir,
-                    fallback_proxy.as_deref(),
-                    Some(progress_cb),
-                )
-                .await?;
+                let path = if let Some(ready) = verified_preloaded {
+                    ready
+                } else {
+                    // Always resolve a real installer URL + SHA-256 instead of opening the browser releases page.
+                    let (installer_url, expected_sha) =
+                        if let (Some(u), Some(sha)) = (initial_installer_url, initial_expected_sha)
+                        {
+                            (u, Some(sha))
+                        } else {
+                            let fresh = check_app_update_with_proxy(
+                                AppReleaseTarget::Desktop,
+                                &services.app_version,
+                                fallback_proxy.as_deref(),
+                            )
+                            .await?;
+                            let url = fresh.installer_url.ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "No downloadable installer asset found for this platform in v{}",
+                                    fresh.latest_version
+                                )
+                            })?;
+                            (url, fresh.installer_sha256)
+                        };
+
+                    let progress_cb: Arc<dyn Fn(u8) + Send + Sync> = Arc::new(move |pct| {
+                        let _ = prog_tx.send(pct);
+                    });
+                    download_app_installer_with_progress(
+                        AppReleaseTarget::Desktop,
+                        &installer_url,
+                        expected_sha.as_deref(),
+                        &dest_dir,
+                        fallback_proxy.as_deref(),
+                        Some(progress_cb),
+                    )
+                    .await?
+                };
 
                 // On Windows setup/portable upgrades, stop Mihomo/proxy/watchdog BEFORE spawning
                 // the updater so the executable and sidecar files unlock cleanly without conflicts.
@@ -643,11 +760,26 @@ impl AppState {
                         if status.update_available {
                             let is_new_notice = s.app_update_version.as_deref()
                                 != Some(status.latest_version.as_str());
+                            if s.app_update_ready_version.as_deref()
+                                != Some(status.latest_version.as_str())
+                            {
+                                s.app_update_ready_path = None;
+                                s.app_update_ready_version = None;
+                            }
                             s.app_update_version = Some(status.latest_version.clone());
                             s.app_update_url = status.release_url;
                             s.app_update_installer_url = status.installer_url;
                             s.app_update_installer_sha256 = status.installer_sha256;
-                            if is_new_notice || notify_up_to_date {
+                            let auto_dl = s.settings["general"]["autoDownloadUpdates"]
+                                .as_bool()
+                                .unwrap_or(true);
+                            if auto_dl
+                                && !s.has_ready_app_update()
+                                && s.app_update_installer_url.is_some()
+                                && s.app_update_installer_sha256.is_some()
+                            {
+                                s.preload_app_update_in_background(cx);
+                            } else if is_new_notice || notify_up_to_date {
                                 let msg = cx.t_args(
                                     "networksettings",
                                     "updateAvailable",
@@ -660,6 +792,8 @@ impl AppState {
                             s.app_update_url = None;
                             s.app_update_installer_url = None;
                             s.app_update_installer_sha256 = None;
+                            s.app_update_ready_path = None;
+                            s.app_update_ready_version = None;
                             if notify_up_to_date {
                                 let msg = cx.t("networksettings", "latestVersionInstalled");
                                 s.push_toast(msg, ToastKind::Success, cx);

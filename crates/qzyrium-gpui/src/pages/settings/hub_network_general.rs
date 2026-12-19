@@ -367,6 +367,9 @@ impl SettingsPageView {
         let auto_check_upd = settings["general"]["autoCheckUpdates"]
             .as_bool()
             .unwrap_or(true);
+        let auto_dl_upd = settings["general"]["autoDownloadUpdates"]
+            .as_bool()
+            .unwrap_or(true);
 
         self.render_group_card(
             "updates",
@@ -375,9 +378,13 @@ impl SettingsPageView {
             cx,
             |this, cx| {
                 let st4 = this.state.clone();
+                let st5 = this.state.clone();
                 div().flex().flex_col()
                     .child(setting_row(&p, cx.t("networksettings", "autoCheckUpdates"), cx.t("networksettings", "autoCheckUpdatesDescription"), toggle_pill(&p, "set-acu", auto_check_upd, move |cx| {
                         st4.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "autoCheckUpdates": !auto_check_upd } }), cx));
+                    })))
+                    .child(setting_row(&p, cx.t("networksettings", "autoDownloadUpdates"), cx.t("networksettings", "autoDownloadUpdatesDescription"), toggle_pill(&p, "set-adu", auto_dl_upd, move |cx| {
+                        st5.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "autoDownloadUpdates": !auto_dl_upd } }), cx));
                     })))
             },
         )

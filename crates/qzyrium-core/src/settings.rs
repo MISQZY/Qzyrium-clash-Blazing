@@ -23,6 +23,7 @@ pub fn default_app_config_json() -> Value {
             "autoStart": false,
             "autoStartAsAdmin": false,
             "autoCheckUpdates": true,
+            "autoDownloadUpdates": true,
             "autoConnect": false,
             "reconnectAfterSleep": false,
             "resumeDelaySeconds": 5,
