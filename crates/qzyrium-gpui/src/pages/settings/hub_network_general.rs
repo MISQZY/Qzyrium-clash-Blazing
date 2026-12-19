@@ -1,7 +1,5 @@
-use super::{SettingsPageView, inline_save_btn};
-use crate::components::form::{
-    parse_clamped_u64, setting_input_row, setting_row, settings_input, toggle_pill,
-};
+use super::{SettingsPageView, inline_save_btn, parse_u64_field};
+use crate::components::form::{setting_input_row, setting_row, settings_input, toggle_pill};
 use crate::components::lucide_icon;
 use crate::i18n::ActiveI18n;
 use crate::state::ToastKind;
@@ -48,6 +46,7 @@ impl SettingsPageView {
                         st4.update(cx, |s, cx| {
                             s.only_vpn_traffic = !only_vpn;
                             s.save_settings_patch(json!({ "general": { "onlyVpnTraffic": !only_vpn } }), cx);
+                            cx.notify();
                         });
                     })))
                     .child(setting_row(&p, cx.t("networksettings", "autoCloseConnection"), cx.t("networksettings", "autoCloseConnectionDescription"), toggle_pill(&p, "set-acc", auto_close_conn, move |cx| {
@@ -85,10 +84,46 @@ impl SettingsPageView {
                             &p,
                             "save-conn-nums",
                             cx.t("common", "save"),
-                            cx.listener(|this, _, _, cx| {
-                                let rd = parse_clamped_u64(&this.resume_delay_input, 5, 0, 30, cx);
-                                let cd = parse_clamped_u64(&this.restart_delay_input, 3, 1, 60, cx);
-                                let ma = parse_clamped_u64(&this.restart_max_input, 3, 1, 20, cx);
+                            cx.listener(|this, _, window, cx| {
+                                let rd_lbl = cx.t("networksettings", "resumeDelaySeconds");
+                                let Some(rd) = parse_u64_field(
+                                    &this.resume_delay_input,
+                                    0,
+                                    30,
+                                    &rd_lbl,
+                                    &this.state,
+                                    cx,
+                                ) else {
+                                    return;
+                                };
+                                let cd_lbl = cx.t("networksettings", "coreRestartDelaySeconds");
+                                let Some(cd) = parse_u64_field(
+                                    &this.restart_delay_input,
+                                    1,
+                                    60,
+                                    &cd_lbl,
+                                    &this.state,
+                                    cx,
+                                ) else {
+                                    return;
+                                };
+                                let ma_lbl = cx.t("networksettings", "coreRestartMaxAttempts");
+                                let Some(ma) = parse_u64_field(
+                                    &this.restart_max_input,
+                                    1,
+                                    20,
+                                    &ma_lbl,
+                                    &this.state,
+                                    cx,
+                                ) else {
+                                    return;
+                                };
+                                this.resume_delay_input
+                                    .update(cx, |i, cx| i.set_value(rd.to_string(), window, cx));
+                                this.restart_delay_input
+                                    .update(cx, |i, cx| i.set_value(cd.to_string(), window, cx));
+                                this.restart_max_input
+                                    .update(cx, |i, cx| i.set_value(ma.to_string(), window, cx));
                                 this.state.update(cx, |s, cx| {
                                     s.save_settings_with_toast(json!({
                                         "general": {
@@ -253,10 +288,10 @@ impl SettingsPageView {
                                     let name = this.svc_name_input.read(cx).value().trim().to_string();
                                     let url = this.svc_url_input.read(cx).value().trim().to_string();
                                     let expected = this.svc_codes_input.read(cx).value().trim().to_string();
-                                    let id = name.to_ascii_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+                                    let id = generate_service_target_id(&name, &targets_clone);
                                     let mut list = targets_clone.clone();
                                     list.push(ServiceCheckTarget {
-                                        id: if id.is_empty() { format!("svc-{}", list.len()) } else { id },
+                                        id,
                                         name,
                                         url,
                                         expected: if expected.is_empty() { "200-399".into() } else { expected },
@@ -268,13 +303,36 @@ impl SettingsPageView {
                                         this.state.update(cx, |s, cx| s.push_toast(e.to_string(), ToastKind::Error, cx));
                                         return;
                                     }
+                                    let win_handle = window.window_handle();
+                                    let page_weak = cx.weak_entity();
                                     this.state.update(cx, |s, cx| {
-                                        s.save_settings_patch_then(json!({ "general": { "serviceCheckTargets": list } }), cx, |saved,s,cx| {
-                                            if saved { s.push_toast(cx.t("networksettings", "serviceTargetAdded"), ToastKind::Success, cx); }
-                                        });
+                                        s.save_settings_patch_then(
+                                            json!({ "general": { "serviceCheckTargets": list } }),
+                                            cx,
+                                            move |saved, s, cx| {
+                                                if saved {
+                                                    s.push_toast(
+                                                        cx.t("networksettings", "serviceTargetAdded"),
+                                                        ToastKind::Success,
+                                                        cx,
+                                                    );
+                                                    let _ = win_handle.update(cx, |_, window, cx| {
+                                                        let _ = page_weak.update(cx, |page, cx| {
+                                                            page.svc_name_input.update(cx, |i, cx| {
+                                                                i.set_value("", window, cx)
+                                                            });
+                                                            page.svc_url_input.update(cx, |i, cx| {
+                                                                i.set_value("", window, cx)
+                                                            });
+                                                            page.svc_codes_input.update(cx, |i, cx| {
+                                                                i.set_value("", window, cx)
+                                                            });
+                                                        });
+                                                    });
+                                                }
+                                            },
+                                        );
                                     });
-                                    this.svc_name_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                    this.svc_url_input.update(cx, |i, cx| i.set_value("", window, cx));
                                 }),
                             ))
                             .child(
@@ -377,34 +435,167 @@ impl SettingsPageView {
                                 .child(setting_input_row(&p, cx.t("networksettings", "logRetentionDays"), String::new(), &this.conn_log_days_input, 220.0)),
                         )
                     })
-                    .child(
-                        div().flex().justify_end().child(inline_save_btn(
-                            &p,
-                            "save-log-limits",
-                            cx.t("common", "save"),
-                            cx.listener(|this, _, _, cx| {
-                                let amb = parse_clamped_u64(&this.app_log_mb_input, 10, 1, 500, cx);
-                                let aar = parse_clamped_u64(&this.app_log_arch_input, 20, 1, 100, cx);
-                                let ady = parse_clamped_u64(&this.app_log_days_input, 30, 1, 365, cx);
-                                let cmb = parse_clamped_u64(&this.conn_log_mb_input, 10, 1, 500, cx);
-                                let car = parse_clamped_u64(&this.conn_log_arch_input, 20, 1, 100, cx);
-                                let cdy = parse_clamped_u64(&this.conn_log_days_input, 30, 1, 365, cx);
-                                this.state.update(cx, |s, cx| {
-                                    s.save_settings_with_toast(json!({
-                                        "general": {
-                                            "appLogMaxSizeMb": amb,
-                                            "appLogArchives": aar,
-                                            "appLogRetentionDays": ady,
-                                            "connectionLogMaxSizeMb": cmb,
-                                            "connectionLogArchives": car,
-                                            "connectionLogRetentionDays": cdy
-                                        }
-                                    }), cx);
-                                });
-                            }),
-                        )),
-                    )
+                    .when(app_log_en || conn_log_en, |col| {
+                        col.child(
+                            div().flex().justify_end().child(inline_save_btn(
+                                &p,
+                                "save-log-limits",
+                                cx.t("common", "save"),
+                                cx.listener(move |this, _, window, cx| {
+                                    let mb_lbl = cx.t("networksettings", "logMaxSizeMb");
+                                    let arch_lbl = cx.t("networksettings", "logArchives");
+                                    let days_lbl = cx.t("networksettings", "logRetentionDays");
+                                    let mut gen_patch = serde_json::Map::new();
+                                    let app_vals = if app_log_en {
+                                        let Some(amb) = parse_u64_field(
+                                            &this.app_log_mb_input,
+                                            1,
+                                            500,
+                                            &mb_lbl,
+                                            &this.state,
+                                            cx,
+                                        ) else {
+                                            return;
+                                        };
+                                        let Some(aar) = parse_u64_field(
+                                            &this.app_log_arch_input,
+                                            1,
+                                            100,
+                                            &arch_lbl,
+                                            &this.state,
+                                            cx,
+                                        ) else {
+                                            return;
+                                        };
+                                        let Some(ady) = parse_u64_field(
+                                            &this.app_log_days_input,
+                                            1,
+                                            365,
+                                            &days_lbl,
+                                            &this.state,
+                                            cx,
+                                        ) else {
+                                            return;
+                                        };
+                                        Some((amb, aar, ady))
+                                    } else {
+                                        None
+                                    };
+                                    let conn_vals = if conn_log_en {
+                                        let Some(cmb) = parse_u64_field(
+                                            &this.conn_log_mb_input,
+                                            1,
+                                            500,
+                                            &mb_lbl,
+                                            &this.state,
+                                            cx,
+                                        ) else {
+                                            return;
+                                        };
+                                        let Some(car) = parse_u64_field(
+                                            &this.conn_log_arch_input,
+                                            1,
+                                            100,
+                                            &arch_lbl,
+                                            &this.state,
+                                            cx,
+                                        ) else {
+                                            return;
+                                        };
+                                        let Some(cdy) = parse_u64_field(
+                                            &this.conn_log_days_input,
+                                            1,
+                                            365,
+                                            &days_lbl,
+                                            &this.state,
+                                            cx,
+                                        ) else {
+                                            return;
+                                        };
+                                        Some((cmb, car, cdy))
+                                    } else {
+                                        None
+                                    };
+                                    if let Some((amb, aar, ady)) = app_vals {
+                                        this.app_log_mb_input.update(cx, |i, cx| {
+                                            i.set_value(amb.to_string(), window, cx)
+                                        });
+                                        this.app_log_arch_input.update(cx, |i, cx| {
+                                            i.set_value(aar.to_string(), window, cx)
+                                        });
+                                        this.app_log_days_input.update(cx, |i, cx| {
+                                            i.set_value(ady.to_string(), window, cx)
+                                        });
+                                        gen_patch.insert("appLogMaxSizeMb".into(), json!(amb));
+                                        gen_patch.insert("appLogArchives".into(), json!(aar));
+                                        gen_patch.insert("appLogRetentionDays".into(), json!(ady));
+                                    }
+                                    if let Some((cmb, car, cdy)) = conn_vals {
+                                        this.conn_log_mb_input.update(cx, |i, cx| {
+                                            i.set_value(cmb.to_string(), window, cx)
+                                        });
+                                        this.conn_log_arch_input.update(cx, |i, cx| {
+                                            i.set_value(car.to_string(), window, cx)
+                                        });
+                                        this.conn_log_days_input.update(cx, |i, cx| {
+                                            i.set_value(cdy.to_string(), window, cx)
+                                        });
+                                        gen_patch
+                                            .insert("connectionLogMaxSizeMb".into(), json!(cmb));
+                                        gen_patch
+                                            .insert("connectionLogArchives".into(), json!(car));
+                                        gen_patch.insert(
+                                            "connectionLogRetentionDays".into(),
+                                            json!(cdy),
+                                        );
+                                    }
+                                    if !gen_patch.is_empty() {
+                                        this.state.update(cx, |s, cx| {
+                                            s.save_settings_with_toast(
+                                                json!({ "general": Value::Object(gen_patch) }),
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                            )),
+                        )
+                    })
             },
         )
     }
+}
+
+fn generate_service_target_id(name: &str, existing: &[ServiceCheckTarget]) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-').to_string();
+    let base: String = if slug.is_empty() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        name.hash(&mut h);
+        format!("svc-{:08x}", (h.finish() & 0xffff_ffff) as u32)
+    } else {
+        slug.chars().take(48).collect()
+    };
+    if !existing.iter().any(|t| t.id == base) {
+        return base;
+    }
+    for n in 2..=1000 {
+        let candidate = format!("{base}-{n}");
+        if !existing.iter().any(|t| t.id == candidate) {
+            return candidate;
+        }
+    }
+    format!("svc-{}", uuid::Uuid::new_v4().simple())
 }

@@ -1,11 +1,13 @@
 //! Sniffer section loading, patch serialization, and rendering for ProfileConfigPageView.
 
 use super::{ProfileConfigPageView, insert_non_empty_list};
-use crate::components::form::{accent_chip, join_json_string_list, multiline_field};
+use crate::components::form::{
+    accent_chip, join_json_string_list, multiline_field, parse_string_list,
+};
 use crate::components::card_frame;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
-use gpui::{Context, Div, ParentElement, Stateful, Styled, Window, div, px};
+use gpui::{App, Context, Div, ParentElement, Stateful, Styled, Window, div, px};
 use serde_json::{Value, json};
 
 impl ProfileConfigPageView {
@@ -33,6 +35,29 @@ impl ProfileConfigPageView {
         self.sniffer_skip_dst_input.update(cx, |i, cx| {
             i.set_value(join_json_string_list(&sn["skip-dst-address"]), window, cx);
         });
+    }
+
+    pub(super) fn is_sniffer_dirty(&self, k: &Value, cx: &App) -> bool {
+        let sn = &k["sniffer"];
+        if self.sniffer_override != sn.is_object() {
+            return true;
+        }
+        if !self.sniffer_override {
+            return false;
+        }
+        self.sniffer_enable != sn["enable"].as_bool().unwrap_or(true)
+            || self.sniffer_parse_pure_ip != sn["parse-pure-ip"].as_bool().unwrap_or(true)
+            || self.sniffer_override_dest != sn["override-destination"].as_bool().unwrap_or(true)
+            || self.sniffer_force_dns_mapping
+                != sn["force-dns-mapping"].as_bool().unwrap_or(true)
+            || parse_string_list(&self.sniffer_force_domain_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&sn["force-domain"]))
+            || parse_string_list(&self.sniffer_skip_domain_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&sn["skip-domain"]))
+            || parse_string_list(&self.sniffer_skip_src_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&sn["skip-src-address"]))
+            || parse_string_list(&self.sniffer_skip_dst_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&sn["skip-dst-address"]))
     }
 
     pub(super) fn build_sniffer_patch(&self, cx: &Context<Self>) -> Value {
@@ -76,7 +101,6 @@ impl ProfileConfigPageView {
                             self.sniffer_enable,
                             cx.listener(|this, _, _, cx| {
                                 this.sniffer_enable = !this.sniffer_enable;
-                                this.dirty = true;
                                 cx.notify();
                             }),
                         ))
@@ -87,7 +111,6 @@ impl ProfileConfigPageView {
                             self.sniffer_parse_pure_ip,
                             cx.listener(|this, _, _, cx| {
                                 this.sniffer_parse_pure_ip = !this.sniffer_parse_pure_ip;
-                                this.dirty = true;
                                 cx.notify();
                             }),
                         ))
@@ -98,7 +121,6 @@ impl ProfileConfigPageView {
                             self.sniffer_override_dest,
                             cx.listener(|this, _, _, cx| {
                                 this.sniffer_override_dest = !this.sniffer_override_dest;
-                                this.dirty = true;
                                 cx.notify();
                             }),
                         ))
@@ -109,7 +131,6 @@ impl ProfileConfigPageView {
                             self.sniffer_force_dns_mapping,
                             cx.listener(|this, _, _, cx| {
                                 this.sniffer_force_dns_mapping = !this.sniffer_force_dns_mapping;
-                                this.dirty = true;
                                 cx.notify();
                             }),
                         )),

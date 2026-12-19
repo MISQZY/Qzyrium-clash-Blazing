@@ -1,22 +1,48 @@
 use super::{
-    SettingsPageView, admin_elevation_banner, persist_capture_settings, subpage_footer_bar,
-    subpage_header_with_reset, subpage_shell,
+    SettingsPageView, admin_elevation_banner, parse_u64_field, persist_capture_settings,
+    subpage_footer_bar, subpage_header_with_reset, subpage_shell,
 };
 use crate::components::form::{
-    join_json_string_list, multiline_field, parse_clamped_u64, parse_string_list,
-    setting_input_row, setting_row, settings_select, toggle_pill, warning_banner,
+    join_json_string_list, multiline_field, parse_string_list, setting_input_row, setting_row,
+    settings_select, toggle_pill, warning_banner,
 };
 use crate::components::{page_spacing, render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
-use crate::state::NavTab;
+use crate::state::{NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder as _,
+    App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder as _,
 };
 use serde_json::json;
 
 impl SettingsPageView {
+    pub fn is_tun_dirty(&self, cx: &App) -> bool {
+        let s = self.state.read(cx);
+        let saved_tun = &s.settings["kernel"]["tun"];
+        let topts = &saved_tun["options"];
+        let saved_hijack = if saved_tun["dnsHijack"].is_array() {
+            join_json_string_list(&saved_tun["dnsHijack"])
+        } else {
+            "any:53\ntcp://any:53".into()
+        };
+        self.tun_mtu_input.read(cx).value().trim()
+            != saved_tun["mtu"].as_u64().unwrap_or(9000).to_string()
+            || parse_string_list(&self.tun_hijack_input.read(cx).value())
+                != parse_string_list(&saved_hijack)
+            || self.tun_device_input.read(cx).value().trim()
+                != topts["device"].as_str().unwrap_or("")
+            || self.tun_udp_timeout_input.read(cx).value().trim()
+                != topts["udp-timeout"]
+                    .as_u64()
+                    .map(|v| v.to_string())
+                    .unwrap_or_default()
+            || parse_string_list(&self.tun_route_addr_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&topts["route-address"]))
+            || parse_string_list(&self.tun_route_excl_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&topts["route-exclude-address"]))
+    }
+
     pub(super) fn render_tun_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let appearance = window.appearance();
@@ -33,26 +59,7 @@ impl SettingsPageView {
         let tun_auto_detect = topts["auto-detect-interface"].as_bool().unwrap_or(true);
         let tun_eim = topts["endpoint-independent-nat"].as_bool().unwrap_or(false);
         let tun_no_icmp = topts["disable-icmp-forwarding"].as_bool().unwrap_or(false);
-        let saved_tun = s.settings["kernel"]["tun"].clone();
-        let tun_dirty = {
-            let saved_hijack = if saved_tun["dnsHijack"].is_array() {
-                join_json_string_list(&saved_tun["dnsHijack"])
-            } else {
-                "any:53\ntcp://any:53".into()
-            };
-            self.tun_mtu_input.read(cx).value().trim()
-                != saved_tun["mtu"].as_u64().unwrap_or(9000).to_string()
-                || parse_string_list(&self.tun_hijack_input.read(cx).value())
-                    != parse_string_list(&saved_hijack)
-                || self.tun_device_input.read(cx).value().trim()
-                    != topts["device"].as_str().unwrap_or("")
-                || self.tun_udp_timeout_input.read(cx).value().trim()
-                    != topts["udp-timeout"].as_u64().map(|v| v.to_string()).unwrap_or_default()
-                || parse_string_list(&self.tun_route_addr_input.read(cx).value())
-                    != parse_string_list(&join_json_string_list(&topts["route-address"]))
-                || parse_string_list(&self.tun_route_excl_input.read(cx).value())
-                    != parse_string_list(&join_json_string_list(&topts["route-exclude-address"]))
-        };
+        let tun_dirty = self.is_tun_dirty(cx);
 
         let st_back = self.state.clone();
         let st_tog = self.state.clone();
@@ -63,9 +70,6 @@ impl SettingsPageView {
         let st_ad = self.state.clone();
         let st_eim = self.state.clone();
         let st_icmp = self.state.clone();
-        let topts_ad = topts.clone();
-        let topts_eim = topts.clone();
-        let topts_icmp = topts.clone();
 
         let (pad, _gap) = page_spacing(window);
         let footer = tun_dirty.then(|| {
@@ -81,23 +85,84 @@ impl SettingsPageView {
                 }),
                 "tun-save-btn",
                 cx.t("networksettings", "saveChanges"),
-                cx.listener(|this, _, _, cx| {
-                    let mtu = parse_clamped_u64(&this.tun_mtu_input, 9000, 1280, 65535, cx);
+                cx.listener(|this, _, window, cx| {
+                    let Some(mtu) = parse_u64_field(
+                        &this.tun_mtu_input,
+                        1280,
+                        65535,
+                        "MTU",
+                        &this.state,
+                        cx,
+                    ) else {
+                        return;
+                    };
+                    let udp_to = this.tun_udp_timeout_input.read(cx).value().trim().to_string();
+                    let udp_opt = if udp_to.is_empty() {
+                        None
+                    } else if let Ok(v) = udp_to.parse::<u64>() {
+                        Some(v)
+                    } else {
+                        let field = cx.t("networksettings", "tunUdpTimeout");
+                        let msg = cx.t_args(
+                            "networksettings",
+                            "invalidNumericOption",
+                            &[("field", &field)],
+                        );
+                        this.state
+                            .update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
+                        return;
+                    };
                     let hijack = parse_string_list(&this.tun_hijack_input.read(cx).value());
                     let mut opts = this.state.read(cx).settings["kernel"]["tun"]["options"]
                         .as_object()
                         .cloned()
                         .unwrap_or_default();
                     let dev = this.tun_device_input.read(cx).value().trim().to_string();
-                    if dev.is_empty() { opts.remove("device"); } else { opts.insert("device".into(), json!(dev)); }
-                    let udp_to = this.tun_udp_timeout_input.read(cx).value().trim().to_string();
-                    if let Ok(v) = udp_to.parse::<u64>() { opts.insert("udp-timeout".into(), json!(v)); } else if udp_to.is_empty() { opts.remove("udp-timeout"); }
+                    if dev.is_empty() {
+                        opts.remove("device");
+                    } else {
+                        opts.insert("device".into(), json!(dev));
+                    }
+                    match udp_opt {
+                        Some(v) => {
+                            opts.insert("udp-timeout".into(), json!(v));
+                        }
+                        None => {
+                            opts.remove("udp-timeout");
+                        }
+                    }
                     let ra = parse_string_list(&this.tun_route_addr_input.read(cx).value());
-                    if ra.is_empty() { opts.remove("route-address"); } else { opts.insert("route-address".into(), json!(ra)); }
+                    if ra.is_empty() {
+                        opts.remove("route-address");
+                    } else {
+                        opts.insert("route-address".into(), json!(ra));
+                    }
                     let rx = parse_string_list(&this.tun_route_excl_input.read(cx).value());
-                    if rx.is_empty() { opts.remove("route-exclude-address"); } else { opts.insert("route-exclude-address".into(), json!(rx)); }
+                    if rx.is_empty() {
+                        opts.remove("route-exclude-address");
+                    } else {
+                        opts.insert("route-exclude-address".into(), json!(rx));
+                    }
+                    this.tun_mtu_input
+                        .update(cx, |i, cx| i.set_value(mtu.to_string(), window, cx));
+                    this.tun_device_input
+                        .update(cx, |i, cx| i.set_value(dev, window, cx));
+                    this.tun_udp_timeout_input.update(cx, |i, cx| {
+                        i.set_value(
+                            udp_opt.map(|v| v.to_string()).unwrap_or_default(),
+                            window,
+                            cx,
+                        )
+                    });
                     this.state.update(cx, |s, cx| {
-                        s.save_and_reload(json!({ "kernel": { "tun": { "mtu": mtu, "dnsHijack": hijack, "options": opts } } }), cx);
+                        s.settings["kernel"]["tun"]["mtu"] = json!(mtu);
+                        s.settings["kernel"]["tun"]["dnsHijack"] = json!(hijack);
+                        s.settings["kernel"]["tun"]["options"] =
+                            serde_json::Value::Object(opts.clone());
+                        s.save_and_reload(
+                            json!({ "kernel": { "tun": { "mtu": mtu, "dnsHijack": hijack, "options": opts } } }),
+                            cx,
+                        );
                     });
                 }),
             )
@@ -177,19 +242,55 @@ impl SettingsPageView {
                         |box_body| {
                             box_body
                                 .child(setting_row(&p, cx.t("networksettings", "tunAutoDetectInterface"), String::new(), toggle_pill(&p, "tun-opt-ad", tun_auto_detect, move |cx| {
-                                    let mut opts = topts_ad.as_object().cloned().unwrap_or_default();
-                                    opts.insert("auto-detect-interface".into(), json!(!tun_auto_detect));
-                                    st_ad.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx));
+                                    st_ad.update(cx, |s, cx| {
+                                        let mut opts = s.settings["kernel"]["tun"]["options"]
+                                            .as_object()
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let next = !opts
+                                            .get("auto-detect-interface")
+                                            .and_then(|v| v.as_bool())
+                                            .unwrap_or(true);
+                                        opts.insert("auto-detect-interface".into(), json!(next));
+                                        s.settings["kernel"]["tun"]["options"] =
+                                            serde_json::Value::Object(opts.clone());
+                                        cx.notify();
+                                        persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx);
+                                    });
                                 })))
                                 .child(setting_row(&p, cx.t("networksettings", "tunEndpointIndependentNat"), String::new(), toggle_pill(&p, "tun-opt-eim", tun_eim, move |cx| {
-                                    let mut opts = topts_eim.as_object().cloned().unwrap_or_default();
-                                    opts.insert("endpoint-independent-nat".into(), json!(!tun_eim));
-                                    st_eim.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx));
+                                    st_eim.update(cx, |s, cx| {
+                                        let mut opts = s.settings["kernel"]["tun"]["options"]
+                                            .as_object()
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let next = !opts
+                                            .get("endpoint-independent-nat")
+                                            .and_then(|v| v.as_bool())
+                                            .unwrap_or(false);
+                                        opts.insert("endpoint-independent-nat".into(), json!(next));
+                                        s.settings["kernel"]["tun"]["options"] =
+                                            serde_json::Value::Object(opts.clone());
+                                        cx.notify();
+                                        persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx);
+                                    });
                                 })))
                                 .child(setting_row(&p, cx.t("networksettings", "tunDisableIcmpForwarding"), String::new(), toggle_pill(&p, "tun-opt-icmp", tun_no_icmp, move |cx| {
-                                    let mut opts = topts_icmp.as_object().cloned().unwrap_or_default();
-                                    opts.insert("disable-icmp-forwarding".into(), json!(!tun_no_icmp));
-                                    st_icmp.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx));
+                                    st_icmp.update(cx, |s, cx| {
+                                        let mut opts = s.settings["kernel"]["tun"]["options"]
+                                            .as_object()
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let next = !opts
+                                            .get("disable-icmp-forwarding")
+                                            .and_then(|v| v.as_bool())
+                                            .unwrap_or(false);
+                                        opts.insert("disable-icmp-forwarding".into(), json!(next));
+                                        s.settings["kernel"]["tun"]["options"] =
+                                            serde_json::Value::Object(opts.clone());
+                                        cx.notify();
+                                        persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx);
+                                    });
                                 })))
                                 .child(setting_input_row(&p, cx.t("networksettings", "tunDevice"), String::new(), &self.tun_device_input, 220.0))
                                 .child(setting_input_row(&p, cx.t("networksettings", "tunUdpTimeout"), String::new(), &self.tun_udp_timeout_input, 220.0))

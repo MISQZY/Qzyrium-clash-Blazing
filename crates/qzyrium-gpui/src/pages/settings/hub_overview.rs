@@ -168,6 +168,7 @@ impl SettingsPageView {
                                     .items_center()
                                     .justify_center()
                                     .cursor_pointer()
+                                    .tooltip(app_tooltip(cx.t("app", "whatsNewTitle")))
                                     .hover(move |st| st.bg(p.muted))
                                     .on_click(move |_, _, cx| {
                                         st_wnew.update(cx, |s, cx| s.open_whats_new(cx));
@@ -200,9 +201,16 @@ impl SettingsPageView {
                                         .text_size(px(11.0))
                                         .font_medium()
                                         .text_color(p.primary_foreground)
-                                        .cursor_pointer()
-                                        .on_click(move |_, _, cx| {
-                                            st_dl.update(cx, |s, cx| s.download_and_launch_app_update(cx));
+                                        .when(app_downloading, |el| el.opacity(0.55).cursor_default())
+                                        .when(!app_downloading, |el| {
+                                            let hover_bg = p.primary.opacity(0.88);
+                                            el.cursor_pointer()
+                                                .hover(move |st| st.bg(hover_bg))
+                                                .on_click(move |_, _, cx| {
+                                                    st_dl.update(cx, |s, cx| {
+                                                        s.download_and_launch_app_update(cx)
+                                                    });
+                                                })
                                         })
                                         .child(if app_downloading {
                                             match app_dl_progress {

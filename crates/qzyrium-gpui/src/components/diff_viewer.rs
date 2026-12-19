@@ -329,6 +329,7 @@ pub fn render_diff_pane(
                                     let st_row = st_cp.clone();
                                     let msg_row = cp_msg.clone();
                                     let gutter_fg = p_d.muted_foreground.opacity(0.65);
+                                    let hover_bg = p_d.muted.opacity(0.45);
                                     div()
                                         .id((side, i))
                                         .flex_1()
@@ -342,9 +343,16 @@ pub fn render_diff_pane(
                                         .font_family("Consolas")
                                         .text_size(px(11.0))
                                         .when_some(copy_txt, |el, raw_t| {
-                                            el.cursor_pointer().on_click(move |_, _, cx| {
-                                                copy_with_toast(&st_row, raw_t.as_ref(), msg_row.clone(), cx);
-                                            })
+                                            el.cursor_pointer()
+                                                .hover(move |st| st.bg(hover_bg))
+                                                .on_click(move |_, _, cx| {
+                                                    copy_with_toast(
+                                                        &st_row,
+                                                        raw_t.as_ref(),
+                                                        msg_row.clone(),
+                                                        cx,
+                                                    );
+                                                })
                                         })
                                         .when(long, |el| {
                                             if let Some(t) = tip {
@@ -468,4 +476,67 @@ pub fn render_yaml_lines_pane(
             .pr(px(10.0)),
         )
         .vertical_scrollbar(&scroll)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_cache_syncs_reuses_and_invalidates_properly() {
+        let mut cache = DiffCache::new();
+        assert!(cache.is_empty());
+
+        cache.sync("a: 1\nb: 2\n", "a: 1\nb: 3\n");
+        assert!(!cache.is_empty());
+        let first_unified = cache.unified();
+        let first_paired = cache.paired();
+        assert_eq!(first_unified.len(), 3);
+        assert_eq!(first_paired.len(), 2);
+
+        // Re-sync with identical inputs reuses cached Rc buffers without recomputing.
+        cache.sync("a: 1\nb: 2\n", "a: 1\nb: 3\n");
+        assert!(Rc::ptr_eq(&first_unified, &cache.unified()));
+        assert!(Rc::ptr_eq(&first_paired, &cache.paired()));
+
+        // Changed input invalidates cache and replaces rows.
+        cache.sync("a: 1\nb: 2\n", "a: 1\nb: 2\nc: 4\n");
+        assert!(!Rc::ptr_eq(&first_unified, &cache.unified()));
+        assert_eq!(cache.unified().len(), 3);
+        assert_eq!(cache.paired().len(), 3);
+
+        // Clear resets key & drops cached buffers; re-sync recomputes cleanly.
+        cache.clear();
+        assert!(cache.is_empty());
+        assert!(cache.paired().is_empty());
+        cache.sync("a: 1\nb: 2\n", "a: 1\nb: 2\nc: 4\n");
+        assert_eq!(cache.unified().len(), 3);
+    }
+
+    #[test]
+    fn yaml_lines_cache_syncs_strips_cr_and_invalidates() {
+        let mut cache = YamlLinesCache::new();
+        assert!(cache.is_empty());
+
+        cache.sync("mode: rule\r\nmixed-port: 7895\r\n");
+        let first = cache.lines();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].as_ref(), "mode: rule");
+        assert_eq!(first[1].as_ref(), "mixed-port: 7895");
+
+        // Identical input reuses cached Rc.
+        cache.sync("mode: rule\r\nmixed-port: 7895\r\n");
+        assert!(Rc::ptr_eq(&first, &cache.lines()));
+
+        // Modified input invalidates cache.
+        cache.sync("mode: global\n");
+        assert!(!Rc::ptr_eq(&first, &cache.lines()));
+        assert_eq!(cache.lines().len(), 1);
+        assert_eq!(cache.lines()[0].as_ref(), "mode: global");
+
+        // Clear resets to empty.
+        cache.clear();
+        assert!(cache.is_empty());
+        assert!(cache.lines().is_empty());
+    }
 }

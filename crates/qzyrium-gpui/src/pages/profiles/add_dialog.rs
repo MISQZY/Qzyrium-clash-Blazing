@@ -9,13 +9,51 @@ use crate::components::toolbar::segmented_tabs;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, prelude::FluentBuilder as _, px,
+    Context, InteractiveElement, IntoElement, ParentElement, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Editor, Input};
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::AddProfileDto;
 
 impl ProfilesPageView {
+    pub(super) fn submit_add_profile(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).profiles_ui.add_submitting {
+            return;
+        }
+        let name = self.add_name_input.read(cx).value().trim().to_string();
+        let dto = if self.add_mode_local {
+            let yaml = self.add_yaml_input.read(cx).value().to_string();
+            AddProfileDto {
+                name: if name.is_empty() { None } else { Some(name) },
+                url: None,
+                profile_type: "local".into(),
+                content: Some(yaml),
+                ..Default::default()
+            }
+        } else {
+            let url = self.add_url_input.read(cx).value().trim().to_string();
+            if url.is_empty() {
+                let err_msg = cx.t("profiles", "subscriptionUrlRequired");
+                self.state.update(cx, |s, cx| {
+                    s.profiles_ui.add_error = Some(err_msg);
+                    cx.notify();
+                });
+                return;
+            }
+            AddProfileDto {
+                name: if name.is_empty() { None } else { Some(name) },
+                url: Some(url),
+                profile_type: "remote".into(),
+                content: None,
+                send_hwid: Some(self.add_send_hwid),
+                update_via_proxy: Some(self.add_update_via_proxy),
+                custom_ua: None,
+            }
+        };
+        self.state.update(cx, |s, cx| s.add_profile(dto, cx));
+    }
+
     pub(super) fn render_add_profile_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let s = self.state.read(cx);
@@ -35,7 +73,6 @@ impl ProfilesPageView {
             dialog_card(&p, px(448.0), 12.0, px(24.0), px(16.0))
                 .max_h_full()
                 .id("add-profile-scroll")
-                .overflow_y_scroll()
                 .child(dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "addSubscription"), None),
                     dialog_close_btn(&p, "add-prof-x", move |cx| {
@@ -200,48 +237,14 @@ impl ProfilesPageView {
                             },
                             DialogBtnTone::Primary,
                             cx.listener(|this, _, _, cx| {
-                                if this.state.read(cx).profiles_ui.add_submitting {
-                                    return;
-                                }
-                                let name =
-                                    this.add_name_input.read(cx).value().trim().to_string();
-                                let dto = if this.add_mode_local {
-                                    let yaml = this.add_yaml_input.read(cx).value().to_string();
-                                    AddProfileDto {
-                                        name: if name.is_empty() { None } else { Some(name) },
-                                        url: None,
-                                        profile_type: "local".into(),
-                                        content: Some(yaml),
-                                        ..Default::default()
-                                    }
-                                } else {
-                                    let url =
-                                        this.add_url_input.read(cx).value().trim().to_string();
-                                    if url.is_empty() {
-                                        let err_msg = cx.t("profiles", "subscriptionUrlRequired");
-                                        this.state.update(cx, |s, cx| {
-                                            s.profiles_ui.add_error = Some(err_msg);
-                                            cx.notify();
-                                        });
-                                        return;
-                                    }
-                                    AddProfileDto {
-                                        name: if name.is_empty() { None } else { Some(name) },
-                                        url: Some(url),
-                                        profile_type: "remote".into(),
-                                        content: None,
-                                        send_hwid: Some(this.add_send_hwid),
-                                        update_via_proxy: Some(this.add_update_via_proxy),
-                                        custom_ua: None,
-                                    }
-                                };
-                                this.state.update(cx, |s, cx| s.add_profile(dto, cx));
+                                this.submit_add_profile(cx);
                             }),
                         )
                         .when(submitting, |b| b.opacity(0.6))
                         .into_any_element(),
                     ],
-                )),
+                ))
+                .overflow_y_scrollbar(),
         )
     }
 }

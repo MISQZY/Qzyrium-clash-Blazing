@@ -166,7 +166,8 @@ pub struct AppState {
     )>,
     session_gen: u64,
     file_dialog_open: bool,
-    geodata_downloading: HashSet<String>,
+    pub(crate) geodata_downloading: HashSet<String>,
+    pub(crate) geodata_version: u64,
 }
 
 impl EventEmitter<StateChanged> for AppState {}
@@ -315,6 +316,7 @@ impl AppState {
             session_gen: 0,
             file_dialog_open: false,
             geodata_downloading: HashSet::new(),
+            geodata_version: 0,
         }
     }
 }

@@ -16,7 +16,7 @@ use gpui_component::scroll::ScrollableElement as _;
 
 pub fn render_providers_dialog(
     state_entity: Entity<AppState>,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let p = cx.palette().clone();
@@ -47,14 +47,15 @@ pub fn render_providers_dialog(
         "providers-dialog-backdrop",
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(580.0), 14.0, px(20.0), px(14.0))
-            .max_h(px(560.0))
+            .max_h((window.viewport_size().height - px(32.0)).min(px(560.0)))
             .child(dialog_header(
                 dialog_title_block(&p, format!("{} ({})", title, list.len()), Some(desc)),
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(
+                    .child({
+                        let hover_bg = p.muted.opacity(0.8);
                         div()
                             .id("providers-refresh-btn")
                             .px(px(10.0))
@@ -65,11 +66,12 @@ pub fn render_providers_dialog(
                             .whitespace_nowrap()
                             .text_color(p.foreground)
                             .cursor_pointer()
+                            .hover(move |st| st.bg(hover_bg))
                             .on_click(move |_, _, cx| {
                                 st_refresh.update(cx, |s, cx| s.fetch_providers(cx));
                             })
-                            .child(refresh_lbl),
-                    )
+                            .child(refresh_lbl)
+                    })
                     .child(dialog_close_btn(&p, "providers-close-btn", move |cx| {
                         st_close.update(cx, |s, cx| {
                             s.close_active_modal(cx);

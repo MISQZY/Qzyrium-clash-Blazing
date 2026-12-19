@@ -186,7 +186,8 @@ pub(super) fn render_inline_edit_row(
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .child(
+                                .child({
+                                    let cancel_hover_bg = p_c.muted.opacity(0.8);
                                     div()
                                         .id(("re-ed-cancel", orig_idx))
                                         .px(px(10.0))
@@ -196,14 +197,16 @@ pub(super) fn render_inline_edit_row(
                                         .text_xs()
                                         .text_color(p_c.foreground)
                                         .cursor_pointer()
+                                        .hover(move |st| st.bg(cancel_hover_bg))
                                         .on_click(move |_, window, cx| {
                                             view_cancel.update(cx, |this, cx| {
                                                 this.cancel_inline_rule_edit(pos, window, cx);
                                             });
                                         })
-                                        .child(ctx.cancel_lbl.clone()),
-                                )
-                                .child(
+                                        .child(ctx.cancel_lbl.clone())
+                                })
+                                .child({
+                                    let save_hover_bg = p_c.primary.opacity(0.88);
                                     div()
                                         .id(("re-ed-save", orig_idx))
                                         .px(px(12.0))
@@ -214,14 +217,15 @@ pub(super) fn render_inline_edit_row(
                                         .font_medium()
                                         .text_color(p_c.primary_foreground)
                                         .cursor_pointer()
+                                        .hover(move |st| st.bg(save_hover_bg))
                                         .on_click(move |_, window, cx| {
                                             let id_c = edit_id.clone();
                                             view_save.update(cx, |this, cx| {
                                                 this.apply_inline_rule_edit(&id_c, window, cx);
                                             });
                                         })
-                                        .child(ctx.save_lbl.clone()),
-                                ),
+                                        .child(ctx.save_lbl.clone())
+                                }),
                         ),
                 ),
         )

@@ -136,7 +136,7 @@
   "updated": "Обновлён: {date}",
   "visualMode": "Визуальный режим",
   "yAMLContent": "Содержимое YAML",
-  "yamlMode": "YAML режим",
+  "yamlMode": "Режим YAML",
   "importUrlPlaceholder": "https://…",
   "supportedImportFormats": "Поддерживаемые форматы",
   "yamlModeSummary": "Режим YAML • prepend / append / delete",
@@ -192,5 +192,7 @@
   "errNoSupportedConfig": "Не найдено поддерживаемых прокси-ссылок или конфигурации Clash.",
   "errInvalidProfileYaml": "YAML профиля должен быть непустым словарём.",
   "errDuplicateProfileId": "Дублирующийся идентификатор профиля.",
-  "errEmptyUrl": "URL не может быть пустым."
+  "errEmptyUrl": "URL не может быть пустым.",
+  "enableRule": "Включить правило",
+  "disableRule": "Отключить правило"
 }

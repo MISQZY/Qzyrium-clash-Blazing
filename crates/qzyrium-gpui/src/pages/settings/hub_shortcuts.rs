@@ -165,7 +165,10 @@ impl SettingsPageView {
                                                 .text_color(p.muted_foreground)
                                                 .cursor_pointer()
                                                 .tooltip(app_tooltip(clear_tip))
-                                                .on_click(move |_, window, cx| {
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    if this.recording_shortcut == Some(key_static) {
+                                                        this.recording_shortcut = None;
+                                                    }
                                                     inp_clr.update(cx, |i, cx| i.set_value("", window, cx));
                                                     let mut map = st_clr.read(cx).settings["general"]["shortcuts"]
                                                         .as_object()
@@ -175,7 +178,8 @@ impl SettingsPageView {
                                                     st_clr.update(cx, |s, cx| {
                                                         s.save_settings_patch(json!({ "general": { "shortcuts": map } }), cx);
                                                     });
-                                                })
+                                                    cx.notify();
+                                                }))
                                                 .child(cx.t("common", "clear")),
                                         ),
                                 ),

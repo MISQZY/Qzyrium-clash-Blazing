@@ -1,7 +1,7 @@
 {
   "terminateAllActiveSessions": "Terminate all active sessions?",
   "connections": "Connections",
-  "liveSessionsRoutedThroughMihomoUpdatesEveryTwoSeconds": "Live sessions routed through Mihomo. Updates every two seconds.",
+  "liveSessionsRoutedThroughMihomoUpdatesEveryTwoSeconds": "Live sessions routed through the core. Updates every two seconds.",
   "closeAll": "Close all",
   "searchConnections": "Search connections",
   "searchHostProcessOrRoutingRule": "Search",

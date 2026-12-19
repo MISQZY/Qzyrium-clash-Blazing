@@ -17,7 +17,7 @@ use gpui_component::scroll::ScrollableElement as _;
 /// Real GitHub-backed WhatsNewDialog matching `WhatsNewDialog.tsx`.
 pub fn render_whats_new_dialog(
     state_entity: Entity<AppState>,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> gpui::AnyElement {
     if !state_entity.read(cx).whats_new_open {
@@ -42,7 +42,7 @@ pub fn render_whats_new_dialog(
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(540.0), 14.0, px(22.0), px(14.0))
             .id("whats-new-modal")
-            .max_h(px(580.0))
+            .max_h((window.viewport_size().height - px(32.0)).min(px(580.0)))
             .child(dialog_header(
                 div()
                     .flex()

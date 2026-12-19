@@ -1,7 +1,7 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_close_btn, dialog_footer,
-    dialog_header, dialog_title_block, large_dialog_card,
+    DialogBtnTone, dialog_action_btn, dialog_close_btn, dialog_footer, dialog_header,
+    dialog_title_block, large_dialog_card,
 };
 use crate::components::diff_viewer::{
     DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
@@ -13,6 +13,7 @@ use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::StyledExt;
 use gpui_component::input::Editor;
 
 impl ProfilesPageView {
@@ -29,8 +30,8 @@ impl ProfilesPageView {
             .find(|prof| prof.id == id)
             .map(|prof| prof.custom_rules.iter().filter(|r| !r.is_deleted).count())
             .unwrap_or(0);
-        let st_close = self.state.clone();
-        let st_cancel = self.state.clone();
+        let discard_confirm = self.file_editor_discard_confirm;
+        let view_close = cx.entity().clone();
         let st_diff_toggle = self.state.clone();
         let st_sbs_toggle = self.state.clone();
         let st_line_copy = self.state.clone();
@@ -44,8 +45,16 @@ impl ProfilesPageView {
                 dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "editProfileFile"), None),
                     dialog_close_btn(&p, "file-ed-x", move |cx| {
-                        st_close.update(cx, |s, cx| {
-                            s.close_active_modal(cx);
+                        view_close.update(cx, |this, cx| {
+                            if this.is_file_editor_dirty(cx) && !this.file_editor_discard_confirm {
+                                this.file_editor_discard_confirm = true;
+                                cx.notify();
+                            } else {
+                                this.file_editor_discard_confirm = false;
+                                this.state.update(cx, |s, cx| {
+                                    s.close_active_modal(cx);
+                                });
+                            }
                         });
                     }),
                 )
@@ -109,7 +118,92 @@ impl ProfilesPageView {
                                 )
                             }),
                     )
-            .child(
+            .child({
+                let mut footer_right: Vec<gpui::AnyElement> = Vec::new();
+                if discard_confirm {
+                    footer_right.push(
+                        div()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(7.0))
+                            .bg(crate::theme::mix_hsla(p.warning, 0.14, p.card))
+                            .border_1()
+                            .border_color(p.warning.opacity(0.40))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_xs()
+                            .font_medium()
+                            .text_color(p.warning)
+                            .child(lucide_icon("triangle-alert", px(13.0), p.warning))
+                            .child(cx.t("profiles", "discardUnsavedChanges"))
+                            .into_any_element(),
+                    );
+                    footer_right.push(
+                        dialog_action_btn(
+                            &p,
+                            "file-ed-keep-editing",
+                            cx.t("profiles", "keepEditing"),
+                            DialogBtnTone::Secondary,
+                            cx.listener(|this, _, _, cx| {
+                                this.file_editor_discard_confirm = false;
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                    );
+                    footer_right.push(
+                        dialog_action_btn(
+                            &p,
+                            "file-ed-confirm-discard",
+                            cx.t("profiles", "discard"),
+                            DialogBtnTone::Destructive,
+                            cx.listener(|this, _, _, cx| {
+                                this.file_editor_discard_confirm = false;
+                                this.state.update(cx, |s, cx| {
+                                    s.close_active_modal(cx);
+                                });
+                            }),
+                        )
+                        .into_any_element(),
+                    );
+                } else {
+                    footer_right.push(
+                        dialog_action_btn(
+                            &p,
+                            "file-ed-cancel",
+                            cx.t("profiles", "cancel"),
+                            DialogBtnTone::Secondary,
+                            cx.listener(|this, _, _, cx| {
+                                if this.is_file_editor_dirty(cx) {
+                                    this.file_editor_discard_confirm = true;
+                                    cx.notify();
+                                } else {
+                                    this.state.update(cx, |s, cx| {
+                                        s.close_active_modal(cx);
+                                    });
+                                }
+                            }),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                footer_right.push(
+                    dialog_action_btn(
+                        &p,
+                        "file-ed-save",
+                        cx.t("profiles", "saveAndApply"),
+                        DialogBtnTone::Primary,
+                        cx.listener(move |this, _, _, cx| {
+                            this.file_editor_discard_confirm = false;
+                            let yaml = this.file_editor_input.read(cx).value().to_string();
+                            this.state.update(cx, |s, cx| {
+                                s.save_profile_editor(id.clone(), yaml, cx);
+                            });
+                        }),
+                    )
+                    .into_any_element(),
+                );
                 dialog_footer(
                     Some(
                         div()
@@ -148,28 +242,13 @@ impl ProfilesPageView {
                             })
                             .into_any_element(),
                     ),
-                    [
-                        dialog_cancel_btn(&p, "file-ed-cancel", cx.t("profiles", "cancel"), st_cancel)
-                            .into_any_element(),
-                        dialog_action_btn(
-                            &p,
-                            "file-ed-save",
-                            cx.t("profiles", "saveAndApply"),
-                            DialogBtnTone::Primary,
-                            cx.listener(move |this, _, _, cx| {
-                                let yaml = this.file_editor_input.read(cx).value().to_string();
-                                this.state.update(cx, |s, cx| {
-                                    s.save_profile_editor(id.clone(), yaml, cx);
-                                });
-                            }),
-                        )
-                        .into_any_element(),
-                    ],
+                    footer_right,
                 )
+                .flex_wrap()
                 .pt(px(8.0))
                 .border_t_1()
-                .border_color(p.border.opacity(0.4)),
-            ),
+                .border_color(p.border.opacity(0.4))
+            }),
         )
     }
 }

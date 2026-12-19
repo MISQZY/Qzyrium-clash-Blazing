@@ -485,7 +485,15 @@ impl Render for QzyriumRootView {
                     }
                 });
             }))
-            .on_action(cx.listener(|this, _: &CloseModal, _, cx| {
+            .on_action(cx.listener(|this, _: &CloseModal, window, cx| {
+                let s = this.state.read(cx);
+                if !s.tour_open && !s.whats_new_open {
+                    if let ActivePage::Profiles(ref v) = this.active_page {
+                        if v.update(cx, |v, cx| v.handle_escape_close(window, cx)) {
+                            return;
+                        }
+                    }
+                }
                 this.state.update(cx, |s, cx| s.close_active_modal(cx));
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {

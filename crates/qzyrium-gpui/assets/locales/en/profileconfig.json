@@ -13,7 +13,7 @@
   "noneSelected": "None selected",
   "manageProfiles": "Manage profiles",
   "configurationFields": "Configuration fields",
-  "theseKeysAreReadFromYourProfileByMihomo": "These keys are read from your profile by Mihomo.",
+  "theseKeysAreReadFromYourProfileByMihomo": "These keys are read from your profile by the core.",
   "openApplicationData": "Open application data",
   "profileSettings": "{title} settings are preserved from the active Mihomo profile. Import a local YAML or a subscription with the configuration you need. A dedicated editor can be added here as the client grows.",
   "configSaved": "Configuration saved.",

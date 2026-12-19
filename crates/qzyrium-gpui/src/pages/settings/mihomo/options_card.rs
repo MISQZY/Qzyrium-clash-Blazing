@@ -1,6 +1,7 @@
 use super::super::{SettingsPageView, persist_capture_settings};
 use crate::components::form::{
-    accent_chip, setting_input_row, setting_row, settings_input, settings_select, toggle_pill,
+    accent_chip, setting_input_row, setting_row, settings_input, settings_select,
+    settings_select_disabled, toggle_pill,
 };
 use crate::components::surface_card;
 use crate::i18n::ActiveI18n;
@@ -51,12 +52,14 @@ impl SettingsPageView {
             .child(
                 div()
                     .when(inherit_mp, |el| el.opacity(0.5))
-                    .child(setting_input_row(
+                    .child(setting_row(
                         &p,
                         cx.t("networksettings", "mixedPortHTTPSOCKS5"),
                         String::new(),
-                        &self.mixed_port_input,
-                        220.0,
+                        div()
+                            .w(px(220.0))
+                            .max_w_full()
+                            .child(settings_input(&self.mixed_port_input).disabled(inherit_mp)),
                     )),
             )
             .child(setting_input_row(
@@ -81,7 +84,7 @@ impl SettingsPageView {
                 cx.t("networksettings", "controlsTheVerbosityOfTheCoreLogStream"),
                 div().when(inherit_ll, |el| el.opacity(0.5)).child({
                     let st_l = self.state.clone();
-                    settings_select(
+                    settings_select_disabled(
                         "set-log-level",
                         log_level,
                         vec![
@@ -91,6 +94,7 @@ impl SettingsPageView {
                             ("error", cx.t("common", "error")),
                             ("silent", cx.t("common", "silent")),
                         ],
+                        inherit_ll,
                         move |val, cx| {
                             if !inherit_ll {
                                 st_l.update(cx, |s, cx| {
@@ -254,9 +258,6 @@ impl SettingsPageView {
         let st_ud = self.state.clone();
         let st_tc = self.state.clone();
         let st_fp = self.state.clone();
-        let kopts_ud = kopts.clone();
-        let kopts_tc = kopts.clone();
-        let kopts_fp = kopts;
 
         self.render_advanced_box(
             "adv_core",
@@ -269,14 +270,23 @@ impl SettingsPageView {
                         cx.t("networksettings", "coreUnifiedDelay"),
                         String::new(),
                         toggle_pill(&p, "kopt-ud", k_unified_delay, move |cx| {
-                            let mut opts = kopts_ud.as_object().cloned().unwrap_or_default();
-                            opts.insert("unified-delay".into(), json!(!k_unified_delay));
                             st_ud.update(cx, |s, cx| {
+                                let mut opts = s.settings["kernel"]["options"]
+                                    .as_object()
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let next = !opts
+                                    .get("unified-delay")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                opts.insert("unified-delay".into(), json!(next));
+                                s.settings["kernel"]["options"] = Value::Object(opts.clone());
+                                cx.notify();
                                 persist_capture_settings(
                                     s,
                                     json!({ "kernel": { "options": opts } }),
                                     cx,
-                                )
+                                );
                             });
                         }),
                     ))
@@ -285,14 +295,23 @@ impl SettingsPageView {
                         cx.t("networksettings", "coreTcpConcurrent"),
                         String::new(),
                         toggle_pill(&p, "kopt-tc", k_tcp_conc, move |cx| {
-                            let mut opts = kopts_tc.as_object().cloned().unwrap_or_default();
-                            opts.insert("tcp-concurrent".into(), json!(!k_tcp_conc));
                             st_tc.update(cx, |s, cx| {
+                                let mut opts = s.settings["kernel"]["options"]
+                                    .as_object()
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let next = !opts
+                                    .get("tcp-concurrent")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false);
+                                opts.insert("tcp-concurrent".into(), json!(next));
+                                s.settings["kernel"]["options"] = Value::Object(opts.clone());
+                                cx.notify();
                                 persist_capture_settings(
                                     s,
                                     json!({ "kernel": { "options": opts } }),
                                     cx,
-                                )
+                                );
                             });
                         }),
                     ))
@@ -309,14 +328,19 @@ impl SettingsPageView {
                                 ("off", cx.t("networksettings", "optionOff")),
                             ],
                             move |val, cx| {
-                                let mut opts = kopts_fp.as_object().cloned().unwrap_or_default();
-                                opts.insert("find-process-mode".into(), json!(val));
                                 st_fp.update(cx, |s, cx| {
+                                    let mut opts = s.settings["kernel"]["options"]
+                                        .as_object()
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    opts.insert("find-process-mode".into(), json!(val));
+                                    s.settings["kernel"]["options"] = Value::Object(opts.clone());
+                                    cx.notify();
                                     persist_capture_settings(
                                         s,
                                         json!({ "kernel": { "options": opts } }),
                                         cx,
-                                    )
+                                    );
                                 });
                             },
                         ),

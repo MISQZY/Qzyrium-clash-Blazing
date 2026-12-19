@@ -220,12 +220,17 @@ impl ProfilesPageView {
                     .border_1()
                     .border_color(p.primary.opacity(0.28))
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(px(6.0))
                     .text_size(px(11.0))
                     .text_color(p.foreground)
-                    .child(lucide_icon("megaphone", px(12.0), p.primary))
-                    .child(ann)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pt(px(1.0))
+                            .child(lucide_icon("megaphone", px(12.0), p.primary)),
+                    )
+                    .child(div().flex_1().min_w(px(0.0)).whitespace_normal().child(ann))
             })
         } else {
             None

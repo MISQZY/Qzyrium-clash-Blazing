@@ -4,7 +4,7 @@ use crate::components::dialog::{
     dialog_footer, dialog_header, dialog_title_block,
 };
 use crate::components::{
-    badge_pill_el, lucide_icon, maybe_scroll_box, modal_backdrop, proxy_target_colors,
+    app_tooltip, badge_pill_el, lucide_icon, maybe_scroll_box, modal_backdrop, proxy_target_colors,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::ToastKind;
@@ -12,18 +12,14 @@ use crate::state::rules::validate_rule_pair;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
     Context, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::input::Input;
 use std::collections::BTreeSet;
 
 impl RulesPageView {
-    pub(super) fn render_split_tunneling_dialog(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let p = cx.palette().clone();
+    fn split_route_options(&self, cx: &Context<Self>) -> Vec<String> {
         let s = self.state.read(cx);
         let mut route_options = vec!["DIRECT".to_string(), "REJECT".to_string()];
         for g in s.selectable_proxy_groups() {
@@ -31,6 +27,51 @@ impl RulesPageView {
                 route_options.push(g.name.clone());
             }
         }
+        route_options
+    }
+
+    pub(super) fn add_split_entry_from_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let val = self.split_app_input.read(cx).value().trim().to_string();
+        if val.is_empty() {
+            return;
+        }
+        let route_options = self.split_route_options(cx);
+        let selected_route = route_options
+            .get(self.split_route_idx % route_options.len().max(1))
+            .cloned()
+            .unwrap_or_else(|| "DIRECT".to_string());
+        let rt = if val.contains('\\') || val.contains('/') {
+            "PROCESS-PATH".to_string()
+        } else {
+            "PROCESS-NAME".to_string()
+        };
+        if let Err(err) = validate_rule_pair(&rt, &val, &selected_route) {
+            self.state
+                .update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+            return;
+        }
+        if !self.split_entries.iter().any(|(existing_rt, p, _)| {
+            existing_rt == &rt && p.eq_ignore_ascii_case(&val)
+        }) {
+            self.split_entries.push((rt, val, selected_route));
+        }
+        self.split_app_input
+            .update(cx, |inp, cx| inp.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn render_split_tunneling_dialog(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = cx.palette().clone();
+        let route_options = self.split_route_options(cx);
+        let s = self.state.read(cx);
         let selected_route = route_options
             .get(self.split_route_idx % route_options.len().max(1))
             .cloned()
@@ -55,7 +96,7 @@ impl RulesPageView {
             "split-tunnel-backdrop",
             closing_dialog,
             dialog_card(&p, px(560.0), 14.0, px(20.0), px(14.0))
-                .max_h(px(620.0))
+                .max_h((window.viewport_size().height - px(32.0)).min(px(620.0)))
                 .child(dialog_header(
                     dialog_title_block(
                         &p,
@@ -159,7 +200,8 @@ impl RulesPageView {
                             .min_w(px(0.0))
                             .child(Input::new(&self.split_app_input)),
                     )
-                    .child(
+                    .child({
+                        let add_hover_bg = p.primary.opacity(0.88);
                         div()
                             .id("split-add-btn")
                             .flex_shrink_0()
@@ -172,33 +214,13 @@ impl RulesPageView {
                             .whitespace_nowrap()
                             .text_color(p.primary_foreground)
                             .cursor_pointer()
+                            .hover(move |st| st.bg(add_hover_bg))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                let val = this.split_app_input.read(cx).value().trim().to_string();
-                                if val.is_empty() {
-                                    return;
-                                }
-                                let rt = if val.contains('\\') || val.contains('/') {
-                                    "PROCESS-PATH".to_string()
-                                } else {
-                                    "PROCESS-NAME".to_string()
-                                };
-                                if let Err(err) = validate_rule_pair(&rt, &val, &selected_route) {
-                                    this.state.update(cx, |s, cx| {
-                                        s.push_toast(err, ToastKind::Error, cx)
-                                    });
-                                    return;
-                                }
-                                if !this.split_entries.iter().any(|(existing_rt, p, _)| {
-                                    existing_rt == &rt && p.eq_ignore_ascii_case(&val)
-                                }) {
-                                    this.split_entries.push((rt, val, selected_route.clone()));
-                                }
-                                this.split_app_input
-                                    .update(cx, |inp, cx| inp.set_value("", window, cx));
-                                cx.notify();
+                                let _ = &selected_route;
+                                this.add_split_entry_from_input(window, cx);
                             }))
-                            .child(cx.t("rules", "add")),
-                    ),
+                            .child(cx.t("rules", "add"))
+                    }),
             )
             .child(maybe_scroll_box(
                 "split-route-list-wrap",
@@ -334,7 +356,7 @@ impl RulesPageView {
                                     .text_xs()
                                     .font_family("Consolas")
                                     .text_color(p.foreground)
-                                    .child(app),
+                                    .child(app.clone()),
                             ),
                     )
                     .child(
@@ -355,20 +377,24 @@ impl RulesPageView {
                                 .rounded(px(5.0))
                                 .text_size(px(11.0)),
                             )
-                            .child(
+                            .child({
+                                let rm_tip = cx.t_args("rules", "removeApp", &[("app", &app)]);
+                                let rm_hover = p.destructive.opacity(0.14);
                                 div()
                                     .id(("split-rm", idx))
                                     .p(px(4.0))
                                     .rounded(px(4.0))
                                     .cursor_pointer()
+                                    .tooltip(app_tooltip(rm_tip))
+                                    .hover(move |st| st.bg(rm_hover))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if idx < this.split_entries.len() {
                                             this.split_entries.remove(idx);
                                             cx.notify();
                                         }
                                     }))
-                                    .child(lucide_icon("trash", px(13.0), p.destructive)),
-                            ),
+                                    .child(lucide_icon("trash", px(13.0), p.destructive))
+                            }),
                     )
             }));
 

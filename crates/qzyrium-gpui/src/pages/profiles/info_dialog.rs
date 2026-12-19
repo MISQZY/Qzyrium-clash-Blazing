@@ -6,17 +6,76 @@ use crate::components::dialog::{
 use crate::components::form::{accent_chip, disclosure_toggle, field_block};
 use crate::components::modal_backdrop;
 use crate::i18n::ActiveI18n;
+use crate::state::ToastKind;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::ProfileItem;
 
 impl ProfilesPageView {
+    pub(super) fn submit_profile_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prof) = self
+            .state
+            .read(cx)
+            .profiles_ui
+            .info_dialog_id
+            .as_ref()
+            .and_then(|id| {
+                self.state
+                    .read(cx)
+                    .profiles_ui
+                    .items
+                    .iter()
+                    .find(|x| &x.id == id)
+                    .cloned()
+            })
+        else {
+            return;
+        };
+        let is_remote = prof.profile_type == "remote";
+        let mut updated = prof;
+        let n = self.info_name_input.read(cx).value().trim().to_string();
+        if !n.is_empty() {
+            updated.name = n;
+        }
+        if is_remote {
+            let u = self.info_url_input.read(cx).value().trim().to_string();
+            if !u.is_empty() {
+                updated.url = Some(u);
+            }
+            let iv_raw = self.info_interval_input.read(cx).value().trim().to_string();
+            let Ok(iv_parsed) = iv_raw.parse::<u32>() else {
+                let field_lbl = cx.t("profiles", "updateIntervalMinutes");
+                let msg = cx.t_args(
+                    "networksettings",
+                    "invalidNumericOption",
+                    &[("field", &field_lbl)],
+                );
+                self.state
+                    .update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
+                return;
+            };
+            let clamped = iv_parsed.clamp(15, 43200);
+            self.info_interval_input
+                .update(cx, |inp, cx| inp.set_value(clamped.to_string(), window, cx));
+            updated.update_interval = Some(clamped);
+        }
+        let ua = self.info_ua_input.read(cx).value().trim().to_string();
+        updated.custom_ua = if ua.is_empty() { None } else { Some(ua) };
+        updated.auto_update = Some(self.info_auto_update);
+        updated.send_hwid = Some(self.info_send_hwid);
+        updated.update_via_proxy = Some(self.info_update_via_proxy);
+        updated.protocols_hidden = Some(self.info_protocols_hidden);
+        self.state.update(cx, |s, cx| s.save_profile_item(updated, cx));
+    }
+
     pub(super) fn render_profile_settings_dialog(
         &mut self,
         prof: ProfileItem,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
@@ -36,11 +95,13 @@ impl ProfilesPageView {
             ("24h", 1440),
         ];
 
+        let cur_interval = self.info_interval_input.read(cx).value().trim().to_string();
+
         modal_backdrop(
             "prof-settings-backdrop",
             self.state.read(cx).closing_dialog,
             dialog_card(&p, px(576.0), 12.0, px(22.0), px(12.0))
-                .max_h(px(620.0))
+                .max_h((window.viewport_size().height - px(32.0)).min(px(620.0)))
                 .child(dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "profileSettings"), None),
                     dialog_close_btn(&p, "prof-set-x", move |cx| {
@@ -54,7 +115,6 @@ impl ProfilesPageView {
                         .id("prof-settings-scroll")
                         .flex_1()
                         .min_h(px(0.0))
-                        .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(px(12.0))
@@ -93,33 +153,33 @@ impl ProfilesPageView {
                                             .gap(px(4.0))
                                             .children(presets.iter().map(|(lbl, mins)| {
                                                 let m = *mins;
-                                                div()
-                                                    .id(SharedString::from(format!(
+                                                let is_active = cur_interval == m.to_string();
+                                                accent_chip(
+                                                    &p,
+                                                    SharedString::from(format!(
                                                         "info-preset-{}",
                                                         *lbl
-                                                    )))
-                                                    .px(px(8.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(5.0))
-                                                    .bg(p.muted)
-                                                    .text_size(px(11.0))
-                                                    .text_color(p.foreground)
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.info_interval_input.update(
-                                                                cx,
-                                                                |inp, cx| {
-                                                                    inp.set_value(
-                                                                        m.to_string(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            );
-                                                        },
-                                                    ))
-                                                    .child(*lbl)
+                                                    )),
+                                                    (*lbl).to_string(),
+                                                    is_active,
+                                                    cx.listener(move |this, _, window, cx| {
+                                                        this.info_interval_input.update(
+                                                            cx,
+                                                            |inp, cx| {
+                                                                inp.set_value(
+                                                                    m.to_string(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .px(px(8.0))
+                                                .py(px(4.0))
+                                                .rounded(px(5.0))
+                                                .text_size(px(11.0))
                                             })),
                                     ),
                             )
@@ -186,7 +246,8 @@ impl ProfilesPageView {
                                 cx.t("profiles", "customUA"),
                                 &self.info_ua_input,
                             ))
-                        }),
+                        })
+                        .overflow_y_scrollbar(),
                 )
                 .child(
                     dialog_footer(
@@ -204,41 +265,8 @@ impl ProfilesPageView {
                                 "prof-set-save",
                                 cx.t("profiles", "saveChanges"),
                                 DialogBtnTone::Primary,
-                                cx.listener(move |this, _, _, cx| {
-                                    let mut updated = prof.clone();
-                                    let n =
-                                        this.info_name_input.read(cx).value().trim().to_string();
-                                    if !n.is_empty() {
-                                        updated.name = n;
-                                    }
-                                    if is_remote {
-                                        let u = this
-                                            .info_url_input
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .to_string();
-                                        if !u.is_empty() {
-                                            updated.url = Some(u);
-                                        }
-                                        if let Ok(iv) = this
-                                            .info_interval_input
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .parse::<u32>()
-                                        {
-                                            updated.update_interval = Some(iv.clamp(15, 43200));
-                                        }
-                                    }
-                                    let ua =
-                                        this.info_ua_input.read(cx).value().trim().to_string();
-                                    updated.custom_ua = if ua.is_empty() { None } else { Some(ua) };
-                                    updated.auto_update = Some(this.info_auto_update);
-                                    updated.send_hwid = Some(this.info_send_hwid);
-                                    updated.update_via_proxy = Some(this.info_update_via_proxy);
-                                    updated.protocols_hidden = Some(this.info_protocols_hidden);
-                                    this.state.update(cx, |s, cx| s.save_profile_item(updated, cx));
+                                cx.listener(move |this, _, window, cx| {
+                                    this.submit_profile_settings(window, cx);
                                 }),
                             )
                             .into_any_element(),

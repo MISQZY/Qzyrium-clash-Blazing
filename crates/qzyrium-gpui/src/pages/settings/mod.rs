@@ -32,7 +32,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use gpui_component::input::{InputState, TextareaState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::{SliderEvent, SliderState};
 use qzyrium_core::background::MAX_BACKGROUND_BLUR;
@@ -235,7 +235,11 @@ impl SettingsPageView {
             &core_socks_port_input,
             &core_bind_addr_input,
         ] {
-            input_subs.push(cx.observe(inp, |_, _, cx| cx.notify()));
+            input_subs.push(cx.subscribe(inp, |_, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
         }
         for ta in [
             &sp_bypass_input,
@@ -244,7 +248,11 @@ impl SettingsPageView {
             &tun_route_addr_input,
             &tun_route_excl_input,
         ] {
-            input_subs.push(cx.observe(ta, |_, _, cx| cx.notify()));
+            input_subs.push(cx.subscribe(ta, |_, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
         }
 
         Self {
@@ -275,12 +283,12 @@ impl SettingsPageView {
             delay_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("5000")),
             delay_conc_input: cx.new(|cx| InputState::new(window, cx).placeholder("6")),
             conn_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("2000")),
-            max_logs_input: cx.new(|cx| InputState::new(window, cx).placeholder("500")),
-            auto_release_mins_input: cx.new(|cx| InputState::new(window, cx).placeholder("10")),
+            max_logs_input: cx.new(|cx| InputState::new(window, cx).placeholder("300")),
+            auto_release_mins_input: cx.new(|cx| InputState::new(window, cx).placeholder("5")),
             prof_upd_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("60")),
             prof_stale_hours_input: cx.new(|cx| InputState::new(window, cx).placeholder("24")),
             resume_delay_input: cx.new(|cx| InputState::new(window, cx).placeholder("5")),
-            restart_delay_input: cx.new(|cx| InputState::new(window, cx).placeholder("3")),
+            restart_delay_input: cx.new(|cx| InputState::new(window, cx).placeholder("5")),
             restart_max_input: cx.new(|cx| InputState::new(window, cx).placeholder("3")),
             app_log_mb_input: cx.new(|cx| InputState::new(window, cx).placeholder("10")),
             app_log_arch_input: cx.new(|cx| InputState::new(window, cx).placeholder("20")),
@@ -315,6 +323,31 @@ impl SettingsPageView {
             _input_subs: input_subs,
             _sub: sub,
         }
+    }
+
+    pub fn discard_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_inputs_from_settings(window, cx);
+        cx.notify();
+    }
+
+    pub fn sp_host_input(&self) -> &Entity<InputState> {
+        &self.sp_host_input
+    }
+
+    pub fn sp_pac_input(&self) -> &Entity<TextareaState> {
+        &self.sp_pac_input
+    }
+
+    pub fn tun_mtu_input(&self) -> &Entity<InputState> {
+        &self.tun_mtu_input
+    }
+
+    pub fn mixed_port_input(&self) -> &Entity<InputState> {
+        &self.mixed_port_input
+    }
+
+    pub fn sub_timeout_input(&self) -> &Entity<InputState> {
+        &self.sub_timeout_input
     }
 
     pub(super) fn sync_inputs_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -355,12 +388,12 @@ impl SettingsPageView {
         set_input_u64(&self.delay_timeout_input, &g["delayTestTimeout"], 5000, window, cx);
         set_input_u64(&self.delay_conc_input, &g["delayTestConcurrency"], 6, window, cx);
         set_input_u64(&self.conn_interval_input, &g["connectionInterval"], 2000, window, cx);
-        set_input_u64(&self.max_logs_input, &g["maxLogs"], 500, window, cx);
+        set_input_u64(&self.max_logs_input, &g["maxLogs"], 300, window, cx);
         set_input_u64(&self.auto_release_mins_input, &g["autoReleaseWindowMinutes"], 5, window, cx);
         set_input_u64(&self.prof_upd_interval_input, &g["profileUpdateInterval"], 60, window, cx);
         set_input_u64(&self.prof_stale_hours_input, &g["profileStartupMaxAgeHours"], 24, window, cx);
         set_input_u64(&self.resume_delay_input, &g["resumeDelaySeconds"], 5, window, cx);
-        set_input_u64(&self.restart_delay_input, &g["coreRestartDelaySeconds"], 3, window, cx);
+        set_input_u64(&self.restart_delay_input, &g["coreRestartDelaySeconds"], 5, window, cx);
         set_input_u64(&self.restart_max_input, &g["coreRestartMaxAttempts"], 3, window, cx);
         set_input_u64(&self.app_log_mb_input, &g["appLogMaxSizeMb"], 10, window, cx);
         set_input_u64(&self.app_log_arch_input, &g["appLogArchives"], 20, window, cx);
@@ -888,4 +921,25 @@ fn persist_proxy_settings(s: &mut AppState, patch: Value, cx: &mut Context<AppSt
             s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
         }
     });
+}
+
+pub(super) fn parse_u64_field(
+    input: &Entity<InputState>,
+    min: u64,
+    max: u64,
+    field_label: &str,
+    state: &Entity<AppState>,
+    cx: &mut App,
+) -> Option<u64> {
+    let raw = input.read(cx).value().trim().to_string();
+    let Ok(parsed) = raw.parse::<u64>() else {
+        let msg = cx.t_args(
+            "networksettings",
+            "invalidNumericOption",
+            &[("field", field_label)],
+        );
+        state.update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
+        return None;
+    };
+    Some(parsed.clamp(min, max))
 }

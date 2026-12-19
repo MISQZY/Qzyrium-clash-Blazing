@@ -27,87 +27,114 @@ fn render_normal_row_actions(
     let is_del = r.is_deleted;
     let is_enabled = r.enabled;
 
+    let tog_tip = if is_enabled {
+        ctx.disable_tip.clone()
+    } else {
+        ctx.enable_tip.clone()
+    };
+    let up_tip = ctx.move_up_tip.clone();
+    let dn_tip = ctx.move_down_tip.clone();
+    let del_tip = if is_del {
+        ctx.restore_tip.clone()
+    } else {
+        ctx.delete_tip.clone()
+    };
+
     div()
         .flex_shrink_0()
         .flex()
         .items_center()
         .gap(px(2.0))
-        .child(rule_row_action_btn(
-            p_c,
-            ("re-tog", orig_idx),
-            if is_enabled { "eye" } else { "eye-off" },
-            if is_enabled {
-                p_c.muted_foreground
-            } else {
-                p_c.warning
-            },
-            move |_, cx| {
-                st_en.update(cx, |s, cx| {
-                    if let Some(item) = s.visual_rules.get_mut(orig_idx) {
-                        item.enabled = !item.enabled;
-                        s.sync_rule_editor_dirty();
-                        cx.notify();
-                    }
-                });
-            },
-        ))
-        .when_some(prev_orig_idx, |row, target_idx| {
-            row.child(rule_row_action_btn(
+        .child(
+            rule_row_action_btn(
                 p_c,
-                ("re-up", orig_idx),
-                "arrow-up",
-                p_c.muted_foreground,
-                move |_, cx| {
-                    swap_visual_rules(&st_up, orig_idx, target_idx, cx);
+                ("re-tog", orig_idx),
+                if is_enabled { "eye" } else { "eye-off" },
+                if is_enabled {
+                    p_c.muted_foreground
+                } else {
+                    p_c.warning
                 },
-            ))
-        })
-        .when_some(next_orig_idx, |row, target_idx| {
-            row.child(rule_row_action_btn(
-                p_c,
-                ("re-dn", orig_idx),
-                "arrow-down",
-                p_c.muted_foreground,
                 move |_, cx| {
-                    swap_visual_rules(&st_dn, orig_idx, target_idx, cx);
-                },
-            ))
-        })
-        .child(rule_row_action_btn(
-            p_c,
-            ("re-del", orig_idx),
-            if is_del { "undo-2" } else { "trash" },
-            if is_del {
-                p_c.primary
-            } else {
-                p_c.destructive
-            },
-            move |window, cx| {
-                let mut removed_or_deleted = false;
-                st_del.update(cx, |s, cx| {
-                    if let Some(p_idx) = s.visual_rules.iter().position(|x| x.id == rule_id_del) {
-                        if s.visual_rules[p_idx].is_custom
-                            && s.visual_rules[p_idx].source_rule.is_none()
-                        {
-                            s.visual_rules.remove(p_idx);
-                            removed_or_deleted = true;
-                        } else {
-                            s.visual_rules[p_idx].is_deleted = !s.visual_rules[p_idx].is_deleted;
-                            removed_or_deleted = s.visual_rules[p_idx].is_deleted;
-                        }
-                        s.sync_rule_editor_dirty();
-                        cx.notify();
-                    }
-                });
-                if removed_or_deleted {
-                    let _ = page_del.update(cx, |page, cx| {
-                        if page.editing_rule_id.as_deref() == Some(rule_id_del.as_str()) {
-                            page.cancel_inline_rule_edit(pos, window, cx);
+                    st_en.update(cx, |s, cx| {
+                        if let Some(item) = s.visual_rules.get_mut(orig_idx) {
+                            item.enabled = !item.enabled;
+                            s.sync_rule_editor_dirty();
+                            cx.notify();
                         }
                     });
-                }
-            },
-        ))
+                },
+            )
+            .tooltip(app_tooltip(tog_tip)),
+        )
+        .when_some(prev_orig_idx, |row, target_idx| {
+            row.child(
+                rule_row_action_btn(
+                    p_c,
+                    ("re-up", orig_idx),
+                    "arrow-up",
+                    p_c.muted_foreground,
+                    move |_, cx| {
+                        swap_visual_rules(&st_up, orig_idx, target_idx, cx);
+                    },
+                )
+                .tooltip(app_tooltip(up_tip)),
+            )
+        })
+        .when_some(next_orig_idx, |row, target_idx| {
+            row.child(
+                rule_row_action_btn(
+                    p_c,
+                    ("re-dn", orig_idx),
+                    "arrow-down",
+                    p_c.muted_foreground,
+                    move |_, cx| {
+                        swap_visual_rules(&st_dn, orig_idx, target_idx, cx);
+                    },
+                )
+                .tooltip(app_tooltip(dn_tip)),
+            )
+        })
+        .child(
+            rule_row_action_btn(
+                p_c,
+                ("re-del", orig_idx),
+                if is_del { "undo-2" } else { "trash" },
+                if is_del {
+                    p_c.primary
+                } else {
+                    p_c.destructive
+                },
+                move |window, cx| {
+                    let mut removed_or_deleted = false;
+                    st_del.update(cx, |s, cx| {
+                        if let Some(p_idx) = s.visual_rules.iter().position(|x| x.id == rule_id_del)
+                        {
+                            if s.visual_rules[p_idx].is_custom
+                                && s.visual_rules[p_idx].source_rule.is_none()
+                            {
+                                s.visual_rules.remove(p_idx);
+                                removed_or_deleted = true;
+                            } else {
+                                s.visual_rules[p_idx].is_deleted =
+                                    !s.visual_rules[p_idx].is_deleted;
+                                removed_or_deleted = s.visual_rules[p_idx].is_deleted;
+                            }
+                            s.sync_rule_editor_dirty();
+                            cx.notify();
+                        }
+                    });
+                    if removed_or_deleted {
+                        let _ = page_del.update(cx, |page, cx| {
+                            if page.editing_rule_id.as_deref() == Some(rule_id_del.as_str()) {
+                                page.cancel_inline_rule_edit(pos, window, cx);
+                            }
+                        });
+                    }
+                },
+            )
+            .tooltip(app_tooltip(del_tip)),
+        )
 }
 
 pub(super) fn render_normal_rule_row(

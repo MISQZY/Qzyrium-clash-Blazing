@@ -39,7 +39,7 @@ impl SettingsPageView {
                 }),
                 "core-save-btn",
                 cx.t("networksettings", "saveChanges"),
-                cx.listener(|this, _, _, cx| this.save_mihomo_settings(cx)),
+                cx.listener(|this, _, window, cx| this.save_mihomo_settings(window, cx)),
             )
         });
 
@@ -68,7 +68,7 @@ impl SettingsPageView {
         )
     }
 
-    fn is_mihomo_dirty(&self, cx: &App) -> bool {
+    pub fn is_mihomo_dirty(&self, cx: &App) -> bool {
         let s = self.state.read(cx);
         let channel = normalized_core_channel(&s.settings);
         let saved_k = &s.settings["kernel"];
@@ -109,7 +109,7 @@ impl SettingsPageView {
                 != opt_u64_s("keep-alive-interval")
     }
 
-    fn save_mihomo_settings(&mut self, cx: &mut Context<Self>) {
+    fn save_mihomo_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mp_raw = self.mixed_port_input.read(cx).value().trim().to_string();
         let Some(mp) = mp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
             self.state.update(cx, |s, cx| {
@@ -260,6 +260,29 @@ impl SettingsPageView {
             .trim()
             .to_string();
         let custom_tag = self.core_custom_tag_input.read(cx).value().trim().to_string();
+        // Write normalized/clamped numeric values back so is_mihomo_dirty() immediately clears on save.
+        self.mixed_port_input
+            .update(cx, |i, cx| i.set_value(mp.to_string(), window, cx));
+        self.ctrl_port_input
+            .update(cx, |i, cx| i.set_value(cp.to_string(), window, cx));
+        self.sub_timeout_input
+            .update(cx, |i, cx| i.set_value(to.to_string(), window, cx));
+        let opt_num_str = |k: &str| {
+            opts.get(k)
+                .and_then(|v| v.as_u64())
+                .map(|v| v.to_string())
+                .unwrap_or_default()
+        };
+        self.core_http_port_input
+            .update(cx, |i, cx| i.set_value(opt_num_str("port"), window, cx));
+        self.core_socks_port_input
+            .update(cx, |i, cx| i.set_value(opt_num_str("socks-port"), window, cx));
+        self.core_ka_idle_input.update(cx, |i, cx| {
+            i.set_value(opt_num_str("keep-alive-idle"), window, cx)
+        });
+        self.core_ka_interval_input.update(cx, |i, cx| {
+            i.set_value(opt_num_str("keep-alive-interval"), window, cx)
+        });
         self.state.update(cx, |s, cx| {
             let active_ch = normalized_core_channel(&s.settings);
             let cur_k = &s.settings["kernel"];
@@ -289,6 +312,13 @@ impl SettingsPageView {
                 kernel_patch.insert("coreCustomAssetPrefix".into(), json!(custom_prefix));
                 kernel_patch.insert("coreCustomTag".into(), json!(custom_tag));
             }
+            // Optimistically update in-memory settings so is_mihomo_dirty() clears immediately.
+            if let Some(k_obj) = s.settings["kernel"].as_object_mut() {
+                for (k, v) in &kernel_patch {
+                    k_obj.insert(k.clone(), v.clone());
+                }
+            }
+            cx.notify();
             let patch = json!({ "kernel": Value::Object(kernel_patch) });
             s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
                 if !saved {

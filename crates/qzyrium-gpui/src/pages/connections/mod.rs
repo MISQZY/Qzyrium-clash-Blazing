@@ -16,7 +16,7 @@ use gpui::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _,
 };
-use gpui_component::input::{InputState, TextareaState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use quick_rule_dialog::quick_rule_candidates;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -51,6 +51,12 @@ impl ConnectionsPageView {
         let quick_payload_input =
             cx.new(|cx| TextareaState::new(window, cx).placeholder("example.com"));
         let sub2 = cx.observe(&state, |_, _, cx| cx.notify());
+        let sub3 = cx.subscribe(&quick_payload_input, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.quick_rule_error = None;
+                cx.notify();
+            }
+        });
         Self {
             state,
             search_input,
@@ -63,7 +69,7 @@ impl ConnectionsPageView {
             quick_rule_last_seed: String::new(),
             quick_rule_error: None,
             hovered_row: None,
-            _subs: vec![sub1, sub2],
+            _subs: vec![sub1, sub2, sub3],
         }
     }
 
@@ -280,7 +286,7 @@ impl Render for ConnectionsPageView {
             ))
             // 5-Section ConnectionDetailsDialog
             .when_some(selected_conn, |el, conn| {
-                el.child(render_connection_details_dialog(self.state.clone(), conn, cx))
+                el.child(render_connection_details_dialog(self.state.clone(), conn, window, cx))
             })
             // QuickRuleDialog with editable payload & real proxy groups
             .when_some(quick_target, |el, qt| {

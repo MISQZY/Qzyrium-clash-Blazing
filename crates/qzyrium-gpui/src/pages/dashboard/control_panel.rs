@@ -7,10 +7,11 @@ use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, NavTab};
 use crate::theme::{QzyriumPalette, mix_hsla};
 use gpui::{
-    App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Stateful,
+    AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::compute_subscription_health;
 
 fn quick_capture_btn(
@@ -49,7 +50,7 @@ pub(super) fn render_control_panel(
     layout: &DashboardLayout,
     window: &Window,
     cx: &App,
-) -> Stateful<Div> {
+) -> AnyElement {
     let p = p.clone();
     let s = state_entity.read(cx);
     let running = s.core_status == CoreState::Running;
@@ -114,15 +115,12 @@ pub(super) fn render_control_panel(
     let settings_entity = state_entity.clone();
     let support_entity = state_entity.clone();
 
-    div()
+    let panel = div()
         .id("overview-control-panel")
         .w(px(layout.panel_width))
         .when(layout.stacked, |el| el.w_full())
         .flex_shrink_1()
         .min_h(px(0.0))
-        .when(!layout.stacked && !layout.lite_mode, |el| {
-            el.overflow_y_scroll()
-        })
         .rounded(px(16.0))
         .border_1()
         .border_color(p.border)
@@ -318,5 +316,10 @@ pub(super) fn render_control_panel(
                             .child(lucide_icon("external-link", px(14.0), p.muted_foreground)),
                     ),
             )
-        })
+        });
+    if !layout.stacked && !layout.lite_mode {
+        panel.overflow_y_scrollbar().into_any_element()
+    } else {
+        panel.into_any_element()
+    }
 }

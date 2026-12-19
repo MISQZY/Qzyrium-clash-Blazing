@@ -1,7 +1,7 @@
 {
   "terminateAllActiveSessions": "Завершить все активные соединения?",
   "connections": "Соединения",
-  "liveSessionsRoutedThroughMihomoUpdatesEveryTwoSeconds": "Текущие соединения Mihomo. Обновление каждые две секунды.",
+  "liveSessionsRoutedThroughMihomoUpdatesEveryTwoSeconds": "Текущие соединения через ядро. Обновление каждые две секунды.",
   "closeAll": "Закрыть все",
   "searchConnections": "Поиск",
   "searchHostProcessOrRoutingRule": "Поиск",

@@ -1,6 +1,6 @@
-use super::{SettingsPageView, inline_save_btn};
+use super::{SettingsPageView, inline_save_btn, parse_u64_field};
 use crate::components::form::{
-    icon_select, parse_clamped_u64, setting_input_row, setting_row, settings_select, toggle_pill,
+    icon_select, setting_input_row, setting_row, settings_select, toggle_pill,
 };
 use crate::components::{app_tooltip, lucide_icon};
 use crate::i18n::ActiveI18n;
@@ -579,10 +579,46 @@ impl SettingsPageView {
                             &p,
                             "save-perf-nums",
                             cx.t("common", "save"),
-                            cx.listener(|this, _, _, cx| {
-                                let ci = parse_clamped_u64(&this.conn_interval_input, 2000, 500, 15000, cx);
-                                let ml = parse_clamped_u64(&this.max_logs_input, 500, 100, 10000, cx);
-                                let arm = parse_clamped_u64(&this.auto_release_mins_input, 10, 1, 240, cx);
+                            cx.listener(|this, _, window, cx| {
+                                let ci_lbl = cx.t("networksettings", "connectionInterval");
+                                let Some(ci) = parse_u64_field(
+                                    &this.conn_interval_input,
+                                    500,
+                                    15000,
+                                    &ci_lbl,
+                                    &this.state,
+                                    cx,
+                                ) else {
+                                    return;
+                                };
+                                let ml_lbl = cx.t("networksettings", "maxLogs");
+                                let Some(ml) = parse_u64_field(
+                                    &this.max_logs_input,
+                                    100,
+                                    10000,
+                                    &ml_lbl,
+                                    &this.state,
+                                    cx,
+                                ) else {
+                                    return;
+                                };
+                                let arm_lbl = cx.t("networksettings", "autoReleaseWindowMinutes");
+                                let Some(arm) = parse_u64_field(
+                                    &this.auto_release_mins_input,
+                                    1,
+                                    240,
+                                    &arm_lbl,
+                                    &this.state,
+                                    cx,
+                                ) else {
+                                    return;
+                                };
+                                this.conn_interval_input
+                                    .update(cx, |i, cx| i.set_value(ci.to_string(), window, cx));
+                                this.max_logs_input
+                                    .update(cx, |i, cx| i.set_value(ml.to_string(), window, cx));
+                                this.auto_release_mins_input
+                                    .update(cx, |i, cx| i.set_value(arm.to_string(), window, cx));
                                 this.state.update(cx, |s, cx| {
                                     s.save_settings_with_toast(json!({
                                         "general": {
@@ -678,9 +714,33 @@ impl SettingsPageView {
                             &p,
                             "save-sub-nums",
                             cx.t("common", "save"),
-                            cx.listener(|this, _, _, cx| {
-                                let iv = parse_clamped_u64(&this.prof_upd_interval_input, 60, 5, 10080, cx);
-                                let mh = parse_clamped_u64(&this.prof_stale_hours_input, 24, 1, 720, cx);
+                            cx.listener(|this, _, window, cx| {
+                                let iv_lbl = cx.t("networksettings", "profileUpdateInterval");
+                                let Some(iv) = parse_u64_field(
+                                    &this.prof_upd_interval_input,
+                                    5,
+                                    10080,
+                                    &iv_lbl,
+                                    &this.state,
+                                    cx,
+                                ) else {
+                                    return;
+                                };
+                                let mh_lbl = cx.t("networksettings", "profileStartupMaxAgeHours");
+                                let Some(mh) = parse_u64_field(
+                                    &this.prof_stale_hours_input,
+                                    1,
+                                    720,
+                                    &mh_lbl,
+                                    &this.state,
+                                    cx,
+                                ) else {
+                                    return;
+                                };
+                                this.prof_upd_interval_input
+                                    .update(cx, |i, cx| i.set_value(iv.to_string(), window, cx));
+                                this.prof_stale_hours_input
+                                    .update(cx, |i, cx| i.set_value(mh.to_string(), window, cx));
                                 this.state.update(cx, |s, cx| {
                                     s.save_settings_with_toast(json!({
                                         "general": {

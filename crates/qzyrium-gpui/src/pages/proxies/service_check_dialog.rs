@@ -15,7 +15,7 @@ use crate::state::{AppState, ServiceCheckTab};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, prelude::FluentBuilder as _, px,
+    Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
@@ -23,6 +23,7 @@ use gpui_component::scroll::ScrollableElement as _;
 pub(super) fn render_service_check_dialog(
     state_entity: Entity<AppState>,
     node: String,
+    window: &Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let p = cx.palette().clone();
@@ -48,7 +49,7 @@ pub(super) fn render_service_check_dialog(
         "service-check-backdrop",
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(540.0), 14.0, px(20.0), px(14.0))
-            .max_h(px(600.0))
+            .max_h((window.viewport_size().height - px(32.0)).min(px(600.0)))
             .child(dialog_header(
                 div()
                     .flex()
@@ -59,11 +60,7 @@ pub(super) fn render_service_check_dialog(
                             .text_base()
                             .font_semibold()
                             .text_color(p.foreground)
-                            .child(render_emoji_text(
-                                &cx.t_args("proxies", "checkNodeServices", &[("name", &node)]),
-                                &emoji_paths,
-                                13.0,
-                            )),
+                            .child(cx.t("proxies", "checkServices")),
                     )
                     .child(
                         div()
@@ -169,7 +166,8 @@ pub(super) fn render_service_check_dialog(
                                         .child(render_emoji_text(&loc, &emoji_paths, 13.0)),
                                 ),
                         )
-                        .child(
+                        .child({
+                            let copy_hover = p.muted.opacity(0.8);
                             div()
                                 .id("svc-copy-ip")
                                 .flex_shrink_0()
@@ -181,12 +179,13 @@ pub(super) fn render_service_check_dialog(
                                 .whitespace_nowrap()
                                 .text_color(p.foreground)
                                 .cursor_pointer()
+                                .hover(move |st| st.bg(copy_hover))
                                 .on_click(move |_, _, cx| {
                                     let msg = cx.t("proxies", "ipCopied");
                                     copy_with_toast(&st_copy, ip_copy.clone(), msg, cx);
                                 })
-                                .child(cx.t("proxies", "copyIp")),
-                        ),
+                                .child(cx.t("proxies", "copyIp"))
+                        }),
                 )
             })
             // Results list

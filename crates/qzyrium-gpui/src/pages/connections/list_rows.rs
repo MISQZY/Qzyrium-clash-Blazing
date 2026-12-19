@@ -3,7 +3,7 @@
 use super::ConnectionsPageView;
 use crate::components::process_icon::process_icon;
 use crate::components::{
-    BadgeTone, badge_pill, copy_with_toast, lucide_icon, render_emoji_text,
+    BadgeTone, app_tooltip, badge_pill, copy_with_toast, lucide_icon, render_emoji_text,
 };
 use crate::format::{format_bytes_locale, format_elapsed_since_rfc3339_locale};
 use crate::i18n::ActiveI18n;
@@ -70,8 +70,10 @@ fn row_hover_actions(
     p: &QzyriumPalette,
     qr_id: SharedString,
     qr_group: &'static str,
+    qr_tip: String,
     close_id: SharedString,
     close_group: &'static str,
+    close_tip: String,
     radius: f32,
     on_quick_rule: impl Fn(&mut App) + 'static,
     on_close: impl Fn(&mut App) + 'static,
@@ -91,6 +93,7 @@ fn row_hover_actions(
                 .p(px(5.0))
                 .rounded(px(radius))
                 .cursor_pointer()
+                .tooltip(app_tooltip(qr_tip))
                 .hover(move |st| st.bg(qr_hover_bg))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -112,6 +115,7 @@ fn row_hover_actions(
                 .p(px(5.0))
                 .rounded(px(radius))
                 .cursor_pointer()
+                .tooltip(app_tooltip(close_tip))
                 .hover(move |st| st.bg(close_hover_bg))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
@@ -204,8 +208,10 @@ pub(super) fn render_process_group_row(
         &p_c,
         SharedString::from(format!("proc-qr-{}", p_qr)),
         "proc-qr-btn",
+        cx.t("connections", "quickRule"),
         SharedString::from(format!("proc-close-{}", p_cl)),
         "proc-close-btn",
+        cx.t("connections", "closeProcessConnections"),
         6.0,
         move |cx| {
             st_qr.update(cx, |s, cx| {
@@ -372,8 +378,10 @@ pub(super) fn render_flat_connection_row(
         &p_c,
         SharedString::from(format!("conn-qr-{}", conn.id)),
         "conn-qr-btn",
+        cx.t("connections", "quickRule"),
         SharedString::from(format!("conn-close-{}", cid_close)),
         "conn-close-btn",
+        cx.t("connections", "closeConnection"),
         5.0,
         move |cx| {
             st_qr.update(cx, |s, cx| {

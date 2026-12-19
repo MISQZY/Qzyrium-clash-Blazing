@@ -7,7 +7,7 @@ use gpui::{
     Pixels, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
     px, svg,
 };
-use gpui_component::{Sizable as _, StyledExt as _};
+use gpui_component::{Disableable as _, Sizable as _, StyledExt as _};
 use gpui_component::button::Button;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -424,6 +424,17 @@ pub fn settings_select<T: AsRef<str> + Clone + 'static>(
     items: Vec<(T, String)>,
     on_change: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
+    settings_select_disabled(id, selected, items, false, on_change)
+}
+
+/// Dropdown select factory for plain string labels with optional disabled state.
+pub fn settings_select_disabled<T: AsRef<str> + Clone + 'static>(
+    id: &'static str,
+    selected: String,
+    items: Vec<(T, String)>,
+    disabled: bool,
+    on_change: impl Fn(T, &mut App) + 'static,
+) -> impl IntoElement {
     let lookup: Rc<Vec<(String, T)>> = Rc::new(
         items
             .iter()
@@ -447,6 +458,7 @@ pub fn settings_select<T: AsRef<str> + Clone + 'static>(
             menu_min_w: px(220.0),
             menu_max_h: px(340.0),
             scrollable: true,
+            disabled,
             ..Default::default()
         },
         move |key, cx| {
@@ -466,6 +478,7 @@ pub struct SelectConfig {
     pub menu_min_w: Pixels,
     pub menu_max_h: Pixels,
     pub scrollable: bool,
+    pub disabled: bool,
 }
 
 impl Default for SelectConfig {
@@ -477,6 +490,7 @@ impl Default for SelectConfig {
             menu_min_w: px(160.0),
             menu_max_h: px(280.0),
             scrollable: true,
+            disabled: false,
         }
     }
 }
@@ -530,6 +544,9 @@ fn plain_select_inner<T: PartialEq + Clone + 'static>(
         Some(mw) => btn.min_w(mw),
         None => btn,
     };
+    if cfg.disabled {
+        return btn.disabled(true).into_any_element();
+    }
     attach_select_menu(
         btn,
         row_prefix,
@@ -539,6 +556,7 @@ fn plain_select_inner<T: PartialEq + Clone + 'static>(
         cfg.scrollable,
         on_select,
     )
+    .into_any_element()
 }
 
 /// Dropdown select factory for `(value, label)` pairs that renders Twemoji SVG flags/emojis.

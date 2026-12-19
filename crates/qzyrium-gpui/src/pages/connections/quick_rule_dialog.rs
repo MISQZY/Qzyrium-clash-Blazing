@@ -352,7 +352,7 @@ impl ConnectionsPageView {
                             save_lbl,
                             DialogBtnTone::Primary,
                             cx.listener(move |this, _, _, cx| {
-                                if !can_save {
+                                if this.state.read(cx).profiles_ui.active_id.is_none() {
                                     return;
                                 }
                                 let payload = this
@@ -361,15 +361,18 @@ impl ConnectionsPageView {
                                     .value()
                                     .trim()
                                     .to_string();
+                                if payload.is_empty() {
+                                    return;
+                                }
                                 let rt = this.quick_rule_type.clone();
+                                let proxy = this.quick_rule_target_proxy.clone();
                                 if let Err(err) =
-                                    qzyrium_core::rule_editor::validate_rule_payload(&rt, &payload)
+                                    crate::state::rules::validate_rule_pair(&rt, &payload, &proxy)
                                 {
                                     this.quick_rule_error = Some(err);
                                     cx.notify();
                                     return;
                                 }
-                                let proxy = this.quick_rule_target_proxy.clone();
                                 let pos = this.quick_rule_position.clone();
                                 this.quick_rule_error = None;
                                 this.state.update(cx, |s, cx| {

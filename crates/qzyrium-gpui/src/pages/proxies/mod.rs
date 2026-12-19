@@ -493,10 +493,10 @@ impl ProxiesPageView {
             .hover(move |st| st.bg(p.primary.opacity(0.9)))
             .on_click(move |_, _, cx| {
                 st_go_profiles.update(cx, |s, cx| {
+                    s.set_tab(crate::state::NavTab::Profiles, cx);
                     if !has_any_profile {
                         s.profiles_ui.add_dialog_open = true;
                     }
-                    s.set_tab(crate::state::NavTab::Profiles, cx);
                     cx.notify();
                 });
             })
@@ -675,7 +675,7 @@ impl Render for ProxiesPageView {
             })
             // 2-Tab Service Check Dialog (GeoCheck + Custom Endpoints)
             .when_some(service_check_node, |el, node| {
-                el.child(render_service_check_dialog(self.state.clone(), node, cx))
+                el.child(render_service_check_dialog(self.state.clone(), node, window, cx))
             })
     }
 }

@@ -63,7 +63,16 @@ impl ProfilesPageView {
         let list_len = filtered_indices.len();
         let new_list_key = (list_len, search_q.clone());
         if self.rule_list_key.as_ref() != Some(&new_list_key) {
-            self.rule_list_state.reset(list_len);
+            let search_changed = self
+                .rule_list_key
+                .as_ref()
+                .is_none_or(|(_, prev_q)| prev_q != &search_q);
+            if search_changed {
+                self.rule_list_state.reset(list_len);
+            } else {
+                let old_count = self.rule_list_state.item_count();
+                self.rule_list_state.splice(0..old_count, list_len);
+            }
             self.rule_list_key = Some(new_list_key);
         }
 

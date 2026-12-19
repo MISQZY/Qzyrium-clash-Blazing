@@ -192,5 +192,7 @@
   "errNoSupportedConfig": "No supported proxy URIs or Clash configuration found.",
   "errInvalidProfileYaml": "Profile YAML must be a non-empty mapping.",
   "errDuplicateProfileId": "Duplicate profile ID.",
-  "errEmptyUrl": "URL cannot be empty."
+  "errEmptyUrl": "URL cannot be empty.",
+  "enableRule": "Enable rule",
+  "disableRule": "Disable rule"
 }

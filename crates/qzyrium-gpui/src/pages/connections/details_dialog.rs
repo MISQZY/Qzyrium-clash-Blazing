@@ -11,7 +11,7 @@ use crate::state::{AppState, QuickRuleTarget};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
@@ -20,6 +20,7 @@ use qzyrium_core::ConnectionItem;
 pub(super) fn render_connection_details_dialog(
     state_entity: Entity<AppState>,
     conn: ConnectionItem,
+    window: &Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let p = cx.palette().clone();
@@ -99,7 +100,7 @@ pub(super) fn render_connection_details_dialog(
         "conn-details-backdrop",
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(560.0), 14.0, px(20.0), px(12.0))
-            .max_h(px(620.0))
+            .max_h((window.viewport_size().height - px(32.0)).min(px(620.0)))
             // Header
             .child(dialog_header(
                 div()

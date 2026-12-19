@@ -8,15 +8,27 @@ use crate::components::form::{
 };
 use crate::components::{page_spacing, render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
-use crate::state::NavTab;
+use crate::state::{NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder as _,
+    App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder as _,
 };
 use serde_json::json;
 
 impl SettingsPageView {
+    pub fn is_sysproxy_dirty(&self, cx: &App) -> bool {
+        let s = self.state.read(cx);
+        let sp_mode = s.settings["sysProxy"]["mode"].as_str().unwrap_or("manual");
+        let host = s.settings["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1");
+        let saved_bypass = join_json_string_list(&s.settings["sysProxy"]["bypass"]);
+        let saved_pac = s.settings["sysProxy"]["pacScript"].as_str().unwrap_or("");
+        self.sp_host_input.read(cx).value().trim() != host
+            || parse_string_list(&self.sp_bypass_input.read(cx).value())
+                != parse_string_list(&saved_bypass)
+            || (sp_mode == "pac" && self.sp_pac_input.read(cx).value().as_str() != saved_pac)
+    }
+
     pub(super) fn render_sysproxy_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let appearance = window.appearance();
@@ -30,13 +42,8 @@ impl SettingsPageView {
         let st_toggle = self.state.clone();
         let st_mode = self.state.clone();
         let host = s.settings["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1").to_owned();
-        let saved_bypass = join_json_string_list(&s.settings["sysProxy"]["bypass"]);
-        let saved_pac = s.settings["sysProxy"]["pacScript"].as_str().unwrap_or("").to_owned();
-        let sp_dirty = self.sp_host_input.read(cx).value().trim() != host
-            || parse_string_list(&self.sp_bypass_input.read(cx).value())
-                != parse_string_list(&saved_bypass)
-            || self.sp_pac_input.read(cx).value().as_str() != saved_pac;
         let disabled = tun_en || s.busy;
+        let sp_dirty = self.is_sysproxy_dirty(cx);
 
         let (pad, _gap) = page_spacing(window);
         let footer = sp_dirty.then(|| {
@@ -52,14 +59,29 @@ impl SettingsPageView {
                 }),
                 "sp-save-btn",
                 cx.t("networksettings", "saveChanges"),
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     let host = this.sp_host_input.read(cx).value().trim().to_string();
+                    if host.is_empty() {
+                        let msg = cx.t("networksettings", "proxyHostRequired");
+                        this.state
+                            .update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
+                        return;
+                    }
                     let bypass = parse_string_list(&this.sp_bypass_input.read(cx).value());
                     let pac = this.sp_pac_input.read(cx).value().to_string();
+                    this.sp_host_input
+                        .update(cx, |i, cx| i.set_value(host.clone(), window, cx));
                     this.state.update(cx, |s, cx| {
-                        persist_proxy_settings(s, json!({
-                            "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
-                        }), cx);
+                        s.settings["sysProxy"]["host"] = json!(host);
+                        s.settings["sysProxy"]["bypass"] = json!(bypass);
+                        s.settings["sysProxy"]["pacScript"] = json!(pac);
+                        persist_proxy_settings(
+                            s,
+                            json!({
+                                "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
+                            }),
+                            cx,
+                        );
                     });
                 }),
             )

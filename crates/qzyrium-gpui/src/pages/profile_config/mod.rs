@@ -48,7 +48,6 @@ pub struct ProfileConfigPageView {
     save_generation: u64,
     state: Entity<AppState>,
     loaded_tab: Option<NavTab>,
-    dirty: bool,
     // DNS draft
     dns_override: bool,
     dns_enable: bool,
@@ -93,17 +92,25 @@ pub struct ProfileConfigPageView {
     res_geox_mmdb_input: Entity<InputState>,
     res_geox_geoip_input: Entity<InputState>,
     res_geox_geosite_input: Entity<InputState>,
+    cached_geo_sizes: [Option<u64>; 3],
+    last_geodata_version: u64,
     _subs: Vec<Subscription>,
-    initial_text: Vec<String>,
 }
 
 impl ProfileConfigPageView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let initial_geo_ver = state.read(cx).geodata_version;
+        let sub = cx.observe(&state, |this, state, cx| {
+            let ver = state.read(cx).geodata_version;
+            if ver != this.last_geodata_version {
+                this.last_geodata_version = ver;
+                this.refresh_geo_sizes(cx);
+            }
+            cx.notify();
+        });
         let mut page = Self {
             state,
             loaded_tab: None,
-            dirty: false,
             status: SaveStatus::Idle,
             save_generation: 0,
             dns_override: false,
@@ -176,9 +183,11 @@ impl ProfileConfigPageView {
                     "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
                 )
             }),
+            cached_geo_sizes: [None; 3],
+            last_geodata_version: initial_geo_ver,
             _subs: vec![sub],
-            initial_text: Vec::new(),
         };
+        page.refresh_geo_sizes(cx);
         for input in page.inputs() {
             page._subs.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -225,16 +234,24 @@ impl ProfileConfigPageView {
         ]
     }
 
-    fn text_values(&self, cx: &App) -> Vec<String> {
-        self.inputs()
-            .iter()
-            .map(|input| input.read(cx).value().to_string())
-            .chain(
-                self.lists()
-                    .iter()
-                    .map(|input| input.read(cx).value().to_string()),
-            )
-            .collect()
+    fn refresh_geo_sizes(&mut self, cx: &App) {
+        let run_dir = self.state.read(cx).services.data_dir.join("run");
+        let files = ["Country.mmdb", "geoip.dat", "geosite.dat"];
+        for (idx, file) in files.iter().enumerate() {
+            self.cached_geo_sizes[idx] = std::fs::metadata(run_dir.join(file))
+                .or_else(|_| std::fs::metadata(run_dir.join(file.to_ascii_lowercase())))
+                .map(|m| m.len())
+                .ok();
+        }
+    }
+
+    fn is_tab_dirty(&self, tab: NavTab, cx: &App) -> bool {
+        let k = &self.state.read(cx).settings["kernel"];
+        match tab {
+            NavTab::Dns => self.is_dns_dirty(k, cx),
+            NavTab::Sniffer => self.is_sniffer_dirty(k, cx),
+            _ => self.is_resources_dirty(k, cx),
+        }
     }
 
     fn load_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -246,19 +263,20 @@ impl ProfileConfigPageView {
         self.load_dns_from_kernel(k, window, cx);
         self.load_sniffer_from_kernel(k, window, cx);
         self.load_resources_from_kernel(k, window, cx);
-
-        self.initial_text = self.text_values(cx);
-        self.dirty = false;
+        self.last_geodata_version = self.state.read(cx).geodata_version;
+        self.refresh_geo_sizes(cx);
     }
 
-    fn save_current_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+    fn save_current_tab(&mut self, tab: NavTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.status == SaveStatus::Saving {
             return;
         }
-        let mut patch = match tab {
-            NavTab::Dns => self.build_dns_patch(cx),
-            NavTab::Sniffer => self.build_sniffer_patch(cx),
-            _ => self.build_resources_patch(cx),
+        let Some(mut patch) = (match tab {
+            NavTab::Dns => self.build_dns_patch(window, cx),
+            NavTab::Sniffer => Some(self.build_sniffer_patch(cx)),
+            _ => self.build_resources_patch(window, cx),
+        }) else {
+            return;
         };
 
         // The settings store replaces these objects wholesale. Keep keys managed by
@@ -292,8 +310,6 @@ impl ProfileConfigPageView {
                 }
             }
         }
-        let submitted = self.text_values(cx);
-        self.dirty = false;
         self.status = SaveStatus::Saving;
         self.save_generation += 1;
         let generation = self.save_generation;
@@ -308,8 +324,6 @@ impl ProfileConfigPageView {
                         return;
                     }
                     if saved {
-                        // Only the submitted fields are clean. Keep edits made during the write.
-                        this.initial_text = submitted;
                         this.status = SaveStatus::Saved;
                         cx.spawn(async move |this, cx| {
                             cx.background_executor()
@@ -324,7 +338,6 @@ impl ProfileConfigPageView {
                         })
                         .detach();
                     } else {
-                        this.dirty = true;
                         this.status = SaveStatus::Failed;
                     }
                     cx.notify();
@@ -351,7 +364,7 @@ impl Render for ProfileConfigPageView {
             NavTab::Sniffer => self.sniffer_override,
             _ => self.res_override,
         };
-        let dirty = self.dirty || self.text_values(cx) != self.initial_text;
+        let dirty = self.is_tab_dirty(tab, cx);
         let st_back = self.state.clone();
 
         div()
@@ -416,7 +429,6 @@ impl Render for ProfileConfigPageView {
                                                     }
                                                     _ => this.res_override = !this.res_override,
                                                 }
-                                                this.dirty = true;
                                                 cx.notify();
                                             }))
                                             .child(render_switch_visual(override_on, &p)),
@@ -532,8 +544,8 @@ impl Render for ProfileConfigPageView {
                                     .text_color(p.primary_foreground)
                                     .cursor_pointer()
                                     .hover(move |el| el.bg(p.primary.opacity(0.88)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.save_current_tab(tab, cx)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.save_current_tab(tab, window, cx)
                                     }))
                             })
                             .when(!dirty || busy, |el| {

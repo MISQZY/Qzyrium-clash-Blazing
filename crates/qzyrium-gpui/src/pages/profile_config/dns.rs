@@ -7,9 +7,10 @@ use crate::components::form::{
 };
 use crate::components::{render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
+use crate::state::ToastKind;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    Context, Div, InteractiveElement, ParentElement, SharedString, Stateful,
+    App, Context, Div, InteractiveElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
@@ -95,8 +96,95 @@ impl ProfileConfigPageView {
         });
     }
 
-    pub(super) fn build_dns_patch(&self, cx: &Context<Self>) -> Value {
+    pub(super) fn is_dns_dirty(&self, k: &Value, cx: &App) -> bool {
+        let saved_resilient = k["tun"]["resilientDns"].as_bool().unwrap_or(false);
+        if self.resilient_dns != saved_resilient
+            || parse_string_list(&self.fallback_dns_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&k["tun"]["fallbackDns"]))
+        {
+            return true;
+        }
+        let dns = &k["dns"];
+        let saved_override = dns.is_object();
+        if self.dns_override != saved_override {
+            return true;
+        }
+        if !self.dns_override {
+            return false;
+        }
+        let saved_enhanced = dns["enhanced-mode"]
+            .as_str()
+            .or_else(|| dns["enhancedMode"].as_str())
+            .unwrap_or("fake-ip");
+        let saved_timeout = dns["ipv6-timeout"]
+            .as_u64()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        self.dns_enable != dns["enable"].as_bool().unwrap_or(true)
+            || self.dns_enhanced_mode != saved_enhanced
+            || self.dns_ipv6 != dns["ipv6"].as_bool().unwrap_or(false)
+            || self.dns_prefer_h3 != dns["prefer-h3"].as_bool().unwrap_or(false)
+            || self.dns_use_hosts != dns["use-hosts"].as_bool().unwrap_or(true)
+            || self.dns_use_system_hosts != dns["use-system-hosts"].as_bool().unwrap_or(true)
+            || self.dns_respect_rules != dns["respect-rules"].as_bool().unwrap_or(false)
+            || self.dns_listen_input.read(cx).value().trim()
+                != dns["listen"].as_str().unwrap_or("0.0.0.0:1053")
+            || self.dns_fakeip_range_input.read(cx).value().trim()
+                != dns["fake-ip-range"].as_str().unwrap_or("198.18.0.1/16")
+            || self.dns_fakeip_range6_input.read(cx).value().trim()
+                != dns["fake-ip-range6"].as_str().unwrap_or("")
+            || self.dns_ipv6_timeout_input.read(cx).value().trim() != saved_timeout
+            || self.dns_fakeip_filter_mode
+                != dns["fake-ip-filter-mode"].as_str().unwrap_or("blacklist")
+            || self.dns_cache_algorithm != dns["cache-algorithm"].as_str().unwrap_or("lru")
+            || parse_string_list(&self.dns_default_ns_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&dns["default-nameserver"]))
+            || parse_string_list(&self.dns_nameserver_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&dns["nameserver"]))
+            || parse_string_list(&self.dns_proxy_server_ns_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&dns["proxy-server-nameserver"]))
+            || parse_string_list(&self.dns_direct_ns_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&dns["direct-nameserver"]))
+            || parse_string_list(&self.dns_fallback_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&dns["fallback"]))
+            || parse_string_list(&self.dns_fakeip_filter_input.read(cx).value())
+                != parse_string_list(&join_json_string_list(&dns["fake-ip-filter"]))
+    }
+
+    pub(super) fn build_dns_patch(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Value> {
         let dns_val = if self.dns_override {
+            let timeout_raw = self
+                .dns_ipv6_timeout_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
+            let timeout_val = if timeout_raw.is_empty() {
+                None
+            } else if let Ok(v) = timeout_raw.parse::<u64>() {
+                Some(v)
+            } else {
+                let field = cx.t("profileconfig", "dnsIpv6Timeout");
+                let msg = cx.t_args(
+                    "networksettings",
+                    "invalidNumericOption",
+                    &[("field", &field)],
+                );
+                self.state
+                    .update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
+                return None;
+            };
+            self.dns_ipv6_timeout_input.update(cx, |i, cx| {
+                i.set_value(
+                    timeout_val.map(|v| v.to_string()).unwrap_or_default(),
+                    window,
+                    cx,
+                );
+            });
             let mut obj = json!({
                 "enable": self.dns_enable,
                 "enhanced-mode": self.dns_enhanced_mode,
@@ -114,7 +202,7 @@ impl ProfileConfigPageView {
             if !r6.is_empty() {
                 obj["fake-ip-range6"] = json!(r6);
             }
-            if let Ok(t) = self.dns_ipv6_timeout_input.read(cx).value().trim().parse::<u64>() {
+            if let Some(t) = timeout_val {
                 obj["ipv6-timeout"] = json!(t);
             }
             insert_non_empty_list(&mut obj, "default-nameserver", &self.dns_default_ns_input, cx);
@@ -128,7 +216,7 @@ impl ProfileConfigPageView {
             Value::Null
         };
         let fb_dns = parse_string_list(&self.fallback_dns_input.read(cx).value());
-        json!({
+        Some(json!({
             "kernel": {
                 "dns": dns_val,
                 "tun": {
@@ -136,7 +224,7 @@ impl ProfileConfigPageView {
                     "fallbackDns": fb_dns
                 }
             }
-        })
+        }))
     }
 
     pub(super) fn append_dns_section(
@@ -234,7 +322,6 @@ impl ProfileConfigPageView {
                                 this.dns_default_ns_input.update(cx, |i, cx| {
                                     i.set_value(cur_boot.join("\n"), window, cx);
                                 });
-                                this.dirty = true;
                                 cx.notify();
                             }))
                             .child(render_switch_visual(selected, &p))
@@ -288,7 +375,6 @@ impl ProfileConfigPageView {
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.resilient_dns = !this.resilient_dns;
-                                this.dirty = true;
                                 cx.notify();
                             }))
                             .child(render_switch_visual(res_dns, &p)),
@@ -344,7 +430,6 @@ impl ProfileConfigPageView {
                         d_en,
                         cx.listener(|this, _, _, cx| {
                             this.dns_enable = !this.dns_enable;
-                            this.dirty = true;
                             cx.notify();
                         }),
                     ))
@@ -355,7 +440,6 @@ impl ProfileConfigPageView {
                         d_v6,
                         cx.listener(|this, _, _, cx| {
                             this.dns_ipv6 = !this.dns_ipv6;
-                            this.dirty = true;
                             cx.notify();
                         }),
                     ))
@@ -366,7 +450,6 @@ impl ProfileConfigPageView {
                         d_h3,
                         cx.listener(|this, _, _, cx| {
                             this.dns_prefer_h3 = !this.dns_prefer_h3;
-                            this.dirty = true;
                             cx.notify();
                         }),
                     ))
@@ -377,7 +460,6 @@ impl ProfileConfigPageView {
                         d_hosts,
                         cx.listener(|this, _, _, cx| {
                             this.dns_use_hosts = !this.dns_use_hosts;
-                            this.dirty = true;
                             cx.notify();
                         }),
                     ))
@@ -388,7 +470,6 @@ impl ProfileConfigPageView {
                         d_syshosts,
                         cx.listener(|this, _, _, cx| {
                             this.dns_use_system_hosts = !this.dns_use_system_hosts;
-                            this.dirty = true;
                             cx.notify();
                         }),
                     ))
@@ -399,7 +480,6 @@ impl ProfileConfigPageView {
                         d_rules,
                         cx.listener(|this, _, _, cx| {
                             this.dns_respect_rules = !this.dns_respect_rules;
-                            this.dirty = true;
                             cx.notify();
                         }),
                     )),
@@ -416,7 +496,6 @@ impl ProfileConfigPageView {
                 move |m, _, cx| {
                     view_em.update(cx, |this, cx| {
                         this.dns_enhanced_mode = m.to_string();
-                        this.dirty = true;
                         cx.notify();
                     });
                 },
@@ -440,7 +519,6 @@ impl ProfileConfigPageView {
                             move |m, _, cx| {
                                 view_ffm.update(cx, |this, cx| {
                                     this.dns_fakeip_filter_mode = m.to_string();
-                                    this.dirty = true;
                                     cx.notify();
                                 });
                             },
@@ -457,7 +535,6 @@ impl ProfileConfigPageView {
                             move |a, _, cx| {
                                 view_ca.update(cx, |this, cx| {
                                     this.dns_cache_algorithm = a.to_string();
-                                    this.dirty = true;
                                     cx.notify();
                                 });
                             },

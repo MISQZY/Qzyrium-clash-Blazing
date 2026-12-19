@@ -21,7 +21,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -54,6 +54,17 @@ impl RulesPageView {
         let app_ph = cx.t("rules", "appNamePlaceholder");
         let split_app_input = cx.new(|cx| InputState::new(window, cx).placeholder(app_ph));
         let sub2 = cx.observe(&state, |_, _, cx| cx.notify());
+        let sub3 = cx.subscribe_in(
+            &split_app_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && this.state.read(cx).split_tunnel_open
+                {
+                    this.add_split_entry_from_input(window, cx);
+                }
+            },
+        );
         Self {
             state,
             search_input,
@@ -64,7 +75,7 @@ impl RulesPageView {
             filter_key: None,
             indices: Rc::default(),
             unique_types: Vec::new(),
-            _subs: vec![sub1, sub2],
+            _subs: vec![sub1, sub2, sub3],
         }
     }
 
@@ -165,7 +176,7 @@ impl Render for RulesPageView {
                                     Some("sliders-horizontal"),
                                     cx.t("rules", "splitTunneling"),
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     let Some(prof) = this.state.read(cx).active_profile().cloned()
                                     else {
                                         let msg = cx.t("rules", "selectProfileForApps");
@@ -187,6 +198,9 @@ impl Render for RulesPageView {
                                         })
                                         .collect();
                                     this.split_entries = entries;
+                                    this.split_route_idx = 0;
+                                    this.split_app_input
+                                        .update(cx, |inp, cx| inp.set_value("", window, cx));
                                     this.state.update(cx, |s, cx| {
                                         s.closing_dialog = None;
                                         s.split_tunnel_open = true;
@@ -453,7 +467,7 @@ impl Render for RulesPageView {
             })
             // Split Tunneling Dialog
             .when(split_open, |el| {
-                el.child(self.render_split_tunneling_dialog(cx))
+                el.child(self.render_split_tunneling_dialog(window, cx))
             })
     }
 }

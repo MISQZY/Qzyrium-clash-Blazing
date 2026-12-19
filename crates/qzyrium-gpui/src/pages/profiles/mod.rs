@@ -82,6 +82,8 @@ pub struct ProfilesPageView {
     // ProfileFileEditorDialog state
     file_editor_input: Entity<EditorState>,
     file_editor_loaded_id: Option<String>,
+    file_editor_snapshot: String,
+    file_editor_discard_confirm: bool,
     // ProfileInfoDialog (Settings) state
     info_loaded_id: Option<String>,
     info_name_input: Entity<InputState>,
@@ -161,6 +163,48 @@ impl ProfilesPageView {
                 }
             },
         );
+        let sub_rule_payload_enter = cx.subscribe_in(
+            &rule_payload_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && this.state.read(cx).profiles_ui.rule_editor_profile_id.is_some()
+                    && !this.rule_yaml_mode
+                {
+                    this.insert_new_visual_rule("top", window, cx);
+                }
+            },
+        );
+        let sub_add_url_enter = cx.subscribe(
+            &add_url_input,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && this.state.read(cx).profiles_ui.add_dialog_open
+                    && !this.add_mode_local
+                {
+                    this.submit_add_profile(cx);
+                }
+            },
+        );
+        let sub_info_name_enter = cx.subscribe_in(
+            &info_name_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && this.state.read(cx).profiles_ui.info_dialog_id.is_some()
+                {
+                    this.submit_profile_settings(window, cx);
+                }
+            },
+        );
+        let sub_info_interval_change = cx.subscribe(
+            &info_interval_input,
+            |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
 
         Self {
             state,
@@ -180,6 +224,8 @@ impl ProfilesPageView {
             add_prefill_applied: String::new(),
             file_editor_input,
             file_editor_loaded_id: None,
+            file_editor_snapshot: String::new(),
+            file_editor_discard_confirm: false,
             info_loaded_id: None,
             info_name_input,
             info_url_input,
@@ -217,8 +263,53 @@ impl ProfilesPageView {
             rule_drag_scroll_speed: 0.0,
             rule_drag_scroll_running: false,
             rule_discard_confirm: false,
-            _subs: vec![sub, sub_rule_search, sub_edit_enter],
+            _subs: vec![
+                sub,
+                sub_rule_search,
+                sub_edit_enter,
+                sub_rule_payload_enter,
+                sub_add_url_enter,
+                sub_info_name_enter,
+                sub_info_interval_change,
+            ],
         }
+    }
+
+    pub(super) fn is_file_editor_dirty(&self, cx: &App) -> bool {
+        self.file_editor_input.read(cx).value().as_str() != self.file_editor_snapshot.as_str()
+    }
+
+    pub fn handle_escape_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (rule_open, file_open) = {
+            let s = self.state.read(cx);
+            (
+                s.profiles_ui.rule_editor_profile_id.is_some(),
+                s.profiles_ui.editor_dialog_id.is_some(),
+            )
+        };
+        if rule_open {
+            if self.editing_rule_id.is_some() {
+                self.cancel_inline_rule_edit(0, window, cx);
+            } else if self.is_rule_editor_dirty(cx) {
+                self.rule_discard_confirm = true;
+                cx.notify();
+            } else {
+                self.rule_discard_confirm = false;
+                self.state.update(cx, |s, cx| s.close_active_modal(cx));
+            }
+            return true;
+        }
+        if file_open {
+            if self.is_file_editor_dirty(cx) {
+                self.file_editor_discard_confirm = true;
+                cx.notify();
+            } else {
+                self.file_editor_discard_confirm = false;
+                self.state.update(cx, |s, cx| s.close_active_modal(cx));
+            }
+            return true;
+        }
+        false
     }
 }
 
@@ -317,12 +408,15 @@ impl Render for ProfilesPageView {
         // Sync file editor input once per opened profile
         if editor_id != self.file_editor_loaded_id {
             self.file_editor_loaded_id = editor_id.clone();
+            self.file_editor_discard_confirm = false;
             if editor_id.is_some() {
                 let content = self.state.read(cx).profiles_ui.editor_original.clone();
                 self.file_editor_input.update(cx, |inp, cx| inp.set_value(content, window, cx));
+                self.file_editor_snapshot = self.file_editor_input.read(cx).value().to_string();
             } else {
                 // Drop the closed document, including its undo history.
                 self.file_editor_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
+                self.file_editor_snapshot.clear();
                 self.file_diff_cache.clear();
             }
         }
@@ -542,7 +636,7 @@ impl Render for ProfilesPageView {
             })
             .when_some(info_id, |el, id| {
                 if let Some(prof) = items.iter().find(|x| x.id == id).cloned() {
-                    el.child(self.render_profile_settings_dialog(prof, cx))
+                    el.child(self.render_profile_settings_dialog(prof, window, cx))
                 } else {
                     el
                 }

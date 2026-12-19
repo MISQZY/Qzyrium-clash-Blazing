@@ -224,7 +224,16 @@ pub fn ensure_readable_contrast(fg: Hsla, bg: Hsla, min_ratio: f32) -> Hsla {
             return candidate;
         }
     }
-    target
+    if contrast_ratio(target, bg) >= min_ratio {
+        return target;
+    }
+    let pure_light: Hsla = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }.into();
+    let pure_dark: Hsla = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }.into();
+    if contrast_ratio(pure_light, bg) >= contrast_ratio(pure_dark, bg) {
+        pure_light
+    } else {
+        pure_dark
+    }
 }
 
 /// Adjust `fg` just enough so it satisfies `min_ratio` contrast on BOTH `bg1` and `bg2`.
@@ -436,9 +445,9 @@ impl QzyriumPalette {
         let border = oklch(0.91, 0.003, 160.0, 1.0);
         let info = oklch(0.55, 0.18, 250.0, 1.0);
         let success = oklch(0.52, 0.12, 172.0, 1.0);
-        let warning = oklch(0.60, 0.16, 62.0, 1.0);
-        let warning_fg = ensure_readable_contrast(oklch(0.14, 0.02, 62.0, 1.0), warning, 4.5);
-        let destructive = oklch(0.55, 0.215, 27.0, 1.0);
+        let warning = oklch(0.48, 0.16, 62.0, 1.0);
+        let warning_fg = ensure_readable_contrast(oklch(0.99, 0.01, 62.0, 1.0), warning, 4.5);
+        let destructive = oklch(0.48, 0.215, 27.0, 1.0);
         let muted_fg = oklch(0.40, 0.005, 160.0, 1.0);
         let primary_fg = ensure_readable_contrast(oklch(0.99, 0.01, 149.0, 1.0), primary, 4.5);
 

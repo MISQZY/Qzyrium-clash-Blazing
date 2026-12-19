@@ -1,15 +1,13 @@
 //! Resources & GeoData section loading, patch serialization, and rendering for ProfileConfigPageView.
 
 use super::ProfileConfigPageView;
-use crate::components::form::{
-    accent_chip, parse_clamped_u64, pill_choice_row, setting_input_row,
-};
+use crate::components::form::{accent_chip, pill_choice_row, setting_input_row};
 use crate::components::{lucide_icon, surface_card};
 use crate::i18n::ActiveI18n;
-use crate::state::AppState;
+use crate::state::{AppState, ToastKind};
 use crate::theme::QzyriumPalette;
 use gpui::{
-    Context, Div, Entity, InteractiveElement, ParentElement, Stateful,
+    App, Context, Div, Entity, InteractiveElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
@@ -54,9 +52,59 @@ impl ProfileConfigPageView {
         });
     }
 
-    pub(super) fn build_resources_patch(&self, cx: &Context<Self>) -> Value {
+    pub(super) fn is_resources_dirty(&self, k: &Value, cx: &App) -> bool {
+        let res = &k["resources"];
+        if self.res_override != res.is_object() {
+            return true;
+        }
+        if !self.res_override {
+            return false;
+        }
+        self.res_geodata_mode != res["geodata-mode"].as_bool().unwrap_or(true)
+            || self.res_geodata_loader
+                != res["geodata-loader"]
+                    .as_str()
+                    .unwrap_or("memconservative")
+            || self.res_geo_auto_update != res["geo-auto-update"].as_bool().unwrap_or(true)
+            || self.res_geo_interval_input.read(cx).value().trim()
+                != res["geo-update-interval"].as_u64().unwrap_or(24).to_string()
+            || self.res_store_selected
+                != res["profile"]["store-selected"].as_bool().unwrap_or(true)
+            || self.res_store_fake_ip != res["profile"]["store-fake-ip"].as_bool().unwrap_or(true)
+            || self.res_geox_mmdb_input.read(cx).value().trim()
+                != res["geox-url"]["mmdb"].as_str().unwrap_or("")
+            || self.res_geox_geoip_input.read(cx).value().trim()
+                != res["geox-url"]["geoip"].as_str().unwrap_or("")
+            || self.res_geox_geosite_input.read(cx).value().trim()
+                != res["geox-url"]["geosite"].as_str().unwrap_or("")
+    }
+
+    pub(super) fn build_resources_patch(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Value> {
         let res_val = if self.res_override {
-            let iv = parse_clamped_u64(&self.res_geo_interval_input, 24, 1, 720, cx);
+            let iv_raw = self
+                .res_geo_interval_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
+            let Ok(iv_parsed) = iv_raw.parse::<u64>() else {
+                let field = cx.t("profileconfig", "resGeoUpdateInterval");
+                let msg = cx.t_args(
+                    "networksettings",
+                    "invalidNumericOption",
+                    &[("field", &field)],
+                );
+                self.state
+                    .update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
+                return None;
+            };
+            let iv = iv_parsed.clamp(1, 720);
+            self.res_geo_interval_input
+                .update(cx, |i, cx| i.set_value(iv.to_string(), window, cx));
             let mut obj = json!({
                 "geodata-mode": self.res_geodata_mode,
                 "geodata-loader": self.res_geodata_loader,
@@ -87,7 +135,7 @@ impl ProfileConfigPageView {
         } else {
             Value::Null
         };
-        json!({ "kernel": { "resources": res_val } })
+        Some(json!({ "kernel": { "resources": res_val } }))
     }
 
     pub(super) fn append_resources_section(
@@ -115,7 +163,6 @@ impl ProfileConfigPageView {
                                 self.res_geodata_mode,
                                 cx.listener(|this, _, _, cx| {
                                     this.res_geodata_mode = !this.res_geodata_mode;
-                                    this.dirty = true;
                                     cx.notify();
                                 }),
                             ))
@@ -126,7 +173,6 @@ impl ProfileConfigPageView {
                                 self.res_geo_auto_update,
                                 cx.listener(|this, _, _, cx| {
                                     this.res_geo_auto_update = !this.res_geo_auto_update;
-                                    this.dirty = true;
                                     cx.notify();
                                 }),
                             ))
@@ -137,7 +183,6 @@ impl ProfileConfigPageView {
                                 self.res_store_selected,
                                 cx.listener(|this, _, _, cx| {
                                     this.res_store_selected = !this.res_store_selected;
-                                    this.dirty = true;
                                     cx.notify();
                                 }),
                             ))
@@ -148,7 +193,6 @@ impl ProfileConfigPageView {
                                 self.res_store_fake_ip,
                                 cx.listener(|this, _, _, cx| {
                                     this.res_store_fake_ip = !this.res_store_fake_ip;
-                                    this.dirty = true;
                                     cx.notify();
                                 }),
                             )),
@@ -168,7 +212,6 @@ impl ProfileConfigPageView {
                         move |l, _, cx| {
                             view_ldr.update(cx, |this, cx| {
                                 this.res_geodata_loader = l.to_string();
-                                this.dirty = true;
                                 cx.notify();
                             });
                         },
@@ -232,19 +275,16 @@ impl ProfileConfigPageView {
                         ),
                 )
                 .child({
-                    let run_dir = self.state.read(cx).services.data_dir.join("run");
                     let locale = cx.locale().to_string();
                     let geo_btn = |id: &'static str,
                                    kind: &'static str,
                                    file: &'static str,
+                                   cached_size: Option<u64>,
                                    st: Entity<AppState>,
                                    p: &QzyriumPalette| {
-                        let size_txt = std::fs::metadata(run_dir.join(file))
-                            .or_else(|_| {
-                                std::fs::metadata(run_dir.join(file.to_ascii_lowercase()))
-                            })
-                            .map(|m| crate::format::format_bytes_locale(m.len(), &locale))
-                            .unwrap_or_else(|_| "—".to_string());
+                        let size_txt = cached_size
+                            .map(|len| crate::format::format_bytes_locale(len, &locale))
+                            .unwrap_or_else(|| "—".to_string());
                         let p_h = p.clone();
                         div()
                             .id(id)
@@ -284,11 +324,19 @@ impl ProfileConfigPageView {
                         .flex_wrap()
                         .items_center()
                         .gap(px(8.0))
-                        .child(geo_btn("pc-dl-geoip", "geoip", "Country.mmdb", st_geoip, p))
+                        .child(geo_btn(
+                            "pc-dl-geoip",
+                            "geoip",
+                            "Country.mmdb",
+                            self.cached_geo_sizes[0],
+                            st_geoip,
+                            p,
+                        ))
                         .child(geo_btn(
                             "pc-dl-geoip-dat",
                             "geoip-dat",
                             "geoip.dat",
+                            self.cached_geo_sizes[1],
                             st_geoip_dat,
                             p,
                         ))
@@ -296,6 +344,7 @@ impl ProfileConfigPageView {
                             "pc-dl-geosite",
                             "geosite",
                             "geosite.dat",
+                            self.cached_geo_sizes[2],
                             st_geosite,
                             p,
                         ))

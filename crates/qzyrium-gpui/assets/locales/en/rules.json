@@ -1,6 +1,6 @@
 {
   "rules": "Rules",
-  "mihomoEvaluatesRulesInOrderTheFirstMatchDeterminesTheRoute": "Mihomo evaluates rules in order. The first match determines the route.",
+  "mihomoEvaluatesRulesInOrderTheFirstMatchDeterminesTheRoute": "The core evaluates rules in order. The first match determines the route.",
   "refresh": "Refresh",
   "searchRules": "Search rules",
   "searchDomainsNetworksOrOutboundGroups": "Search",
@@ -9,7 +9,7 @@
   "type": "Type",
   "match": "Match",
   "outbound": "Outbound",
-  "startMihomoToLoadTheActiveRules": "Start Mihomo to load the active rules.",
+  "startMihomoToLoadTheActiveRules": "Start the VPN core to load the active rules.",
   "noRulesMatchYourFilters": "No rules match your filters.",
   "noRoutingRulesReturnedByTheCore": "No routing rules returned by the core.",
   "previous": "Previous",

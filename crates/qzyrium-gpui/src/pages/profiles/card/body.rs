@@ -5,10 +5,11 @@ use crate::format::format_bytes_locale;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
+    App, Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
+use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::ProfileItem;
 
 impl ProfilesPageView {
@@ -48,7 +49,6 @@ impl ProfilesPageView {
             .id(SharedString::from(format!("prof-card-body-{}", prof.id)))
             .flex_1()
             .min_h(px(0.0))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(12.0))
@@ -272,6 +272,7 @@ impl ProfilesPageView {
                             )),
                     ),
             )
+            .overflow_y_scrollbar()
     }
 
     pub(super) fn render_card_body_list(

@@ -126,6 +126,7 @@ impl AppState {
             move |_| async move { download_geo_file(url, &mirror, &dest).await },
             move |res, s, cx| {
                 s.geodata_downloading.remove(kind);
+                s.geodata_version = s.geodata_version.wrapping_add(1);
                 match res {
                     Ok(bytes) => {
                         LocalGeoIp::clear_cache();

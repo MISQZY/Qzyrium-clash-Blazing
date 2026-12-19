@@ -1,5 +1,7 @@
 use super::super::{SettingsPageView, format_core_channel_label};
-use crate::components::form::{setting_input_row, setting_row, settings_select, warning_banner};
+use crate::components::form::{
+    setting_input_row, setting_row, settings_select_disabled, warning_banner,
+};
 use crate::components::{
     BadgeTone, app_tooltip, badge_pill, lucide_icon, spinning_icon, surface_card,
 };
@@ -73,7 +75,7 @@ impl SettingsPageView {
                             &p,
                             cx.t("networksettings", "coreTypeTitle"),
                             String::new(),
-                            settings_select(
+                            settings_select_disabled(
                                 "set-core-type",
                                 cur_type.clone(),
                                 vec![
@@ -82,8 +84,9 @@ impl SettingsPageView {
                                     ("custom", cx.t("networksettings", "coreTypeCustom")),
                                     ("local", cx.t("networksettings", "coreTypeLocal")),
                                 ],
+                                core_actions_busy,
                                 move |val, cx| {
-                                    if val == cur_type {
+                                    if core_actions_busy || val == cur_type {
                                         return;
                                     }
                                     let target_ch = match val {
@@ -107,11 +110,15 @@ impl SettingsPageView {
                             &p,
                             cx.t("networksettings", "coreVariantTitle"),
                             String::new(),
-                            settings_select(
+                            settings_select_disabled(
                                 "set-core-variant",
                                 active_variant.to_string(),
                                 items,
+                                core_actions_busy,
                                 move |val, cx| {
+                                    if core_actions_busy {
+                                        return;
+                                    }
                                     st_var.update(cx, |s, cx| {
                                         s.switch_core_channel(val.to_string(), cx);
                                     });

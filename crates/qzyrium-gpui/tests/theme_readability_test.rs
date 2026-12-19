@@ -1,5 +1,5 @@
 use qzyrium_core::themes::{CustomThemePack as CoreThemePack, ThemeStore};
-use qzyrium_gpui::theme::{contrast_ratio, CustomThemePack, QzyriumPalette};
+use qzyrium_gpui::theme::{contrast_ratio, mix_hsla, CustomThemePack, QzyriumPalette};
 use std::collections::HashMap;
 
 fn pack(id: &str, name: &str, base: &str, pairs: &[(&str, &str)]) -> CoreThemePack {
@@ -269,4 +269,26 @@ fn partial_themes_do_not_leak_green_accent_and_broken_themes_are_rescued() {
         "Broken custom theme was not rescued to readable contrast:\n{}",
         issues.join("\n")
     );
+}
+
+#[test]
+fn builtin_light_and_dark_tinted_banner_surfaces_meet_wcag_aa() {
+    for (name, p) in [
+        ("light", QzyriumPalette::light()),
+        ("dark", QzyriumPalette::dark()),
+    ] {
+        let warning_banner_bg = mix_hsla(p.warning, 0.15, p.card);
+        let warning_ratio = contrast_ratio(p.warning, warning_banner_bg);
+        assert!(
+            warning_ratio >= 4.5,
+            "{name}: warning text on tinted warning banner contrast={warning_ratio:.2} < 4.5"
+        );
+
+        let destructive_banner_bg = mix_hsla(p.destructive, 0.18, p.card);
+        let destructive_ratio = contrast_ratio(p.destructive, destructive_banner_bg);
+        assert!(
+            destructive_ratio >= 4.5,
+            "{name}: destructive text on soft-destructive banner contrast={destructive_ratio:.2} < 4.5"
+        );
+    }
 }

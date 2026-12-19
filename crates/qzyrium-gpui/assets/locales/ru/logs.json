@@ -1,6 +1,6 @@
 {
   "logs": "Журнал",
-  "realtimeOutputStreamFromMihomoEngine": "События ядра Mihomo в реальном времени",
+  "realtimeOutputStreamFromMihomoEngine": "События ядра VPN в реальном времени",
   "autoscroll": "Автопрокрутка",
   "clearLogs": "Очистить журнал",
   "noLogEntriesRecordedYet": "В журнале пока нет записей.",
