@@ -174,9 +174,8 @@ impl AppState {
                         }
                     }
                     Err(e) => {
-                        let localized = Self::localize_error(&e, cx);
-                        s.rule_editor_error = Some(localized.clone());
-                        s.push_toast(localized, ToastKind::Error, cx);
+                        s.rule_editor_error = Some(Self::localize_error(&e, cx));
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
                     }
                 }
                 cx.notify();
@@ -206,7 +205,7 @@ impl AppState {
             self.push_toast(err, ToastKind::Error, cx);
             return;
         }
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             move |services| async move {
                 let is_bottom = position == "bottom";
@@ -244,17 +243,13 @@ impl AppState {
                     .await
             },
             |res, s, cx| {
-                match res {
-                    Ok(updated) => {
-                        if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id)
-                        {
-                            *p = updated;
-                        }
-                        let msg = cx.t("connections", "ruleCreated");
-                        s.push_toast(msg, ToastKind::Success, cx);
-                        s.reload_core_if_running(cx);
+                if let Some(updated) = res {
+                    if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id) {
+                        *p = updated;
                     }
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                    let msg = cx.t("connections", "ruleCreated");
+                    s.push_toast(msg, ToastKind::Success, cx);
+                    s.reload_core_if_running(cx);
                 }
                 cx.notify();
             },
@@ -282,7 +277,7 @@ impl AppState {
                 return;
             }
         }
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             move |services| async move {
                 services
@@ -343,17 +338,13 @@ impl AppState {
                     .await
             },
             |res, s, cx| {
-                match res {
-                    Ok(updated) => {
-                        if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id)
-                        {
-                            *p = updated;
-                        }
-                        let msg = cx.t("rules", "splitTunnelingSaved");
-                        s.push_toast(msg, ToastKind::Success, cx);
-                        s.reload_core_if_running(cx);
+                if let Some(updated) = res {
+                    if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id) {
+                        *p = updated;
                     }
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                    let msg = cx.t("rules", "splitTunnelingSaved");
+                    s.push_toast(msg, ToastKind::Success, cx);
+                    s.reload_core_if_running(cx);
                 }
                 cx.notify();
             },

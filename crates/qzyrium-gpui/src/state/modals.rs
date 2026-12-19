@@ -127,20 +127,14 @@ impl AppState {
         } else {
             4
         };
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(duration_secs))
-                .await;
-            let _ = this.update(cx, |s, cx| {
-                // Keep toast alive if user expanded details
-                if s.toasts.iter().any(|t| t.id == id && t.details_expanded) {
-                    return;
-                }
-                s.toasts.retain(|t| t.id != id);
-                cx.notify();
-            });
-        })
-        .detach();
+        self.spawn_after(cx, std::time::Duration::from_secs(duration_secs), move |s, cx| {
+            // Keep toast alive if user expanded details
+            if s.toasts.iter().any(|t| t.id == id && t.details_expanded) {
+                return;
+            }
+            s.toasts.retain(|t| t.id != id);
+            cx.notify();
+        });
     }
 
     pub fn toggle_toast_details(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -233,15 +227,14 @@ impl AppState {
             self.finish_close(id);
         } else {
             self.closing_dialog = Some(id);
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(crate::components::DIALOG_DURATION).await;
-                let _ = this.update(cx, |s, cx| {
-                    s.closing_dialog = None;
-                    // A different dialog may have been opened by an asynchronous action.
-                    if s.active_dialog() == Some(id) { s.finish_close(id); }
-                    cx.notify();
-                });
-            }).detach();
+            self.spawn_after(cx, crate::components::DIALOG_DURATION, move |s, cx| {
+                s.closing_dialog = None;
+                // A different dialog may have been opened by an asynchronous action.
+                if s.active_dialog() == Some(id) {
+                    s.finish_close(id);
+                }
+                cx.notify();
+            });
         }
         cx.notify();
     }

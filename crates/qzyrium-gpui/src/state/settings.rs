@@ -125,6 +125,78 @@ impl AppState {
         self.save_settings_patch_then(patch, cx, |_, _, _| {});
     }
 
+    pub fn save_settings_with_toast(&mut self, patch: Value, cx: &mut Context<Self>) {
+        self.save_settings_patch_then(patch, cx, |saved, s, cx| {
+            if saved {
+                s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+            }
+        });
+    }
+
+    pub fn persist_startup_settings(
+        &mut self,
+        enabled: bool,
+        as_admin: bool,
+        silent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let general = &self.settings["general"];
+        let previous = (
+            general["autoStart"].as_bool().unwrap_or(false),
+            general["autoStartAsAdmin"].as_bool().unwrap_or(false),
+            general["silentStart"].as_bool().unwrap_or(false),
+        );
+        let update_registration = previous.0 || enabled;
+        let patch = json!({
+            "general": {
+                "autoStart": enabled,
+                "autoStartAsAdmin": as_admin,
+                "silentStart": silent
+            }
+        });
+        if !update_registration {
+            self.save_settings_patch(patch, cx);
+            return;
+        }
+        self.spawn_tokio_blocking(
+            cx,
+            move |services| services.hooks.set_auto_start(enabled, as_admin, silent),
+            move |res, s, cx| {
+                if let Err(err) = res {
+                    let raw = err.to_string();
+                    if crate::error_i18n::is_admin_required_error(&raw) {
+                        let title = cx.t("app", "adminPrivilegesRequired");
+                        s.push_rich_toast(Some(title), raw, None, true, ToastKind::Warning, cx);
+                    } else {
+                        s.push_toast(raw, ToastKind::Error, cx);
+                    }
+                    return;
+                }
+                s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
+                    if !saved {
+                        s.spawn_tokio_blocking_ok(
+                            cx,
+                            move |services| {
+                                services
+                                    .hooks
+                                    .set_auto_start(previous.0, previous.1, previous.2)
+                            },
+                            |_, _, _| {},
+                        );
+                    }
+                });
+            },
+        );
+    }
+
+    pub fn disable_sys_proxy_now(&mut self, cx: &mut Context<Self>) {
+        self.spawn_tokio_ok(
+            cx,
+            |services| async move { services.hooks.set_sys_proxy(false).await },
+            |_, _, _| {},
+        );
+    }
+
     pub(crate) fn save_settings_patch_then(
         &mut self,
         patch: Value,
@@ -133,24 +205,21 @@ impl AppState {
     ) {
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
         let gen = self.settings_save_gen;
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             move |services| async move { services.settings.update_value(patch).await },
             move |res, s, cx| {
-                let saved = res.is_ok();
-                match res {
-                    Ok(v) => {
-                        if s.settings_save_gen == gen {
-                            s.settings = v.clone();
-                            s.effective_core = ActiveConfigBuilder::from_settings(v)
-                                .resolve_effective_core_from_header(
-                                    s.cached_profile_header.mixed_port,
-                                    s.cached_profile_header.log_level.as_deref(),
-                                );
-                            s.refresh_service_check_targets();
-                        }
+                let saved = res.is_some();
+                if let Some(v) = res {
+                    if s.settings_save_gen == gen {
+                        s.settings = v.clone();
+                        s.effective_core = ActiveConfigBuilder::from_settings(v)
+                            .resolve_effective_core_from_header(
+                                s.cached_profile_header.mixed_port,
+                                s.cached_profile_header.log_level.as_deref(),
+                            );
+                        s.refresh_service_check_targets();
                     }
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
                 }
                 done(saved, s, cx);
                 cx.notify();
@@ -202,7 +271,7 @@ impl AppState {
             return;
         }
         self.file_dialog_open = true;
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             |services| async move {
                 let json = export_backup_json(
@@ -228,13 +297,9 @@ impl AppState {
             },
             |res, s, cx| {
                 s.file_dialog_open = false;
-                match res {
-                    Ok(Some(_p)) => {
-                        let msg = cx.t("networksettings", "backupSaved");
-                        s.push_toast(msg, ToastKind::Success, cx);
-                    }
-                    Ok(None) => {}
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                if res.flatten().is_some() {
+                    let msg = cx.t("networksettings", "backupSaved");
+                    s.push_toast(msg, ToastKind::Success, cx);
                 }
                 cx.notify();
             },
@@ -246,7 +311,7 @@ impl AppState {
             return;
         }
         self.file_dialog_open = true;
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             |services| async move {
                 let picked = tokio::task::spawn_blocking(|| {
@@ -286,35 +351,31 @@ impl AppState {
             },
             move |res, s, cx| {
                 s.file_dialog_open = false;
-                match res {
-                    Ok(Some((settings, profs, active, active_yaml))) => {
-                        s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
-                        s.profiles_ui.info_dialog_id = None;
-                        s.finish_close("file-editor-backdrop");
-                        s.finish_close("prof-rule-ed-backdrop");
-                        s.finish_close("diff-backdrop");
-                        s.profiles_ui.delete_confirm_id = None;
-                        s.connections_ui.selected_id = None;
-                        s.connections_ui.selected_snapshot = None;
-                        s.connections_ui.quick_rule_target = None;
-                        s.reload_custom_themes();
-                        s.reload_custom_localizations();
-                        s.apply_settings_snapshot(&settings, appearance, cx);
-                        s.profiles_ui.items = profs;
-                        s.profiles_ui.active_id = active;
-                        s.set_active_profile_yaml(&active_yaml);
-                        if s.core_status != CoreState::Running {
-                            s.load_offline_proxies_from_yaml(&active_yaml);
-                        }
-                        s.ensure_profile_logos_cached(cx);
-                        s.ensure_backgrounds_cached(cx);
-                        s.ensure_proxy_icons_and_emojis_cached(cx);
-                        let msg = cx.t("networksettings", "backupRestored");
-                        s.push_toast(msg, ToastKind::Success, cx);
-                        s.reload_core_if_running(cx);
+                if let Some((settings, profs, active, active_yaml)) = res.flatten() {
+                    s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
+                    s.profiles_ui.info_dialog_id = None;
+                    s.finish_close("file-editor-backdrop");
+                    s.finish_close("prof-rule-ed-backdrop");
+                    s.finish_close("diff-backdrop");
+                    s.profiles_ui.delete_confirm_id = None;
+                    s.connections_ui.selected_id = None;
+                    s.connections_ui.selected_snapshot = None;
+                    s.connections_ui.quick_rule_target = None;
+                    s.reload_custom_themes();
+                    s.reload_custom_localizations();
+                    s.apply_settings_snapshot(&settings, appearance, cx);
+                    s.profiles_ui.items = profs;
+                    s.profiles_ui.active_id = active;
+                    s.set_active_profile_yaml(&active_yaml);
+                    if s.core_status != CoreState::Running {
+                        s.load_offline_proxies_from_yaml(&active_yaml);
                     }
-                    Ok(None) => {}
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                    s.ensure_profile_logos_cached(cx);
+                    s.ensure_backgrounds_cached(cx);
+                    s.ensure_proxy_icons_and_emojis_cached(cx);
+                    let msg = cx.t("networksettings", "backupRestored");
+                    s.push_toast(msg, ToastKind::Success, cx);
+                    s.reload_core_if_running(cx);
                 }
                 cx.notify();
             },
@@ -332,7 +393,7 @@ impl AppState {
         let mihomo_logs: Vec<LogMessage> = self.logs.iter().map(|msg| (**msg).clone()).collect();
         let app_logs: Vec<LogMessage> = self.app_logs.iter().map(|msg| (**msg).clone()).collect();
 
-        self.spawn_tokio_blocking(
+        self.spawn_tokio_blocking_ok(
             cx,
             move |services| {
                 let chosen = rfd::FileDialog::new()
@@ -355,13 +416,9 @@ impl AppState {
             },
             |res, s, cx| {
                 s.file_dialog_open = false;
-                match res {
-                    Ok(Some(_p)) => {
-                        let msg = cx.t("networksettings", "diagnosticsSaved");
-                        s.push_toast(msg, ToastKind::Success, cx);
-                    }
-                    Ok(None) => {}
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                if res.flatten().is_some() {
+                    let msg = cx.t("networksettings", "diagnosticsSaved");
+                    s.push_toast(msg, ToastKind::Success, cx);
                 }
                 cx.notify();
             },
@@ -384,7 +441,7 @@ impl AppState {
         let copy = cx.t("networksettings", "themeImportCopy");
         let copy_name = cx.t("networksettings", "themeCopyName");
         let cancel = cx.t("networksettings", "cancel");
-        self.spawn_tokio_blocking(
+        self.spawn_tokio_blocking_ok(
             cx,
             move |_| {
                 const MAX_THEME_BYTES: u64 = 256 * 1024;
@@ -436,19 +493,14 @@ impl AppState {
             },
             move |res, s, cx| {
                 s.file_dialog_open = false;
-                match res {
-                    Ok(Some(pack)) => {
-                        s.reload_custom_themes();
-                        if s.settings["general"]["theme"].as_str() == Some(&pack.id) {
-                            QzyriumPalette::resolve(&pack.id, appearance, &s.custom_themes)
-                                .apply(cx);
-                        }
-                        let msg =
-                            cx.t_args("networksettings", "themeImported", &[("name", &pack.name)]);
-                        s.push_toast(msg, ToastKind::Success, cx);
+                if let Some(pack) = res.flatten() {
+                    s.reload_custom_themes();
+                    if s.settings["general"]["theme"].as_str() == Some(&pack.id) {
+                        QzyriumPalette::resolve(&pack.id, appearance, &s.custom_themes).apply(cx);
                     }
-                    Ok(None) => {}
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                    let msg =
+                        cx.t_args("networksettings", "themeImported", &[("name", &pack.name)]);
+                    s.push_toast(msg, ToastKind::Success, cx);
                 }
                 cx.notify();
             },
@@ -481,7 +533,7 @@ impl AppState {
             return;
         }
         self.file_dialog_open = true;
-        self.spawn_tokio_blocking(
+        self.spawn_tokio_blocking_ok(
             cx,
             |_| {
                 let Some(path) = rfd::FileDialog::new()
@@ -497,15 +549,10 @@ impl AppState {
             },
             |res, s, cx| {
                 s.file_dialog_open = false;
-                match res {
-                    Ok(Some(p)) => {
-                        let path_s = p.display().to_string();
-                        let msg =
-                            cx.t_args("networksettings", "exampleSaved", &[("path", &path_s)]);
-                        s.push_toast(msg, ToastKind::Success, cx);
-                    }
-                    Ok(None) => {}
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                if let Some(p) = res.flatten() {
+                    let path_s = p.display().to_string();
+                    let msg = cx.t_args("networksettings", "exampleSaved", &[("path", &path_s)]);
+                    s.push_toast(msg, ToastKind::Success, cx);
                 }
                 cx.notify();
             },
@@ -522,7 +569,7 @@ impl AppState {
         }
         self.file_dialog_open = true;
         let data_dir = self.services.data_dir.clone();
-        self.spawn_tokio_blocking(
+        self.spawn_tokio_blocking_ok(
             cx,
             move |_| -> anyhow::Result<Option<CustomLocalizationPack>> {
                 const MAX_LOCALIZATION_BYTES: u64 = 2 * 1024 * 1024;
@@ -542,27 +589,23 @@ impl AppState {
             },
             move |res, s, cx| {
                 s.file_dialog_open = false;
-                match res {
-                    Ok(Some(pack)) => {
-                        s.reload_custom_localizations();
-                        if s.settings["general"]["customLocalization"].as_str() == Some(&pack.id) {
-                            let mut next = s.settings.clone();
-                            next["general"]["language"] = json!(pack.base_language);
-                            s.apply_settings_snapshot(&next, appearance, cx);
-                            s.save_settings_patch(
-                                json!({ "general": { "language": pack.base_language } }),
-                                cx,
-                            );
-                        }
-                        let msg = cx.t_args(
-                            "networksettings",
-                            "localizationLoaded",
-                            &[("name", &pack.name)],
+                if let Some(pack) = res.flatten() {
+                    s.reload_custom_localizations();
+                    if s.settings["general"]["customLocalization"].as_str() == Some(&pack.id) {
+                        let mut next = s.settings.clone();
+                        next["general"]["language"] = json!(pack.base_language);
+                        s.apply_settings_snapshot(&next, appearance, cx);
+                        s.save_settings_patch(
+                            json!({ "general": { "language": pack.base_language } }),
+                            cx,
                         );
-                        s.push_toast(msg, ToastKind::Success, cx);
                     }
-                    Ok(None) => {}
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                    let msg = cx.t_args(
+                        "networksettings",
+                        "localizationLoaded",
+                        &[("name", &pack.name)],
+                    );
+                    s.push_toast(msg, ToastKind::Success, cx);
                 }
                 cx.notify();
             },
@@ -600,7 +643,7 @@ impl AppState {
             .as_str()
             .unwrap_or("en")
             .to_owned();
-        self.spawn_tokio_blocking(
+        self.spawn_tokio_blocking_ok(
             cx,
             move |_| {
                 let Some(path) = rfd::FileDialog::new()
@@ -616,15 +659,10 @@ impl AppState {
             },
             |res, s, cx| {
                 s.file_dialog_open = false;
-                match res {
-                    Ok(Some(p)) => {
-                        let path_s = p.display().to_string();
-                        let msg =
-                            cx.t_args("networksettings", "exampleSaved", &[("path", &path_s)]);
-                        s.push_toast(msg, ToastKind::Success, cx);
-                    }
-                    Ok(None) => {}
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                if let Some(p) = res.flatten() {
+                    let path_s = p.display().to_string();
+                    let msg = cx.t_args("networksettings", "exampleSaved", &[("path", &path_s)]);
+                    s.push_toast(msg, ToastKind::Success, cx);
                 }
                 cx.notify();
             },

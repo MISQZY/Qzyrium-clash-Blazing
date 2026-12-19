@@ -216,7 +216,7 @@ impl AppState {
         self.background_loading = true;
         cx.notify();
         let bg_dir = self.services.data_dir.join("backgrounds");
-        self.spawn_tokio_blocking(
+        self.spawn_tokio_blocking_ok(
             cx,
             move |_| -> anyhow::Result<Option<PreparedBackgroundCrop>> {
                 let Some(path) = rfd::FileDialog::new()
@@ -231,14 +231,10 @@ impl AppState {
             |res, s, cx| {
                 s.file_dialog_open = false;
                 s.background_loading = false;
-                match res {
-                    Ok(Some(prepared)) => {
-                        if let Some(old) = s.bg_crop_session.replace(prepared) {
-                            let _ = std::fs::remove_file(old.preview_path);
-                        }
+                if let Some(prepared) = res.flatten() {
+                    if let Some(old) = s.bg_crop_session.replace(prepared) {
+                        let _ = std::fs::remove_file(old.preview_path);
                     }
-                    Ok(None) => {}
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
                 }
                 cx.notify();
             },
@@ -268,7 +264,7 @@ impl AppState {
         let bg_dir = self.services.data_dir.join("backgrounds");
         let source_path = session.source_path;
         let preview_path = session.preview_path;
-        self.spawn_tokio_blocking(
+        self.spawn_tokio_blocking_ok(
             cx,
             move |_| -> anyhow::Result<PathBuf> {
                 let _ = std::fs::remove_file(&preview_path);
@@ -276,30 +272,27 @@ impl AppState {
             },
             |res, s, cx| {
                 s.background_loading = false;
-                match res {
-                    Ok(path) => {
-                        let fname = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .to_string();
-                        s.custom_background_path = Some(path);
-                        s.ensure_background_blur_ready(0, cx);
-                        s.save_settings_patch(
-                            json!({
-                                "general": {
-                                    "customBackgroundPath": fname
-                                }
-                            }),
-                            cx,
-                        );
-                        s.push_toast(
-                            cx.t("networksettings", "backgroundUpdated"),
-                            ToastKind::Success,
-                            cx,
-                        );
-                    }
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                if let Some(path) = res {
+                    let fname = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    s.custom_background_path = Some(path);
+                    s.ensure_background_blur_ready(0, cx);
+                    s.save_settings_patch(
+                        json!({
+                            "general": {
+                                "customBackgroundPath": fname
+                            }
+                        }),
+                        cx,
+                    );
+                    s.push_toast(
+                        cx.t("networksettings", "backgroundUpdated"),
+                        ToastKind::Success,
+                        cx,
+                    );
                 }
                 cx.notify();
             },

@@ -249,17 +249,11 @@ impl AppState {
                 .as_u64()
                 .unwrap_or(5)
                 .clamp(1, 60);
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(delay_secs))
-                    .await;
-                let _ = this.update(cx, |s, cx| {
-                    if s.core_status == CoreState::Error && !s.busy {
-                        s.restart_kernel(cx);
-                    }
-                });
-            })
-            .detach();
+            self.spawn_after(cx, std::time::Duration::from_secs(delay_secs), |s, cx| {
+                if s.core_status == CoreState::Error && !s.busy {
+                    s.restart_kernel(cx);
+                }
+            });
         }
     }
 
@@ -267,17 +261,11 @@ impl AppState {
         if self.core_restart_attempts == 0 {
             return;
         }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(60))
-                .await;
-            let _ = this.update(cx, |s, _| {
-                if s.core_status == CoreState::Running {
-                    s.core_restart_attempts = 0;
-                }
-            });
-        })
-        .detach();
+        self.spawn_after(cx, std::time::Duration::from_secs(60), |s, _| {
+            if s.core_status == CoreState::Running {
+                s.core_restart_attempts = 0;
+            }
+        });
     }
 
     pub fn core_exited(&mut self, cx: &mut Context<Self>) {
@@ -366,17 +354,11 @@ impl AppState {
                                     .as_bool()
                                     .unwrap_or(true)
                             {
-                                cx.spawn(async move |this, cx| {
-                                    cx.background_executor()
-                                        .timer(std::time::Duration::from_secs(3))
-                                        .await;
-                                    let _ = this.update(cx, |s, cx| {
-                                        if !s.app_update_check_succeeded && !s.app_checking_update {
-                                            s.check_for_app_updates(false, cx);
-                                        }
-                                    });
-                                })
-                                .detach();
+                                s.spawn_after(cx, std::time::Duration::from_secs(3), |s, cx| {
+                                    if !s.app_update_check_succeeded && !s.app_checking_update {
+                                        s.check_for_app_updates(false, cx);
+                                    }
+                                });
                             }
                         } else {
                             s.core_status = CoreState::Stopped;
@@ -499,14 +481,10 @@ impl AppState {
         if !self.sys_proxy_enabled || self.tun_enabled || self.core_status != CoreState::Running {
             return;
         }
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             |services| async move { services.hooks.set_sys_proxy(true).await },
-            |res, s, cx| {
-                if let Err(e) = res {
-                    s.push_toast(e.to_string(), ToastKind::Error, cx);
-                }
-            },
+            |_, _, _| {},
         );
     }
 
@@ -534,7 +512,7 @@ impl AppState {
         cx.notify();
 
         let running = self.core_status == CoreState::Running;
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             move |services| async move {
                 let patch = |tun: bool, proxy: bool| {
@@ -570,14 +548,11 @@ impl AppState {
             },
             move |res, s, cx| {
                 s.busy = false;
-                match res {
-                    Ok(v) => {
-                        s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
-                        s.settings = v;
-                        s.tun_enabled = tun;
-                        s.sys_proxy_enabled = proxy;
-                    }
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                if let Some(v) = res {
+                    s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
+                    s.settings = v;
+                    s.tun_enabled = tun;
+                    s.sys_proxy_enabled = proxy;
                 }
                 s.drain_pending_reload(cx);
                 cx.notify();
@@ -597,7 +572,7 @@ impl AppState {
         let auto_close = self.settings["general"]["autoCloseConnection"]
             .as_bool()
             .unwrap_or(false);
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             move |services| async move {
                 let updated = services
@@ -624,14 +599,11 @@ impl AppState {
             },
             move |res, s, cx| {
                 s.busy = false;
-                match res {
-                    Ok(v) => {
-                        s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
-                        s.settings = v;
-                        s.mode = mode;
-                        s.recompute_globe_locations();
-                    }
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                if let Some(v) = res {
+                    s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
+                    s.settings = v;
+                    s.mode = mode;
+                    s.recompute_globe_locations();
                 }
                 s.drain_pending_reload(cx);
                 cx.notify();

@@ -146,29 +146,26 @@ impl AppState {
             .unwrap_or("")
             .to_string();
 
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             move |_| async move { check_core_release(&installed, &channel, &mirror).await },
             |res, s, cx| {
                 s.core_checking = false;
-                match res {
-                    Ok(info) => {
-                        let avail = info.update_available;
-                        let latest = info.latest_version.clone().unwrap_or_default();
-                        s.core_update_info = Some(info);
-                        if avail {
-                            let msg = format!(
-                                "{}: {}",
-                                cx.t("networksettings", "coreUpdateAvailable"),
-                                latest
-                            );
-                            s.push_toast(msg, ToastKind::Info, cx);
-                        } else {
-                            let msg = cx.t("networksettings", "coreIsUpToDate");
-                            s.push_toast(msg, ToastKind::Success, cx);
-                        }
+                if let Some(info) = res {
+                    let avail = info.update_available;
+                    let latest = info.latest_version.clone().unwrap_or_default();
+                    s.core_update_info = Some(info);
+                    if avail {
+                        let msg = format!(
+                            "{}: {}",
+                            cx.t("networksettings", "coreUpdateAvailable"),
+                            latest
+                        );
+                        s.push_toast(msg, ToastKind::Info, cx);
+                    } else {
+                        let msg = cx.t("networksettings", "coreIsUpToDate");
+                        s.push_toast(msg, ToastKind::Success, cx);
                     }
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
                 }
                 cx.notify();
             },
@@ -194,7 +191,7 @@ impl AppState {
             .unwrap_or("stable")
             .to_string();
 
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             move |services| async move {
                 services
@@ -205,15 +202,11 @@ impl AppState {
             |res, s, cx| {
                 s.busy = false;
                 s.core_installing = false;
-                match res {
-                    Ok(new_ver) => {
-                        s.core_version = new_ver.clone();
-                        s.core_update_info = None;
-                        let msg =
-                            cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
-                        s.push_toast(msg, ToastKind::Success, cx);
-                    }
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Error, cx),
+                if let Some(new_ver) = res {
+                    s.core_version = new_ver.clone();
+                    s.core_update_info = None;
+                    let msg = cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
+                    s.push_toast(msg, ToastKind::Success, cx);
                 }
                 s.drain_pending_reload(cx);
                 cx.notify();
@@ -315,7 +308,7 @@ impl AppState {
         })
         .detach();
 
-        self.spawn_tokio(
+        self.spawn_tokio_ok(
             cx,
             move |services| async move {
                 // Always resolve a real installer URL + SHA-256 instead of opening the browser releases page.
@@ -371,24 +364,18 @@ impl AppState {
             |res, s, cx| {
                 s.app_downloading_update = false;
                 s.app_update_progress = None;
-                match res {
-                    Ok(true) => {
-                        cx.notify();
-                        // Close every open GPUI window immediately so the app exits cleanly
-                        // without requiring the user to close the window manually.
-                        let windows = cx.windows();
-                        for handle in windows {
-                            let _ = handle.update(cx, |_, window, _| {
-                                window.remove_window();
-                            });
-                        }
-                        cx.quit();
-                        return;
+                if res == Some(true) {
+                    cx.notify();
+                    // Close every open GPUI window immediately so the app exits cleanly
+                    // without requiring the user to close the window manually.
+                    let windows = cx.windows();
+                    for handle in windows {
+                        let _ = handle.update(cx, |_, window, _| {
+                            window.remove_window();
+                        });
                     }
-                    Ok(false) => {}
-                    Err(e) => {
-                        s.push_toast(e.to_string(), ToastKind::Error, cx);
-                    }
+                    cx.quit();
+                    return;
                 }
                 cx.notify();
             },
