@@ -10,7 +10,7 @@ pub use crate::bridge::*;
 mod jni_exports {
     use crate::bridge::*;
     use jni::objects::{JClass, JString};
-    use jni::sys::{jboolean, jint, jstring};
+    use jni::sys::{jboolean, jstring};
     use jni::JNIEnv;
 
     fn jstr_checked(env: &mut JNIEnv, input: &JString) -> Result<Option<String>, ()> {
@@ -147,30 +147,8 @@ mod jni_exports {
         ) => String bridge_parse_subscription_metadata;
         Java_com_qzyrium_vpn_NativeCore_validateRule(opt rule_type, opt payload)
             => String bridge_validate_rule;
-        Java_com_qzyrium_vpn_NativeCore_resolveEffectiveRules(
-            opt base_rules_json,
-            opt custom_rules_json,
-        ) => String bridge_resolve_effective_rules;
-        Java_com_qzyrium_vpn_NativeCore_resolveEffectiveRulesChecked(
-            opt base_rules_json,
-            opt custom_rules_json,
-        ) => String bridge_resolve_effective_rules_checked;
-        Java_com_qzyrium_vpn_NativeCore_parseBaseRulesFromYaml(opt profile_yaml)
-            => String bridge_parse_base_rules_from_yaml;
-        Java_com_qzyrium_vpn_NativeCore_mergeRuleOverrides(
-            opt base_rules_json,
-            opt custom_rules_json,
-        ) => String bridge_merge_rule_overrides;
-        Java_com_qzyrium_vpn_NativeCore_toCustomRules(opt visual_rules_json)
-            => String bridge_to_custom_rules;
-        Java_com_qzyrium_vpn_NativeCore_serializeRulesToYaml(opt visual_rules_json)
-            => String bridge_serialize_rules_to_yaml;
-        Java_com_qzyrium_vpn_NativeCore_parseYamlToVisualRules(
-            opt yaml_text,
-            opt base_rules_json,
-        ) => String bridge_parse_yaml_to_visual_rules;
-        Java_com_qzyrium_vpn_NativeCore_collectProxyGroupsFromYaml(opt profile_yaml)
-            => String bridge_collect_proxy_groups_from_yaml;
+        Java_com_qzyrium_vpn_NativeCore_validateCustomTheme(opt raw_json)
+            => String bridge_validate_custom_theme_result;
         Java_com_qzyrium_vpn_NativeCore_parseMihomoLogLine(opt line)
             => String bridge_parse_mihomo_log_line;
         Java_com_qzyrium_vpn_NativeCore_checkAppUpdate(
@@ -183,22 +161,6 @@ mod jni_exports {
             opt preferred_abis_csv,
             opt fallback_proxy,
         ) => String bridge_check_app_update_ex;
-    }
-
-    /// # Safety
-    /// The JVM must supply a valid JNI environment and local references for this call.
-    #[no_mangle]
-    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_buildConfig(
-        mut env: JNIEnv,
-        _: JClass,
-        profile_yaml: JString,
-        mixed_port: jint,
-        controller_port: jint,
-    ) -> jstring {
-        jni_catch_string!(env, {
-            let yaml_str = jni_req_str!(env, profile_yaml);
-            bridge_build_config(&yaml_str, mixed_port, controller_port).ok()
-        })
     }
 
     /// # Safety
@@ -219,6 +181,16 @@ mod jni_exports {
         _: JClass,
     ) -> jstring {
         jni_catch_string!(env, { Some(bridge_service_check_presets()) })
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_sampleThemeTemplate(
+        mut env: JNIEnv,
+        _: JClass,
+    ) -> jstring {
+        jni_catch_string!(env, { Some(bridge_sample_theme_template()) })
     }
 
     /// # Safety

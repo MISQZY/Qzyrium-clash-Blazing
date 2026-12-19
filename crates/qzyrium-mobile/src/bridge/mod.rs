@@ -7,6 +7,7 @@
 mod config;
 mod globe;
 mod rules;
+mod themes;
 mod updater;
 
 pub use config::{
@@ -21,6 +22,10 @@ pub use rules::{
     bridge_parse_base_rules_from_yaml, bridge_parse_yaml_to_visual_rules,
     bridge_resolve_effective_rules, bridge_resolve_effective_rules_checked,
     bridge_serialize_rules_to_yaml, bridge_to_custom_rules, bridge_validate_rule,
+};
+pub use themes::{
+    bridge_sample_theme_template, bridge_validate_custom_theme,
+    bridge_validate_custom_theme_result,
 };
 pub use updater::{bridge_check_app_update, bridge_check_app_update_ex};
 
@@ -295,5 +300,83 @@ mod tests {
         assert_eq!(default[0]["id"], "cloudflare");
         assert_eq!(default[0]["expected"], "204");
         assert!(default.iter().any(|t| t["id"] == "github"));
+    }
+
+    #[test]
+    fn custom_theme_validation_and_template_roundtrip() {
+        let template = bridge_sample_theme_template();
+        let validated = bridge_validate_custom_theme(&template).expect("sample template is valid");
+        let parsed: Value = serde_json::from_str(&validated).unwrap();
+        assert_eq!(parsed["id"], "arctic-ocean");
+        assert_eq!(parsed["mode"], "dark");
+        assert_eq!(parsed["colors"]["--primary"], "#38bdf8");
+
+        // Legacy desktop `base` / `tokens` format and Android's extra `builtIn` field normalize cleanly.
+        let legacy_raw = serde_json::to_string(&json!({
+            "id": "sunset-light",
+            "name": "Sunset Light",
+            "base": "light",
+            "tokens": { "--primary": "#ff6600" },
+            "builtIn": false
+        }))
+        .unwrap();
+        let res_raw = bridge_validate_custom_theme_result(&legacy_raw);
+        let res: Value = serde_json::from_str(&res_raw).unwrap();
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["theme"]["id"], "sunset-light");
+        assert_eq!(res["theme"]["mode"], "light");
+        assert_eq!(res["theme"]["colors"]["--primary"], "#ff6600");
+
+        // Built-in ID conflict is rejected.
+        let builtin_err = bridge_validate_custom_theme(
+            r##"{"id":"dark","name":"Override","mode":"dark","colors":{"--primary":"#fff"}}"##,
+        )
+        .unwrap_err();
+        assert!(builtin_err.contains("built-in"));
+
+        // Invalid CSS values (CSS injection vectors) are rejected by qzyrium-core.
+        for bad_css in [
+            "url(https://evil.example/x.png)",
+            "expression(alert(1))",
+            "#fff; background: red",
+            "image-set(url(a) 1x)",
+            "/* comment */ #fff",
+            "@import 'a.css'",
+            "#fff !important",
+        ] {
+            let payload = serde_json::to_string(&json!({
+                "id": "bad-css",
+                "name": "Bad CSS",
+                "mode": "dark",
+                "colors": { "--primary": bad_css }
+            }))
+            .unwrap();
+            assert!(
+                bridge_validate_custom_theme(&payload).is_err(),
+                "expected CSS rejection for: {bad_css}"
+            );
+            let wrapped: Value =
+                serde_json::from_str(&bridge_validate_custom_theme_result(&payload)).unwrap();
+            assert_eq!(wrapped["ok"], false);
+            assert!(wrapped["error"]
+                .as_str()
+                .unwrap()
+                .contains("Unsafe or invalid CSS value"));
+        }
+
+        // Invalid token key, invalid mode, malformed JSON, and oversized payload fail cleanly.
+        assert!(bridge_validate_custom_theme(
+            r##"{"id":"ok-id","name":"Ok","mode":"dark","colors":{"primary":"#fff"}}"##
+        )
+        .is_err());
+        assert!(bridge_validate_custom_theme(
+            r##"{"id":"ok-id","name":"Ok","mode":"neon","colors":{"--primary":"#fff"}}"##
+        )
+        .is_err());
+        assert!(bridge_validate_custom_theme("not-json").is_err());
+
+        let oversized = " ".repeat(256 * 1024 + 1);
+        let size_err = bridge_validate_custom_theme(&oversized).unwrap_err();
+        assert!(size_err.contains("256 KiB"));
     }
 }

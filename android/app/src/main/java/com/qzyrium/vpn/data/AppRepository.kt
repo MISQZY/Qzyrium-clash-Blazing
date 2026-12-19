@@ -135,40 +135,38 @@ class AppRepository(private val context: Context) {
     }
 
     fun sampleThemeTemplateJson(): String {
-        val sample = CustomThemePack(
-            id = "arctic-ocean-custom",
-            name = "Arctic Ocean (Custom)",
-            mode = "dark",
-            colors = linkedMapOf(
-                "--background" to "#0c1118",
-                "--foreground" to "#edf2f7",
-                "--card" to "#131b26",
-                "--primary" to "#38bdf8",
-                "--primary-foreground" to "#08121c",
-                "--secondary" to "#1b2636",
-                "--muted" to "#16202e",
-                "--muted-foreground" to "#94a3b8",
-                "--border" to "#253447",
-                "--sidebar" to "#0a0f16",
-                "--success" to "#22c55e",
-                "--warning" to "#f59e0b",
-                "--destructive" to "#ef4444",
+        NativeCore.safeSampleThemeTemplate()?.let { return it }
+        return json.encodeToString(
+            CustomThemePack(
+                id = "arctic-ocean",
+                name = "Arctic Ocean (Example)",
+                mode = "dark",
+                colors = linkedMapOf(
+                    "--background" to "#0c1118",
+                    "--foreground" to "#edf2f7",
+                    "--primary" to "#38bdf8",
+                ),
             ),
         )
-        return json.encodeToString(sample)
     }
 
     private fun parseThemePackJson(rawJson: String): CustomThemePack {
+        NativeCore.safeValidateCustomTheme(rawJson)?.let { return it.getOrThrow() }
+        // Minimal structural fallback used only when libqzyrium_mobile.so is unavailable or predates validateCustomTheme.
+        return fallbackParseThemePackJson(rawJson)
+    }
+
+    private fun fallbackParseThemePackJson(rawJson: String): CustomThemePack {
         val obj = json.decodeFromString<JsonObject>(rawJson)
         val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val mode = ((obj["mode"] ?: obj["base"]) as? JsonPrimitive)
-            ?.contentOrNull?.trim()?.lowercase()?.takeIf { it == "light" || it == "dark" } ?: "dark"
+            ?.contentOrNull?.trim()?.lowercase(Locale.US)?.takeIf { it == "light" || it == "dark" } ?: "dark"
         val mapEl = (obj["colors"] ?: obj["tokens"]) as? JsonObject
             ?: error("Theme pack must contain 'colors' or 'tokens' object")
 
         require(isSafeId(id)) { "Invalid theme id: $id" }
-        require(id.lowercase() !in setOf("system", "dark", "light")) { "Theme ID conflicts with built-in theme" }
+        require(id.lowercase(Locale.US) !in setOf("system", "dark", "light")) { "Theme ID conflicts with built-in theme" }
         require(name.length in 1..80) { "Theme name must be 1-80 characters" }
 
         val colors = linkedMapOf<String, String>()
@@ -177,25 +175,13 @@ class AppRepository(private val context: Context) {
             val validKey = k.startsWith("--") && k.length in 3..64 &&
                 k.drop(2).all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }
             require(validKey) { "Invalid theme token key: $k" }
-            require(isSafeCssTokenValue(str)) { "Unsafe or invalid CSS value for token $k" }
+            require(str.isNotEmpty() && str.length <= 256 && str.none { it.isISOControl() }) {
+                "Invalid value for token $k"
+            }
             colors[k] = str
         }
-        require(colors.size in 1..200) { "Theme pack must contain between 1 and 200 valid CSS color tokens" }
+        require(colors.size in 1..200) { "Theme pack must contain between 1 and 200 color tokens" }
         return CustomThemePack(id = id, name = name, mode = mode, colors = colors, builtIn = false)
-    }
-
-    private fun isSafeCssTokenValue(value: String): Boolean {
-        if (value.isBlank() || value.length > 256) return false
-        if (value.any { it.isISOControl() || it == ';' || it == '{' || it == '}' || it == '\\' || it == '<' || it == '>' }) {
-            return false
-        }
-        val lower = value.lowercase(Locale.US)
-        return !lower.contains("url(") &&
-            !lower.contains("image-set") &&
-            !lower.contains("/*") &&
-            !lower.contains("@import") &&
-            !lower.contains("!important") &&
-            !lower.contains("expression(")
     }
 
     fun loadSettings(): AppSettings = withStorageLock {

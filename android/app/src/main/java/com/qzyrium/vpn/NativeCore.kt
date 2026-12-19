@@ -5,6 +5,7 @@ import android.util.Log
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.data.ConnectionEntry
+import com.qzyrium.vpn.data.CustomThemePack
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.ProxyGroup
@@ -104,6 +105,12 @@ class NativeCore {
 
         @JvmStatic
         external fun validateRule(ruleType: String, payload: String): String?
+
+        @JvmStatic
+        external fun validateCustomTheme(rawJson: String): String?
+
+        @JvmStatic
+        external fun sampleThemeTemplate(): String?
 
         @JvmStatic
         external fun coreVersion(): String?
@@ -226,6 +233,47 @@ class NativeCore {
             return runCatching {
                 json.decodeFromString<ServiceCheckPresetsDto>(raw)
             }.getOrNull()
+        }
+
+        /**
+         * Validates and normalizes custom theme pack JSON via Rust `qzyrium_core::themes::ThemeStore::validate`.
+         * Returns `null` only when `libqzyrium_mobile.so` is unavailable or predates `validateCustomTheme`.
+         */
+        fun safeValidateCustomTheme(rawJson: String): Result<CustomThemePack>? {
+            if (!isLoaded) return null
+            val raw = try {
+                validateCustomTheme(rawJson)
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "validateCustomTheme failed: ${t.message}")
+                return null
+            }
+            if (raw.isNullOrBlank()) return null
+            val parsed = runCatching {
+                json.decodeFromString<ThemeValidationResultDto>(raw)
+            }.getOrNull() ?: return null
+            return if (parsed.ok && parsed.theme != null) {
+                Result.success(parsed.theme.copy(builtIn = false))
+            } else {
+                Result.failure(
+                    IllegalArgumentException(
+                        parsed.error?.takeIf { it.isNotBlank() } ?: "Invalid theme JSON",
+                    ),
+                )
+            }
+        }
+
+        fun safeSampleThemeTemplate(): String? {
+            if (!isLoaded) return null
+            return try {
+                sampleThemeTemplate()?.takeIf { it.isNotBlank() }
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            } catch (t: Throwable) {
+                Log.w(TAG, "sampleThemeTemplate failed: ${t.message}")
+                null
+            }
         }
 
         fun safeParseOfflineProxies(
@@ -712,5 +760,12 @@ private data class RuleValidationDto(
 private data class ConfigBuildResultDto(
     val ok: Boolean = false,
     val yaml: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+private data class ThemeValidationResultDto(
+    val ok: Boolean = false,
+    val theme: CustomThemePack? = null,
     val error: String? = null,
 )
