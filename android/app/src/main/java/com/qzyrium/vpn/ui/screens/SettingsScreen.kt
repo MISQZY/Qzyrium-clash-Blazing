@@ -79,6 +79,7 @@ fun SettingsScreen(
     onSetIpv6: (Boolean) -> Unit,
     onSetAllowLan: (Boolean) -> Unit,
     onSetAutoConnectBoot: (Boolean) -> Unit,
+    onSetAutoUpdateProfiles: (Boolean) -> Unit,
     onSetTvOverscan: (Boolean) -> Unit,
     onSetSplitMode: (SplitTunnelMode) -> Unit,
     onToggleSplitPackage: (String) -> Unit,
@@ -89,7 +90,8 @@ fun SettingsScreen(
     onSetSnifferEnabled: (Boolean) -> Unit,
     onSetLogLevel: (String) -> Unit,
     onBuildActiveConfigPreview: suspend () -> Result<String>,
-    onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
+    onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String, delayTimeoutMs: Int) -> Boolean,
+    onSaveGeoDownloadMirror: (String) -> Boolean,
     onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -161,6 +163,7 @@ fun SettingsScreen(
         onSetIpv6 = onSetIpv6,
         onSetAllowLan = onSetAllowLan,
         onSetAutoConnectBoot = onSetAutoConnectBoot,
+        onSetAutoUpdateProfiles = onSetAutoUpdateProfiles,
         onSetTvOverscan = onSetTvOverscan,
         onSetSplitMode = onSetSplitMode,
         onLoadInstalledApps = onLoadInstalledApps,
@@ -171,6 +174,7 @@ fun SettingsScreen(
         onSetLogLevel = onSetLogLevel,
         onBuildActiveConfigPreview = onBuildActiveConfigPreview,
         onSaveNetworkPorts = onSaveNetworkPorts,
+        onSaveGeoDownloadMirror = onSaveGeoDownloadMirror,
         onUpdateGeoDatabase = onUpdateGeoDatabase,
         onExportBackup = onExportBackup,
         onImportBackup = onImportBackup,
@@ -211,6 +215,7 @@ private fun SettingsScreenContent(
     onSetIpv6: (Boolean) -> Unit,
     onSetAllowLan: (Boolean) -> Unit,
     onSetAutoConnectBoot: (Boolean) -> Unit,
+    onSetAutoUpdateProfiles: (Boolean) -> Unit,
     onSetTvOverscan: (Boolean) -> Unit,
     onSetSplitMode: (SplitTunnelMode) -> Unit,
     onLoadInstalledApps: () -> Unit,
@@ -220,7 +225,8 @@ private fun SettingsScreenContent(
     onSetSnifferEnabled: (Boolean) -> Unit,
     onSetLogLevel: (String) -> Unit,
     onBuildActiveConfigPreview: suspend () -> Result<String>,
-    onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
+    onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String, delayTimeoutMs: Int) -> Boolean,
+    onSaveGeoDownloadMirror: (String) -> Boolean,
     onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -240,13 +246,16 @@ private fun SettingsScreenContent(
     var resourcesExpanded by remember { mutableStateOf(false) }
     var showPasteThemeDialog by remember { mutableStateOf(false) }
     var showTvPortsDialog by remember { mutableStateOf(false) }
+    var showTvGeoMirrorDialog by remember { mutableStateOf(false) }
     var showWhatsNewDialog by remember { mutableStateOf(false) }
     var showConfigPreviewDialog by remember { mutableStateOf(false) }
     var pasteThemeJson by remember { mutableStateOf("") }
     var mixedPortText by remember(s.mixedPort) { mutableStateOf(s.mixedPort.toString()) }
     var ctrlPortText by remember(s.controllerPort) { mutableStateOf(s.controllerPort.toString()) }
     var delayUrlText by remember(s.delayTestUrl) { mutableStateOf(s.delayTestUrl) }
+    var delayTimeoutText by remember(s.delayTestTimeoutMs) { mutableStateOf(s.delayTestTimeoutMs.toString()) }
     var uaText by remember(s.userAgent) { mutableStateOf(s.userAgent) }
+    var geoMirrorText by remember(s.geoDownloadMirror) { mutableStateOf(s.geoDownloadMirror) }
 
     val languageOptions = remember {
         listOf("ru" to "Русский", "en" to "English")
@@ -350,6 +359,7 @@ private fun SettingsScreenContent(
                 settings = s,
                 isTv = isTv,
                 onSetAutoConnectBoot = onSetAutoConnectBoot,
+                onSetAutoUpdateProfiles = onSetAutoUpdateProfiles,
                 onSetTvOverscan = onSetTvOverscan,
             )
         }
@@ -408,10 +418,12 @@ private fun SettingsScreenContent(
                 mixedPortText = mixedPortText,
                 ctrlPortText = ctrlPortText,
                 delayUrlText = delayUrlText,
+                delayTimeoutText = delayTimeoutText,
                 uaText = uaText,
                 onMixedPortTextChange = { mixedPortText = it },
                 onCtrlPortTextChange = { ctrlPortText = it },
                 onDelayUrlTextChange = { delayUrlText = it },
+                onDelayTimeoutTextChange = { delayTimeoutText = it },
                 onUaTextChange = { uaText = it },
                 onSetLogLevel = onSetLogLevel,
                 onOpenConfigPreview = { showConfigPreviewDialog = true },
@@ -419,6 +431,7 @@ private fun SettingsScreenContent(
                     mixedPortText = s.mixedPort.toString()
                     ctrlPortText = s.controllerPort.toString()
                     delayUrlText = s.delayTestUrl
+                    delayTimeoutText = s.delayTestTimeoutMs.toString()
                     uaText = s.userAgent
                     showTvPortsDialog = true
                 },
@@ -429,6 +442,14 @@ private fun SettingsScreenContent(
         // 7. Collapsible: Resources (GeoIP / GeoSite) & Backup
         item(key = "settings-resources", contentType = "settings-resources") {
             SettingsResourcesBackupCard(
+                geoDownloadMirror = s.geoDownloadMirror,
+                geoMirrorText = geoMirrorText,
+                onGeoMirrorTextChange = { geoMirrorText = it },
+                onSaveGeoMirror = onSaveGeoDownloadMirror,
+                onOpenTvGeoMirrorDialog = {
+                    geoMirrorText = s.geoDownloadMirror
+                    showTvGeoMirrorDialog = true
+                },
                 geoFileSizes = slice.geoFileSizes,
                 geoUpdatingKinds = slice.geoUpdatingKinds,
                 isTv = isTv,
@@ -447,13 +468,25 @@ private fun SettingsScreenContent(
             mixedPortText = mixedPortText,
             ctrlPortText = ctrlPortText,
             delayUrlText = delayUrlText,
+            delayTimeoutText = delayTimeoutText,
             uaText = uaText,
             onMixedPortTextChange = { mixedPortText = it },
             onCtrlPortTextChange = { ctrlPortText = it },
             onDelayUrlTextChange = { delayUrlText = it },
+            onDelayTimeoutTextChange = { delayTimeoutText = it },
             onUaTextChange = { uaText = it },
             onSaveNetworkPorts = onSaveNetworkPorts,
             onDismiss = { showTvPortsDialog = false },
+        )
+    }
+
+    if (showTvGeoMirrorDialog) {
+        TvGeoMirrorDialog(
+            currentMirror = s.geoDownloadMirror,
+            geoMirrorText = geoMirrorText,
+            onGeoMirrorTextChange = { geoMirrorText = it },
+            onSaveGeoMirror = onSaveGeoDownloadMirror,
+            onDismiss = { showTvGeoMirrorDialog = false },
         )
     }
 

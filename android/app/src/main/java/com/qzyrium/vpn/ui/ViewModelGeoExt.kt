@@ -44,6 +44,7 @@ internal fun QzyriumViewModel.performUpdateGeoDatabase(kind: GeoDatabaseKind) {
             val result = GeoDatabaseUpdater.update(
                 kind = kind,
                 runDir = repository.runDir,
+                mirror = _uiState.value.settings.geoDownloadMirror,
                 proxyPort = activeVpnMixedPort(),
             )
             val refreshedSizes = withContext(Dispatchers.IO) {

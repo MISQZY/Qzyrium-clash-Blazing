@@ -10,14 +10,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -29,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,6 +47,7 @@ import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
+import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
@@ -71,6 +78,7 @@ fun ConnectionsScreen(
     onCloseConnection: (String) -> Unit,
     onCloseAll: () -> Unit,
     onAddQuickRule: (action: String, ruleType: String, payload: String, target: String) -> Boolean,
+    onNotifyCopied: (String) -> Unit = {},
 ) {
     // Isolate ConnectionsScreenContent from unrelated 1-second VPN traffic/log ticks in QzyriumUiState.
     val isConnected = state.vpn.state == VpnConnectionState.CONNECTED
@@ -98,6 +106,7 @@ fun ConnectionsScreen(
         onCloseConnection = onCloseConnection,
         onCloseAll = onCloseAll,
         onAddQuickRule = onAddQuickRule,
+        onNotifyCopied = onNotifyCopied,
     )
 }
 
@@ -108,6 +117,7 @@ private fun ConnectionsScreenContent(
     onCloseConnection: (String) -> Unit,
     onCloseAll: () -> Unit,
     onAddQuickRule: (action: String, ruleType: String, payload: String, target: String) -> Boolean,
+    onNotifyCopied: (String) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     val deviceClass = LocalDeviceClass.current
@@ -115,6 +125,7 @@ private fun ConnectionsScreenContent(
     val isPhone = deviceClass == UiDeviceClass.PHONE
     var query by remember { mutableStateOf("") }
     var protoIdx by remember { mutableIntStateOf(0) } // 0 = all, 1 = tcp, 2 = udp
+    var detailsConn by remember { mutableStateOf<ConnectionEntry?>(null) }
     var quickRuleConn by remember { mutableStateOf<ConnectionEntry?>(null) }
     var quickRuleAction by remember { mutableStateOf(RuleActionChoice.DIRECT) }
     var showConfirmCloseAll by remember { mutableStateOf(false) }
@@ -253,10 +264,7 @@ private fun ConnectionsScreenContent(
                             modifier = Modifier
                                 .weight(1f)
                                 .tvFocusableListRow(
-                                    onClick = {
-                                        quickRuleAction = RuleActionChoice.DIRECT
-                                        quickRuleConn = conn
-                                    },
+                                    onClick = { detailsConn = conn },
                                     cornerRadius = 10.dp,
                                 )
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -321,6 +329,26 @@ private fun ConnectionsScreenContent(
         }
     }
 
+    val activeDetailsConn = detailsConn?.let { selected ->
+        slice.connections.firstOrNull { it.id == selected.id } ?: selected
+    }
+    activeDetailsConn?.let { conn ->
+        ConnectionDetailsDialog(
+            conn = conn,
+            onCopyHost = { copied -> onNotifyCopied(copied) },
+            onCreateRule = {
+                detailsConn = null
+                quickRuleAction = RuleActionChoice.DIRECT
+                quickRuleConn = conn
+            },
+            onCloseConnection = {
+                onCloseConnection(conn.id)
+                detailsConn = null
+            },
+            onDismiss = { detailsConn = null },
+        )
+    }
+
     quickRuleConn?.let { conn ->
         var quickRuleError by remember(conn.id) { mutableStateOf<String?>(null) }
         val (ruleType, payloadVal) = remember(conn.host, conn.destinationIp) {
@@ -363,6 +391,234 @@ private fun ConnectionsScreenContent(
             RuleActionPicker(
                 selected = quickRuleAction,
                 onSelect = { quickRuleAction = it },
+            )
+        }
+    }
+}
+
+private fun formatConnectionStartTime(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    return trimmed.substringBefore('.').substringBefore('Z').replace('T', ' ')
+}
+
+@Composable
+private fun ConnectionDetailsDialog(
+    conn: ConnectionEntry,
+    onCopyHost: (String) -> Unit,
+    onCreateRule: () -> Unit,
+    onCloseConnection: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
+    val clipboard = LocalClipboardManager.current
+
+    val destEndpoint = remember(conn.destinationIp, conn.destinationPort) {
+        when {
+            conn.destinationIp.isNotBlank() && conn.destinationPort.isNotBlank() ->
+                "${conn.destinationIp}:${conn.destinationPort}"
+            conn.destinationIp.isNotBlank() -> conn.destinationIp
+            conn.destinationPort.isNotBlank() -> ":${conn.destinationPort}"
+            else -> ""
+        }
+    }
+    val hostTarget = remember(conn.host, conn.destinationIp) {
+        conn.host.ifBlank { conn.destinationIp }
+    }
+    val hostEndpoint = remember(hostTarget, conn.destinationPort) {
+        if (conn.destinationPort.isNotBlank() && hostTarget.isNotBlank()) {
+            "$hostTarget:${conn.destinationPort}"
+        } else {
+            hostTarget
+        }
+    }
+    val sourceEndpoint = remember(conn.sourceIp, conn.sourcePort) {
+        when {
+            conn.sourceIp.isNotBlank() && conn.sourcePort.isNotBlank() ->
+                "${conn.sourceIp}:${conn.sourcePort}"
+            conn.sourceIp.isNotBlank() -> conn.sourceIp
+            else -> ""
+        }
+    }
+    val networkLabel = remember(conn.network, conn.connType) {
+        val proto = conn.network.uppercase()
+        if (conn.connType.isNotBlank()) "$proto · ${conn.connType}" else proto
+    }
+    val chainText = remember(conn.chains) {
+        conn.chains.reversed().joinToString(" → ")
+    }
+    val ruleDisplay = remember(conn.rule, conn.ruleName, conn.rulePayload) {
+        when {
+            conn.ruleName.isNotBlank() && conn.rulePayload.isNotBlank() -> "${conn.ruleName} (${conn.rulePayload})"
+            conn.rule.isNotBlank() -> conn.rule
+            else -> conn.ruleName
+        }
+    }
+    val startLabel = remember(conn.startTime) { formatConnectionStartTime(conn.startTime) }
+    val copiedMsg = tr("Скопировано: $hostTarget", "Copied: $hostTarget")
+
+    QzyriumModalDialog(
+        title = tr("Детали соединения", "Connection Details"),
+        onDismiss = onDismiss,
+        maxWidth = 520.dp,
+    ) {
+        if (hostEndpoint.isNotBlank()) {
+            ConnectionDetailRow(
+                label = tr("Хост", "Host"),
+                value = hostEndpoint,
+                isTv = isTv,
+                copyable = hostTarget.isNotBlank(),
+                onClick = if (hostTarget.isNotBlank()) {
+                    {
+                        clipboard.setText(AnnotatedString(hostTarget))
+                        onCopyHost(copiedMsg)
+                    }
+                } else {
+                    null
+                },
+            )
+        }
+        if (destEndpoint.isNotBlank() && destEndpoint != hostEndpoint) {
+            val destCopyMsg = tr("Скопировано: ${conn.destinationIp}", "Copied: ${conn.destinationIp}")
+            ConnectionDetailRow(
+                label = tr("IP назначения", "Destination IP"),
+                value = destEndpoint,
+                isTv = isTv,
+                copyable = conn.destinationIp.isNotBlank(),
+                onClick = if (conn.destinationIp.isNotBlank()) {
+                    {
+                        clipboard.setText(AnnotatedString(conn.destinationIp))
+                        onCopyHost(destCopyMsg)
+                    }
+                } else {
+                    null
+                },
+            )
+        }
+        if (sourceEndpoint.isNotBlank()) {
+            ConnectionDetailRow(
+                label = tr("Источник", "Source"),
+                value = sourceEndpoint,
+                isTv = isTv,
+            )
+        }
+        ConnectionDetailRow(
+            label = tr("Сеть / Тип", "Network / Type"),
+            value = networkLabel,
+            isTv = isTv,
+        )
+        if (conn.process.isNotBlank()) {
+            ConnectionDetailRow(
+                label = tr("Процесс", "Process"),
+                value = conn.process,
+                isTv = isTv,
+            )
+        }
+        if (chainText.isNotBlank()) {
+            ConnectionDetailRow(
+                label = tr("Цепочка", "Chain"),
+                value = chainText,
+                isTv = isTv,
+                accentValue = true,
+            )
+        }
+        if (ruleDisplay.isNotBlank()) {
+            ConnectionDetailRow(
+                label = tr("Правило", "Rule"),
+                value = ruleDisplay,
+                isTv = isTv,
+            )
+        }
+        ConnectionDetailRow(
+            label = tr("Трафик", "Traffic"),
+            value = "↓ ${formatBytes(conn.download)}   ↑ ${formatBytes(conn.upload)}",
+            isTv = isTv,
+        )
+        if (startLabel.isNotBlank()) {
+            ConnectionDetailRow(
+                label = tr("Начало", "Started"),
+                value = startLabel,
+                isTv = isTv,
+            )
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            QzyriumFocusableChip(
+                label = tr("Создать правило", "Create Rule"),
+                icon = Icons.Rounded.Add,
+                active = true,
+                onClick = onCreateRule,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            QzyriumFocusableChip(
+                label = tr("Закрыть соединение", "Close Connection"),
+                icon = Icons.Rounded.Close,
+                active = false,
+                accentColor = c.destructive,
+                onClick = onCloseConnection,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConnectionDetailRow(
+    label: String,
+    value: String,
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+    accentValue: Boolean = false,
+    copyable: Boolean = false,
+    onClick: (() -> Unit)? = null,
+) {
+    val c = LocalQzyriumColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .tvFocusableListRow(
+                onClick = onClick,
+                focusableWhenReadOnly = isTv,
+                cornerRadius = 10.dp,
+                baseColor = c.muted.copy(alpha = 0.34f),
+                surfaceColor = c.popover,
+                focusedBorderWidth = 1.5.dp,
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                color = c.mutedForeground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = value,
+                fontSize = 14.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = if (accentValue) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (accentValue) c.primary else c.foreground,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (copyable && onClick != null) {
+            Icon(
+                imageVector = Icons.Rounded.ContentCopy,
+                contentDescription = tr("Скопировать", "Copy"),
+                tint = c.mutedForeground,
+                modifier = Modifier.size(16.dp),
             )
         }
     }

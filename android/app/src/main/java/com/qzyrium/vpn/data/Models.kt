@@ -116,6 +116,11 @@ data class ProfileItem(
     val announcement: String? = null,
     val logo: String? = null,
     val background: String? = null,
+    val updateIntervalHours: Int? = null,
+    val supportUrl: String? = null,
+    val deviceStatus: String? = null,
+    val protocolsHidden: Boolean = false,
+    val displayMode: String? = null,
 )
 
 val VALID_LOG_LEVELS: Set<String> = setOf("silent", "error", "warning", "info", "debug")
@@ -140,6 +145,7 @@ data class AppSettings(
     val userAgent: String = "clash.meta/qzyrium",
     val delayTestUrl: String = "https://www.gstatic.com/generate_204",
     val delayTestTimeoutMs: Int = 5000,
+    val geoDownloadMirror: String = "",
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.DISABLED,
     val splitTunnelPackages: Set<String> = emptySet(),
     val tvOverscanPadding: Boolean = true,
@@ -174,6 +180,25 @@ data class ProxyNodeInfo(
     val icon: String? = null,
 )
 
+@Immutable
+@Serializable
+data class ProxyProviderInfo(
+    val name: String,
+    val vehicleType: String = "HTTP",
+    val proxyCount: Int = 0,
+    val updatedAt: String = "",
+)
+
+@Immutable
+@Serializable
+data class RuleProviderInfo(
+    val name: String,
+    val vehicleType: String = "HTTP",
+    val behavior: String = "",
+    val ruleCount: Int = 0,
+    val updatedAt: String = "",
+)
+
 @Serializable
 data class TrafficSample(
     @SerialName("up") val up: Long = 0L,
@@ -193,8 +218,15 @@ data class ConnectionEntry(
     val host: String = "",
     val destinationIp: String = "",
     val destinationPort: String = "",
+    val sourceIp: String = "",
+    val sourcePort: String = "",
     val network: String = "tcp",
+    val connType: String = "",
+    val process: String = "",
     val rule: String = "",
+    val ruleName: String = "",
+    val rulePayload: String = "",
+    val startTime: String = "",
     val chains: List<String> = emptyList(),
     val download: Long = 0L,
     val upload: Long = 0L,

@@ -287,3 +287,103 @@ internal fun QzyriumViewModel.refreshOfflineProxies() {
         }
     }
 }
+
+internal fun QzyriumViewModel.performOpenProvidersModal() {
+    if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+        showToast(msg("Сначала подключите VPN", "Connect VPN first"))
+        return
+    }
+    _uiState.update { it.copy(providersModalOpen = true) }
+    performRefreshProvidersList()
+}
+
+internal fun QzyriumViewModel.performCloseProvidersModal() {
+    providersLoadJob?.cancel()
+    providersLoadJob = null
+    _uiState.update { it.copy(providersModalOpen = false, providersLoading = false) }
+}
+
+internal fun QzyriumViewModel.performRefreshProvidersList() {
+    if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return
+    providersLoadJob?.cancel()
+    providersLoadJob = viewModelScope.launch {
+        _uiState.update { it.copy(providersLoading = true) }
+        try {
+            val (proxyProviders, ruleProviders) = coroutineScope {
+                val pDef = async { apiClient.getProxyProviders() }
+                val rDef = async { apiClient.getRuleProviders() }
+                pDef.await() to rDef.await()
+            }
+            if (isActive && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
+                _uiState.update {
+                    it.copy(
+                        proxyProviders = proxyProviders,
+                        ruleProviders = ruleProviders,
+                    )
+                }
+            }
+        } finally {
+            _uiState.update { it.copy(providersLoading = false) }
+        }
+    }
+}
+
+internal fun QzyriumViewModel.performRefreshProxyProvider(name: String) {
+    if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return
+    var acquired = false
+    _uiState.update { cur ->
+        if (name in cur.updatingProxyProviders) {
+            acquired = false
+            cur
+        } else {
+            acquired = true
+            cur.copy(updatingProxyProviders = cur.updatingProxyProviders + name)
+        }
+    }
+    if (!acquired) return
+
+    viewModelScope.launch {
+        try {
+            val ok = apiClient.refreshProxyProvider(name)
+            if (ok) {
+                showToast(msg("Провайдер «$name» обновлён", "Provider \"$name\" updated"))
+                performRefreshProvidersList()
+                refreshLiveProxies()
+            } else {
+                showToast(msg("Не удалось обновить «$name»", "Failed to update \"$name\""))
+            }
+        } finally {
+            _uiState.update { cur -> cur.copy(updatingProxyProviders = cur.updatingProxyProviders - name) }
+        }
+    }
+}
+
+internal fun QzyriumViewModel.performRefreshRuleProvider(name: String) {
+    if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return
+    var acquired = false
+    _uiState.update { cur ->
+        if (name in cur.updatingRuleProviders) {
+            acquired = false
+            cur
+        } else {
+            acquired = true
+            cur.copy(updatingRuleProviders = cur.updatingRuleProviders + name)
+        }
+    }
+    if (!acquired) return
+
+    viewModelScope.launch {
+        try {
+            val ok = apiClient.refreshRuleProvider(name)
+            if (ok) {
+                showToast(msg("Провайдер правил «$name» обновлён", "Rule provider \"$name\" updated"))
+                performRefreshProvidersList()
+                refreshLiveRules()
+            } else {
+                showToast(msg("Не удалось обновить «$name»", "Failed to update \"$name\""))
+            }
+        } finally {
+            _uiState.update { cur -> cur.copy(updatingRuleProviders = cur.updatingRuleProviders - name) }
+        }
+    }
+}

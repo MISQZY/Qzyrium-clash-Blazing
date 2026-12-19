@@ -38,12 +38,13 @@ internal fun SettingsStartupCard(
     settings: AppSettings,
     isTv: Boolean,
     onSetAutoConnectBoot: (Boolean) -> Unit,
+    onSetAutoUpdateProfiles: (Boolean) -> Unit,
     onSetTvOverscan: (Boolean) -> Unit,
 ) {
     QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
         SettingsSectionHeader(
             iconRes = R.drawable.ic_tabler_device_desktop_cog,
-            title = tr("Запуск", "Startup"),
+            title = tr("Запуск и профили", "Startup & Profiles"),
         )
         Spacer(Modifier.height(6.dp))
         SettingsToggleRow(
@@ -54,6 +55,16 @@ internal fun SettingsStartupCard(
             ),
             checked = settings.autoConnectOnBoot,
             onToggle = { onSetAutoConnectBoot(!settings.autoConnectOnBoot) },
+        )
+        Spacer(Modifier.height(4.dp))
+        SettingsToggleRow(
+            title = tr("Автообновление подписок", "Auto-update Subscriptions"),
+            description = tr(
+                "Автоматически обновлять устаревшие подписки при открытии приложения.",
+                "Automatically refresh stale subscriptions when opening the app.",
+            ),
+            checked = settings.autoUpdateProfiles,
+            onToggle = { onSetAutoUpdateProfiles(!settings.autoUpdateProfiles) },
         )
         if (isTv) {
             Spacer(Modifier.height(4.dp))

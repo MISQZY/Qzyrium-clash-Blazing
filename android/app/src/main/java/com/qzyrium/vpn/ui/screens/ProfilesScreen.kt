@@ -18,17 +18,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -48,10 +53,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.core.SafeImageLoader
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.SubscriptionUsage
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -118,6 +125,7 @@ fun ProfilesScreen(
     state: QzyriumUiState,
     onSelectProfile: (String) -> Unit,
     onRefreshProfile: (ProfileItem) -> Unit,
+    onUpdateProfile: suspend (profileId: String, name: String, url: String?, updateIntervalHours: Int?, sendHwid: Boolean) -> String?,
     onDeleteProfile: (String) -> Unit,
     onReadProfileYaml: suspend (String) -> String,
     onSaveProfileYaml: suspend (id: String, yaml: String) -> String?,
@@ -155,6 +163,7 @@ fun ProfilesScreen(
         slice = slice,
         onSelectProfile = onSelectProfile,
         onRefreshProfile = onRefreshProfile,
+        onUpdateProfile = onUpdateProfile,
         onDeleteProfile = onDeleteProfile,
         onReadProfileYaml = onReadProfileYaml,
         onSaveProfileYaml = onSaveProfileYaml,
@@ -171,6 +180,7 @@ private fun ProfilesScreenContent(
     slice: ProfilesUiSlice,
     onSelectProfile: (String) -> Unit,
     onRefreshProfile: (ProfileItem) -> Unit,
+    onUpdateProfile: suspend (profileId: String, name: String, url: String?, updateIntervalHours: Int?, sendHwid: Boolean) -> String?,
     onDeleteProfile: (String) -> Unit,
     onReadProfileYaml: suspend (String) -> String,
     onSaveProfileYaml: suspend (id: String, yaml: String) -> String?,
@@ -192,6 +202,7 @@ private fun ProfilesScreenContent(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var editingMetadataProfile by remember { mutableStateOf<ProfileItem?>(null) }
     var editingProfile by remember { mutableStateOf<ProfileItem?>(null) }
     var editingYamlText by remember { mutableStateOf("") }
     var editingYamlError by remember { mutableStateOf<String?>(null) }
@@ -203,6 +214,17 @@ private fun ProfilesScreenContent(
     var nameInput by remember { mutableStateOf("") }
     var yamlInput by remember { mutableStateOf("") }
     var sendHwid by remember { mutableStateOf(false) }
+
+    val openSafeSupportUrl = remember(context) {
+        { rawUrl: String ->
+            val clean = rawUrl.trim()
+            if (SafeImageLoader.isValidHttpsExternalUrl(clean)) {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clean)))
+                }
+            }
+        }
+    }
 
     LaunchedEffect(slice.pendingDeepLinkUrl) {
         val dl = slice.pendingDeepLinkUrl
@@ -391,6 +413,7 @@ private fun ProfilesScreenContent(
                         proxyPort = proxyPort,
                         onSelect = { onSelectProfile(profile.id) },
                         onRefresh = { onRefreshProfile(profile) },
+                        onEditProfile = { editingMetadataProfile = profile },
                         onEditYaml = {
                             scope.launch {
                                 editingYamlText = onReadProfileYaml(profile.id)
@@ -400,6 +423,7 @@ private fun ProfilesScreenContent(
                             }
                         },
                         onDelete = { onDeleteProfile(profile.id) },
+                        onOpenSupportUrl = openSafeSupportUrl,
                         onOpenTvActions = { tvActionsProfile = profile },
                     )
                 }
@@ -433,6 +457,30 @@ private fun ProfilesScreenContent(
                     active = false,
                     onClick = {
                         onRefreshProfile(prof)
+                        tvActionsProfile = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            QzyriumFocusableChip(
+                label = tr("Редактировать профиль", "Edit Profile"),
+                icon = Icons.Rounded.Edit,
+                active = false,
+                onClick = {
+                    val target = prof
+                    tvActionsProfile = null
+                    editingMetadataProfile = target
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            val validSupportUrl = prof.supportUrl?.trim()?.takeIf { SafeImageLoader.isValidHttpsExternalUrl(it) }
+            if (validSupportUrl != null) {
+                QzyriumFocusableChip(
+                    label = tr("Поддержка", "Support"),
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    active = false,
+                    onClick = {
+                        openSafeSupportUrl(validSupportUrl)
                         tvActionsProfile = null
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -569,6 +617,16 @@ private fun ProfilesScreenContent(
         }
     }
 
+    editingMetadataProfile?.let { targetProf ->
+        EditProfileDialog(
+            profile = targetProf,
+            onSave = { name, url, intervalHours, hwid ->
+                onUpdateProfile(targetProf.id, name, url, intervalHours, hwid)
+            },
+            onDismiss = { editingMetadataProfile = null },
+        )
+    }
+
     editingProfile?.let { targetProf ->
         val customRulesCount = targetProf.customRules.size
         QzyriumModalDialog(
@@ -686,14 +744,19 @@ private fun CleanProfileCard(
     proxyPort: Int?,
     onSelect: () -> Unit,
     onRefresh: () -> Unit,
+    onEditProfile: () -> Unit,
     onEditYaml: () -> Unit,
     onDelete: () -> Unit,
+    onOpenSupportUrl: (String) -> Unit,
     onOpenTvActions: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     val isRemote = !profile.url.isNullOrBlank()
     val hostSubtitle = remember(profile.url) { extractProfileHost(profile.url) }
     val updatedLabel = remember(profile.updatedAt) { formatUpdatedTimestamp(profile.updatedAt) }
+    val validSupportUrl = remember(profile.supportUrl) {
+        profile.supportUrl?.trim()?.takeIf { SafeImageLoader.isValidHttpsExternalUrl(it) }
+    }
     var menuExpanded by remember { mutableStateOf(false) }
 
     // On Android TV, keep the entire card as a single focus target opening the TV actions dialog
@@ -751,6 +814,11 @@ private fun CleanProfileCard(
                                 onClick = onRefresh,
                             )
                         }
+                        QzyriumIconButton(
+                            icon = Icons.Rounded.Edit,
+                            contentDescription = tr("Редактировать", "Edit"),
+                            onClick = onEditProfile,
+                        )
                         Box {
                             QzyriumIconButton(
                                 icon = Icons.Rounded.MoreVert,
@@ -787,6 +855,16 @@ private fun CleanProfileCard(
                                     )
                                 }
                                 DropdownMenuItem(
+                                    text = { Text(tr("Редактировать профиль", "Edit Profile"), color = c.foreground, fontSize = 15.sp) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Edit, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onEditProfile()
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text(tr("Редактировать YAML", "Edit YAML"), color = c.foreground, fontSize = 15.sp) },
                                     leadingIcon = {
                                         Icon(Icons.Rounded.Code, contentDescription = null, tint = c.mutedForeground, modifier = Modifier.size(18.dp))
@@ -812,13 +890,42 @@ private fun CleanProfileCard(
                 }
             }
 
+            // Optional provider device limit / warning banner (`device-status` header)
+            val deviceStatusText = profile.deviceStatus?.trim()?.takeIf { it.isNotEmpty() }
+            if (deviceStatusText != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.warning.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = tr("Статус устройства", "Device Status"),
+                        tint = c.warning,
+                        modifier = Modifier.padding(top = 1.dp).size(16.dp),
+                    )
+                    Text(
+                        text = deviceStatusText,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = c.foreground,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             // Optional provider announcement banner (`announce` / `profile-announce` header)
             val announcementText = profile.announcement?.trim()?.takeIf { it.isNotEmpty() }
             if (announcementText != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(c.primary.copy(alpha = 0.10f))
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -846,42 +953,61 @@ private fun CleanProfileCard(
                 ProfileSubscriptionMetrics(usage = profile.usage)
             }
 
-            // Footer: Quiet active indicator or clean Select action + updated date
+            // Footer: Quiet active indicator or clean Select action + optional Support link + updated date
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (isActive) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(c.primary),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                ) {
+                    if (isActive) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(c.primary),
+                            )
+                            Text(
+                                text = tr("Активный", "Active"),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    } else if (!isTv) {
+                        QzyriumFocusableChip(
+                            label = tr("Выбрать", "Select"),
+                            active = false,
+                            onClick = onSelect,
                         )
+                    } else {
                         Text(
-                            text = tr("Активный", "Active"),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.primary,
+                            text = tr("Нажмите OK для действий", "Press OK for actions"),
+                            fontSize = 14.sp,
+                            color = c.mutedForeground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else if (!isTv) {
-                    QzyriumFocusableChip(
-                        label = tr("Выбрать", "Select"),
-                        active = false,
-                        onClick = onSelect,
-                    )
-                } else {
-                    Text(
-                        text = tr("Нажмите OK для действий", "Press OK for actions"),
-                        fontSize = 14.sp,
-                        color = c.mutedForeground,
-                    )
+                    if (!isTv && validSupportUrl != null) {
+                        QzyriumFocusableChip(
+                            label = tr("Поддержка", "Support"),
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            active = false,
+                            ghost = true,
+                            onClick = { onOpenSupportUrl(validSupportUrl) },
+                        )
+                    }
                 }
 
                 Text(
@@ -998,6 +1124,120 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
 
         if (hasTotal) {
             UsageProgressBar(ratio = ratio)
+        }
+    }
+}
+
+@Composable
+private fun EditProfileDialog(
+    profile: ProfileItem,
+    onSave: suspend (name: String, url: String?, updateIntervalHours: Int?, sendHwid: Boolean) -> String?,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    val scope = rememberCoroutineScope()
+    val isRemote = !profile.url.isNullOrBlank()
+
+    var nameInput by remember(profile.id) { mutableStateOf(profile.name) }
+    var urlInput by remember(profile.id) { mutableStateOf(profile.url.orEmpty()) }
+    var intervalInput by remember(profile.id) {
+        mutableStateOf(profile.updateIntervalHours?.toString().orEmpty())
+    }
+    var sendHwid by remember(profile.id) { mutableStateOf(profile.sendHwid) }
+    var saving by remember(profile.id) { mutableStateOf(false) }
+    var errorText by remember(profile.id) { mutableStateOf<String?>(null) }
+
+    val emptyNameMsg = tr("Введите название профиля", "Enter a profile name")
+    val invalidUrlMsg = tr("URL подписки должен начинаться с https://", "Subscription URL must start with https://")
+    val invalidIntervalMsg = tr("Интервал должен быть от 1 до 8760 часов", "Interval must be between 1 and 8760 hours")
+
+    QzyriumModalDialog(
+        title = tr("Редактировать профиль", "Edit Profile"),
+        onDismiss = { if (!saving) onDismiss() },
+        primaryActionLabel = if (saving) tr("Сохранение…", "Saving…") else tr("Сохранить", "Save"),
+        onPrimaryAction = {
+            if (saving) return@QzyriumModalDialog
+            val cleanName = nameInput.trim()
+            if (cleanName.isEmpty()) {
+                errorText = emptyNameMsg
+                return@QzyriumModalDialog
+            }
+            val cleanUrl = if (isRemote) urlInput.trim() else null
+            if (isRemote && (cleanUrl.isNullOrEmpty() || !cleanUrl.startsWith("https://", ignoreCase = true))) {
+                errorText = invalidUrlMsg
+                return@QzyriumModalDialog
+            }
+            val trimmedInterval = intervalInput.trim()
+            val parsedInterval: Int? = if (!isRemote || trimmedInterval.isEmpty()) {
+                null
+            } else {
+                val h = trimmedInterval.toIntOrNull()
+                if (h == null || h !in 1..8760) {
+                    errorText = invalidIntervalMsg
+                    return@QzyriumModalDialog
+                }
+                h
+            }
+            saving = true
+            errorText = null
+            scope.launch {
+                val err = onSave(cleanName, cleanUrl, parsedInterval, sendHwid)
+                saving = false
+                if (err == null) {
+                    onDismiss()
+                } else {
+                    errorText = err
+                }
+            }
+        },
+    ) {
+        DesktopTextField(
+            value = nameInput,
+            onValueChange = {
+                nameInput = it
+                errorText = null
+            },
+            label = tr("Название", "Name"),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (isRemote) {
+            DesktopTextField(
+                value = urlInput,
+                onValueChange = {
+                    urlInput = it
+                    errorText = null
+                },
+                label = "https://...",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            DesktopTextField(
+                value = intervalInput,
+                onValueChange = {
+                    intervalInput = it.filter(Char::isDigit).take(4)
+                    errorText = null
+                },
+                label = tr("Интервал автообновления (часы)", "Auto-update interval (hours)"),
+                placeholder = "24",
+                monospace = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            QzyriumToggleRow(
+                title = tr("Отправлять HWID устройства", "Send device HWID"),
+                checked = sendHwid,
+                onToggle = { sendHwid = !sendHwid },
+                titleColor = c.mutedForeground,
+                titleFontWeight = FontWeight.Normal,
+                horizontalPadding = 4.dp,
+                verticalPadding = 4.dp,
+            )
+        }
+        errorText?.let { err ->
+            Text(
+                text = err,
+                fontSize = 14.sp,
+                color = c.destructive,
+            )
         }
     }
 }

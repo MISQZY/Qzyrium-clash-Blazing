@@ -1,9 +1,15 @@
 package com.qzyrium.vpn
 
+import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
+import com.qzyrium.vpn.data.AndroidBackupBundle
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.AppRepository.Companion.toSubscriptionUsage
 import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.data.CustomRuleItem
+import com.qzyrium.vpn.data.CustomThemePack
+import com.qzyrium.vpn.data.ProfileItem
+import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -204,5 +210,208 @@ class AppRepositorySanitizeTest {
 
         val blockedYaml = "# profile-logo: https://127.0.0.1/icon.png\nproxies: []"
         assertNull(AppRepository.extractYamlCommentLogo(blockedYaml))
+    }
+
+    @Test
+    fun androidBackupBundleCustomThemesRoundTripAndInvalidRejection() {
+        val validTheme = CustomThemePack(
+            id = "nord-frost",
+            name = "Nord Frost",
+            mode = "dark",
+            colors = mapOf(
+                "--background" to "#10141b",
+                "--foreground" to "#eef2f6",
+                "--primary" to "#88c0d0",
+            ),
+            builtIn = true, // must be forced to false on restore
+        )
+        val duplicateValidTheme = validTheme.copy(name = "Duplicate Ignored")
+        val invalidIdTheme = CustomThemePack(
+            id = "../escape",
+            name = "Evil",
+            mode = "dark",
+            colors = mapOf("--primary" to "#fff"),
+        )
+        val builtInConflictTheme = CustomThemePack(
+            id = "dark",
+            name = "Override Dark",
+            mode = "dark",
+            colors = mapOf("--primary" to "#fff"),
+        )
+        val invalidTokenTheme = CustomThemePack(
+            id = "bad-token",
+            name = "Bad Token",
+            mode = "dark",
+            colors = mapOf("not-css-var" to "#fff"),
+        )
+        val controlCharTheme = CustomThemePack(
+            id = "ctrl-theme",
+            name = "Ctrl Theme",
+            mode = "dark",
+            colors = mapOf("--primary" to "#fff;\nbackground:url(evil)"),
+        )
+        val emptyColorsTheme = CustomThemePack(
+            id = "empty-colors",
+            name = "Empty",
+            mode = "dark",
+            colors = emptyMap(),
+        )
+
+        val bundle = AndroidBackupBundle(
+            version = 1,
+            settings = AppSettings(activeThemeId = "nord-frost"),
+            customThemes = listOf(
+                validTheme,
+                duplicateValidTheme,
+                invalidIdTheme,
+                builtInConflictTheme,
+                invalidTokenTheme,
+                controlCharTheme,
+                emptyColorsTheme,
+            ),
+        )
+        val encoded = JsonFormats.Pretty.encodeToString(bundle)
+        val decoded = JsonFormats.Pretty.decodeFromString<AndroidBackupBundle>(encoded)
+        assertEquals(7, decoded.customThemes.size)
+
+        val sanitized = AppRepository.sanitizeBackupCustomThemes(decoded.customThemes)
+        assertEquals(1, sanitized.size)
+        assertEquals("nord-frost", sanitized.first().id)
+        assertEquals("Nord Frost", sanitized.first().name)
+        assertFalse(sanitized.first().builtIn)
+        assertEquals("#88c0d0", sanitized.first().colors["--primary"])
+
+        // Backward compatibility: older backup JSON without customThemes defaults to emptyList()
+        val legacyJson = """{"version":1,"exportedAt":1700000000000,"profiles":[]}"""
+        val legacyDecoded = JsonFormats.Pretty.decodeFromString<AndroidBackupBundle>(legacyJson)
+        assertTrue(legacyDecoded.customThemes.isEmpty())
+    }
+
+    @Test
+    fun sanitizeGeoDownloadMirrorValidatesHttpsAndRejectsBlockedHosts() {
+        assertEquals("", AppRepository.sanitizeGeoDownloadMirror(""))
+        assertEquals("", AppRepository.sanitizeGeoDownloadMirror("   "))
+        assertEquals(
+            "https://ghproxy.net/",
+            AppRepository.sanitizeGeoDownloadMirror("  https://ghproxy.net/  "),
+        )
+        assertEquals(
+            "https://mirror.example.com/fetch?u={url}",
+            AppRepository.sanitizeGeoDownloadMirror("https://mirror.example.com/fetch?u={url}"),
+        )
+
+        val rejected = listOf(
+            "http://ghproxy.net/",
+            "https://127.0.0.1/",
+            "https://localhost/mirror/",
+            "https://192.168.1.10/",
+            "https://user:pass@mirror.example.com/",
+            "ftp://mirror.example.com/",
+            "not-a-url",
+        )
+        for (bad in rejected) {
+            assertEquals("Expected mirror rejected: $bad", "", AppRepository.sanitizeGeoDownloadMirror(bad))
+        }
+
+        val cleanedSettings = AppRepository.sanitizeSettings(
+            AppSettings(geoDownloadMirror = "https://127.0.0.1/evil/"),
+        )
+        assertEquals("", cleanedSettings.geoDownloadMirror)
+
+        val keptSettings = AppRepository.sanitizeSettings(
+            AppSettings(geoDownloadMirror = "https://ghproxy.net/"),
+        )
+        assertEquals("https://ghproxy.net/", keptSettings.geoDownloadMirror)
+    }
+
+    @Test
+    fun profileItemMetadataPersistenceAndValidation() {
+        val existingRule = CustomRuleItem(id = "r1", type = "DOMAIN", payload = "example.com", proxy = "DIRECT")
+        val initialMeta = SubscriptionMetadataDto(
+            title = "Provider Pro",
+            upload = 100L,
+            download = 200L,
+            total = 10_000L,
+            expire = 1_900_000_000L,
+            updateInterval = 12,
+            announce = "Welcome",
+            supportUrl = "https://support.example.com/help",
+            deviceStatus = "2 / 3 devices active",
+            protocolsHidden = true,
+            displayMode = "compact",
+        )
+        val created = AppRepository.buildProfileFromMetadata(
+            id = "prof-1",
+            resolvedName = "Provider Pro",
+            cleanUrl = "https://sub.example.com/config",
+            sendHwid = true,
+            meta = initialMeta,
+            headerLogo = "https://cdn.example.com/logo.png",
+            headerBackground = null,
+            existing = ProfileItem(id = "prof-1", name = "Old", customRules = listOf(existingRule)),
+            updatedAtMs = 1_750_000_000_000L,
+        )
+        assertEquals(12, created.updateIntervalHours)
+        assertEquals("https://support.example.com/help", created.supportUrl)
+        assertEquals("2 / 3 devices active", created.deviceStatus)
+        assertTrue(created.protocolsHidden)
+        assertEquals("compact", created.displayMode)
+        assertEquals(1, created.customRules.size)
+
+        // JSON round-trip preserves all 5 new provider metadata fields
+        val encoded = JsonFormats.Pretty.encodeToString(created)
+        val roundTripped = JsonFormats.Pretty.decodeFromString<ProfileItem>(encoded)
+        assertEquals(created, roundTripped)
+
+        // Refresh with insecure supportUrl & omitted updateInterval/deviceStatus:
+        // preserves existing updateIntervalHours, rejects unsafe supportUrl, clears stale deviceStatus
+        val refreshed = AppRepository.buildProfileFromMetadata(
+            id = "prof-1",
+            resolvedName = "Provider Pro",
+            cleanUrl = "https://sub.example.com/config",
+            sendHwid = true,
+            meta = SubscriptionMetadataDto(
+                updateInterval = null,
+                supportUrl = "http://insecure.example.com/help",
+                deviceStatus = null,
+                protocolsHidden = false,
+                displayMode = null,
+            ),
+            headerLogo = null,
+            headerBackground = null,
+            existing = created,
+            updatedAtMs = 1_750_010_000_000L,
+        )
+        assertEquals(12, refreshed.updateIntervalHours)
+        assertNull(refreshed.supportUrl)
+        assertNull(refreshed.deviceStatus)
+        assertFalse(refreshed.protocolsHidden)
+        assertNull(refreshed.displayMode)
+        assertEquals(1, refreshed.customRules.size)
+
+        // Fallback header parsing extracts new provider metadata headers safely
+        val fallbackMeta = AppRepository.fallbackSubscriptionMetadata(
+            mapOf(
+                "profile-update-interval" to "6",
+                "support-url" to "https://t.me/qzyrium_support",
+                "device-status" to "Device limit reached",
+                "protocols-hidden" to "true",
+                "display-mode" to "cards",
+            ),
+        )
+        assertEquals(6, fallbackMeta.updateInterval)
+        assertEquals("https://t.me/qzyrium_support", fallbackMeta.supportUrl)
+        assertEquals("Device limit reached", fallbackMeta.deviceStatus)
+        assertEquals(true, fallbackMeta.protocolsHidden)
+        assertEquals("cards", fallbackMeta.displayMode)
+
+        // Legacy ProfileItem JSON without the 5 new fields decodes with safe defaults
+        val legacyProfileJson = """{"id":"legacy-1","name":"Legacy"}"""
+        val legacyProfile = JsonFormats.Pretty.decodeFromString<ProfileItem>(legacyProfileJson)
+        assertNull(legacyProfile.updateIntervalHours)
+        assertNull(legacyProfile.supportUrl)
+        assertNull(legacyProfile.deviceStatus)
+        assertFalse(legacyProfile.protocolsHidden)
+        assertNull(legacyProfile.displayMode)
     }
 }

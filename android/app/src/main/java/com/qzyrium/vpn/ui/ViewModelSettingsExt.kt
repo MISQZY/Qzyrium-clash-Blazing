@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.core.AppIconManager
 import com.qzyrium.vpn.core.AppIconStyle
 import com.qzyrium.vpn.core.BackgroundImageManager
+import com.qzyrium.vpn.core.GeoDatabaseKind
+import com.qzyrium.vpn.core.GeoDatabaseUpdater
 import com.qzyrium.vpn.core.NormalizedCropRect
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.ThemePreference
@@ -141,6 +143,7 @@ internal fun QzyriumViewModel.performUpdateNetworkPorts(
     controllerPort: Int,
     delayUrl: String,
     userAgent: String,
+    delayTimeoutMs: Int,
 ): Boolean {
     if (mixedPort !in 1024..65535 || controllerPort !in 1024..65535) {
         showToast(msg("Порты должны быть в диапазоне 1024–65535", "Ports must be between 1024 and 65535"))
@@ -148,6 +151,15 @@ internal fun QzyriumViewModel.performUpdateNetworkPorts(
     }
     if (mixedPort == controllerPort) {
         showToast(msg("Mixed и Controller порты не должны совпадать", "Mixed and Controller ports must differ"))
+        return false
+    }
+    if (delayTimeoutMs !in 500..30_000) {
+        showToast(
+            msg(
+                "Таймаут теста задержки должен быть от 500 до 30000 мс",
+                "Delay test timeout must be between 500 and 30000 ms",
+            ),
+        )
         return false
     }
     val trimmedDelayUrl = delayUrl.trim()
@@ -181,10 +193,36 @@ internal fun QzyriumViewModel.performUpdateNetworkPorts(
             mixedPort = mixedPort,
             controllerPort = controllerPort,
             delayTestUrl = trimmedDelayUrl.ifBlank { it.delayTestUrl },
+            delayTestTimeoutMs = delayTimeoutMs,
             userAgent = trimmedUa.ifBlank { it.userAgent },
         )
     }
     showToast(msg("Сетевые настройки сохранены", "Network settings saved"))
+    return true
+}
+
+internal fun QzyriumViewModel.performSetGeoDownloadMirror(mirror: String): Boolean {
+    val trimmed = mirror.trim()
+    if (trimmed.isNotEmpty()) {
+        val validated = GeoDatabaseUpdater.applyGeoMirror(GeoDatabaseKind.GEOIP.defaultUrl, trimmed)
+        if (validated.isFailure) {
+            showToast(
+                msg(
+                    "Зеркало Geo должно быть корректным внешним https:// URL",
+                    "Geo mirror must be a valid external https:// URL",
+                ),
+            )
+            return false
+        }
+    }
+    updateSettings { it.copy(geoDownloadMirror = trimmed) }
+    showToast(
+        if (trimmed.isEmpty()) {
+            msg("Зеркало Geo сброшено", "Geo mirror cleared")
+        } else {
+            msg("Зеркало Geo сохранено", "Geo mirror saved")
+        },
+    )
     return true
 }
 

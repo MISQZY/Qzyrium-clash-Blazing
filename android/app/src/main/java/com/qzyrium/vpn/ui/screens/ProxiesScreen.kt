@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.UnfoldLess
 import androidx.compose.material.icons.rounded.UnfoldMore
@@ -61,7 +63,9 @@ import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.data.ExitIpInfo
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
+import com.qzyrium.vpn.data.ProxyProviderInfo
 import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.RuleProviderInfo
 import com.qzyrium.vpn.data.ServiceCheckResultItem
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.countryCodeToFlag
@@ -100,6 +104,16 @@ private data class ProxiesUiSlice(
     val proxyPort: Int?,
     val testingGroups: Set<String>,
     val testingAllGroups: Boolean,
+    val protocolsHidden: Boolean,
+)
+
+@Immutable
+private data class ProvidersModalSlice(
+    val loading: Boolean,
+    val proxyProviders: List<ProxyProviderInfo>,
+    val ruleProviders: List<RuleProviderInfo>,
+    val updatingProxyProviders: Set<String>,
+    val updatingRuleProviders: Set<String>,
 )
 
 @Immutable
@@ -166,10 +180,16 @@ fun ProxiesScreen(
     onOpenServiceCheck: () -> Unit,
     onSelectServiceCheckTab: (String) -> Unit,
     onCloseServiceCheck: () -> Unit,
+    onOpenProviders: () -> Unit,
+    onCloseProviders: () -> Unit,
+    onReloadProviders: () -> Unit,
+    onRefreshProxyProvider: (String) -> Unit,
+    onRefreshRuleProvider: (String) -> Unit,
     onNotifyCopied: (String) -> Unit = {},
 ) {
     // Isolate ProxiesListContent from 1-second VPN traffic/connection/log ticks in QzyriumUiState.
     val proxyPort = if (state.vpn.state == VpnConnectionState.CONNECTED) state.settings.mixedPort else null
+    val protocolsHidden = state.activeProfile?.protocolsHidden == true
     val slice = remember(
         state.proxyGroups,
         state.proxyNodes,
@@ -177,6 +197,7 @@ fun ProxiesScreen(
         proxyPort,
         state.testingGroups,
         state.testingAllGroups,
+        protocolsHidden,
     ) {
         ProxiesUiSlice(
             proxyGroups = state.proxyGroups,
@@ -185,6 +206,7 @@ fun ProxiesScreen(
             proxyPort = proxyPort,
             testingGroups = state.testingGroups,
             testingAllGroups = state.testingAllGroups,
+            protocolsHidden = protocolsHidden,
         )
     }
 
@@ -194,7 +216,33 @@ fun ProxiesScreen(
         onTestGroupDelays = onTestGroupDelays,
         onTestAllDelays = onTestAllDelays,
         onOpenServiceCheck = onOpenServiceCheck,
+        onOpenProviders = onOpenProviders,
     )
+
+    if (state.providersModalOpen) {
+        val providersSlice = remember(
+            state.providersLoading,
+            state.proxyProviders,
+            state.ruleProviders,
+            state.updatingProxyProviders,
+            state.updatingRuleProviders,
+        ) {
+            ProvidersModalSlice(
+                loading = state.providersLoading,
+                proxyProviders = state.proxyProviders,
+                ruleProviders = state.ruleProviders,
+                updatingProxyProviders = state.updatingProxyProviders,
+                updatingRuleProviders = state.updatingRuleProviders,
+            )
+        }
+        ProvidersModal(
+            slice = providersSlice,
+            onReload = onReloadProviders,
+            onRefreshProxyProvider = onRefreshProxyProvider,
+            onRefreshRuleProvider = onRefreshRuleProvider,
+            onDismiss = onCloseProviders,
+        )
+    }
 
     if (state.serviceCheckOpen) {
         val serviceSlice = remember(
@@ -229,6 +277,7 @@ private fun ProxiesListContent(
     onTestGroupDelays: (groupName: String) -> Unit,
     onTestAllDelays: () -> Unit,
     onOpenServiceCheck: () -> Unit,
+    onOpenProviders: () -> Unit,
 ) {
     val deviceClass = LocalDeviceClass.current
     val isTv = deviceClass == UiDeviceClass.TV
@@ -304,6 +353,7 @@ private fun ProxiesListContent(
         preparedGroups,
         slice.proxyNodes,
         slice.testingGroups,
+        slice.protocolsHidden,
         groupIconsByName,
         expandedGroups,
         searchQuery,
@@ -337,8 +387,12 @@ private fun ProxiesListContent(
                         for (i in start until end) {
                             val nodeName = nodes[i]
                             val info = slice.proxyNodes[nodeName]
-                            val baseType = info?.type?.ifBlank { "Proxy" } ?: "Proxy"
-                            val nodeSubtitle = if (info?.udp == true) "$baseType · UDP" else baseType
+                            val nodeSubtitle = if (slice.protocolsHidden) {
+                                ""
+                            } else {
+                                val baseType = info?.type?.ifBlank { "Proxy" } ?: "Proxy"
+                                if (info?.udp == true) "$baseType · UDP" else baseType
+                            }
                             val nodeIconUrl = info?.icon?.takeIf { it.isNotBlank() }
                                 ?: groupIconsByName[nodeName]
                             cells.add(
@@ -430,44 +484,57 @@ private fun ProxiesListContent(
             )
         }
 
-        if (visibleGroups.isNotEmpty()) {
+        if (visibleGroups.isNotEmpty() || slice.proxyPort != null) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                item(key = "tb-expand") {
-                    QzyriumFocusableChip(
-                        label = if (allExpanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
-                        icon = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
-                        active = false,
-                        ghost = true,
-                        onClick = {
-                            expandedGroups = if (allExpanded) {
-                                emptySet()
-                            } else {
-                                visibleGroups.mapTo(HashSet(visibleGroups.size)) { it.name }
-                            }
-                        },
-                    )
+                if (slice.proxyPort != null) {
+                    item(key = "tb-providers") {
+                        QzyriumFocusableChip(
+                            label = tr("Провайдеры", "Providers"),
+                            icon = Icons.Rounded.Storage,
+                            active = false,
+                            ghost = true,
+                            onClick = onOpenProviders,
+                        )
+                    }
                 }
-                item(key = "tb-sort") {
-                    QzyriumFocusableChip(
-                        label = when (sortMode) {
-                            1 -> tr("По пингу", "Latency")
-                            2 -> tr("По имени", "A–Z")
-                            else -> tr("По порядку", "Default")
-                        },
-                        icon = Icons.AutoMirrored.Rounded.Sort,
-                        active = sortMode != 0,
-                        ghost = true,
-                        onClick = { sortMode = (sortMode + 1) % 3 },
-                    )
-                }
-                item(key = "tb-avail") {
-                    QzyriumFocusableChip(
-                        label = tr("Доступные", "Available"),
-                        icon = Icons.Rounded.CheckCircleOutline,
-                        active = onlyAvailable,
-                        ghost = true,
-                        onClick = { onlyAvailable = !onlyAvailable },
-                    )
+                if (visibleGroups.isNotEmpty()) {
+                    item(key = "tb-expand") {
+                        QzyriumFocusableChip(
+                            label = if (allExpanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
+                            icon = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
+                            active = false,
+                            ghost = true,
+                            onClick = {
+                                expandedGroups = if (allExpanded) {
+                                    emptySet()
+                                } else {
+                                    visibleGroups.mapTo(HashSet(visibleGroups.size)) { it.name }
+                                }
+                            },
+                        )
+                    }
+                    item(key = "tb-sort") {
+                        QzyriumFocusableChip(
+                            label = when (sortMode) {
+                                1 -> tr("По пингу", "Latency")
+                                2 -> tr("По имени", "A–Z")
+                                else -> tr("По порядку", "Default")
+                            },
+                            icon = Icons.AutoMirrored.Rounded.Sort,
+                            active = sortMode != 0,
+                            ghost = true,
+                            onClick = { sortMode = (sortMode + 1) % 3 },
+                        )
+                    }
+                    item(key = "tb-avail") {
+                        QzyriumFocusableChip(
+                            label = tr("Доступные", "Available"),
+                            icon = Icons.Rounded.CheckCircleOutline,
+                            active = onlyAvailable,
+                            ghost = true,
+                            onClick = { onlyAvailable = !onlyAvailable },
+                        )
+                    }
                 }
             }
         }
@@ -876,17 +943,19 @@ private fun ProxyNodeTile(
         Spacer(Modifier.height(6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = if (cell.subtitle.isNotBlank()) Arrangement.SpaceBetween else Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = cell.subtitle,
-                fontSize = 13.sp,
-                color = c.mutedForeground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(end = 6.dp),
-            )
+            if (cell.subtitle.isNotBlank()) {
+                Text(
+                    text = cell.subtitle,
+                    fontSize = 13.sp,
+                    color = c.mutedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                )
+            }
             DelayBadge(delayMs = cell.delayMs)
         }
     }
@@ -1098,6 +1167,189 @@ private fun ServiceCheckModal(
                     )
                 }
             }
+        }
+    }
+}
+
+private fun formatProviderTimestamp(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.startsWith("0001-01-01")) return ""
+    return trimmed.substringBefore('.').substringBefore('Z').replace('T', ' ')
+}
+
+@Composable
+private fun ProvidersModal(
+    slice: ProvidersModalSlice,
+    onReload: () -> Unit,
+    onRefreshProxyProvider: (String) -> Unit,
+    onRefreshRuleProvider: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
+    var tabIdx by remember { mutableIntStateOf(0) } // 0 = Proxy Providers, 1 = Rule Providers
+
+    QzyriumModalDialog(
+        title = tr("Провайдеры", "Providers"),
+        onDismiss = onDismiss,
+        primaryActionLabel = if (slice.loading) tr("Загрузка…", "Loading…") else tr("Обновить список", "Reload"),
+        onPrimaryAction = { if (!slice.loading) onReload() },
+        maxWidth = 540.dp,
+    ) {
+        QzyriumSegmentedControl(
+            options = listOf(
+                "${tr("Прокси", "Proxies")} (${slice.proxyProviders.size})",
+                "${tr("Правила", "Rules")} (${slice.ruleProviders.size})",
+            ),
+            selectedIndex = tabIdx,
+            onSelect = { tabIdx = it },
+        )
+
+        if (slice.loading && slice.proxyProviders.isEmpty() && slice.ruleProviders.isEmpty()) {
+            Text(
+                text = tr("Загрузка провайдеров…", "Loading providers…"),
+                fontSize = 14.sp,
+                color = c.mutedForeground,
+            )
+        } else if (tabIdx == 0) {
+            if (slice.proxyProviders.isEmpty()) {
+                Text(
+                    text = tr("Нет провайдеров прокси в активном профиле.", "No proxy providers in active profile."),
+                    fontSize = 14.sp,
+                    color = c.mutedForeground,
+                )
+            } else {
+                for (provider in slice.proxyProviders) {
+                    val updating = provider.name in slice.updatingProxyProviders
+                    val canRefresh = !provider.vehicleType.equals("Inline", ignoreCase = true)
+                    val updatedLabel = formatProviderTimestamp(provider.updatedAt)
+                        .ifEmpty { tr("Не обновлялось", "Never updated") }
+                    val countLabel = trCount(provider.proxyCount, "узел", "узла", "узлов", "node", "nodes")
+                    ProviderItemRow(
+                        name = provider.name,
+                        vehicleType = provider.vehicleType,
+                        extraBadge = null,
+                        subtitle = "$countLabel · $updatedLabel",
+                        canRefresh = canRefresh,
+                        updating = updating,
+                        isTv = isTv,
+                        onRefresh = { onRefreshProxyProvider(provider.name) },
+                    )
+                }
+            }
+        } else {
+            if (slice.ruleProviders.isEmpty()) {
+                Text(
+                    text = tr("Нет провайдеров правил в активном профиле.", "No rule providers in active profile."),
+                    fontSize = 14.sp,
+                    color = c.mutedForeground,
+                )
+            } else {
+                for (provider in slice.ruleProviders) {
+                    val updating = provider.name in slice.updatingRuleProviders
+                    val canRefresh = !provider.vehicleType.equals("Inline", ignoreCase = true)
+                    val updatedLabel = formatProviderTimestamp(provider.updatedAt)
+                        .ifEmpty { tr("Не обновлялось", "Never updated") }
+                    val countLabel = trCount(provider.ruleCount, "правило", "правила", "правил", "rule", "rules")
+                    ProviderItemRow(
+                        name = provider.name,
+                        vehicleType = provider.vehicleType,
+                        extraBadge = provider.behavior.takeIf { it.isNotBlank() },
+                        subtitle = "$countLabel · $updatedLabel",
+                        canRefresh = canRefresh,
+                        updating = updating,
+                        isTv = isTv,
+                        onRefresh = { onRefreshRuleProvider(provider.name) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderItemRow(
+    name: String,
+    vehicleType: String,
+    extraBadge: String?,
+    subtitle: String,
+    canRefresh: Boolean,
+    updating: Boolean,
+    isTv: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (!canRefresh) {
+                    Modifier.tvFocusableListRow(
+                        focusableWhenReadOnly = isTv,
+                        cornerRadius = 10.dp,
+                        baseColor = c.muted.copy(alpha = 0.32f),
+                        surfaceColor = c.popover,
+                        focusedBorderWidth = 1.5.dp,
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.muted.copy(alpha = 0.32f))
+                },
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = name,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                QzyriumBadge(
+                    text = vehicleType,
+                    color = c.mutedForeground,
+                    backgroundColor = c.muted.copy(alpha = 0.78f),
+                    fontSize = 11.sp,
+                )
+                if (!extraBadge.isNullOrBlank()) {
+                    QzyriumBadge(
+                        text = extraBadge,
+                        color = c.primary,
+                        backgroundColor = c.primarySoft,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = c.mutedForeground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (canRefresh) {
+            QzyriumFocusableChip(
+                label = if (updating) tr("Обновление…", "Updating…") else tr("Обновить", "Refresh"),
+                icon = Icons.Rounded.Refresh,
+                active = updating,
+                onClick = { if (!updating) onRefresh() },
+            )
         }
     }
 }

@@ -76,15 +76,17 @@ internal fun SettingsMihomoCoreCard(
     mixedPortText: String,
     ctrlPortText: String,
     delayUrlText: String,
+    delayTimeoutText: String,
     uaText: String,
     onMixedPortTextChange: (String) -> Unit,
     onCtrlPortTextChange: (String) -> Unit,
     onDelayUrlTextChange: (String) -> Unit,
+    onDelayTimeoutTextChange: (String) -> Unit,
     onUaTextChange: (String) -> Unit,
     onSetLogLevel: (String) -> Unit,
     onOpenConfigPreview: () -> Unit,
     onOpenTvPortsDialog: () -> Unit,
-    onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
+    onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String, delayTimeoutMs: Int) -> Boolean,
 ) {
     val c = LocalQzyriumColors.current
     val s = settings
@@ -181,10 +183,12 @@ internal fun SettingsMihomoCoreCard(
                 mixedPortText = mixedPortText,
                 ctrlPortText = ctrlPortText,
                 delayUrlText = delayUrlText,
+                delayTimeoutText = delayTimeoutText,
                 uaText = uaText,
                 onMixedPortTextChange = onMixedPortTextChange,
                 onCtrlPortTextChange = onCtrlPortTextChange,
                 onDelayUrlTextChange = onDelayUrlTextChange,
+                onDelayTimeoutTextChange = onDelayTimeoutTextChange,
                 onUaTextChange = onUaTextChange,
                 fieldSpacing = 8.dp,
             )
@@ -195,11 +199,13 @@ internal fun SettingsMihomoCoreCard(
                         label = tr("Сохранить параметры", "Save Network Settings"),
                         active = true,
                         onClick = {
+                            val parsedTimeout = delayTimeoutText.toIntOrNull() ?: -1
                             val saved = onSaveNetworkPorts(
                                 mixedPortText.toIntOrNull() ?: -1,
                                 ctrlPortText.toIntOrNull() ?: -1,
                                 delayUrlText,
                                 uaText,
+                                parsedTimeout,
                             )
                             if (saved) {
                                 if (delayUrlText.isBlank()) onDelayUrlTextChange(s.delayTestUrl)
@@ -485,10 +491,12 @@ private fun NetworkPortsFormFields(
     mixedPortText: String,
     ctrlPortText: String,
     delayUrlText: String,
+    delayTimeoutText: String,
     uaText: String,
     onMixedPortTextChange: (String) -> Unit,
     onCtrlPortTextChange: (String) -> Unit,
     onDelayUrlTextChange: (String) -> Unit,
+    onDelayTimeoutTextChange: (String) -> Unit,
     onUaTextChange: (String) -> Unit,
     fieldSpacing: androidx.compose.ui.unit.Dp = 12.dp,
     onAnyFieldChanged: () -> Unit = {},
@@ -528,6 +536,18 @@ private fun NetworkPortsFormFields(
             modifier = Modifier.fillMaxWidth(),
         )
         DesktopTextField(
+            value = delayTimeoutText,
+            onValueChange = {
+                onDelayTimeoutTextChange(it.filter(Char::isDigit).take(5))
+                onAnyFieldChanged()
+            },
+            label = tr("Таймаут теста задержки (мс)", "Delay Test Timeout (ms)"),
+            placeholder = "5000",
+            monospace = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DesktopTextField(
             value = uaText,
             onValueChange = {
                 onUaTextChange(it)
@@ -545,19 +565,21 @@ internal fun TvPortsEditDialog(
     mixedPortText: String,
     ctrlPortText: String,
     delayUrlText: String,
+    delayTimeoutText: String,
     uaText: String,
     onMixedPortTextChange: (String) -> Unit,
     onCtrlPortTextChange: (String) -> Unit,
     onDelayUrlTextChange: (String) -> Unit,
+    onDelayTimeoutTextChange: (String) -> Unit,
     onUaTextChange: (String) -> Unit,
-    onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
+    onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String, delayTimeoutMs: Int) -> Boolean,
     onDismiss: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     var tvPortsError by remember { mutableStateOf<String?>(null) }
     val invalidPortsMsg = tr(
-        "Проверьте порты (1024–65535, не совпадают), URL и User-Agent",
-        "Check ports (1024–65535, distinct), delay URL, and User-Agent",
+        "Проверьте порты (1024–65535), таймаут (500–30000 мс), URL и User-Agent",
+        "Check ports (1024–65535), timeout (500–30000 ms), delay URL, and User-Agent",
     )
     QzyriumModalDialog(
         title = tr("Ядро и порты", "Core & Ports"),
@@ -565,6 +587,7 @@ internal fun TvPortsEditDialog(
             onMixedPortTextChange(settings.mixedPort.toString())
             onCtrlPortTextChange(settings.controllerPort.toString())
             onDelayUrlTextChange(settings.delayTestUrl)
+            onDelayTimeoutTextChange(settings.delayTestTimeoutMs.toString())
             onUaTextChange(settings.userAgent)
             onDismiss()
         },
@@ -575,6 +598,7 @@ internal fun TvPortsEditDialog(
                 ctrlPortText.toIntOrNull() ?: -1,
                 delayUrlText,
                 uaText,
+                delayTimeoutText.toIntOrNull() ?: -1,
             )
             if (saved) {
                 if (delayUrlText.isBlank()) onDelayUrlTextChange(settings.delayTestUrl)
@@ -590,10 +614,12 @@ internal fun TvPortsEditDialog(
             mixedPortText = mixedPortText,
             ctrlPortText = ctrlPortText,
             delayUrlText = delayUrlText,
+            delayTimeoutText = delayTimeoutText,
             uaText = uaText,
             onMixedPortTextChange = onMixedPortTextChange,
             onCtrlPortTextChange = onCtrlPortTextChange,
             onDelayUrlTextChange = onDelayUrlTextChange,
+            onDelayTimeoutTextChange = onDelayTimeoutTextChange,
             onUaTextChange = onUaTextChange,
             onAnyFieldChanged = { tvPortsError = null },
         )
@@ -605,6 +631,11 @@ internal fun TvPortsEditDialog(
 
 @Composable
 internal fun SettingsResourcesBackupCard(
+    geoDownloadMirror: String,
+    geoMirrorText: String,
+    onGeoMirrorTextChange: (String) -> Unit,
+    onSaveGeoMirror: (String) -> Boolean,
+    onOpenTvGeoMirrorDialog: () -> Unit,
     geoFileSizes: Map<GeoDatabaseKind, Long>,
     geoUpdatingKinds: Set<GeoDatabaseKind>,
     isTv: Boolean,
@@ -626,7 +657,45 @@ internal fun SettingsResourcesBackupCard(
             geoUpdatingKinds = geoUpdatingKinds,
             onUpdateGeoDatabase = onUpdateGeoDatabase,
         )
-        if (!isTv) {
+        Spacer(Modifier.height(10.dp))
+        if (isTv) {
+            val mirrorSummary = geoDownloadMirror.ifBlank { tr("По умолчанию (GitHub)", "Default (GitHub)") }
+            QzyriumFocusableChip(
+                label = "${tr("Зеркало Geo", "Geo Mirror")}: $mirrorSummary",
+                active = geoDownloadMirror.isNotBlank(),
+                onClick = onOpenTvGeoMirrorDialog,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            DesktopTextField(
+                value = geoMirrorText,
+                onValueChange = onGeoMirrorTextChange,
+                label = tr("Зеркало Geo (необязательно, https://...)", "Geo Mirror URL (optional, https://...)"),
+                placeholder = "https://ghproxy.net/",
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item(key = "geo-mirror-save") {
+                    QzyriumFocusableChip(
+                        label = tr("Сохранить зеркало", "Save Mirror"),
+                        active = geoMirrorText.trim() != geoDownloadMirror,
+                        onClick = { onSaveGeoMirror(geoMirrorText) },
+                    )
+                }
+                if (geoDownloadMirror.isNotBlank() || geoMirrorText.isNotBlank()) {
+                    item(key = "geo-mirror-clear") {
+                        QzyriumFocusableChip(
+                            label = tr("Сбросить", "Clear"),
+                            active = false,
+                            onClick = {
+                                onGeoMirrorTextChange("")
+                                onSaveGeoMirror("")
+                            },
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "backup-export") {
@@ -644,6 +713,52 @@ internal fun SettingsResourcesBackupCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun TvGeoMirrorDialog(
+    currentMirror: String,
+    geoMirrorText: String,
+    onGeoMirrorTextChange: (String) -> Unit,
+    onSaveGeoMirror: (String) -> Boolean,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val invalidMirrorMsg = tr(
+        "Укажите внешний https:// URL или оставьте пустым для сброса",
+        "Enter a valid external https:// URL or leave blank to reset",
+    )
+    QzyriumModalDialog(
+        title = tr("Зеркало GeoIP / GeoSite", "GeoIP / GeoSite Mirror"),
+        onDismiss = {
+            onGeoMirrorTextChange(currentMirror)
+            onDismiss()
+        },
+        primaryActionLabel = tr("Сохранить", "Save"),
+        onPrimaryAction = {
+            if (onSaveGeoMirror(geoMirrorText)) {
+                errorText = null
+                onDismiss()
+            } else {
+                errorText = invalidMirrorMsg
+            }
+        },
+    ) {
+        DesktopTextField(
+            value = geoMirrorText,
+            onValueChange = {
+                onGeoMirrorTextChange(it)
+                errorText = null
+            },
+            label = tr("Зеркало Geo (https://... или с {url})", "Geo Mirror (https://... or with {url})"),
+            placeholder = "https://ghproxy.net/",
+            modifier = Modifier.fillMaxWidth(),
+        )
+        errorText?.let { err ->
+            Text(text = err, fontSize = 14.sp, color = c.destructive)
         }
     }
 }

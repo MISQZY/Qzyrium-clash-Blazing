@@ -3,8 +3,10 @@ package com.qzyrium.vpn.core
 import com.qzyrium.vpn.data.ConnectionEntry
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
+import com.qzyrium.vpn.data.ProxyProviderInfo
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.RuleEntry
+import com.qzyrium.vpn.data.RuleProviderInfo
 import com.qzyrium.vpn.data.TrafficSample
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -250,6 +252,83 @@ class MihomoApiClient(
         }
     }
 
+    suspend fun getProxyProviders(): List<ProxyProviderInfo> = executeJson(
+        request = requestBuilder("/providers/proxies").get().build(),
+        default = emptyList(),
+    ) { root ->
+        val providersObj = root["providers"] as? JsonObject ?: return@executeJson emptyList()
+        providersObj.entries.mapNotNull { (name, el) ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val vehicleType = (o["vehicleType"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                .ifEmpty { "Compatible" }
+            if (vehicleType.equals("Compatible", ignoreCase = true)) {
+                return@mapNotNull null
+            }
+            val proxyCount = (o["proxies"] as? JsonArray)?.size ?: 0
+            val updatedAt = (o["updatedAt"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            ProxyProviderInfo(
+                name = name,
+                vehicleType = vehicleType,
+                proxyCount = proxyCount,
+                updatedAt = updatedAt,
+            )
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    suspend fun refreshProxyProvider(name: String): Boolean {
+        val url = HttpUrl.Builder()
+            .scheme("http")
+            .host("127.0.0.1")
+            .port(port)
+            .addPathSegment("providers")
+            .addPathSegment("proxies")
+            .addPathSegment(name)
+            .build()
+        val emptyBody = ByteArray(0).toRequestBody(null)
+        return executeSuccess(
+            request = requestBuilder(url).put(emptyBody).build(),
+            httpClient = groupDelayClient,
+        )
+    }
+
+    suspend fun getRuleProviders(): List<RuleProviderInfo> = executeJson(
+        request = requestBuilder("/providers/rules").get().build(),
+        default = emptyList(),
+    ) { root ->
+        val providersObj = root["providers"] as? JsonObject ?: return@executeJson emptyList()
+        providersObj.entries.mapNotNull { (name, el) ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val vehicleType = (o["vehicleType"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                .ifEmpty { "File" }
+            val behavior = (o["behavior"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val ruleCount = (o["ruleCount"] as? JsonPrimitive)?.intOrNull ?: 0
+            val updatedAt = (o["updatedAt"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            RuleProviderInfo(
+                name = name,
+                vehicleType = vehicleType,
+                behavior = behavior,
+                ruleCount = ruleCount,
+                updatedAt = updatedAt,
+            )
+        }.sortedBy { it.name.lowercase() }
+    }
+
+    suspend fun refreshRuleProvider(name: String): Boolean {
+        val url = HttpUrl.Builder()
+            .scheme("http")
+            .host("127.0.0.1")
+            .port(port)
+            .addPathSegment("providers")
+            .addPathSegment("rules")
+            .addPathSegment(name)
+            .build()
+        val emptyBody = ByteArray(0).toRequestBody(null)
+        return executeSuccess(
+            request = requestBuilder(url).put(emptyBody).build(),
+            httpClient = groupDelayClient,
+        )
+    }
+
     suspend fun getTrafficTotals(): Pair<Long, Long>? = executeJson(
         request = requestBuilder("/connections").get().build(),
         default = null,
@@ -272,10 +351,16 @@ class MihomoApiClient(
             val host = (meta?.get("host") as? JsonPrimitive)?.contentOrNull.orEmpty()
             val destIp = (meta?.get("destinationIP") as? JsonPrimitive)?.contentOrNull.orEmpty()
             val destPort = (meta?.get("destinationPort") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val sourceIp = (meta?.get("sourceIP") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val sourcePort = (meta?.get("sourcePort") as? JsonPrimitive)?.contentOrNull.orEmpty()
             val network = (meta?.get("network") as? JsonPrimitive)?.contentOrNull ?: "tcp"
+            val connType = (meta?.get("type") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val process = (meta?.get("processPath") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: (meta?.get("process") as? JsonPrimitive)?.contentOrNull.orEmpty()
             val ruleType = (o["rule"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val rulePayload = (o["rulePayload"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val rule = if (rulePayload.isNotBlank()) "$ruleType($rulePayload)" else ruleType
+            val startTime = (o["start"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val chains = (o["chains"] as? JsonArray)?.mapNotNull { c ->
                 (c as? JsonPrimitive)?.contentOrNull
             } ?: emptyList()
@@ -284,8 +369,15 @@ class MihomoApiClient(
                 host = host.ifBlank { destIp },
                 destinationIp = destIp,
                 destinationPort = destPort,
+                sourceIp = sourceIp,
+                sourcePort = sourcePort,
                 network = network,
+                connType = connType,
+                process = process,
                 rule = rule,
+                ruleName = ruleType,
+                rulePayload = rulePayload,
+                startTime = startTime,
                 chains = chains,
                 download = (o["download"] as? JsonPrimitive)?.longOrNull ?: 0L,
                 upload = (o["upload"] as? JsonPrimitive)?.longOrNull ?: 0L,

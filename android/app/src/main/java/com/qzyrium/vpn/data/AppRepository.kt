@@ -10,6 +10,8 @@ import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.SubscriptionMetadataDto
 import com.qzyrium.vpn.core.BackgroundImageManager
 import com.qzyrium.vpn.core.FileIoUtils
+import com.qzyrium.vpn.core.GeoDatabaseKind
+import com.qzyrium.vpn.core.GeoDatabaseUpdater
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
 import com.qzyrium.vpn.core.NetworkClients
@@ -50,13 +52,14 @@ private data class ProfileIndexStore(
 )
 
 @Serializable
-private data class AndroidBackupBundle(
+internal data class AndroidBackupBundle(
     val version: Int = 1,
     val exportedAt: Long = System.currentTimeMillis(),
     val settings: AppSettings = AppSettings(),
     val activeProfileId: String? = null,
     val profiles: List<ProfileItem> = emptyList(),
     val profileContents: Map<String, String> = emptyMap(),
+    val customThemes: List<CustomThemePack> = emptyList(),
 )
 
 /**
@@ -71,6 +74,7 @@ class AppRepository(private val context: Context) {
         private const val MAX_BACKUP_BYTES = 20 * 1024 * 1024
         private const val MAX_SUBSCRIPTION_REDIRECTS = 5
         private const val MAX_SELECTED_GROUP_PROXIES = 100
+        private const val MAX_BACKUP_CUSTOM_THEMES = 50
         private const val DEFAULT_USER_AGENT = "clash.meta/qzyrium"
         private const val DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
         private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
@@ -101,6 +105,37 @@ class AppRepository(private val context: Context) {
             return trimmed
         }
 
+        internal fun sanitizeGeoDownloadMirror(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            return if (GeoDatabaseUpdater.applyGeoMirror(GeoDatabaseKind.GEOIP.defaultUrl, trimmed).isSuccess) {
+                trimmed
+            } else {
+                ""
+            }
+        }
+
+        internal fun sanitizeUpdateIntervalHours(hours: Int?): Int? =
+            hours?.takeIf { it in 1..8760 }
+
+        internal fun sanitizeBackupCustomThemes(
+            themes: List<CustomThemePack>,
+            validator: (String) -> CustomThemePack = ::fallbackParseThemePackJson,
+        ): List<CustomThemePack> {
+            val result = ArrayList<CustomThemePack>(minOf(themes.size, MAX_BACKUP_CUSTOM_THEMES))
+            val seenIds = HashSet<String>()
+            for (pack in themes) {
+                if (result.size >= MAX_BACKUP_CUSTOM_THEMES) break
+                val rawPackJson = runCatching { JsonFormats.Pretty.encodeToString(pack) }.getOrNull() ?: continue
+                if (rawPackJson.toByteArray(Charsets.UTF_8).size > 256 * 1024) continue
+                val validated = runCatching { validator(rawPackJson) }.getOrNull() ?: continue
+                if (seenIds.add(validated.id)) {
+                    result.add(validated.copy(builtIn = false))
+                }
+            }
+            return result
+        }
+
         internal fun sanitizeSettings(
             settings: AppSettings,
             resolveBackgroundPath: (String) -> String? = { null },
@@ -128,6 +163,7 @@ class AppRepository(private val context: Context) {
                 userAgent = sanitizeUserAgent(settings.userAgent),
                 delayTestUrl = sanitizeDelayTestUrl(settings.delayTestUrl),
                 delayTestTimeoutMs = settings.delayTestTimeoutMs.coerceIn(500, 30_000),
+                geoDownloadMirror = sanitizeGeoDownloadMirror(settings.geoDownloadMirror),
                 backgroundBlur = settings.backgroundBlur.coerceIn(0, MAX_BACKGROUND_BLUR),
                 selectedGroupProxies = safeSelected,
                 customBackgroundPath = confinedBgPath,
@@ -196,15 +232,67 @@ class AppRepository(private val context: Context) {
                 .firstNotNullOfOrNull { headers[it]?.trim()?.takeIf { v -> v.isNotEmpty() } }
                 ?.takeUnless { it.startsWith("base64:", ignoreCase = true) }
 
+            fun parseBoolHeader(vararg names: String): Boolean? {
+                val raw = plainHeader(*names)?.lowercase(Locale.US) ?: return null
+                return when (raw) {
+                    "true", "1", "yes" -> true
+                    "false", "0", "no" -> false
+                    else -> null
+                }
+            }
+
             return SubscriptionMetadataDto(
                 title = plainHeader("profile-title", "x-profile-title"),
                 upload = upload,
                 download = download,
                 total = total,
                 expire = expire,
+                updateInterval = plainHeader("profile-update-interval", "x-profile-update-interval")?.toIntOrNull(),
                 profileLogo = plainHeader("profile-logo", "x-profile-logo")?.takeIf { it.isValidLogoUrl() },
                 profileBackground = plainHeader("profile-background", "x-profile-background")?.takeIf { it.isValidLogoUrl() },
                 announce = plainHeader("announce", "profile-announce", "x-announce"),
+                supportUrl = plainHeader("support-url", "x-support-url")?.takeIf { SafeImageLoader.isValidHttpsExternalUrl(it) },
+                displayMode = plainHeader("display-mode", "x-display-mode"),
+                protocolsHidden = parseBoolHeader("protocols-hidden", "x-protocols-hidden", "hide-protocols"),
+                deviceStatus = plainHeader("device-status", "x-device-status"),
+            )
+        }
+
+        internal fun buildProfileFromMetadata(
+            id: String,
+            resolvedName: String,
+            cleanUrl: String,
+            sendHwid: Boolean,
+            meta: SubscriptionMetadataDto,
+            headerLogo: String?,
+            headerBackground: String?,
+            existing: ProfileItem?,
+            updatedAtMs: Long = System.currentTimeMillis(),
+        ): ProfileItem {
+            val usage = meta.toSubscriptionUsage()
+            val announcement = meta.announce?.trim()?.takeIf { it.isNotEmpty() }
+            val updateIntervalHours = sanitizeUpdateIntervalHours(meta.updateInterval)
+                ?: existing?.updateIntervalHours
+            val supportUrl = meta.supportUrl?.trim()?.takeIf { SafeImageLoader.isValidHttpsExternalUrl(it) }
+            val deviceStatus = meta.deviceStatus?.trim()?.takeIf { it.isNotEmpty() }
+            val protocolsHidden = meta.protocolsHidden ?: false
+            val displayMode = meta.displayMode?.trim()?.takeIf { it.isNotEmpty() }
+            return ProfileItem(
+                id = id,
+                name = resolvedName,
+                url = cleanUrl,
+                updatedAt = updatedAtMs,
+                usage = usage,
+                customRules = existing?.customRules ?: emptyList(),
+                sendHwid = sendHwid,
+                announcement = announcement,
+                logo = headerLogo ?: existing?.logo,
+                background = headerBackground ?: existing?.background,
+                updateIntervalHours = updateIntervalHours,
+                supportUrl = supportUrl,
+                deviceStatus = deviceStatus,
+                protocolsHidden = protocolsHidden,
+                displayMode = displayMode,
             )
         }
 
@@ -415,9 +503,55 @@ class AppRepository(private val context: Context) {
             activeId to updated
         }
 
+    fun updateProfile(
+        profileId: String,
+        name: String,
+        url: String?,
+        updateIntervalHours: Int?,
+        sendHwid: Boolean,
+    ): Result<ProfileItem> = runCatching {
+        requireSafeId(profileId)
+        val cleanName = name.trim()
+        require(cleanName.isNotEmpty()) { "Profile name cannot be empty" }
+        withStorageLock {
+            val (activeId, profiles) = loadProfiles()
+            val existing = profiles.firstOrNull { it.id == profileId }
+                ?: throw IllegalArgumentException("Profile not found")
+            val isRemote = !existing.url.isNullOrBlank()
+            val resolvedUrl = if (isRemote) {
+                val cleanUrl = url?.trim().orEmpty()
+                val parsed = cleanUrl.toHttpUrlOrNull()
+                    ?: throw IllegalArgumentException("Invalid subscription URL")
+                require(parsed.scheme.equals("https", ignoreCase = true)) {
+                    "Subscription URL must start with https://"
+                }
+                require(parsed.username.isEmpty() && parsed.password.isEmpty()) {
+                    "Subscription URL must not contain embedded credentials"
+                }
+                require(!SafeImageLoader.isBlockedHostSyntax(parsed.host)) {
+                    "Blocked subscription host: ${parsed.host}"
+                }
+                cleanUrl
+            } else {
+                null
+            }
+            val cleanInterval = if (isRemote) sanitizeUpdateIntervalHours(updateIntervalHours) else null
+            val updatedItem = existing.copy(
+                name = cleanName,
+                url = resolvedUrl,
+                updateIntervalHours = cleanInterval,
+                sendHwid = if (isRemote) sendHwid else false,
+            )
+            val updatedList = profiles.map { if (it.id == profileId) updatedItem else it }
+            saveIndexLocked(activeId, updatedList)
+            updatedItem
+        }
+    }
+
     fun exportBackupJson(): String = withStorageLock {
         val settings = loadSettings()
         val (activeId, profiles) = loadProfiles()
+        val customThemes = loadCustomThemes()
         val contents = buildMap {
             for (p in profiles) {
                 readProfileYaml(p.id)?.let { put(p.id, it) }
@@ -429,6 +563,7 @@ class AppRepository(private val context: Context) {
                 activeProfileId = activeId,
                 profiles = profiles,
                 profileContents = contents,
+                customThemes = customThemes,
             ),
         )
     }
@@ -442,6 +577,7 @@ class AppRepository(private val context: Context) {
             .filter { isSafeId(it.id) }
             .distinctBy { it.id }
         val validIds = safeProfiles.map { it.id }.toSet()
+        val safeThemes = sanitizeBackupCustomThemes(bundle.customThemes, ::parseThemePackJson)
 
         withStorageLock {
             val cleanedSettings = bundle.settings.let { s ->
@@ -452,6 +588,10 @@ class AppRepository(private val context: Context) {
                 s.copy(customBackgroundPath = confined)
             }
             saveSettings(cleanedSettings)
+            for (pack in safeThemes) {
+                val outFile = File(themesDir, "${requireSafeId(pack.id)}.json")
+                writeAtomic(outFile, json.encodeToString(pack))
+            }
             for ((id, yaml) in bundle.profileContents) {
                 if (id in validIds && yaml.isNotBlank()) {
                     writeAtomic(profileYamlFile(id), yaml)
@@ -571,9 +711,7 @@ class AppRepository(private val context: Context) {
             val headersMap = fetched.headersMap
             val meta = NativeCore.safeParseSubscriptionMetadata(headersMap, raw)
                 ?: fallbackSubscriptionMetadata(headersMap)
-            val usage = meta.toSubscriptionUsage()
             val headerTitle = meta.title?.trim()?.takeIf { it.isNotEmpty() }
-            val announcement = meta.announce?.trim()?.takeIf { it.isNotEmpty() }
             val headerLogo = meta.profileLogo?.trim()?.takeIf { it.isValidLogoUrl() }
                 ?: (headersMap["profile-icon"] ?: headersMap["x-profile-icon"])?.takeIf { it.isValidLogoUrl() }
                 ?: extractYamlCommentLogo(raw)
@@ -603,17 +741,15 @@ class AppRepository(private val context: Context) {
 
                 writeAtomic(profileYamlFile(id), converted)
 
-                val item = ProfileItem(
+                val item = buildProfileFromMetadata(
                     id = id,
-                    name = resolvedName,
-                    url = cleanUrl,
-                    updatedAt = System.currentTimeMillis(),
-                    usage = usage,
-                    customRules = existing?.customRules ?: emptyList(),
+                    resolvedName = resolvedName,
+                    cleanUrl = cleanUrl,
                     sendHwid = sendHwid,
-                    announcement = announcement,
-                    logo = headerLogo ?: existing?.logo,
-                    background = headerBackground ?: existing?.background,
+                    meta = meta,
+                    headerLogo = headerLogo,
+                    headerBackground = headerBackground,
+                    existing = existing,
                 )
 
                 val updatedList = if (existing != null) {

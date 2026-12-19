@@ -371,12 +371,18 @@ internal fun QzyriumDestinationContent(
             onOpenServiceCheck = { viewModel.openAndRunServiceCheck() },
             onSelectServiceCheckTab = viewModel::selectServiceCheckTab,
             onCloseServiceCheck = viewModel::closeServiceCheck,
+            onOpenProviders = viewModel::openProvidersModal,
+            onCloseProviders = viewModel::closeProvidersModal,
+            onReloadProviders = viewModel::refreshProvidersList,
+            onRefreshProxyProvider = viewModel::refreshProxyProvider,
+            onRefreshRuleProvider = viewModel::refreshRuleProvider,
             onNotifyCopied = { viewModel.showToast(it) },
         )
         NavDestination.PROFILES -> ProfilesScreen(
             state = state,
             onSelectProfile = viewModel::selectProfile,
             onRefreshProfile = viewModel::refreshProfile,
+            onUpdateProfile = viewModel::updateProfileChecked,
             onDeleteProfile = viewModel::deleteProfile,
             onReadProfileYaml = viewModel::readProfileYamlAsync,
             onSaveProfileYaml = viewModel::saveProfileYamlChecked,
@@ -392,6 +398,7 @@ internal fun QzyriumDestinationContent(
             onCloseConnection = viewModel::closeConnection,
             onCloseAll = viewModel::closeAllConnections,
             onAddQuickRule = viewModel::addCustomRule,
+            onNotifyCopied = viewModel::showToast,
         )
         NavDestination.RULES -> RulesScreen(
             state = state,
@@ -432,6 +439,7 @@ internal fun QzyriumDestinationContent(
             onSetIpv6 = viewModel::setIpv6,
             onSetAllowLan = viewModel::setAllowLan,
             onSetAutoConnectBoot = viewModel::setAutoConnectOnBoot,
+            onSetAutoUpdateProfiles = viewModel::setAutoUpdateProfiles,
             onSetTvOverscan = viewModel::setTvOverscan,
             onSetSplitMode = viewModel::setSplitTunnelMode,
             onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
@@ -443,6 +451,7 @@ internal fun QzyriumDestinationContent(
             onSetLogLevel = viewModel::setLogLevel,
             onBuildActiveConfigPreview = viewModel::buildActiveConfigPreviewAsync,
             onSaveNetworkPorts = viewModel::updateNetworkPorts,
+            onSaveGeoDownloadMirror = viewModel::setGeoDownloadMirror,
             onUpdateGeoDatabase = viewModel::updateGeoDatabase,
             onExportBackup = onExportBackup,
             onImportBackup = onImportBackup,

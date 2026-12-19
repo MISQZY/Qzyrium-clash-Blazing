@@ -33,8 +33,10 @@ import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
+import com.qzyrium.vpn.data.ProxyProviderInfo
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.RuleEntry
+import com.qzyrium.vpn.data.RuleProviderInfo
 import com.qzyrium.vpn.data.ServiceCheckResultItem
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.ThemePreference
@@ -85,6 +87,12 @@ data class QzyriumUiState(
     val serviceCheckTab: String = "geocheck", // "geocheck" | "default"
     val serviceCheckIp: ExitIpInfo? = null,
     val serviceCheckResults: List<ServiceCheckResultItem> = emptyList(),
+    val providersModalOpen: Boolean = false,
+    val providersLoading: Boolean = false,
+    val proxyProviders: List<ProxyProviderInfo> = emptyList(),
+    val ruleProviders: List<RuleProviderInfo> = emptyList(),
+    val updatingProxyProviders: Set<String> = emptySet(),
+    val updatingRuleProviders: Set<String> = emptySet(),
     val geoFileSizes: Map<GeoDatabaseKind, Long> = emptyMap(),
     val geoUpdatingKinds: Set<GeoDatabaseKind> = emptySet(),
     val liveRules: List<RuleEntry> = emptyList(),
@@ -173,6 +181,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal var offlineProxiesJob: Job? = null
     internal var loadingAppsJob: Job? = null
     internal var serviceCheckJob: Job? = null
+    internal var providersLoadJob: Job? = null
+    internal var autoUpdateJob: Job? = null
+
+    @Volatile
+    internal var autoUpdateRanThisForegroundSession: Boolean = false
 
     @Volatile
     internal var lastConnectedSessionKey: String? = null
@@ -264,6 +277,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     startDashboardGlobePolling()
                 }
                 checkAppUpdate(silent = true)
+                maybeAutoUpdateStaleProfiles()
             } finally {
                 if (!_uiState.value.initialDataLoaded) {
                     _uiState.update { it.copy(initialDataLoaded = true) }
@@ -323,6 +337,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     globePollJob = null
                     serviceCheckJob?.cancel()
                     serviceCheckJob = null
+                    providersLoadJob?.cancel()
+                    providersLoadJob = null
                     _uiState.update {
                         it.copy(
                             connections = emptyList(),
@@ -333,6 +349,12 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                             serviceCheckIp = null,
                             serviceCheckRunning = false,
                             serviceCheckResults = emptyList(),
+                            providersModalOpen = false,
+                            providersLoading = false,
+                            proxyProviders = emptyList(),
+                            ruleProviders = emptyList(),
+                            updatingProxyProviders = emptySet(),
+                            updatingRuleProviders = emptySet(),
                         )
                     }
                     refreshOfflineProxies()
@@ -382,7 +404,15 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             } else if (dest == NavDestination.RULES && _uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
                 refreshLiveRules()
             }
+            if (_uiState.value.initialDataLoaded) {
+                maybeAutoUpdateStaleProfiles()
+            }
         } else {
+            autoUpdateRanThisForegroundSession = false
+            autoUpdateJob?.cancel()
+            autoUpdateJob = null
+            providersLoadJob?.cancel()
+            providersLoadJob = null
             stopTvWebImport()
             connectionsPollJob?.cancel()
             connectionsPollJob = null
@@ -404,6 +434,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     serviceCheckIp = null,
                     serviceCheckRunning = false,
                     serviceCheckResults = emptyList(),
+                    providersLoading = false,
+                    proxyProviders = emptyList(),
+                    ruleProviders = emptyList(),
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
@@ -639,6 +672,13 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun importSubscription(url: String, name: String?, sendHwid: Boolean = false) = performImportSubscription(url, name, sendHwid)
     fun importLocalYaml(name: String, yaml: String) = performImportLocalYaml(name, yaml)
     fun refreshProfile(profile: ProfileItem) = performRefreshProfile(profile)
+    suspend fun updateProfileChecked(
+        profileId: String,
+        name: String,
+        url: String?,
+        updateIntervalHours: Int?,
+        sendHwid: Boolean,
+    ): String? = performUpdateProfileChecked(profileId, name, url, updateIntervalHours, sendHwid)
     fun handleDeepLink(rawUri: String) = performHandleDeepLink(rawUri)
     fun dismissPendingDeepLink() {
         _uiState.update { it.copy(pendingDeepLinkUrl = null, pendingDeepLinkName = null) }
@@ -654,6 +694,11 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun testGroupDelays(groupName: String) = performTestGroupDelays(groupName)
     fun testAllGroupsDelays() = performTestAllGroupsDelays()
     fun refreshLiveProxies() = performRefreshLiveProxies()
+    fun openProvidersModal() = performOpenProvidersModal()
+    fun closeProvidersModal() = performCloseProvidersModal()
+    fun refreshProvidersList() = performRefreshProvidersList()
+    fun refreshProxyProvider(name: String) = performRefreshProxyProvider(name)
+    fun refreshRuleProvider(name: String) = performRefreshRuleProvider(name)
 
     // --- Rules (ViewModelRulesExt.kt) ---
     fun toggleRulePreset(presetId: String, specs: List<Triple<String, String, String>>) = performToggleRulePreset(presetId, specs)
@@ -731,6 +776,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun setIpv6(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(ipv6 = enabled) }
     fun setAllowLan(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(allowLan = enabled) }
     fun setAutoConnectOnBoot(enabled: Boolean) = updateSettings { it.copy(autoConnectOnBoot = enabled) }
+    fun setAutoUpdateProfiles(enabled: Boolean) = updateSettings { it.copy(autoUpdateProfiles = enabled) }
     fun setTvOverscan(enabled: Boolean) = updateSettings { it.copy(tvOverscanPadding = enabled) }
     fun setSplitTunnelMode(mode: SplitTunnelMode) = updateSettings(reloadVpn = true) { it.copy(splitTunnelMode = mode) }
     fun setDnsOverride(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(dnsOverrideEnabled = enabled) }
@@ -738,8 +784,14 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun setSnifferOverride(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(snifferOverrideEnabled = enabled) }
     fun setSnifferEnabled(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(snifferEnabled = enabled) }
     fun setDashboardSheetCollapsed(collapsed: Boolean) = updateSettings { it.copy(dashboardSheetCollapsed = collapsed) }
-    fun updateNetworkPorts(mixedPort: Int, controllerPort: Int, delayUrl: String, userAgent: String): Boolean =
-        performUpdateNetworkPorts(mixedPort, controllerPort, delayUrl, userAgent)
+    fun updateNetworkPorts(
+        mixedPort: Int,
+        controllerPort: Int,
+        delayUrl: String,
+        userAgent: String,
+        delayTimeoutMs: Int = _uiState.value.settings.delayTestTimeoutMs,
+    ): Boolean = performUpdateNetworkPorts(mixedPort, controllerPort, delayUrl, userAgent, delayTimeoutMs)
+    fun setGeoDownloadMirror(mirror: String): Boolean = performSetGeoDownloadMirror(mirror)
     suspend fun exportBackupJsonAsync(): String = performExportBackupJsonAsync()
     fun importBackupJson(raw: String) = performImportBackupJson(raw)
     fun updateGeoDatabase(kind: GeoDatabaseKind) = performUpdateGeoDatabase(kind)
@@ -763,6 +815,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         offlineProxiesJob?.cancel()
         loadingAppsJob?.cancel()
         serviceCheckJob?.cancel()
+        providersLoadJob?.cancel()
+        autoUpdateJob?.cancel()
         proxySelectJobs.values.forEach { it.cancel() }
         proxySelectJobs.clear()
         VpnIpcClient.unbind(getApplication())
