@@ -293,7 +293,7 @@ impl AppState {
         }
         self.core_restart_attempts = 0;
         let starting = self.core_status != CoreState::Running;
-        if starting && self.tun_enabled && !self.is_elevated {
+        if starting && self.tun_enabled && !self.can_use_tun {
             let title = cx.t("app", "adminPrivilegesRequired");
             let body = cx.t("app", "tunStartRequiresAdmin");
             self.push_rich_toast(Some(title), body, None, true, ToastKind::Warning, cx);
@@ -492,7 +492,7 @@ impl AppState {
     pub fn set_connection_routing(&mut self, routing: &str, cx: &mut Context<Self>) {
         let (tun, proxy) = match routing {
             "tun" => {
-                if !self.is_elevated {
+                if !self.can_use_tun {
                     let title = cx.t("app", "adminPrivilegesRequired");
                     let body = cx.t("networksettings", "tunRequiresAdmin");
                     self.push_rich_toast(Some(title), body, None, true, ToastKind::Warning, cx);

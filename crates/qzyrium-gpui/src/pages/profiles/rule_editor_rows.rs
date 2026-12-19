@@ -490,13 +490,12 @@ impl ProfilesPageView {
                                     });
                                     let from = drag.index;
                                     let to = orig_idx;
-                                    let insert_idx = if from < to { to.saturating_sub(1) } else { to };
-                                    if from == insert_idx {
+                                    if from == to {
                                         return;
                                     }
                                     st_drop.update(cx, |s, cx| {
                                         let len = s.visual_rules.len();
-                                        if from < len && insert_idx < len {
+                                        if from < len && to < len {
                                             let mut moved = s.visual_rules.remove(from);
                                             moved.is_moved = true;
                                             if moved.source_rule.is_none() {
@@ -505,13 +504,13 @@ impl ProfilesPageView {
                                                     .iter()
                                                     .rposition(|r| r.rule_type.eq_ignore_ascii_case("MATCH"))
                                                     .unwrap_or(s.visual_rules.len());
-                                                if insert_idx >= match_idx {
+                                                if to >= match_idx {
                                                     moved.position = Some("bottom".to_string());
                                                 } else {
                                                     moved.position = Some("top".to_string());
                                                 }
                                             }
-                                            s.visual_rules.insert(insert_idx, moved);
+                                            s.visual_rules.insert(to, moved);
                                             s.sync_rule_editor_dirty();
                                             cx.notify();
                                         }

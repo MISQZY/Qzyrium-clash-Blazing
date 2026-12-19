@@ -14,6 +14,9 @@ impl AppState {
         self.config_preview_open = false;
         self.config_preview_raw = Default::default();
         self.config_preview_yaml = Default::default();
+        if let Some(session) = self.bg_crop_session.take() {
+            let _ = std::fs::remove_file(session.preview_path);
+        }
         self.split_tunnel_open = false;
         self.proxies_ui.providers_open = false;
         self.proxies_ui.providers_list = Default::default();
@@ -194,6 +197,7 @@ impl AppState {
     }
 
     fn page_dialog(&self) -> Option<&'static str> {
+        if self.bg_crop_session.is_some() { return Some("bg-crop-backdrop"); }
         if self.config_preview_open { return Some("cfg-prev-backdrop"); }
         if self.split_tunnel_open { return Some("split-tunnel-backdrop"); }
         if self.proxies_ui.providers_open { return Some("providers-dialog-backdrop"); }
@@ -242,6 +246,11 @@ impl AppState {
     pub(super) fn finish_close(&mut self, id: &str) {
         match id {
             "whats-new-backdrop" => self.whats_new_open = false,
+            "bg-crop-backdrop" => {
+                if let Some(session) = self.bg_crop_session.take() {
+                    let _ = std::fs::remove_file(session.preview_path);
+                }
+            }
             "cfg-prev-backdrop" => {
                 self.config_preview_open = false;
                 self.config_preview_raw = Default::default();

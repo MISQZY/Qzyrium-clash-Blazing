@@ -231,10 +231,15 @@ impl SettingsPageView {
                         .hover(move |el| el.bg(p.destructive.opacity(0.15)))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            if !themes {
-                                state_del.update(cx, |s, cx| {
-                                    s.delete_custom_localization(id_del.clone(), appearance, cx);
-                                });
+                            let can_open = state_del.update(cx, |s, _| {
+                                if s.file_dialog_open {
+                                    false
+                                } else {
+                                    s.file_dialog_open = true;
+                                    true
+                                }
+                            });
+                            if !can_open {
                                 return;
                             }
                             let st = state_del.clone();
@@ -252,11 +257,16 @@ impl SettingsPageView {
                                     })
                                     .await
                                     .unwrap_or(false);
-                                if confirmed {
-                                    st.update(cx, |s, cx| {
-                                        s.delete_custom_theme(id_for_del, appearance, cx);
-                                    });
-                                }
+                                st.update(cx, |s, cx| {
+                                    s.file_dialog_open = false;
+                                    if confirmed {
+                                        if themes {
+                                            s.delete_custom_theme(id_for_del, appearance, cx);
+                                        } else {
+                                            s.delete_custom_localization(id_for_del, appearance, cx);
+                                        }
+                                    }
+                                });
                             })
                             .detach();
                         })

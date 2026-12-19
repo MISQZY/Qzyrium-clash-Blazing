@@ -131,9 +131,11 @@ impl AppState {
     }
 
     pub fn check_for_core_updates(&mut self, cx: &mut Context<Self>) {
-        if self.core_checking {
+        if self.core_checking || self.core_installing || self.busy {
             return;
         }
+        self.core_check_gen = self.core_check_gen.wrapping_add(1);
+        let check_gen = self.core_check_gen;
         self.core_checking = true;
         cx.notify();
 
@@ -150,9 +152,21 @@ impl AppState {
                 let source = resolve_core_source_from_settings(&settings_snapshot, None)?;
                 check_core_release_for_source(&installed, &source, &mirror).await
             },
-            |res, s, cx| {
+            move |res, s, cx| {
+                if s.core_check_gen != check_gen {
+                    return;
+                }
                 s.core_checking = false;
                 if let Some(info) = res {
+                    let active_ch = s.settings["kernel"]["channel"]
+                        .as_str()
+                        .unwrap_or("stable")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if active_ch == "local" || !active_ch.eq_ignore_ascii_case(&info.channel) {
+                        cx.notify();
+                        return;
+                    }
                     let avail = info.update_available;
                     let latest = info.latest_version.clone().unwrap_or_default();
                     s.core_update_info = Some(info);
@@ -174,15 +188,14 @@ impl AppState {
     }
 
     pub fn import_local_core_binary(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.core_installing {
+        if self.file_dialog_open || self.busy || self.core_installing {
             return;
         }
-        self.busy = true;
-        self.core_installing = true;
+        self.file_dialog_open = true;
         cx.notify();
         self.spawn_tokio_ok(
             cx,
-            |services| async move {
+            |_| async move {
                 let picked = tokio::task::spawn_blocking(|| {
                     #[allow(unused_mut)]
                     let mut dlg = rfd::FileDialog::new();
@@ -194,32 +207,70 @@ impl AppState {
                 })
                 .await
                 .map_err(|e| anyhow::anyhow!("File picker task failed: {e}"))?;
-                let Some(path) = picked else {
-                    return Ok(None);
-                };
-                let ver = services.hooks.import_local_core_binary(path).await?;
-                Ok(Some(ver))
+                Ok::<Option<PathBuf>, anyhow::Error>(picked)
             },
-            |res, s, cx| {
-                s.busy = false;
-                s.core_installing = false;
-                if let Some(Some(new_ver)) = res {
-                    s.core_version = new_ver.clone();
-                    s.core_update_info = None;
-                    s.save_settings_patch(json!({ "kernel": { "channel": "local" } }), cx);
-                    let msg = cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
-                    s.push_toast(msg, ToastKind::Success, cx);
+            |picked_res, s, cx| {
+                s.file_dialog_open = false;
+                let Some(Some(path)) = picked_res else {
+                    cx.notify();
+                    return;
+                };
+                if s.busy || s.core_installing {
+                    cx.notify();
+                    return;
                 }
-                s.drain_pending_reload(cx);
+                s.busy = true;
+                s.core_installing = true;
+                s.core_checking = false;
+                s.core_check_gen = s.core_check_gen.wrapping_add(1);
+                s.core_update_info = None;
                 cx.notify();
+                s.spawn_tokio_ok(
+                    cx,
+                    move |services| async move {
+                        services.hooks.import_local_core_binary(path).await
+                    },
+                    |res, s, cx| {
+                        s.busy = false;
+                        s.core_installing = false;
+                        if let Some(new_ver) = res {
+                            s.core_version = new_ver.clone();
+                            s.core_update_info = None;
+                            s.save_settings_patch(json!({ "kernel": { "channel": "local" } }), cx);
+                            if s.core_status == super::CoreState::Running {
+                                s.fetch_proxies(cx);
+                                s.fetch_rules(cx);
+                                s.fetch_connections(cx);
+                                s.recompute_globe_locations();
+                            }
+                            let msg = cx.t_args(
+                                "networksettings",
+                                "coreUpdated",
+                                &[("version", &new_ver)],
+                            );
+                            s.push_toast(msg, ToastKind::Success, cx);
+                        }
+                        s.drain_pending_reload(cx);
+                        cx.notify();
+                    },
+                );
             },
         );
     }
 
     pub fn install_core_update(&mut self, cx: &mut Context<Self>) {
+        let channel = self.settings["kernel"]["channel"]
+            .as_str()
+            .unwrap_or("stable")
+            .trim()
+            .to_ascii_lowercase();
+        if channel == "local" {
+            return;
+        }
         let Some(url) = self
             .core_update_info
             .as_ref()
+            .filter(|i| i.channel.eq_ignore_ascii_case(&channel))
             .and_then(|i| i.download_url.clone())
         else {
             return;
@@ -229,11 +280,9 @@ impl AppState {
         }
         self.busy = true;
         self.core_installing = true;
+        self.core_checking = false;
+        self.core_check_gen = self.core_check_gen.wrapping_add(1);
         cx.notify();
-        let channel = self.settings["kernel"]["channel"]
-            .as_str()
-            .unwrap_or("stable")
-            .to_string();
 
         self.spawn_tokio_ok(
             cx,
@@ -249,6 +298,12 @@ impl AppState {
                 if let Some(new_ver) = res {
                     s.core_version = new_ver.clone();
                     s.core_update_info = None;
+                    if s.core_status == super::CoreState::Running {
+                        s.fetch_proxies(cx);
+                        s.fetch_rules(cx);
+                        s.fetch_connections(cx);
+                        s.recompute_globe_locations();
+                    }
                     let msg = cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
                     s.push_toast(msg, ToastKind::Success, cx);
                 }
@@ -272,30 +327,53 @@ impl AppState {
         .to_string();
         self.busy = true;
         self.core_installing = true;
-        self.save_settings_patch(json!({ "kernel": { "channel": normalized } }), cx);
+        self.core_checking = false;
+        self.core_check_gen = self.core_check_gen.wrapping_add(1);
         self.core_update_info = None;
         cx.notify();
-        let ch = normalized.clone();
-        self.spawn_tokio(
+
+        let ch_for_switch = normalized.clone();
+        self.save_settings_patch_then(
+            json!({ "kernel": { "channel": normalized } }),
             cx,
-            move |services| async move { services.hooks.switch_core_channel(ch).await },
-            |res, s, cx| {
-                s.busy = false;
-                s.core_installing = false;
-                match res {
-                    Ok(ver) if ver == "not installed" => {
-                        s.core_version = ver;
-                        let msg = cx.t("networksettings", "coreChannelNotInstalled");
-                        s.push_toast(msg, ToastKind::Info, cx);
-                    }
-                    Ok(ver) if !ver.is_empty() => {
-                        s.core_version = ver;
-                    }
-                    Err(e) => s.push_toast(e.to_string(), ToastKind::Warning, cx),
-                    _ => {}
+            move |saved, s, cx| {
+                if !saved {
+                    s.busy = false;
+                    s.core_installing = false;
+                    s.drain_pending_reload(cx);
+                    cx.notify();
+                    return;
                 }
-                s.drain_pending_reload(cx);
-                cx.notify();
+                s.spawn_tokio(
+                    cx,
+                    move |services| async move {
+                        services.hooks.switch_core_channel(ch_for_switch).await
+                    },
+                    |res, s, cx| {
+                        s.busy = false;
+                        s.core_installing = false;
+                        match res {
+                            Ok(ver) if ver == "not installed" => {
+                                s.core_version = ver;
+                                let msg = cx.t("networksettings", "coreChannelNotInstalled");
+                                s.push_toast(msg, ToastKind::Info, cx);
+                            }
+                            Ok(ver) if !ver.is_empty() => {
+                                s.core_version = ver;
+                                if s.core_status == super::CoreState::Running {
+                                    s.fetch_proxies(cx);
+                                    s.fetch_rules(cx);
+                                    s.fetch_connections(cx);
+                                    s.recompute_globe_locations();
+                                }
+                            }
+                            Err(e) => s.push_toast(e.to_string(), ToastKind::Warning, cx),
+                            _ => {}
+                        }
+                        s.drain_pending_reload(cx);
+                        cx.notify();
+                    },
+                );
             },
         );
     }

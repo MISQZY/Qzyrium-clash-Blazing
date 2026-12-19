@@ -63,6 +63,7 @@ pub struct SettingsPageView {
     state: Entity<AppState>,
     expanded_groups: HashSet<&'static str>,
     loaded_tab: Option<NavTab>,
+    last_snapshot_gen: u64,
     tun_admin_prompt: bool,
     hub_scroll: ScrollHandle,
     last_tour_scroll_step: Option<usize>,
@@ -189,6 +190,7 @@ impl SettingsPageView {
             state,
             expanded_groups,
             loaded_tab: None,
+            last_snapshot_gen: 0,
             tun_admin_prompt: false,
             hub_scroll: ScrollHandle::new(),
             last_tour_scroll_step: None,
@@ -507,9 +509,13 @@ impl SettingsPageView {
 
 impl Render for SettingsPageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = self.state.read(cx).active_tab;
-        if self.loaded_tab != Some(tab) {
+        let (tab, snap_gen) = {
+            let s = self.state.read(cx);
+            (s.active_tab, s.settings_snapshot_gen)
+        };
+        if self.loaded_tab != Some(tab) || self.last_snapshot_gen != snap_gen {
             self.loaded_tab = Some(tab);
+            self.last_snapshot_gen = snap_gen;
             self.sync_inputs_from_settings(window, cx);
         }
 

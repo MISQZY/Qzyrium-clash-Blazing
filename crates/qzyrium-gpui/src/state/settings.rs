@@ -33,6 +33,7 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
+        self.settings_snapshot_gen = self.settings_snapshot_gen.wrapping_add(1);
         self.settings = settings.clone();
         self.mode = TunnelMode::from_setting(settings["kernel"]["mode"].as_str().unwrap_or("rule"));
         self.tun_enabled = settings["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
@@ -205,9 +206,13 @@ impl AppState {
     ) {
         self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
         let gen = self.settings_save_gen;
+        let write_lock = self.settings_write_lock.clone();
         self.spawn_tokio_ok(
             cx,
-            move |services| async move { services.settings.update_value(patch).await },
+            move |services| async move {
+                let _guard = write_lock.lock().await;
+                services.settings.update_value(patch).await
+            },
             move |res, s, cx| {
                 let saved = res.is_some();
                 if let Some(v) = res {

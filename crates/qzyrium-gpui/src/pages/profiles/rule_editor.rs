@@ -387,7 +387,7 @@ impl ProfilesPageView {
                         "re-save",
                         cx.t("profiles", "saveAndApply"),
                         DialogBtnTone::Primary,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             this.rule_discard_confirm = false;
                             let has_error_or_quarantine = {
                                 let s = this.state.read(cx);
@@ -421,6 +421,12 @@ impl ProfilesPageView {
                                     }
                                 }
                             } else {
+                                // Commit any open inline edit before saving so changes aren't silently dropped
+                                if let Some(edit_id) = this.editing_rule_id.clone() {
+                                    if !this.apply_inline_rule_edit(&edit_id, window, cx) {
+                                        return;
+                                    }
+                                }
                                 st_save.update(cx, |s, cx| s.save_profile_visual_rules(cx));
                             }
                         }),

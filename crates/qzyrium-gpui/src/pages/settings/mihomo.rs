@@ -2,9 +2,9 @@ use super::{SettingsPageView, persist_capture_settings, subpage_footer_bar, subp
 use crate::components::form::{
     accent_chip, field_block, setting_row, settings_input, settings_select, toggle_pill,
 };
-use crate::components::{lucide_icon, page_spacing, spinning_icon};
+use crate::components::{app_tooltip, lucide_icon, page_spacing, spinning_icon};
 use crate::i18n::ActiveI18n;
-use crate::state::{NavTab, ToastKind};
+use crate::state::{CoreState, NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -19,7 +19,11 @@ impl SettingsPageView {
         let p = cx.palette().clone();
         let appearance = window.appearance();
         let s = self.state.read(cx);
-        let channel = s.settings["kernel"]["channel"].as_str().unwrap_or("stable").to_string();
+        let channel = s.settings["kernel"]["channel"]
+            .as_str()
+            .unwrap_or("stable")
+            .trim()
+            .to_ascii_lowercase();
         let log_level = s.settings["kernel"]["logLevel"].as_str().unwrap_or("info").to_string();
         let allow_lan = s.settings["kernel"]["allowLan"].as_bool().unwrap_or(false);
         let ipv6 = s.settings["kernel"]["ipv6"].as_bool().unwrap_or(false);
@@ -32,10 +36,20 @@ impl SettingsPageView {
         let k_tcp_conc = kopts["tcp-concurrent"].as_bool().unwrap_or(false);
         let k_find_proc = kopts["find-process-mode"].as_str().unwrap_or("strict").to_string();
         let adv_core_open = self.expanded_groups.contains("adv_core");
-        let core_ver = s.core_version.clone();
+        let core_running = s.core_status == CoreState::Running;
+        let core_ver_raw = s.core_version.clone();
+        let core_ver = if core_ver_raw == "not installed" && core_running {
+            cx.t("networksettings", "coreChannelNotInstalledRunning")
+        } else if core_ver_raw == "not installed" {
+            cx.t("networksettings", "coreChannelNotInstalled")
+        } else {
+            core_ver_raw
+        };
         let core_info = s.core_update_info.clone();
         let checking = s.core_checking;
         let installing = s.core_installing;
+        let busy = s.busy;
+        let core_actions_busy = busy || installing;
         let eff = s.effective_core.clone();
 
         let st_back = self.state.clone();
@@ -91,19 +105,33 @@ impl SettingsPageView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .child(
+                            .gap(px(10.0))
+                            .child({
+                                let ver_tip = core_ver.clone();
                                 div()
+                                    .flex_1()
+                                    .min_w(px(180.0))
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
                                     .child(div().text_sm().font_semibold().text_color(p.foreground).child(cx.t("networksettings", "coreChannelTitle")))
-                                    .child(div().text_xs().font_family("Consolas").text_color(p.muted_foreground).child(core_ver)),
-                            )
+                                    .child(
+                                        div()
+                                            .id("core-ver-label")
+                                            .text_xs()
+                                            .font_family("Consolas")
+                                            .text_color(p.muted_foreground)
+                                            .truncate()
+                                            .tooltip(app_tooltip(ver_tip))
+                                            .child(core_ver),
+                                    )
+                            })
                             .child({
                                 let st_c = self.state.clone();
-                                settings_select(
+                                let sel = settings_select(
                                     "set-core-channel",
                                     channel.clone(),
                                     vec![
@@ -116,7 +144,11 @@ impl SettingsPageView {
                                     move |val, cx| {
                                         st_c.update(cx, |s, cx| s.switch_core_channel(val.to_string(), cx));
                                     },
-                                )
+                                );
+                                div()
+                                    .flex_shrink_0()
+                                    .when(core_actions_busy, |d| d.opacity(0.6))
+                                    .child(sel)
                             }),
                     )
                     .when(channel == "custom", |card| {
@@ -124,6 +156,7 @@ impl SettingsPageView {
                             div()
                                 .flex()
                                 .flex_wrap()
+                                .items_end()
                                 .gap(px(8.0))
                                 .child(
                                     div()
@@ -150,16 +183,19 @@ impl SettingsPageView {
                             .items_center()
                             .gap(px(8.0))
                             .when(channel != "local", |row| {
+                                let check_disabled = checking || core_actions_busy;
                                 row.child(
                                     div()
                                         .id("core-check-upd")
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
                                         .child(spinning_icon(
                                             "core-update-spin",
                                             "refresh-cw",
-                                            checking || installing,
+                                            checking,
                                             px(14.0),
                                             p.muted_foreground,
                                         ))
@@ -169,17 +205,33 @@ impl SettingsPageView {
                                         .bg(p.muted)
                                         .text_xs()
                                         .text_color(p.foreground)
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .when(check_disabled, |d| d.opacity(0.6))
+                                        .when(!check_disabled, |d| d.cursor_pointer().hover(move |s| s.bg(p.border)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if check_disabled {
+                                                return;
+                                            }
                                             let repo = this.core_custom_repo_input.read(cx).value().trim().to_string();
                                             let prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
                                             let tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
                                             this.state.update(cx, |s, cx| {
-                                                if s.settings["kernel"]["channel"].as_str() == Some("custom") {
-                                                    s.settings["kernel"]["coreCustomRepo"] = json!(repo);
-                                                    s.settings["kernel"]["coreCustomAssetPrefix"] = json!(prefix);
-                                                    s.settings["kernel"]["coreCustomTag"] = json!(tag);
-                                                    s.save_settings_patch(
+                                                let active_ch = s.settings["kernel"]["channel"]
+                                                    .as_str()
+                                                    .unwrap_or("stable")
+                                                    .trim()
+                                                    .to_ascii_lowercase();
+                                                if active_ch == "custom" {
+                                                    if let Err(err) = qzyrium_core::updater::resolve_core_source(
+                                                        "custom",
+                                                        Some(&repo),
+                                                        Some(&prefix),
+                                                        Some(&tag),
+                                                    ) {
+                                                        s.push_toast(err.to_string(), ToastKind::Error, cx);
+                                                        return;
+                                                    }
+                                                    s.core_update_info = None;
+                                                    s.save_settings_patch_then(
                                                         json!({
                                                             "kernel": {
                                                                 "coreCustomRepo": repo,
@@ -188,9 +240,15 @@ impl SettingsPageView {
                                                             }
                                                         }),
                                                         cx,
+                                                        |saved, s, cx| {
+                                                            if saved {
+                                                                s.check_for_core_updates(cx);
+                                                            }
+                                                        },
                                                     );
+                                                } else {
+                                                    s.check_for_core_updates(cx);
                                                 }
-                                                s.check_for_core_updates(cx);
                                             });
                                         }))
                                         .child(if checking {
@@ -203,6 +261,8 @@ impl SettingsPageView {
                             .child(
                                 div()
                                     .id("core-import-local")
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
@@ -212,18 +272,27 @@ impl SettingsPageView {
                                     .bg(p.muted)
                                     .text_xs()
                                     .text_color(p.foreground)
-                                    .cursor_pointer()
+                                    .when(core_actions_busy, |d| d.opacity(0.6))
+                                    .when(!core_actions_busy, |d| d.cursor_pointer().hover(move |s| s.bg(p.border)))
                                     .on_click(move |_, _, cx| {
-                                        st_imp_bin.update(cx, |s, cx| s.import_local_core_binary(cx));
+                                        if !core_actions_busy {
+                                            st_imp_bin.update(cx, |s, cx| s.import_local_core_binary(cx));
+                                        }
                                     })
                                     .child(lucide_icon("upload", px(13.0), p.muted_foreground))
                                     .child(cx.t("networksettings", "importLocalCoreBinary")),
                             )
                             .when_some(core_info, |row, info| {
-                                if info.update_available && info.download_url.is_some() {
+                                if channel != "local"
+                                    && info.channel.eq_ignore_ascii_case(&channel)
+                                    && info.update_available
+                                    && info.download_url.is_some()
+                                {
                                     row.child(
                                         div()
                                             .id("core-install-upd")
+                                            .max_w_full()
+                                            .truncate()
                                             .px(px(12.0))
                                             .py(px(6.0))
                                             .rounded(px(7.0))
@@ -231,8 +300,13 @@ impl SettingsPageView {
                                             .text_xs()
                                             .font_medium()
                                             .text_color(p.primary_foreground)
-                                            .cursor_pointer()
-                                            .on_click(move |_, _, cx| st_inst.update(cx, |s, cx| s.install_core_update(cx)))
+                                            .when(core_actions_busy, |d| d.opacity(0.65))
+                                            .when(!core_actions_busy, |d| d.cursor_pointer())
+                                            .on_click(move |_, _, cx| {
+                                                if !core_actions_busy {
+                                                    st_inst.update(cx, |s, cx| s.install_core_update(cx));
+                                                }
+                                            })
                                             .child(if installing {
                                                 cx.t("networksettings", "downloadingCoreBinary")
                                             } else {
@@ -382,8 +456,10 @@ impl SettingsPageView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
+                            .items_end()
                             .gap(px(10.0))
-                            .child(div().flex_1().min_w(px(0.)).child(field_block(&p, cx.t("networksettings", "coreDownloadMirror"), &self.mirror_input)))
+                            .child(div().flex_1().min_w(px(200.)).child(field_block(&p, cx.t("networksettings", "coreDownloadMirror"), &self.mirror_input)))
                             .child(div().w(px(180.0)).child(field_block(&p, cx.t("networksettings", "subscriptionTimeout"), &self.sub_timeout_input))),
                     )
                     // Mirror preset chips
@@ -480,13 +556,13 @@ impl SettingsPageView {
                                             ),
                                         ))
                                         .child(
-                                            div().flex().flex_wrap().gap(px(8.0))
+                                            div().flex().flex_wrap().items_end().gap(px(8.0))
                                                 .child(div().flex_1().min_w(px(150.0)).child(field_block(&p, cx.t("networksettings", "coreInterfaceName"), &self.core_iface_input)))
                                                 .child(div().flex_1().min_w(px(150.0)).child(field_block(&p, cx.t("networksettings", "coreClientFingerprint"), &self.core_fp_input)))
                                                 .child(div().flex_1().min_w(px(140.0)).child(field_block(&p, cx.t("networksettings", "coreBindAddress"), &self.core_bind_addr_input))),
                                         )
                                         .child(
-                                            div().flex().flex_wrap().gap(px(8.0))
+                                            div().flex().flex_wrap().items_end().gap(px(8.0))
                                                 .child(div().w(px(135.0)).child(field_block(&p, cx.t("networksettings", "coreHttpPort"), &self.core_http_port_input)))
                                                 .child(div().w(px(135.0)).child(field_block(&p, cx.t("networksettings", "coreSocksPort"), &self.core_socks_port_input)))
                                                 .child(div().w(px(145.0)).child(field_block(&p, cx.t("networksettings", "coreKeepAliveIdle"), &self.core_ka_idle_input)))
@@ -505,8 +581,31 @@ impl SettingsPageView {
                 "core-reset-btn",
                 cx.t("networksettings", "resetSection"),
                 cx.listener(move |this, _, _, cx| {
+                    // Only reset Mihomo subpage fields — never wipe TUN, DNS, Sniffer, Resources, mode, or channel!
                     let def_k = qzyrium_core::settings::default_app_config_json()["kernel"].clone();
-                    this.reset_settings_section(json!({ "kernel": def_k }), appearance, cx, |s, cx| {
+                    let scoped = json!({
+                        "kernel": {
+                            "mixedPort": def_k["mixedPort"],
+                            "controllerPort": def_k["controllerPort"],
+                            "controllerSecret": def_k["controllerSecret"],
+                            "logLevel": def_k["logLevel"],
+                            "allowLan": def_k["allowLan"],
+                            "ipv6": def_k["ipv6"],
+                            "inheritMixedPort": def_k["inheritMixedPort"],
+                            "inheritLogLevel": def_k["inheritLogLevel"],
+                            "mirrorRuleProviders": def_k["mirrorRuleProviders"],
+                            "geoAutoUpdate": def_k["geoAutoUpdate"],
+                            "coreDownloadMirror": def_k["coreDownloadMirror"],
+                            "coreCustomRepo": def_k["coreCustomRepo"],
+                            "coreCustomAssetPrefix": def_k["coreCustomAssetPrefix"],
+                            "coreCustomTag": def_k["coreCustomTag"],
+                            "subscriptionTimeoutSeconds": def_k["subscriptionTimeoutSeconds"],
+                            "options": def_k["options"],
+                        }
+                    });
+                    this.reset_settings_section(scoped, appearance, cx, |s, cx| {
+                        s.core_update_info = None;
+                        s.core_check_gen = s.core_check_gen.wrapping_add(1);
                         s.reload_core_if_running(cx);
                     });
                 }),
@@ -602,19 +701,56 @@ impl SettingsPageView {
                     let custom_prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
                     let custom_tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
                     this.state.update(cx, |s, cx| {
-                        s.save_and_reload(json!({
-                            "kernel": {
-                                "mixedPort": mp,
-                                "controllerPort": cp,
-                                "controllerSecret": sec,
-                                "coreDownloadMirror": mir,
-                                "coreCustomRepo": custom_repo,
-                                "coreCustomAssetPrefix": custom_prefix,
-                                "coreCustomTag": custom_tag,
-                                "subscriptionTimeoutSeconds": to,
-                                "options": opts
+                        let cur_k = &s.settings["kernel"];
+                        let active_ch = cur_k["channel"]
+                            .as_str()
+                            .unwrap_or("stable")
+                            .trim()
+                            .to_ascii_lowercase();
+                        let runtime_changed = cur_k["mixedPort"].as_u64() != Some(mp as u64)
+                            || cur_k["controllerPort"].as_u64() != Some(cp as u64)
+                            || cur_k["controllerSecret"].as_str().unwrap_or("") != sec
+                            || cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir
+                            || cur_k["subscriptionTimeoutSeconds"].as_u64() != Some(to)
+                            || cur_k["options"] != json!(opts);
+                        let mut kernel_patch = serde_json::Map::new();
+                        kernel_patch.insert("mixedPort".into(), json!(mp));
+                        kernel_patch.insert("controllerPort".into(), json!(cp));
+                        kernel_patch.insert("controllerSecret".into(), json!(sec));
+                        kernel_patch.insert("coreDownloadMirror".into(), json!(mir));
+                        kernel_patch.insert("subscriptionTimeoutSeconds".into(), json!(to));
+                        kernel_patch.insert("options".into(), json!(opts));
+                        let mut source_changed =
+                            cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir;
+                        if active_ch == "custom" {
+                            if cur_k["coreCustomRepo"].as_str().unwrap_or("") != custom_repo
+                                || cur_k["coreCustomAssetPrefix"].as_str().unwrap_or("") != custom_prefix
+                                || cur_k["coreCustomTag"].as_str().unwrap_or("") != custom_tag
+                            {
+                                source_changed = true;
                             }
-                        }), cx);
+                            kernel_patch.insert("coreCustomRepo".into(), json!(custom_repo));
+                            kernel_patch.insert("coreCustomAssetPrefix".into(), json!(custom_prefix));
+                            kernel_patch.insert("coreCustomTag".into(), json!(custom_tag));
+                        }
+                        if source_changed {
+                            s.core_update_info = None;
+                            s.core_check_gen = s.core_check_gen.wrapping_add(1);
+                        }
+                        let patch = json!({ "kernel": Value::Object(kernel_patch) });
+                        if runtime_changed {
+                            s.save_and_reload(patch, cx);
+                        } else {
+                            s.save_settings_patch_then(patch, cx, |saved, s, cx| {
+                                if saved {
+                                    s.push_toast(
+                                        cx.t("networksettings", "changesSaved"),
+                                        ToastKind::Success,
+                                        cx,
+                                    );
+                                }
+                            });
+                        }
                     });
                 }),
             ))

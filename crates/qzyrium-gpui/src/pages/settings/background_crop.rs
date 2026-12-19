@@ -109,17 +109,17 @@ impl SettingsPageView {
         };
         let sidebar_w = match sb_pos {
             SidebarPosition::Left | SidebarPosition::Right => {
-                if sb_collapsed { 72.0 } else { 228.0 }
+                if sb_collapsed { 64.0 } else { 256.0 }
             }
             SidebarPosition::Top | SidebarPosition::Bottom => 0.0,
         };
         let avail_w = (win_w - sidebar_w - 32.0).max(380.0);
-        let avail_h = (win_h - 112.0).max(360.0);
+        let avail_h = (win_h - 112.0).max(340.0);
 
         let img_w = session.width.max(1) as f32;
         let img_h = session.height.max(1) as f32;
         let max_stage_w = (avail_w - 72.0).clamp(240.0, 580.0);
-        let max_stage_h = (avail_h - 210.0).clamp(150.0, 340.0);
+        let max_stage_h = (avail_h - 245.0).clamp(120.0, 320.0);
         let scale = (max_stage_w / img_w).min(max_stage_h / img_h);
         let stage_w = (img_w * scale).max(60.0);
         let stage_h = (img_h * scale).max(60.0);
@@ -493,7 +493,8 @@ impl SettingsPageView {
                 ],
             ));
 
-        modal_backdrop("bg-crop-backdrop", None, panel)
+        let closing_dialog = self.state.read(cx).closing_dialog;
+        modal_backdrop("bg-crop-backdrop", closing_dialog, panel)
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.crop_drag.is_some() {
                     this.update_crop_from_drag(ev.position);

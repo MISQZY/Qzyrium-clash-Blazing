@@ -204,6 +204,7 @@ impl SettingsPageView {
                         c.child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(8.0))
@@ -299,7 +300,14 @@ impl SettingsPageView {
                                     .text_color(p.foreground)
                                     .child(cx.t("networksettings", "mihomoCoreVersion")),
                             )
-                            .child(
+                            .child({
+                                let channel_label = match core_channel.trim().to_ascii_lowercase().as_str() {
+                                    "alpha" => cx.t("networksettings", "channelAlpha"),
+                                    "prizrak" => cx.t("networksettings", "channelPrizrak"),
+                                    "custom" => cx.t("networksettings", "channelCustom"),
+                                    "local" => cx.t("networksettings", "channelLocal"),
+                                    _ => cx.t("networksettings", "channelStable"),
+                                };
                                 div()
                                     .px(px(6.0))
                                     .py(px(1.0))
@@ -307,8 +315,8 @@ impl SettingsPageView {
                                     .bg(p.muted)
                                     .text_size(px(10.0))
                                     .text_color(p.muted_foreground)
-                                    .child(core_channel),
-                            ),
+                                    .child(channel_label)
+                            }),
                     )
                     .child(
                         div()

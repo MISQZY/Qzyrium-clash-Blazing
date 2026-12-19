@@ -359,7 +359,7 @@ impl ProfilesPageView {
         rule_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let rule_type_name = self.edit_rule_type.trim().to_string();
         let is_known_type = RULE_DEFINITIONS
             .iter()
@@ -378,14 +378,14 @@ impl ProfilesPageView {
             if let Err(err) = validate_rule_payload(&rule_type_name, &payload) {
                 self.state
                     .update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
-                return;
+                return false;
             }
         }
         let proxy = self.edit_rule_proxy.trim().to_string();
         if let Err(err) = validate_rule_proxy(&proxy) {
             self.state
                 .update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
-            return;
+            return false;
         }
         let mut additional_params = Vec::new();
         if self.edit_rule_no_resolve && supports_no_resolve(&rule_type_name) {
@@ -453,5 +453,6 @@ impl ProfilesPageView {
             closing_id.or_else(|| Some(rule_id.to_string())),
             cx,
         );
+        true
     }
 }

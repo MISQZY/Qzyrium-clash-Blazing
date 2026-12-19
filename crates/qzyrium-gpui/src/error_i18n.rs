@@ -5,6 +5,7 @@ pub fn is_admin_required_error(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
     lower.contains("administrator")
         || lower.contains("elevation")
+        || lower.contains("cancelled uac")
         || lower.contains("access is denied")
         || lower.contains("администратор")
         || lower.contains("отказано в доступе")
@@ -416,8 +417,36 @@ pub fn localize_error_message(raw: &str, i18n: &I18n) -> String {
         "Selected background path is not a regular file" => {
             return i18n.t("networksettings", "errBackgroundNotFile");
         }
-        "coreDownloadMirror must start with https://" => {
+        "coreDownloadMirror must start with https://"
+        | "coreDownloadMirror must be a valid https:// URL"
+        | "coreDownloadMirror must be a public https:// URL"
+        | "coreDownloadMirror must not include credentials, query, or fragment"
+        | "coreDownloadMirror contains invalid control characters" => {
             return i18n.t("networksettings", "errMirrorHttps");
+        }
+        "coreCustomRepo must be a valid GitHub 'owner/repo'" => {
+            return i18n.t("networksettings", "errCoreCustomRepo");
+        }
+        "coreCustomAssetPrefix contains invalid characters" => {
+            return i18n.t("networksettings", "errCoreCustomPrefix");
+        }
+        "coreCustomTag contains invalid characters" => {
+            return i18n.t("networksettings", "errCoreCustomTag");
+        }
+        "Local core channel uses a user-imported binary, not GitHub releases" => {
+            return i18n.t("networksettings", "errCoreLocalChannel");
+        }
+        "Invalid Mihomo-compatible core binary (failed `-v` check)" => {
+            return i18n.t("networksettings", "errCoreInvalidBinary");
+        }
+        "Selected core path is not a regular file" => {
+            return i18n.t("networksettings", "errCoreNotFile");
+        }
+        "Selected core binary size is invalid (max 200 MiB)" => {
+            return i18n.t("networksettings", "errCoreBinaryTooLarge");
+        }
+        "User cancelled UAC or failed to launch qzyrium-service installer" => {
+            return i18n.t("networksettings", "errUacCancelled");
         }
         "delayTestUrl must start with http:// or https://" => {
             return i18n.t("networksettings", "errDelayUrlScheme");
@@ -432,6 +461,18 @@ pub fn localize_error_message(raw: &str, i18n: &I18n) -> String {
             return i18n.t("networksettings", "errSysProxyHostInvalid");
         }
         _ => {}
+    }
+    if trimmed.starts_with("Invalid custom core GitHub repository") {
+        return i18n.t("networksettings", "errCoreCustomRepo");
+    }
+    if trimmed.starts_with("Invalid custom core asset prefix") {
+        return i18n.t("networksettings", "errCoreCustomPrefix");
+    }
+    if trimmed.starts_with("Invalid custom core release tag") {
+        return i18n.t("networksettings", "errCoreCustomTag");
+    }
+    if trimmed.contains("User cancelled UAC") {
+        return i18n.t("networksettings", "errUacCancelled");
     }
     if trimmed.starts_with("Unsupported background image format") {
         return i18n.t("networksettings", "errBackgroundUnsupportedFormat");

@@ -119,9 +119,14 @@ impl AppState {
     }
 
     pub fn save_profile_visual_rules(&mut self, cx: &mut Context<Self>) {
+        if self.rule_editor_saving {
+            return;
+        }
         let Some(profile_id) = self.profiles_ui.rule_editor_profile_id.clone() else {
             return;
         };
+        self.rule_editor_saving = true;
+        cx.notify();
         normalize_moved_flags(&mut self.visual_rules, &self.visual_base_rules);
         let overrides = to_custom_rules(&self.visual_rules);
         let is_active = self.profiles_ui.active_id.as_deref() == Some(profile_id.as_str());
@@ -144,6 +149,7 @@ impl AppState {
                 Ok::<(ProfileItem, usize), anyhow::Error>((updated, quarantined_count))
             },
             move |res, s, cx| {
+                s.rule_editor_saving = false;
                 match res {
                     Ok((updated, quarantined_count)) => {
                         let merged =

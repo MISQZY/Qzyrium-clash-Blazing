@@ -49,11 +49,13 @@ pub struct AppState {
     pub tun_enabled: bool,
     pub sys_proxy_enabled: bool,
     pub is_elevated: bool,
+    pub can_use_tun: bool,
     pub restarting_as_admin: bool,
     pub core_version: String,
     pub core_update_info: Option<CoreVersionInfo>,
     pub core_checking: bool,
     pub core_installing: bool,
+    pub(crate) core_check_gen: u64,
     pub core_restart_attempts: u32,
     pub app_update_version: Option<String>,
     pub app_update_url: Option<String>,
@@ -117,6 +119,7 @@ pub struct AppState {
     pub visual_rules_initial_fingerprint: u64,
     pub rule_editor_targets: Vec<String>,
     pub rule_editor_dirty: bool,
+    pub rule_editor_saving: bool,
     pub rule_editor_error: Option<String>,
 
     // Logs (dual source, O(1) ring buffer)
@@ -154,8 +157,10 @@ pub struct AppState {
     // Async safety / generation / re-entry guards
     modal_open_gen: u64,
     settings_save_gen: u64,
+    pub(crate) settings_snapshot_gen: u64,
+    settings_write_lock: Arc<tokio::sync::Mutex<()>>,
     session_gen: u64,
-    file_dialog_open: bool,
+    pub(crate) file_dialog_open: bool,
     geodata_downloading: HashSet<String>,
 }
 
@@ -164,6 +169,7 @@ impl EventEmitter<StateChanged> for AppState {}
 impl AppState {
     pub fn new(services: Arc<CoreServices>, _cx: &mut Context<Self>) -> Self {
         let is_elevated = services.hooks.is_elevated();
+        let can_use_tun = services.hooks.can_use_tun();
         let custom_themes: Vec<CustomThemePack> = ThemeStore::new(&services.data_dir)
             .load_all()
             .into_iter()
@@ -186,11 +192,13 @@ impl AppState {
             tun_enabled: false,
             sys_proxy_enabled: false,
             is_elevated,
+            can_use_tun,
             restarting_as_admin: false,
             core_version: String::new(),
             core_update_info: None,
             core_checking: false,
             core_installing: false,
+            core_check_gen: 0,
             core_restart_attempts: 0,
             app_update_version: None,
             app_update_url: None,
@@ -254,6 +262,7 @@ impl AppState {
                 "PROXY".into(),
             ],
             rule_editor_dirty: false,
+            rule_editor_saving: false,
             rule_editor_error: None,
             logs: VecDeque::with_capacity(512),
             app_logs: VecDeque::with_capacity(256),
@@ -284,6 +293,8 @@ impl AppState {
             emoji_paths: HashMap::new(),
             modal_open_gen: 0,
             settings_save_gen: 0,
+            settings_snapshot_gen: 0,
+            settings_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             session_gen: 0,
             file_dialog_open: false,
             geodata_downloading: HashSet::new(),
