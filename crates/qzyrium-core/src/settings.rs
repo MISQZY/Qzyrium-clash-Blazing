@@ -91,6 +91,7 @@ pub fn default_app_config_json() -> Value {
             "coreCustomAssetPrefix": "",
             "coreCustomTag": "",
             "mirrorRuleProviders": false,
+            "geoAutoUpdate": true,
             "subscriptionTimeoutSeconds": 60,
             "options": {},
             "dns": null,

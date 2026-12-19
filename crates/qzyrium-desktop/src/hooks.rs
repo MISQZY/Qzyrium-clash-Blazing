@@ -6,7 +6,7 @@ use crate::win_sys;
 use anyhow::Result;
 use qzyrium_core::service_check::run_service_checks_isolated;
 use qzyrium_core::updater::{
-    download_and_install_core_for_source, resolve_core_source_from_settings,
+    download_and_install_core_for_source_with_proxy, resolve_core_source_from_settings,
 };
 use qzyrium_core::{
     ActiveConfigBuilder, MihomoApiClient, ProfileManager, ProxyIpInfo, ServiceCheckResult,
@@ -72,7 +72,7 @@ fn rename_with_retry(src: &std::path::Path, dst: &std::path::Path) -> Result<()>
             Ok(()) => return Ok(()),
             Err(err) if std::time::Instant::now() < deadline => {
                 let is_lock = err.kind() == std::io::ErrorKind::PermissionDenied
-                    || matches!(err.raw_os_error(), Some(5 | 32 | 33));
+                    || (cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33)));
                 if !is_lock {
                     return Err(err.into());
                 }
@@ -204,16 +204,34 @@ impl DesktopBridgeHooks {
     }
 
     pub(crate) async fn is_any_core_running(&self) -> bool {
-        self.is_any_core_running_with_clear(true).await
+        self.is_any_core_running_with_clear(true, None).await
     }
 
-    async fn is_any_core_running_with_clear(&self, allow_clear: bool) -> bool {
+    async fn is_any_core_running_with_clear(
+        &self,
+        allow_clear: bool,
+        expected_epoch: Option<u64>,
+    ) -> bool {
+        let can_clear = || {
+            if !allow_clear {
+                return false;
+            }
+            if let Some(exp) = expected_epoch {
+                self.operation.try_lock().is_ok()
+                    && self
+                        .core_epoch_counter
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                        == exp
+            } else {
+                true
+            }
+        };
         #[cfg(windows)]
         if self.using_service.load(std::sync::atomic::Ordering::SeqCst) {
             match qzyrium_service::client::status().await {
                 Ok(s) if s.core_running => return true,
                 Ok(_) => {
-                    if allow_clear {
+                    if can_clear() {
                         self.using_service
                             .store(false, std::sync::atomic::Ordering::SeqCst);
                         self.mark_core_stopped();
@@ -226,7 +244,7 @@ impl DesktopBridgeHooks {
                     match qzyrium_service::client::status().await {
                         Ok(s) if s.core_running => return true,
                         Ok(_) => {
-                            if allow_clear {
+                            if can_clear() {
                                 self.using_service
                                     .store(false, std::sync::atomic::Ordering::SeqCst);
                                 self.mark_core_stopped();
@@ -239,7 +257,7 @@ impl DesktopBridgeHooks {
                                 return true;
                             }
                             warn!("TUN service unreachable ({second_err}) and controller down");
-                            if allow_clear {
+                            if can_clear() {
                                 self.using_service
                                     .store(false, std::sync::atomic::Ordering::SeqCst);
                                 self.mark_core_stopped();
@@ -251,24 +269,27 @@ impl DesktopBridgeHooks {
             }
         }
         let running = self.supervisor.is_running().await;
-        if allow_clear && !running && self.core_epoch_tx.borrow().is_some() {
+        if !running && self.core_epoch_tx.borrow().is_some() && can_clear() {
             self.mark_core_stopped();
         }
         running
     }
 
     #[cfg(windows)]
-    async fn wait_for_service_ready_with_hash(&self, expected_sha: Option<&str>) -> Result<()> {
+    async fn wait_for_service_ready_with_hash(
+        &self,
+        expected_sha: &str,
+        require_exact_service_version: bool,
+    ) -> Result<()> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while tokio::time::Instant::now() < deadline {
             if let Ok(st) =
                 qzyrium_service::client::ping_with_timeout(Duration::from_millis(500)).await
             {
                 let ver_ok = st.protocol_version == qzyrium_service::protocol::PROTOCOL_VERSION
-                    && st.service_version == env!("CARGO_PKG_VERSION");
-                let hash_ok = expected_sha
-                    .is_none_or(|sha| st.mihomo_sha256.eq_ignore_ascii_case(sha));
-                if ver_ok && hash_ok {
+                    && (!require_exact_service_version
+                        || st.service_version == env!("CARGO_PKG_VERSION"));
+                if ver_ok && st.mihomo_sha256.eq_ignore_ascii_case(expected_sha) {
                     return Ok(());
                 }
             }
@@ -280,15 +301,13 @@ impl DesktopBridgeHooks {
     #[cfg(windows)]
     async fn ensure_tun_service_ready(&self) -> Result<()> {
         let mihomo_exe = self.supervisor.binary_path().await;
-        let local_sha: Option<String> = if mihomo_exe.is_file() {
-            let p = mihomo_exe.clone();
-            tokio::task::spawn_blocking(move || qzyrium_service::security::sha256_file(&p).ok())
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
+        if !mihomo_exe.is_file() {
+            anyhow::bail!("Core binary for the selected channel is not installed");
+        }
+        let p = mihomo_exe.clone();
+        let local_sha = tokio::task::spawn_blocking(move || qzyrium_service::security::sha256_file(&p))
+            .await
+            .map_err(|e| anyhow::anyhow!("SHA-256 task panicked: {e}"))??;
 
         if let Ok(st) =
             qzyrium_service::client::ping_with_timeout(Duration::from_secs(2)).await
@@ -296,10 +315,7 @@ impl DesktopBridgeHooks {
             if st.protocol_version == qzyrium_service::protocol::PROTOCOL_VERSION
                 && st.service_version == env!("CARGO_PKG_VERSION")
             {
-                if local_sha
-                    .as_deref()
-                    .is_none_or(|sha| st.mihomo_sha256.eq_ignore_ascii_case(sha))
-                {
+                if st.mihomo_sha256.eq_ignore_ascii_case(&local_sha) {
                     return Ok(());
                 }
                 let Some(svc_exe) = locate_service_exe() else {
@@ -317,7 +333,7 @@ impl DesktopBridgeHooks {
                 .await
                 .map_err(|e| anyhow::anyhow!("TUN service binary sync task panicked: {e}"))??;
                 return self
-                    .wait_for_service_ready_with_hash(local_sha.as_deref())
+                    .wait_for_service_ready_with_hash(&local_sha, true)
                     .await;
             }
         }
@@ -327,7 +343,6 @@ impl DesktopBridgeHooks {
             );
         };
         let geo_dir = self.run_dir.clone();
-        // Ensure geo resources are populated before syncing them into the service's run directory
         let gd = geo_dir.clone();
         let _ = tokio::task::spawn_blocking(move || {
             qzyrium_desktop::process_manager::install_geo_resources(&gd);
@@ -343,7 +358,7 @@ impl DesktopBridgeHooks {
         .await
         .map_err(|e| anyhow::anyhow!("TUN service installation task panicked: {e}"))??;
 
-        self.wait_for_service_ready_with_hash(local_sha.as_deref())
+        self.wait_for_service_ready_with_hash(&local_sha, true)
             .await
     }
 
@@ -452,6 +467,14 @@ impl DesktopBridgeHooks {
 
     async fn start_core_impl(&self) -> Result<()> {
         let s = self.settings.get_value().await;
+        let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
+        let expected_bin = locate_sidecar_for_channel(&self.data_dir, selected_channel);
+        if self.supervisor.binary_path().await != expected_bin {
+            self.set_active_binary(expected_bin.clone()).await;
+        }
+        if !expected_bin.is_file() {
+            anyhow::bail!("Core binary for the selected channel is not installed");
+        }
         let (profile, profile_yaml) = self.profiles.get_active_profile_with_content().await?;
         let custom_rules = profile.custom_rules;
         let tun_enable = s["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
@@ -644,26 +667,53 @@ impl DesktopBridgeHooks {
             .await
     }
 
-    async fn sync_service_binary(&self, binary_path: &std::path::Path) -> Result<bool> {
+    /// Sync `binary_path` into `QzyriumTunService` ONLY when TUN mode is enabled (or service was
+    /// active); users currently in System Proxy mode are never blocked by an unexpected UAC prompt
+    /// because `ensure_tun_service_ready()` verifies and syncs the hash on demand when TUN starts.
+    /// Sets `*svc_updated = true` as soon as the elevated helper succeeds so rollback always restores
+    /// the previous binary even if the post-sync readiness check fails.
+    async fn sync_service_binary(
+        &self,
+        binary_path: &std::path::Path,
+        force_sync: bool,
+        svc_updated: &mut bool,
+    ) -> Result<()> {
         #[cfg(windows)]
         {
+            if !force_sync {
+                let s = self.settings.get_value().await;
+                let tun_en = s["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
+                let using_svc = self.using_service.load(std::sync::atomic::Ordering::SeqCst);
+                if !tun_en && !using_svc {
+                    return Ok(());
+                }
+            }
             let installed =
                 tokio::task::spawn_blocking(qzyrium_service::installer::is_service_installed)
                     .await
                     .unwrap_or(false);
             if !installed {
-                return Ok(false);
+                return Ok(());
             }
             let bin_for_hash = binary_path.to_path_buf();
             let local_sha =
                 tokio::task::spawn_blocking(move || qzyrium_service::security::sha256_file(&bin_for_hash))
                     .await
                     .map_err(|e| anyhow::anyhow!("SHA-256 task panicked: {e}"))??;
+            let mut needs_full_upgrade = false;
             if let Ok(st) =
                 qzyrium_service::client::ping_with_timeout(Duration::from_millis(800)).await
             {
-                if st.mihomo_sha256.eq_ignore_ascii_case(&local_sha) {
-                    return Ok(false);
+                if st.protocol_version == qzyrium_service::protocol::PROTOCOL_VERSION
+                    && st.service_version == env!("CARGO_PKG_VERSION")
+                    && st.mihomo_sha256.eq_ignore_ascii_case(&local_sha)
+                {
+                    return Ok(());
+                }
+                if st.service_version != env!("CARGO_PKG_VERSION")
+                    || st.protocol_version != qzyrium_service::protocol::PROTOCOL_VERSION
+                {
+                    needs_full_upgrade = true;
                 }
             }
             let Some(svc_exe) = locate_service_exe() else {
@@ -672,22 +722,36 @@ impl DesktopBridgeHooks {
                 );
             };
             let dest_for_svc = binary_path.to_path_buf();
-            tokio::task::spawn_blocking(move || {
-                qzyrium_service::installer::request_update_mihomo_via_uac(
-                    &svc_exe,
-                    &dest_for_svc,
-                )
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("TUN service binary sync task panicked: {e}"))??;
-            self.wait_for_service_ready_with_hash(Some(&local_sha))
+            if needs_full_upgrade {
+                let geo_dir = self.run_dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    qzyrium_service::installer::request_install_via_uac(
+                        &svc_exe,
+                        &dest_for_svc,
+                        Some(&geo_dir),
+                    )
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("TUN service upgrade task panicked: {e}"))??;
+            } else {
+                tokio::task::spawn_blocking(move || {
+                    qzyrium_service::installer::request_update_mihomo_via_uac(
+                        &svc_exe,
+                        &dest_for_svc,
+                    )
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("TUN service binary sync task panicked: {e}"))??;
+            }
+            *svc_updated = true;
+            self.wait_for_service_ready_with_hash(&local_sha, needs_full_upgrade)
                 .await?;
-            Ok(true)
+            Ok(())
         }
         #[cfg(not(windows))]
         {
-            let _ = binary_path;
-            Ok(false)
+            let _ = (binary_path, force_sync, svc_updated);
+            Ok(())
         }
     }
 
@@ -758,7 +822,8 @@ impl DesktopBridgeHooks {
             let dest_mv = dest.clone();
             tokio::task::spawn_blocking(move || rename_with_retry(&cand_mv, &dest_mv)).await??;
             self.set_active_binary(dest.clone()).await;
-            svc_updated = self.sync_service_binary(&dest).await?;
+            self.sync_service_binary(&dest, false, &mut svc_updated)
+                .await?;
             if running {
                 self.start_core_impl().await?;
             }
@@ -776,12 +841,15 @@ impl DesktopBridgeHooks {
                     } else {
                         let _ = rename_with_retry(&dest_rb, &cand_rb);
                     }
+                } else if had_user_binary {
+                    let _ = std::fs::remove_file(&bak_rb);
                 }
             })
             .await;
             self.set_active_binary(previous.clone()).await;
             if svc_updated && previous.is_file() {
-                let _ = self.sync_service_binary(&previous).await;
+                let mut rb_flag = false;
+                let _ = self.sync_service_binary(&previous, true, &mut rb_flag).await;
             }
             if running {
                 self.start_core_impl().await.map_err(|rollback| {
@@ -862,8 +930,12 @@ impl DesktopHooks for DesktopBridgeHooks {
     fn is_core_running(&self) -> BoxFuture<bool> {
         let this = self.clone();
         Box::pin(async move {
+            let epoch_before = this
+                .core_epoch_counter
+                .load(std::sync::atomic::Ordering::SeqCst);
             let allow_clear = this.operation.try_lock().is_ok();
-            this.is_any_core_running_with_clear(allow_clear).await
+            this.is_any_core_running_with_clear(allow_clear, Some(epoch_before))
+                .await
         })
     }
 
@@ -916,11 +988,27 @@ impl DesktopHooks for DesktopBridgeHooks {
             // Download outside the lifecycle lock so Quit and Stop remain responsive.
             let settings = this.settings.get_value().await;
             let source = resolve_core_source_from_settings(&settings, Some(&channel))?;
+            let fallback_proxy = if this.is_any_core_running_with_clear(false, None).await {
+                let mp = settings["kernel"]["mixedPort"].as_u64().unwrap_or(7895);
+                if mp > 0 && mp <= 65535 {
+                    Some(format!("http://127.0.0.1:{mp}"))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let dir = channel_dir(&this.data_dir, &channel);
             tokio::fs::create_dir_all(&dir).await?;
             let staging = tempfile::tempdir_in(&dir)?;
             let candidate = staging.path().join(core_binary_name());
-            download_and_install_core_for_source(&download_url, &source, &candidate).await?;
+            download_and_install_core_for_source_with_proxy(
+                &download_url,
+                &source,
+                &candidate,
+                fallback_proxy.as_deref(),
+            )
+            .await?;
             this.install_staged_core_binary(&dir, candidate).await
         })
     }
@@ -982,7 +1070,8 @@ impl DesktopHooks for DesktopBridgeHooks {
                 let mut svc_updated = false;
                 let switch_res: Result<()> = async {
                     this.set_active_binary(target.clone()).await;
-                    svc_updated = this.sync_service_binary(&target).await?;
+                    this.sync_service_binary(&target, false, &mut svc_updated)
+                        .await?;
                     if running {
                         this.start_core_impl().await?;
                     }
@@ -992,7 +1081,8 @@ impl DesktopHooks for DesktopBridgeHooks {
                 if let Err(failure) = switch_res {
                     this.set_active_binary(current.clone()).await;
                     if svc_updated && current.is_file() {
-                        let _ = this.sync_service_binary(&current).await;
+                        let mut rb_flag = false;
+                        let _ = this.sync_service_binary(&current, true, &mut rb_flag).await;
                     }
                     if running {
                         this.start_core_impl().await.map_err(|rollback| {

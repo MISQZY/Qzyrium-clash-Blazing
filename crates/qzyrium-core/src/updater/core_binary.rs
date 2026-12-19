@@ -365,31 +365,69 @@ fn extract_installed_version_token(installed: &str) -> Option<String> {
     None
 }
 
-async fn fetch_https_capped(url_str: &str, timeout: Duration, max_bytes: usize) -> Result<Vec<u8>> {
+fn env_https_proxy() -> Option<String> {
+    for key in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+        if let Ok(v) = std::env::var(key) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_https_capped(
+    url_str: &str,
+    timeout: Duration,
+    max_bytes: usize,
+    fallback_proxy: Option<&str>,
+) -> Result<Vec<u8>> {
     let parsed = reqwest::Url::parse(url_str).context("Invalid HTTPS URL")?;
-    let resp = fetch_external_safe(
-        &parsed,
-        SafeFetchOpts {
-            allow_http: false,
-            max_redirects: 8,
-            timeout,
-            proxy_url: None,
-            user_agent: Some("Qzyrium-Clash-Blaze"),
-        },
-        |u| validate_external_url(u, false),
-        |_| HeaderMap::new(),
-    )
-    .await?
-    .error_for_status()?;
-    read_response_capped(resp, max_bytes).await
+    let env_proxy = env_https_proxy();
+    let mut attempts: Vec<Option<String>> = Vec::new();
+    if let Some(p) = env_proxy {
+        attempts.push(Some(p));
+    }
+    attempts.push(None);
+    if let Some(p) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        if !attempts.iter().any(|a| a.as_deref() == Some(p)) {
+            attempts.push(Some(p.to_string()));
+        }
+    }
+    let mut last_err: Option<anyhow::Error> = None;
+    for proxy_opt in attempts {
+        match fetch_external_safe(
+            &parsed,
+            SafeFetchOpts {
+                allow_http: false,
+                max_redirects: 8,
+                timeout,
+                proxy_url: proxy_opt.as_deref(),
+                user_agent: Some("Qzyrium-Clash-Blaze"),
+            },
+            |u| validate_external_url(u, false),
+            |_| HeaderMap::new(),
+        )
+        .await
+        {
+            Ok(resp) => match resp.error_for_status() {
+                Ok(ok_resp) => return read_response_capped(ok_resp, max_bytes).await,
+                Err(e) => last_err = Some(e.into()),
+            },
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Failed to fetch HTTPS resource")))
 }
 
 /// Check latest release for an explicit [`CoreSourceSpec`] (`MetaCubeX/mihomo`, `legiz-ru/Prizrak-Core`,
-/// or a user-configured Mihomo-compatible GitHub repository).
-pub async fn check_core_release_for_source(
+/// or a user-configured Mihomo-compatible GitHub repository), with optional fallback local proxy.
+pub async fn check_core_release_for_source_with_proxy(
     installed_version: &str,
     source: &CoreSourceSpec,
     mirror: &str,
+    fallback_proxy: Option<&str>,
 ) -> Result<CoreVersionInfo> {
     let client = shared_client()?;
     let api_url = release_api_endpoint(source);
@@ -422,9 +460,13 @@ pub async fn check_core_release_for_source(
                 }
                 candidates.push(ver_url.to_string());
                 for cand in candidates {
-                    if let Ok(bytes) =
-                        fetch_https_capped(&cand, Duration::from_secs(10), MAX_VERSION_TXT_BYTES)
-                            .await
+                    if let Ok(bytes) = fetch_https_capped(
+                        &cand,
+                        Duration::from_secs(10),
+                        MAX_VERSION_TXT_BYTES,
+                        fallback_proxy,
+                    )
+                    .await
                     {
                         if let Ok(txt) = std::str::from_utf8(&bytes) {
                             let t = txt.trim();
@@ -464,6 +506,16 @@ pub async fn check_core_release_for_source(
     })
 }
 
+/// Check latest release for an explicit [`CoreSourceSpec`] (`MetaCubeX/mihomo`, `legiz-ru/Prizrak-Core`,
+/// or a user-configured Mihomo-compatible GitHub repository).
+pub async fn check_core_release_for_source(
+    installed_version: &str,
+    source: &CoreSourceSpec,
+    mirror: &str,
+) -> Result<CoreVersionInfo> {
+    check_core_release_for_source_with_proxy(installed_version, source, mirror, None).await
+}
+
 /// Check latest core release for a channel (`stable`, `alpha`, `prizrak`) with default settings.
 pub async fn check_core_release(
     installed_version: &str,
@@ -478,6 +530,7 @@ async fn fetch_official_core_sha256(
     client: &Client,
     source: &CoreSourceSpec,
     asset_name: &str,
+    fallback_proxy: Option<&str>,
 ) -> Result<String> {
     // Only query the exact release endpoint for this source (never fall back to /releases/latest
     // when a specific tag is pinned, preventing cross-tag digest confusion).
@@ -516,8 +569,13 @@ async fn fetch_official_core_sha256(
         if !is_official_repo_download_url(cs_url, &source.repo) {
             continue;
         }
-        if let Ok(bytes) =
-            fetch_https_capped(cs_url, Duration::from_secs(15), MAX_CHECKSUMS_TXT_BYTES).await
+        if let Ok(bytes) = fetch_https_capped(
+            cs_url,
+            Duration::from_secs(15),
+            MAX_CHECKSUMS_TXT_BYTES,
+            fallback_proxy,
+        )
+        .await
         {
             if let Ok(text) = std::str::from_utf8(&bytes) {
                 if let Some(hash) = parse_sha256sums_entry(text, asset_name) {
@@ -553,11 +611,12 @@ fn is_non_binary_zip_entry(name_lower: &str) -> bool {
 }
 
 /// Download a core release archive for `source`, verify its official SHA-256 digest from GitHub,
-/// and extract the executable atomically to `dest_binary`.
-pub async fn download_and_install_core_for_source(
+/// and extract the executable atomically to `dest_binary`, with optional fallback local proxy.
+pub async fn download_and_install_core_for_source_with_proxy(
     download_url: &str,
     source: &CoreSourceSpec,
     dest_binary: &Path,
+    fallback_proxy: Option<&str>,
 ) -> Result<()> {
     let parsed = reqwest::Url::parse(download_url).context("Invalid core download URL")?;
     validate_external_url(&parsed, false).context("Core download URL failed security validation")?;
@@ -582,12 +641,14 @@ pub async fn download_and_install_core_for_source(
     let asset_name = decoded_seg;
 
     let client = shared_client()?;
-    let expected_sha256 = fetch_official_core_sha256(client, source, &asset_name).await?;
+    let expected_sha256 =
+        fetch_official_core_sha256(client, source, &asset_name, fallback_proxy).await?;
 
     let bytes = fetch_https_capped(
         download_url,
         Duration::from_secs(120),
         MAX_CORE_ARCHIVE_BYTES,
+        fallback_proxy,
     )
     .await?;
 
@@ -665,6 +726,16 @@ pub async fn download_and_install_core_for_source(
     })
     .await
     .context("Core unpack task panicked")?
+}
+
+/// Download a core release archive for `source`, verify its official SHA-256 digest from GitHub,
+/// and extract the executable atomically to `dest_binary`.
+pub async fn download_and_install_core_for_source(
+    download_url: &str,
+    source: &CoreSourceSpec,
+    dest_binary: &Path,
+) -> Result<()> {
+    download_and_install_core_for_source_with_proxy(download_url, source, dest_binary, None).await
 }
 
 /// Download a default Mihomo release archive, verify its official SHA-256 digest from GitHub,
