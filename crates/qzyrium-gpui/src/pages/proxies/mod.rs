@@ -8,9 +8,10 @@ mod service_check_dialog;
 
 pub use providers_dialog::render_providers_dialog;
 
+use crate::components::toolbar::{icon_btn, search_toolbar, toolbar_btn, toolbar_switch_pill};
 use crate::components::{
-    app_tooltip, cubic_bezier, lucide_icon, page_heading, page_spacing, reduced_motion,
-    render_emoji_text, render_switch_visual, tour_target_probe,
+    app_tooltip, cubic_bezier, empty_state, lucide_icon, page_heading, page_spacing, pulse_alpha,
+    reduced_motion, render_emoji_text, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, ProxySortMode, TunnelMode};
@@ -21,7 +22,7 @@ use gpui::{
     Subscription, Window, div, img, list, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement as _;
 use node_card::render_proxy_node_card;
 use service_check_dialog::render_service_check_dialog;
@@ -325,9 +326,7 @@ impl Render for ProxiesPageView {
             });
             let t = self.anim_start.elapsed().as_secs_f32();
             let phase = (t / 0.8) * std::f32::consts::TAU;
-            let pulse = 0.65
-                * (0.25
-                    + 0.70 * cubic_bezier(1.0 - ((t % 1.6) / 0.8 - 1.0).abs(), 0.42, 0.0, 0.58, 1.0));
+            let pulse = 0.65 * pulse_alpha(t, 1.6);
             (phase, pulse)
         } else {
             (0.0_f32, 0.5_f32)
@@ -424,30 +423,17 @@ impl Render for ProxiesPageView {
                             .justify_end()
                             .gap(px(8.0))
                             .child(
-                                div()
-                                    .id("proxies-providers-btn")
-                                    .h(px(32.0))
-                                    .px(px(11.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted).text_color(p.foreground))
-                                    .on_click(move |_, _, cx| {
-                                        st_prov.update(cx, |s, cx| {
-                                            s.open_providers_dialog(true, cx);
-                                        });
-                                    })
-                                    .child(lucide_icon("layers", px(14.0), p.muted_foreground))
-                                    .child(providers_lbl),
+                                toolbar_btn(
+                                    &p,
+                                    "proxies-providers-btn",
+                                    Some("layers"),
+                                    providers_lbl,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    st_prov.update(cx, |s, cx| {
+                                        s.open_providers_dialog(true, cx);
+                                    });
+                                }),
                             )
                             .child(
                                 div()
@@ -495,180 +481,82 @@ impl Render for ProxiesPageView {
             // Toolbar: Adaptive Search left | [Sort -> Expand/Collapse -> Only Available switch] right
             // Hidden when no proxy groups exist, matching Electron ProxiesPage.tsx (`groupNames.length > 0`).
             .when(has_groups, |page| {
-                page.child(
+                let clear_btn = (!search_query.is_empty()).then(|| {
+                    icon_btn(&p, "proxies-clear-search", "x", 32.0)
+                        .on_click(move |_, window, cx| {
+                            clear_input.update(cx, |inp, cx| {
+                                inp.set_value("", window, cx);
+                            });
+                            st_clear.update(cx, |s, cx| {
+                                s.proxies_ui.search_query.clear();
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element()
+                });
+                page.child(search_toolbar(
+                    &p,
+                    &self.search_input,
+                    clear_btn,
                     div()
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
+                        .justify_end()
+                        .gap(px(8.0))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(180.0))
-                                .max_w(px(320.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .rounded(px(8.0))
-                                        .bg(p.card.opacity(0.92))
-                                        .child(Input::new(&self.search_input)),
-                                )
-                                .when(!search_query.is_empty(), |row| {
-                                    row.child(
-                                        div()
-                                            .id("proxies-clear-search")
-                                            .size(px(32.0))
-                                            .rounded(px(8.0))
-                                            .bg(p.card.opacity(0.90))
-                                            .border_1()
-                                            .border_color(p.border)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .flex_shrink_0()
-                                            .cursor_pointer()
-                                            .hover(move |st| st.bg(p.muted))
-                                            .on_click(move |_, window, cx| {
-                                                clear_input.update(cx, |inp, cx| {
-                                                    inp.set_value("", window, cx);
-                                                });
-                                                st_clear.update(cx, |s, cx| {
-                                                    s.proxies_ui.search_query.clear();
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(lucide_icon("x", px(14.0), p.muted_foreground)),
-                                    )
-                                }),
+                            toolbar_btn(
+                                &p,
+                                "proxies-sort-btn",
+                                Some("arrow-up-down"),
+                                sort_lbl,
+                            )
+                            .on_click(move |_, _, cx| {
+                                st_sort.update(cx, |s, cx| {
+                                    s.proxies_ui.sort_mode = s.proxies_ui.sort_mode.next();
+                                    cx.notify();
+                                });
+                            }),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .id("proxies-sort-btn")
-                                        .h(px(32.0))
-                                        .px(px(10.0))
-                                        .rounded(px(8.0))
-                                        .bg(p.card.opacity(0.90))
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .cursor_pointer()
-                                        .hover(move |st| st.bg(p.muted).text_color(p.foreground))
-                                        .on_click(move |_, _, cx| {
-                                            st_sort.update(cx, |s, cx| {
-                                                s.proxies_ui.sort_mode =
-                                                    s.proxies_ui.sort_mode.next();
-                                                cx.notify();
-                                            });
-                                        })
-                                        .child(lucide_icon(
-                                            "arrow-up-down",
-                                            px(13.0),
-                                            p.muted_foreground,
-                                        ))
-                                        .child(sort_lbl),
-                                )
-                                .child(
-                                    div()
-                                        .id("proxies-expand-toggle")
-                                        .h(px(32.0))
-                                        .px(px(10.0))
-                                        .rounded(px(8.0))
-                                        .bg(p.card.opacity(0.90))
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .cursor_pointer()
-                                        .hover(move |st| st.bg(p.muted).text_color(p.foreground))
-                                        .on_click(move |_, _, cx| {
-                                            st_exp_toggle.update(cx, |s, cx| {
-                                                if all_expanded {
-                                                    s.proxies_ui.expanded_groups.clear();
-                                                } else {
-                                                    for g in &s.proxies_ui.groups {
-                                                        s.proxies_ui
-                                                            .expanded_groups
-                                                            .insert(g.name.clone());
-                                                    }
-                                                }
-                                                cx.notify();
-                                            });
-                                        })
-                                        .child(lucide_icon(
-                                            if all_expanded {
-                                                "chevrons-down-up"
-                                            } else {
-                                                "chevrons-up-down"
-                                            },
-                                            px(13.0),
-                                            p.muted_foreground,
-                                        ))
-                                        .child(expand_toggle_lbl),
-                                )
-                                .child({
-                                    let p_av = p.clone();
-                                    div()
-                                        .id("proxies-avail-toggle")
-                                        .h(px(32.0))
-                                        .px(px(10.0))
-                                        .rounded(px(8.0))
-                                        .bg(p.card.opacity(0.92))
-                                        .border_1()
-                                        .border_color(if only_available {
-                                            p.primary.opacity(0.55)
-                                        } else {
-                                            p.border
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .flex_shrink_0()
-                                        .whitespace_nowrap()
-                                        .cursor_pointer()
-                                        .hover(move |st| st.bg(p_av.muted))
-                                        .on_click(move |_, _, cx| {
-                                            st_avail.update(cx, |s, cx| {
-                                                s.proxies_ui.only_available =
-                                                    !s.proxies_ui.only_available;
-                                                cx.notify();
-                                            });
-                                        })
-                                        .child(render_switch_visual(only_available, &p))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(if only_available {
-                                                    p.foreground
-                                                } else {
-                                                    p.muted_foreground
-                                                })
-                                                .child(only_avail_lbl),
-                                        )
+                            toolbar_btn(
+                                &p,
+                                "proxies-expand-toggle",
+                                Some(if all_expanded {
+                                    "chevrons-down-up"
+                                } else {
+                                    "chevrons-up-down"
                                 }),
-                        ),
-                )
+                                expand_toggle_lbl,
+                            )
+                            .on_click(move |_, _, cx| {
+                                st_exp_toggle.update(cx, |s, cx| {
+                                    if all_expanded {
+                                        s.proxies_ui.expanded_groups.clear();
+                                    } else {
+                                        for g in &s.proxies_ui.groups {
+                                            s.proxies_ui
+                                                .expanded_groups
+                                                .insert(g.name.clone());
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                        .child(toolbar_switch_pill(
+                            &p,
+                            "proxies-avail-toggle",
+                            only_available,
+                            only_avail_lbl,
+                            move |_, _, cx| {
+                                st_avail.update(cx, |s, cx| {
+                                    s.proxies_ui.only_available = !s.proxies_ui.only_available;
+                                    cx.notify();
+                                });
+                            },
+                        )),
+                ))
             })
             // Virtualized Proxy Groups & 50/50 2-column Node Grid
             .child(
@@ -680,114 +568,73 @@ impl Render for ProxiesPageView {
                     .when(!has_groups, |el| {
                         let st_go_profiles = self.state.clone();
                         let has_any_profile = !self.state.read(cx).profiles_ui.items.is_empty();
-                        el.items_center()
-                            .justify_center()
-                            .p(px(32.0))
-                            .rounded(px(12.0))
+                        let action = div()
+                            .id("proxies-empty-go-profiles")
+                            .h(px(34.0))
+                            .px(px(14.0))
+                            .rounded(px(8.0))
+                            .bg(p.primary)
+                            .text_color(p.primary_foreground)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_xs()
+                            .font_medium()
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                            .on_click(move |_, _, cx| {
+                                st_go_profiles.update(cx, |s, cx| {
+                                    if !has_any_profile {
+                                        s.profiles_ui.add_dialog_open = true;
+                                    }
+                                    s.set_tab(crate::state::NavTab::Profiles, cx);
+                                    cx.notify();
+                                });
+                            })
+                            .child(lucide_icon(
+                                if has_any_profile {
+                                    "tabler/files"
+                                } else {
+                                    "plus"
+                                },
+                                px(14.0),
+                                p.primary_foreground,
+                            ))
+                            .child(if has_any_profile {
+                                cx.t("common", "profiles")
+                            } else {
+                                cx.t("profiles", "addSubscription")
+                            })
+                            .into_any_element();
+                        el.rounded(px(12.0))
                             .bg(p.card)
                             .border_1()
                             .border_color(p.border)
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .size(px(48.0))
-                                    .rounded_full()
-                                    .bg(p.muted.opacity(0.6))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(lucide_icon(
-                                        "tabler/server-2",
-                                        px(24.0),
-                                        p.muted_foreground,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_medium()
-                                    .text_color(p.foreground)
-                                    .child(cx.t("proxies", "noProxyNodesAvailable")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(cx.t(
-                                        "proxies",
-                                        "importASubscriptionInTheProfilesTabToPopulateProxyNodes",
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id("proxies-empty-go-profiles")
-                                    .mt(px(4.0))
-                                    .h(px(34.0))
-                                    .px(px(14.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.primary)
-                                    .text_color(p.primary_foreground)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_xs()
-                                    .font_medium()
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.primary.opacity(0.9)))
-                                    .on_click(move |_, _, cx| {
-                                        st_go_profiles.update(cx, |s, cx| {
-                                            if !has_any_profile {
-                                                s.profiles_ui.add_dialog_open = true;
-                                            }
-                                            s.set_tab(crate::state::NavTab::Profiles, cx);
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(lucide_icon(
-                                        if has_any_profile {
-                                            "tabler/files"
-                                        } else {
-                                            "plus"
-                                        },
-                                        px(14.0),
-                                        p.primary_foreground,
-                                    ))
-                                    .child(if has_any_profile {
-                                        cx.t("common", "profiles")
-                                    } else {
-                                        cx.t("profiles", "addSubscription")
-                                    }),
-                            )
+                            .child(empty_state(
+                                &p,
+                                "tabler/server-2",
+                                true,
+                                cx.t("proxies", "noProxyNodesAvailable"),
+                                Some(cx.t(
+                                    "proxies",
+                                    "importASubscriptionInTheProfilesTabToPopulateProxyNodes",
+                                )),
+                                Some(action),
+                            ))
                     })
                     .when(no_matches, |el| {
-                        el.items_center()
-                            .justify_center()
-                            .p(px(32.0))
-                            .gap(px(12.0))
-                            .bg(p.card)
+                        el.bg(p.card)
                             .rounded(px(12.0))
                             .border_1()
                             .border_color(p.border)
-                            .child(
-                                div()
-                                    .size(px(48.0))
-                                    .rounded_full()
-                                    .bg(p.muted.opacity(0.6))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(lucide_icon(
-                                        "tabler/server-2",
-                                        px(24.0),
-                                        p.muted_foreground,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(cx.t("proxies", "noProxyNodesMatchYourSearch")),
-                            )
+                            .child(empty_state(
+                                &p,
+                                "tabler/server-2",
+                                true,
+                                cx.t("proxies", "noProxyNodesMatchYourSearch"),
+                                None,
+                                None,
+                            ))
                     })
                     .when(has_groups && !no_matches, |el| {
                         el.child(

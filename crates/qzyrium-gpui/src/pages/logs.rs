@@ -7,18 +7,19 @@
 //! - Toolbar: `288px` search + muted segmented Level selector + `36x20` `Autoscroll` Switch
 //! - Bracketless centered level column + semantic connection log syntax highlighting
 
-use crate::components::{app_tooltip, lucide_icon, render_switch_visual};
-use crate::components::{page_heading, page_spacing};
+use crate::components::form::{SelectConfig, mode_card, plain_select};
+use crate::components::toolbar::{icon_btn, search_toolbar, segmented_tabs, toolbar_switch_pill};
+use crate::components::{app_tooltip, copy_with_toast, empty_state, page_heading, page_spacing};
 use crate::i18n::ActiveI18n;
-use crate::state::{AppState, ToastKind};
+use crate::state::AppState;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, deferred, div, prelude::FluentBuilder as _, px, list, ListAlignment, ListState,
+    Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, list,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::log_format::{
     ConnectionLogPartKind, clean_log_message, parse_connection_log_parts, parse_mihomo_log_line,
@@ -32,7 +33,6 @@ pub struct LogsPageView {
     search_input: Entity<InputState>,
     last_filter_key: (u64, LogSource, String, String),
     last_scrolled_key: (u64, LogSource, String, String, bool),
-    level_picker_open: bool,
     rows: ListState,
     previous: Rc<Vec<std::sync::Arc<LogMessage>>>,
     _subs: Vec<Subscription>,
@@ -51,7 +51,6 @@ impl LogsPageView {
             search_input,
             last_filter_key: (u64::MAX, LogSource::Mihomo, String::new(), String::new()),
             last_scrolled_key: (u64::MAX, LogSource::Mihomo, String::new(), String::new(), false),
-            level_picker_open: false,
             rows: ListState::new(0, ListAlignment::Top, px(120.0)),
             previous: Rc::new(Vec::new()),
             _subs: vec![sub1, sub2],
@@ -139,7 +138,12 @@ impl Render for LogsPageView {
         let st_src_app = self.state.clone();
         let st_copy = self.state.clone();
         let st_clear = self.state.clone();
+        let st_lvl = self.state.clone();
         let st_autoscroll = self.state.clone();
+        let level_items: Vec<(String, String)> = ["all", "debug", "info", "warning", "error"]
+            .into_iter()
+            .map(|lvl| (lvl.to_string(), cx.t("common", lvl)))
+            .collect();
 
         div()
             .size_full()
@@ -163,91 +167,49 @@ impl Render for LogsPageView {
                             .gap(px(10.0))
                             .child(page_heading(cx.t("logs", "logs"), &p))
                             // Muted segmented Dual Log Source Switcher (`bg-muted/40`)
-                            .child(
-                                div()
-                                    .flex()
-                                    .p(px(2.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.92))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .child({
-                                        let p_l1 = p.clone();
-                                        div()
-                                            .id("logs-src-mihomo")
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(6.0))
-                                            .text_size(px(11.0))
-                                            .font_medium()
-                                            .cursor_pointer()
-                                            .when(source == LogSource::Mihomo, |b| {
-                                                b.bg(p.background)
-                                                    .shadow_sm()
-                                                    .text_color(p.foreground)
-                                            })
-                                            .when(source != LogSource::Mihomo, |b| {
-                                                b.text_color(p.muted_foreground).hover(move |style| {
-                                                    style
-                                                        .bg(crate::theme::mix_hsla(
-                                                            p_l1.muted,
-                                                            0.7,
-                                                            p_l1.card,
-                                                        ))
-                                                        .text_color(p_l1.foreground)
-                                                })
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                st_src_mihomo.update(cx, |s, cx| {
-                                                    s.log_source = LogSource::Mihomo;
-                                                    s.save_settings_patch(
-                                                        json!({ "general": { "logsSource": "mihomo" } }),
-                                                        cx,
-                                                    );
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(cx.t("logs", "connectionLogs"))
-                                    })
-                                    .child({
-                                        let p_l2 = p.clone();
-                                        div()
-                                            .id("logs-src-app")
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(6.0))
-                                            .text_size(px(11.0))
-                                            .font_medium()
-                                            .cursor_pointer()
-                                            .when(source == LogSource::App, |b| {
-                                                b.bg(p.background)
-                                                    .shadow_sm()
-                                                    .text_color(p.foreground)
-                                            })
-                                            .when(source != LogSource::App, |b| {
-                                                b.text_color(p.muted_foreground).hover(move |style| {
-                                                    style
-                                                        .bg(crate::theme::mix_hsla(
-                                                            p_l2.muted,
-                                                            0.7,
-                                                            p_l2.card,
-                                                        ))
-                                                        .text_color(p_l2.foreground)
-                                                })
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                st_src_app.update(cx, |s, cx| {
-                                                    s.log_source = LogSource::App;
-                                                    s.save_settings_patch(
-                                                        json!({ "general": { "logsSource": "app" } }),
-                                                        cx,
-                                                    );
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(cx.t("logs", "applicationLogs"))
-                                    }),
-                            ),
+                            .child(segmented_tabs(
+                                &p,
+                                [
+                                    mode_card(
+                                        &p,
+                                        "logs-src-mihomo",
+                                        None,
+                                        cx.t("logs", "connectionLogs"),
+                                        source == LogSource::Mihomo,
+                                        false,
+                                        move |_, _, cx| {
+                                            st_src_mihomo.update(cx, |s, cx| {
+                                                s.log_source = LogSource::Mihomo;
+                                                s.save_settings_patch(
+                                                    json!({ "general": { "logsSource": "mihomo" } }),
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            });
+                                        },
+                                    )
+                                    .into_any_element(),
+                                    mode_card(
+                                        &p,
+                                        "logs-src-app",
+                                        None,
+                                        cx.t("logs", "applicationLogs"),
+                                        source == LogSource::App,
+                                        false,
+                                        move |_, _, cx| {
+                                            st_src_app.update(cx, |s, cx| {
+                                                s.log_source = LogSource::App;
+                                                s.save_settings_patch(
+                                                    json!({ "general": { "logsSource": "app" } }),
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            });
+                                        },
+                                    )
+                                    .into_any_element(),
+                                ],
+                            )),
                     )
                     // 2 compact 32x32 icon-only outline buttons (`Copy`, `Trash2`)
                     .child(
@@ -257,22 +219,10 @@ impl Render for LogsPageView {
                             .justify_end()
                             .gap(px(8.0))
                             .child(
-                                div()
-                                    .id("logs-copy-btn")
-                                    .size(px(32.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
+                                icon_btn(&p, "logs-copy-btn", "copy", 32.0)
                                     .when(visible_count == 0, |b| b.opacity(0.45))
                                     .when(visible_count > 0, |b| {
-                                        b.cursor_pointer()
-                                            .tooltip(app_tooltip(cx.t("logs", "copyLogs")))
-                                            .hover(move |st| st.bg(p.muted))
+                                        b.tooltip(app_tooltip(cx.t("logs", "copyLogs")))
                                             .on_click(move |_, _, cx| {
                                                 // Lazy formatting only when user actually clicks Copy!
                                                 let copy_text: String = entries_for_copy
@@ -281,224 +231,85 @@ impl Render for LogsPageView {
                                                         format!(
                                                             "[{}] {} {}",
                                                             e.time,
-                                                            normalize_level(&e.log_type).to_ascii_uppercase(),
+                                                            normalize_level(&e.log_type)
+                                                                .to_ascii_uppercase(),
                                                             e.payload
                                                         )
                                                     })
                                                     .collect::<Vec<_>>()
                                                     .join("\n");
-                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                    copy_text,
-                                                ));
-                                                st_copy.update(cx, |s, cx| {
-                                                    s.push_toast(cx.t("logs", "copied"), ToastKind::Info, cx);
-                                                });
+                                                let msg = cx.t("logs", "copied");
+                                                copy_with_toast(&st_copy, copy_text, msg, cx);
                                             })
-                                    })
-                                    .child(lucide_icon("copy", px(14.0), p.muted_foreground)),
+                                    }),
                             )
                             .child(
-                                div()
-                                    .id("logs-clear-btn")
-                                    .size(px(32.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.88))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
+                                icon_btn(&p, "logs-clear-btn", "trash", 32.0)
                                     .when(total_count == 0, |b| b.opacity(0.45))
                                     .when(total_count > 0, |b| {
-                                        b.cursor_pointer()
-                                            .tooltip(app_tooltip(cx.t("logs", "clearLogs")))
+                                        let dest = p.destructive;
+                                        let card = p.card;
+                                        b.tooltip(app_tooltip(cx.t("logs", "clearLogs")))
                                             .hover(move |st| {
-                                        st.bg(crate::theme::mix_hsla(
-                                            p.destructive,
-                                            0.22,
-                                            p.card,
-                                        ))
-                                        .border_color(p.destructive.opacity(0.45))
-                                    })
+                                                st.bg(crate::theme::mix_hsla(dest, 0.22, card))
+                                                    .border_color(dest.opacity(0.45))
+                                            })
                                             .on_click(move |_, _, cx| {
                                                 st_clear.update(cx, |s, cx| s.clear_logs(cx));
                                             })
-                                    })
-                                    .child(lucide_icon("trash", px(14.0), p.muted_foreground)),
+                                    }),
                             ),
                     ),
             )
             // Toolbar: Adaptive Search left | [Level filter -> Autoscroll switch] right
-            .child(
+            .child(search_toolbar(
+                &p,
+                &self.search_input,
+                None,
                 div()
-                    .relative()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(180.0))
-                            .max_w(px(320.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.92))
-                            .child(Input::new(&self.search_input)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(
-                                        div()
-                                            .id("logs-level-dropdown-btn")
-                                            .h(px(32.0))
-                                            .min_w(px(120.0))
-                                            .px(px(10.0))
-                                            .rounded(px(8.0))
-                                            .bg(p.card.opacity(0.88))
-                                            .border_1()
-                                            .border_color(p.border)
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(8.0))
-                                            .text_xs()
-                                            .text_color(if level_filter == "all" {
-                                                p.muted_foreground
-                                            } else {
-                                                p.foreground
-                                            })
-                                            .cursor_pointer()
-                                            .hover(move |st| st.bg(p.muted))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.level_picker_open = !this.level_picker_open;
-                                                cx.notify();
-                                            }))
-                                            .child(cx.t("common", &level_filter))
-                                            .child(lucide_icon(
-                                                "chevron-down",
-                                                px(13.0),
-                                                p.muted_foreground,
-                                            )),
-                                    )
-                                    .when(self.level_picker_open, |wrap| {
-                                        wrap.child(
-                                            deferred(
-                                                div()
-                                                    .id("logs-level-popover")
-                                                    .absolute()
-                                                    .top(px(36.0))
-                                                    .right_0()
-                                                    .occlude()
-                                                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                                                    .on_scroll(|_, _, cx| cx.stop_propagation())
-                                                    .w(px(148.0))
-                                                    .p(px(4.0))
-                                                    .rounded(px(9.0))
-                                                    .bg(p.popover)
-                                                    .border_1()
-                                                    .border_color(p.border)
-                                                    .shadow_lg()
-                                                    .flex()
-                                                    .flex_col()
-                                                    .gap(px(2.0))
-                                                    .children(
-                                                        ["all", "debug", "info", "warning", "error"]
-                                                            .iter()
-                                                            .map(|lvl| {
-                                                                let active = level_filter == *lvl;
-                                                                let st_lvl = self.state.clone();
-                                                                let l_owned = (*lvl).to_string();
-                                                                let label = cx.t("common", lvl);
-                                                                div()
-                                                                    .id(SharedString::from(format!(
-                                                                        "log-lvl-{}",
-                                                                        *lvl
-                                                                    )))
-                                                                    .px(px(9.0))
-                                                                    .py(px(5.0))
-                                                                    .rounded(px(6.0))
-                                                                    .text_xs()
-                                                                    .whitespace_nowrap()
-                                                                    .text_color(if active {
-                                                                        p.primary
-                                                                    } else {
-                                                                        p.popover_foreground
-                                                                    })
-                                                                    .cursor_pointer()
-                                                                    .hover(move |st| st.bg(p.muted))
-                                                                    .on_click(cx.listener(
-                                                                        move |this, _, _, cx| {
-                                                                            this.level_picker_open =
-                                                                                false;
-                                                                            st_lvl.update(cx, |s, cx| {
-                                                                                s.log_level_filter =
-                                                                                    l_owned.clone();
-                                                                                s.save_settings_patch(
-                                                                                    json!({ "general": { "logsLevel": l_owned } }),
-                                                                                    cx,
-                                                                                );
-                                                                                cx.notify();
-                                                                            });
-                                                                        },
-                                                                    ))
-                                                                    .child(label)
-                                                            }),
-                                                    ),
-                                            )
-                                            .with_priority(20),
-                                        )
-                                    }),
-                            )
-                            .child({
-                                let p_as = p.clone();
-                                div()
-                                    .id("logs-autoscroll-toggle")
-                                    .h(px(32.0))
-                                    .px(px(10.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.88))
-                                    .border_1()
-                                    .border_color(if auto_scroll {
-                                        p.primary.opacity(0.55)
-                                    } else {
-                                        p.border
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p_as.muted))
-                                    .on_click(move |_, _, cx| {
-                                        st_autoscroll.update(cx, |s, cx| {
-                                            let next = !s.log_auto_scroll;
-                                            s.log_auto_scroll = next;
-                                            s.save_settings_patch(
-                                                json!({ "general": { "logsAutoScroll": next } }),
-                                                cx,
-                                            );
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(render_switch_visual(auto_scroll, &p))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .font_medium()
-                                            .text_color(p.foreground)
-                                            .child(cx.t("logs", "autoscroll")),
-                                    )
-                            }),
-                    ),
-            )
+                    .gap(px(8.0))
+                    .child(plain_select(
+                        "logs-level-dropdown-btn",
+                        level_filter,
+                        level_items,
+                        SelectConfig {
+                            min_width: Some(px(120.0)),
+                            menu_min_w: px(148.0),
+                            scrollable: false,
+                            ..Default::default()
+                        },
+                        move |lvl, cx| {
+                            st_lvl.update(cx, |s, cx| {
+                                s.log_level_filter = lvl.clone();
+                                s.save_settings_patch(
+                                    json!({ "general": { "logsLevel": lvl } }),
+                                    cx,
+                                );
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(toolbar_switch_pill(
+                        &p,
+                        "logs-autoscroll-toggle",
+                        auto_scroll,
+                        cx.t("logs", "autoscroll"),
+                        move |_, _, cx| {
+                            st_autoscroll.update(cx, |s, cx| {
+                                let next = !s.log_auto_scroll;
+                                s.log_auto_scroll = next;
+                                s.save_settings_patch(
+                                    json!({ "general": { "logsAutoScroll": next } }),
+                                    cx,
+                                );
+                                cx.notify();
+                            });
+                        },
+                    )),
+            ))
             // Virtualized Monospace Terminal Log Panel
             .child(
                 div()
@@ -513,19 +324,18 @@ impl Render for LogsPageView {
                     .flex_col()
                     .overflow_hidden()
                     .when(visible_count == 0, |col| {
-                        col.items_center()
-                            .justify_center()
-                            .py(px(64.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(if total_count == 0 {
-                                        cx.t("logs", "noLogEntriesRecordedYet")
-                                    } else {
-                                        cx.t("logs", "noMatchingEntries")
-                                    }),
-                            )
+                        col.child(empty_state(
+                            &p,
+                            "tabler/list-details",
+                            false,
+                            if total_count == 0 {
+                                cx.t("logs", "noLogEntriesRecordedYet")
+                            } else {
+                                cx.t("logs", "noMatchingEntries")
+                            },
+                            None,
+                            None,
+                        ))
                     })
                     .when(visible_count > 0, |col| {
                         col.child(

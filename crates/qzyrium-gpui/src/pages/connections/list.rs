@@ -1,14 +1,18 @@
 //! Connections page header, toolbar, Level-2 process hero, virtualized lists, and row actions.
 
 use super::ConnectionsPageView;
+use crate::components::form::{SelectConfig, mode_card, plain_select};
 use crate::components::process_icon::process_icon;
+use crate::components::toolbar::{
+    search_toolbar, segmented_tabs, toolbar_btn, toolbar_switch_pill,
+};
 use crate::components::{
-    app_tooltip, lucide_icon, page_heading, render_emoji_text, render_switch_visual,
+    app_tooltip, copy_with_toast, empty_state, lucide_icon, page_heading, render_emoji_text,
     tour_target_probe,
 };
 use crate::format::{format_bytes_locale, format_elapsed_since_rfc3339_locale};
 use crate::i18n::ActiveI18n;
-use crate::state::{ConnectionSortMode, QuickRuleTarget, ToastKind};
+use crate::state::{ConnectionSortMode, QuickRuleTarget};
 use crate::theme::QzyriumPalette;
 use gpui::{
     Animation, AnimationExt as _, Context, InteractiveElement, IntoElement, ParentElement,
@@ -16,9 +20,6 @@ use gpui::{
     prelude::FluentBuilder as _, px, svg, uniform_list,
 };
 use gpui_component::StyledExt;
-use gpui_component::button::Button;
-use gpui_component::input::Input;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::ConnectionItem;
 use std::collections::HashMap;
@@ -112,145 +113,63 @@ impl ConnectionsPageView {
                     .items_center()
                     .gap(px(10.0))
                     .when(has_selected_process, |row| {
-                        let p_bk = p.clone();
                         row.child(
-                            div()
-                                .id("conn-back-to-procs")
-                                .h(px(32.0))
-                                .px(px(10.0))
-                                .rounded(px(8.0))
-                                .bg(p.card.opacity(0.92))
-                                .border_1()
-                                .border_color(p.border)
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .text_xs()
-                                .text_color(p.foreground)
-                                .cursor_pointer()
-                                .hover(move |st| st.bg(p_bk.muted))
-                                .on_click(move |_, _, cx| {
-                                    view_back.update(cx, |this, _| {
-                                        this.clear_row_hover();
-                                    });
-                                    st_back.update(cx, |s, cx| {
-                                        s.connections_ui.selected_process = None;
-                                        cx.notify();
-                                    });
-                                })
-                                .child(lucide_icon("arrow-left", px(14.0), p.foreground))
-                                .child(cx.t("connections", "backToProcesses")),
+                            toolbar_btn(
+                                &p,
+                                "conn-back-to-procs",
+                                Some("arrow-left"),
+                                cx.t("connections", "backToProcesses"),
+                            )
+                            .text_color(p.foreground)
+                            .on_click(move |_, _, cx| {
+                                view_back.update(cx, |this, _| {
+                                    this.clear_row_hover();
+                                });
+                                st_back.update(cx, |s, cx| {
+                                    s.connections_ui.selected_process = None;
+                                    cx.notify();
+                                });
+                            }),
                         )
                     })
                     .child(page_heading(title, &p))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .p(px(2.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.92))
-                            .border_1()
-                            .border_color(p.border)
-                            .child({
-                                let proc_active = group_by_process && !has_selected_process;
-                                let p_v1 = p.clone();
-                                div()
-                                    .id("conn-view-proc")
-                                    .px(px(10.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .text_size(px(11.0))
-                                    .font_medium()
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .cursor_pointer()
-                                    .text_color(p.muted_foreground)
-                                    .when(!proc_active, |b| {
-                                        b.hover(move |style| {
-                                            style
-                                                .bg(crate::theme::mix_hsla(
-                                                    p_v1.muted,
-                                                    0.7,
-                                                    p_v1.card,
-                                                ))
-                                                .text_color(p_v1.foreground)
-                                        })
-                                    })
-                                    .when(proc_active, |b| {
-                                        b.bg(p.background).text_color(p.foreground)
-                                    })
-                                    .child(lucide_icon(
-                                        "layers",
-                                        px(12.0),
-                                        if proc_active {
-                                            p.foreground
-                                        } else {
-                                            p.muted_foreground
-                                        },
-                                    ))
-                                    .on_click(move |_, _, cx| {
-                                        st_mode_proc.update(cx, |s, cx| {
-                                            s.connections_ui.selected_process = None;
-                                            s.connections_ui.group_by_process = true;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(group_proc_lbl)
-                            })
-                            .child({
-                                let all_active = !group_by_process;
-                                let p_v2 = p.clone();
-                                div()
-                                    .id("conn-view-all")
-                                    .px(px(10.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .text_size(px(11.0))
-                                    .font_medium()
-                                    .whitespace_nowrap()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .cursor_pointer()
-                                    .text_color(p.muted_foreground)
-                                    .when(!all_active, |b| {
-                                        b.hover(move |style| {
-                                            style
-                                                .bg(crate::theme::mix_hsla(
-                                                    p_v2.muted,
-                                                    0.7,
-                                                    p_v2.card,
-                                                ))
-                                                .text_color(p_v2.foreground)
-                                        })
-                                    })
-                                    .when(all_active, |b| {
-                                        b.bg(p.background).text_color(p.foreground)
-                                    })
-                                    .child(lucide_icon(
-                                        "list-filter",
-                                        px(12.0),
-                                        if all_active {
-                                            p.foreground
-                                        } else {
-                                            p.muted_foreground
-                                        },
-                                    ))
-                                    .on_click(move |_, _, cx| {
-                                        st_mode_all.update(cx, |s, cx| {
-                                            s.connections_ui.selected_process = None;
-                                            s.connections_ui.group_by_process = false;
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(all_conns_lbl)
-                            }),
-                    )
+                    .child(segmented_tabs(
+                        &p,
+                        [
+                            mode_card(
+                                &p,
+                                "conn-view-proc",
+                                Some("layers"),
+                                group_proc_lbl,
+                                group_by_process && !has_selected_process,
+                                false,
+                                move |_, _, cx| {
+                                    st_mode_proc.update(cx, |s, cx| {
+                                        s.connections_ui.selected_process = None;
+                                        s.connections_ui.group_by_process = true;
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .into_any_element(),
+                            mode_card(
+                                &p,
+                                "conn-view-all",
+                                Some("list-filter"),
+                                all_conns_lbl,
+                                !group_by_process,
+                                false,
+                                move |_, _, cx| {
+                                    st_mode_all.update(cx, |s, cx| {
+                                        s.connections_ui.selected_process = None;
+                                        s.connections_ui.group_by_process = false;
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .into_any_element(),
+                        ],
+                    ))
                     .child(
                         div()
                             .h(px(28.0))
@@ -326,147 +245,95 @@ impl ConnectionsPageView {
     ) -> impl IntoElement {
         let p = p.clone();
         let pause_lbl = cx.t("connections", "pause");
-        let sort_lbl = match sort_mode {
-            ConnectionSortMode::Traffic => cx.t("connections", "sortByTraffic"),
-            ConnectionSortMode::Time => cx.t("connections", "sortByTime"),
-            ConnectionSortMode::Process => cx.t("connections", "sortByProcess"),
-        };
         let st_pause = self.state.clone();
         let st_proto = self.state.clone();
         let st_sort = self.state.clone();
+        let proto_items = vec![
+            ("all".to_string(), cx.t("connections", "all")),
+            ("tcp".to_string(), "TCP".into()),
+            ("udp".to_string(), "UDP".into()),
+        ];
+        let sort_items = vec![
+            (
+                ConnectionSortMode::Traffic,
+                cx.t("connections", "sortByTraffic"),
+            ),
+            (ConnectionSortMode::Time, cx.t("connections", "sortByTime")),
+            (
+                ConnectionSortMode::Process,
+                cx.t("connections", "sortByProcess"),
+            ),
+        ];
 
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(180.0))
-                    .max_w(px(320.0))
-                    .rounded(px(8.0))
-                    .bg(p.card.opacity(0.92))
-                    .child(Input::new(&self.search_input)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.92))
-                            .child(
-                                Button::new("conn-protocol")
-                                    .min_w(px(90.))
-                                    .h(px(32.))
-                                    .text_xs()
-                                    .outline()
-                                    .dropdown_caret(true)
-                                    .label(match proto.as_str() {
-                                        "tcp" => "TCP".to_string(),
-                                        "udp" => "UDP".to_string(),
-                                        _ => cx.t("connections", "all"),
-                                    })
-                                    .dropdown_menu(move |mut menu, _, cx| {
-                                        menu = menu.min_w(px(90.));
-                                        for (value, label) in [
-                                            ("all", cx.t("connections", "all")),
-                                            ("tcp", "TCP".into()),
-                                            ("udp", "UDP".into()),
-                                        ] {
-                                            let state = st_proto.clone();
-                                            menu = menu.item(
-                                                PopupMenuItem::new(label)
-                                                    .checked(proto == value)
-                                                    .on_click(move |_, _, cx| {
-                                                        state.update(cx, |s, cx| {
-                                                            s.connections_ui.protocol_filter =
-                                                                value.to_owned();
-                                                            cx.notify();
-                                                        })
-                                                    }),
-                                            );
-                                        }
-                                        menu
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.92))
-                            .child(
-                                Button::new("conn-sort")
-                                    .min_w(px(130.))
-                                    .h(px(32.))
-                                    .text_xs()
-                                    .outline()
-                                    .dropdown_caret(true)
-                                    .label(sort_lbl)
-                                    .dropdown_menu(move |mut menu, _, cx| {
-                                        menu = menu.min_w(px(130.));
-                                        for (mode, key) in [
-                                            (ConnectionSortMode::Traffic, "sortByTraffic"),
-                                            (ConnectionSortMode::Time, "sortByTime"),
-                                            (ConnectionSortMode::Process, "sortByProcess"),
-                                        ] {
-                                            let state = st_sort.clone();
-                                            menu = menu.item(
-                                                PopupMenuItem::new(cx.t("connections", key))
-                                                    .checked(sort_mode == mode)
-                                                    .on_click(move |_, _, cx| {
-                                                        state.update(cx, |s, cx| {
-                                                            s.connections_ui.sort_mode = mode;
-                                                            cx.notify();
-                                                        })
-                                                    }),
-                                            );
-                                        }
-                                        menu
-                                    }),
-                            ),
-                    )
-                    .child({
-                        let p_ps = p.clone();
-                        div()
-                            .id("conn-pause-btn")
-                            .h(px(32.0))
-                            .px(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.92))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .flex_shrink_0()
-                            .whitespace_nowrap()
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p_ps.muted))
-                            .on_click(move |_, _, cx| {
-                                st_pause.update(cx, |s, cx| {
-                                    s.connections_ui.paused = !s.connections_ui.paused;
+        search_toolbar(
+            &p,
+            &self.search_input,
+            None,
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .rounded(px(8.0))
+                        .bg(p.card.opacity(0.92))
+                        .child(plain_select(
+                            "conn-protocol",
+                            proto,
+                            proto_items,
+                            SelectConfig {
+                                min_width: Some(px(90.0)),
+                                menu_min_w: px(90.0),
+                                scrollable: false,
+                                ..Default::default()
+                            },
+                            move |value, cx| {
+                                st_proto.update(cx, |s, cx| {
+                                    s.connections_ui.protocol_filter = value;
                                     cx.notify();
                                 });
-                            })
-                            .child(render_switch_visual(paused, &p))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_medium()
-                                    .text_color(p.foreground)
-                                    .child(pause_lbl),
-                            )
-                    }),
-            )
+                            },
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .rounded(px(8.0))
+                        .bg(p.card.opacity(0.92))
+                        .child(plain_select(
+                            "conn-sort",
+                            sort_mode,
+                            sort_items,
+                            SelectConfig {
+                                min_width: Some(px(130.0)),
+                                menu_min_w: px(130.0),
+                                scrollable: false,
+                                ..Default::default()
+                            },
+                            move |mode, cx| {
+                                st_sort.update(cx, |s, cx| {
+                                    s.connections_ui.sort_mode = mode;
+                                    cx.notify();
+                                });
+                            },
+                        )),
+                )
+                .child(toolbar_switch_pill(
+                    &p,
+                    "conn-pause-btn",
+                    paused,
+                    pause_lbl,
+                    move |_, _, cx| {
+                        st_pause.update(cx, |s, cx| {
+                            s.connections_ui.paused = !s.connections_ui.paused;
+                            cx.notify();
+                        });
+                    },
+                )),
+        )
     }
 
     pub(super) fn render_process_hero(
@@ -662,35 +529,23 @@ impl ConnectionsPageView {
             .flex()
             .flex_col()
             .when(filtered_count == 0, |col| {
-                col.items_center()
-                    .justify_center()
-                    .min_h(px(160.0))
+                col.min_h(px(160.0))
                     .rounded(px(12.0))
                     .border_1()
                     .border_color(p.border)
                     .bg(p.card)
-                    .p(px(32.0))
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .size(px(48.0))
-                            .rounded_full()
-                            .bg(p.muted.opacity(0.6))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(lucide_icon("tabler/plug-connected", px(24.0), p.muted_foreground)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(p.muted_foreground)
-                            .child(if query.is_empty() {
-                                cx.t("connections", "noActiveConnections")
-                            } else {
-                                cx.t("connections", "noConnectionsMatchYourSearch")
-                            }),
-                    )
+                    .child(empty_state(
+                        &p,
+                        "tabler/plug-connected",
+                        true,
+                        if query.is_empty() {
+                            cx.t("connections", "noActiveConnections")
+                        } else {
+                            cx.t("connections", "noConnectionsMatchYourSearch")
+                        },
+                        None,
+                        None,
+                    ))
             })
             // Level 1: Virtualized Process Group Cards
             .when(filtered_count > 0 && group_by_process && no_selected_process, |col| {
@@ -1214,24 +1069,15 @@ impl ConnectionsPageView {
                                                                             .on_click(
                                                                                 move |_, _, cx| {
                                                                                     cx.stop_propagation();
-                                                                                    cx.write_to_clipboard(
-                                                                                        gpui::ClipboardItem::new_string(
-                                                                                            host_copy.clone(),
-                                                                                        ),
-                                                                                    );
                                                                                     let copied_lbl = cx.t(
                                                                                         "connections",
                                                                                         "copied",
                                                                                     );
-                                                                                    st_copy.update(
+                                                                                    copy_with_toast(
+                                                                                        &st_copy,
+                                                                                        host_copy.clone(),
+                                                                                        copied_lbl,
                                                                                         cx,
-                                                                                        |s, cx| {
-                                                                                            s.push_toast(
-                                                                                                copied_lbl,
-                                                                                                ToastKind::Info,
-                                                                                                cx,
-                                                                                            );
-                                                                                        },
                                                                                     );
                                                                                 },
                                                                             )

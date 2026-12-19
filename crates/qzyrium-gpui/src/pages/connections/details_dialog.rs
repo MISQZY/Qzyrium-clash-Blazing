@@ -1,11 +1,13 @@
 //! 5-section ConnectionDetailsDialog with copy actions.
 
-use crate::components::dialog::{dialog_card, dialog_close_btn};
-use crate::components::modal_backdrop;
+use crate::components::dialog::{
+    DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+};
 use crate::components::process_icon::process_icon;
+use crate::components::{copy_with_toast, modal_backdrop};
 use crate::format::{format_bytes_locale, format_elapsed_since_rfc3339_locale};
 use crate::i18n::ActiveI18n;
-use crate::state::{AppState, QuickRuleTarget, ToastKind};
+use crate::state::{AppState, QuickRuleTarget};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -73,9 +75,8 @@ pub(super) fn render_connection_details_dialog(
                     .hover(move |st| st.text_color(p.primary))
                     .on_click(move |_, _, cx| {
                         if !copy_val.is_empty() && copy_val != "-" {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_val.clone()));
                             let copied_lbl = cx.t("connections", "copied");
-                            st_cp.update(cx, |s, cx| s.push_toast(copied_lbl, ToastKind::Info, cx));
+                            copy_with_toast(&st_cp, copy_val.clone(), copied_lbl, cx);
                         }
                     })
                     .child(crate::components::flag_text(if value.is_empty() { "-" } else { &value })),
@@ -109,11 +110,10 @@ pub(super) fn render_connection_details_dialog(
         dialog_card(&p, px(560.0), 14.0, px(20.0), px(12.0))
             .max_h(px(620.0))
             // Header
-            .child(
+            .child(dialog_header(
                 div()
                     .flex()
-                    .items_start()
-                    .justify_between()
+                    .items_center()
                     .gap(px(12.0))
                     .child(process_icon(
                         &conn.process_path,
@@ -144,13 +144,11 @@ pub(super) fn render_connection_details_dialog(
                                     .whitespace_nowrap()
                                     .child(conn.display_host().to_string()),
                             ),
-                    )
-                    .child(dialog_close_btn(&p, "conn-det-x", move |cx| {
-                        st_close.update(cx, |s, cx| {
-                            s.close_active_modal(cx);
-                        });
-                    })),
-            )
+                    ),
+                dialog_close_btn(&p, "conn-det-x", move |cx| {
+                    st_close.update(cx, |s, cx| s.close_active_modal(cx));
+                }),
+            ))
             // Download / Upload Summary Cards
             .child(
                 div()
@@ -349,51 +347,36 @@ pub(super) fn render_connection_details_dialog(
             )
             // Footer Actions: Close Connection + Create Rule
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .pt(px(6.0))
-                    .child(
-                        div()
-                            .id("conn-det-close-conn")
-                            .flex_shrink_0()
-                            .px(px(12.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(p.destructive.opacity(0.15))
-                            .text_xs()
-                            .font_medium()
-                            .whitespace_nowrap()
-                            .text_color(p.destructive)
-                            .cursor_pointer()
-                            .on_click(move |_, _, cx| {
+                dialog_footer(
+                    Some(
+                        dialog_action_btn(
+                            &p,
+                            "conn-det-close-conn",
+                            cx.t("connections", "closeConnection"),
+                            DialogBtnTone::SoftDestructive,
+                            move |_, _, cx| {
                                 st_kill.update(cx, |s, cx| s.close_connection(cid.clone(), cx));
-                            })
-                            .child(cx.t("connections", "closeConnection")),
-                    )
-                    .child(
-                        div()
-                            .id("conn-det-create-rule")
-                            .px(px(14.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(p.primary)
-                            .text_xs()
-                            .font_medium()
-                            .text_color(p.primary_foreground)
-                            .cursor_pointer()
-                            .on_click(move |_, _, cx| {
-                                st_qr.update(cx, |s, cx| {
-                                    s.connections_ui.selected_id = None;
-                                    s.connections_ui.quick_rule_target = Some(qt.clone());
-                                    cx.notify();
-                                });
-                            })
-                            .child(cx.t("connections", "createRule")),
+                            },
+                        )
+                        .whitespace_nowrap()
+                        .into_any_element(),
                     ),
+                    [dialog_action_btn(
+                        &p,
+                        "conn-det-create-rule",
+                        cx.t("connections", "createRule"),
+                        DialogBtnTone::Primary,
+                        move |_, _, cx| {
+                            st_qr.update(cx, |s, cx| {
+                                s.connections_ui.selected_id = None;
+                                s.connections_ui.quick_rule_target = Some(qt.clone());
+                                cx.notify();
+                            });
+                        },
+                    )
+                    .into_any_element()],
+                )
+                .pt(px(6.0)),
             ),
     )
 }

@@ -1,6 +1,8 @@
 //! Scoped ProvidersDialog (Proxy Providers / Rule Providers).
 
-use crate::components::dialog::{dialog_card, dialog_close_btn};
+use crate::components::dialog::{
+    dialog_card, dialog_close_btn, dialog_header, dialog_title_block,
+};
 use crate::components::modal_backdrop;
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -46,62 +48,34 @@ pub fn render_providers_dialog(
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(580.0), 14.0, px(20.0), px(14.0))
             .max_h(px(560.0))
-            .child(
+            .child(dialog_header(
+                dialog_title_block(&p, format!("{} ({})", title, list.len()), Some(desc)),
                 div()
                     .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap(px(12.0))
+                    .items_center()
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .child(format!("{} ({})", title, list.len())),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(desc),
-                            ),
+                            .id("providers-refresh-btn")
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(p.muted)
+                            .text_xs()
+                            .whitespace_nowrap()
+                            .text_color(p.foreground)
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                st_refresh.update(cx, |s, cx| s.fetch_providers(cx));
+                            })
+                            .child(refresh_lbl),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .id("providers-refresh-btn")
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.muted)
-                                    .text_xs()
-                                    .whitespace_nowrap()
-                                    .text_color(p.foreground)
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, cx| {
-                                        st_refresh.update(cx, |s, cx| s.fetch_providers(cx));
-                                    })
-                                    .child(refresh_lbl),
-                            )
-                            .child(dialog_close_btn(&p, "providers-close-btn", move |cx| {
-                                st_close.update(cx, |s, cx| {
-                                    s.close_active_modal(cx);
-                                });
-                            })),
-                    ),
-            )
+                    .child(dialog_close_btn(&p, "providers-close-btn", move |cx| {
+                        st_close.update(cx, |s, cx| {
+                            s.close_active_modal(cx);
+                        });
+                    })),
+            ))
             .child(
                 div()
                     .id("providers-scroll")

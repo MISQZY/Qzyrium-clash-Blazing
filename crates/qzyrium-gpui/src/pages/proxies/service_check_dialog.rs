@@ -1,9 +1,13 @@
 //! 2-tab ServiceCheckDialog (GeoCheck + Custom Endpoints).
 
 use super::node_card::region_label;
-use crate::components::dialog::{dialog_card, dialog_close_btn};
+use crate::components::dialog::{
+    dialog_cancel_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+};
+use crate::components::form::mode_card;
+use crate::components::toolbar::segmented_tabs;
 use crate::components::{
-    lucide_icon, modal_backdrop, reduced_motion, render_emoji_text, rotating_icon,
+    copy_with_toast, lucide_icon, modal_backdrop, reduced_motion, render_emoji_text, rotating_icon,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ServiceCheckTab};
@@ -44,114 +48,78 @@ pub(super) fn render_service_check_dialog(
         state_entity.read(cx).closing_dialog,
         dialog_card(&p, px(540.0), 14.0, px(20.0), px(14.0))
             .max_h(px(600.0))
-            .child(
+            .child(dialog_header(
                 div()
                     .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap(px(12.0))
+                    .flex_col()
+                    .gap(px(3.0))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .child(render_emoji_text(
-                                        &cx.t_args(
-                                            "proxies",
-                                            "checkNodeServices",
-                                            &[("name", &node)],
-                                        ),
-                                        &emoji_paths,
-                                        13.0,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.primary)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(render_emoji_text(&node, &emoji_paths, 13.0)),
-                            ),
-                    )
-                    .child(dialog_close_btn(&p, "svc-check-close", move |cx| {
-                        st_close.update(cx, |s, cx| {
-                            s.close_active_modal(cx);
-                        });
-                    })),
-            )
-            // 2 Tabs: GeoCheck vs Custom Endpoints
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.0))
-                    .p(px(4.0))
-                    .rounded(px(9.0))
-                    .bg(p.background)
-                    .border_1()
-                    .border_color(p.border)
-                    .child(
-                        div()
-                            .id("svc-tab-geocheck")
-                            .flex_1()
-                            .py(px(6.0))
-                            .rounded(px(6.0))
-                            .text_center()
-                            .text_xs()
-                            .font_medium()
-                            .cursor_pointer()
-                            .when(tab == ServiceCheckTab::GeoCheck, |b| {
-                                b.bg(p.card).text_color(p.primary)
-                            })
-                            .when(tab != ServiceCheckTab::GeoCheck, |b| {
-                                b.text_color(p.muted_foreground)
-                            })
-                            .on_click(move |_, _, cx| {
-                                st_tab_geo.update(cx, |s, cx| {
-                                    s.run_service_check(
-                                        node_geo.clone(),
-                                        ServiceCheckTab::GeoCheck,
-                                        cx,
-                                    );
-                                });
-                            })
-                            .child(geocheck_lbl),
+                            .text_base()
+                            .font_semibold()
+                            .text_color(p.foreground)
+                            .child(render_emoji_text(
+                                &cx.t_args("proxies", "checkNodeServices", &[("name", &node)]),
+                                &emoji_paths,
+                                13.0,
+                            )),
                     )
                     .child(
                         div()
-                            .id("svc-tab-custom")
-                            .flex_1()
-                            .py(px(6.0))
-                            .rounded(px(6.0))
-                            .text_center()
                             .text_xs()
-                            .font_medium()
-                            .cursor_pointer()
-                            .when(tab == ServiceCheckTab::Custom, |b| {
-                                b.bg(p.card).text_color(p.primary)
-                            })
-                            .when(tab != ServiceCheckTab::Custom, |b| {
-                                b.text_color(p.muted_foreground)
-                            })
-                            .on_click(move |_, _, cx| {
-                                st_tab_custom.update(cx, |s, cx| {
-                                    s.run_service_check(
-                                        node_custom.clone(),
-                                        ServiceCheckTab::Custom,
-                                        cx,
-                                    );
-                                });
-                            })
-                            .child(custom_lbl),
+                            .text_color(p.primary)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(render_emoji_text(&node, &emoji_paths, 13.0)),
                     ),
-            )
+                dialog_close_btn(&p, "svc-check-close", move |cx| {
+                    st_close.update(cx, |s, cx| {
+                        s.close_active_modal(cx);
+                    });
+                }),
+            ))
+            // 2 Tabs: GeoCheck vs Custom Endpoints
+            .child(segmented_tabs(
+                &p,
+                [
+                    mode_card(
+                        &p,
+                        "svc-tab-geocheck",
+                        None,
+                        geocheck_lbl,
+                        tab == ServiceCheckTab::GeoCheck,
+                        true,
+                        move |_, _, cx| {
+                            st_tab_geo.update(cx, |s, cx| {
+                                s.run_service_check(
+                                    node_geo.clone(),
+                                    ServiceCheckTab::GeoCheck,
+                                    cx,
+                                );
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                    mode_card(
+                        &p,
+                        "svc-tab-custom",
+                        None,
+                        custom_lbl,
+                        tab == ServiceCheckTab::Custom,
+                        true,
+                        move |_, _, cx| {
+                            st_tab_custom.update(cx, |s, cx| {
+                                s.run_service_check(
+                                    node_custom.clone(),
+                                    ServiceCheckTab::Custom,
+                                    cx,
+                                );
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                ],
+            ))
             // Exit IP Info Banner
             .when_some(ip_info, |el, info| {
                 let ip_copy = info.ip.clone();
@@ -213,16 +181,8 @@ pub(super) fn render_service_check_dialog(
                                 .text_color(p.foreground)
                                 .cursor_pointer()
                                 .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        ip_copy.clone(),
-                                    ));
-                                    st_copy.update(cx, |s, cx| {
-                                        s.push_toast(
-                                            cx.t("proxies", "ipCopied"),
-                                            crate::state::ToastKind::Info,
-                                            cx,
-                                        );
-                                    });
+                                    let msg = cx.t("proxies", "ipCopied");
+                                    copy_with_toast(&st_copy, ip_copy.clone(), msg, cx);
                                 })
                                 .child(cx.t("proxies", "copyIp")),
                         ),
@@ -340,60 +300,41 @@ pub(super) fn render_service_check_dialog(
                 let st_recheck = state_entity.clone();
                 let node_recheck = node.clone();
                 let recheck_lbl = cx.t("rules", "refresh");
-                div()
+                let recheck_btn = div()
+                    .id("svc-recheck-btn")
+                    .px(px(12.0))
+                    .py(px(7.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.background)
+                    .text_xs()
+                    .text_color(p.foreground)
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("svc-recheck-btn")
-                            .px(px(12.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.background)
-                            .text_xs()
-                            .text_color(p.foreground)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .when(running, |b| b.opacity(0.5))
-                            .when(!running, |b| {
-                                b.cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted))
-                                    .on_click(move |_, _, cx| {
-                                        st_recheck.update(cx, |s, cx| {
-                                            s.run_service_check_opts(
-                                                node_recheck.clone(),
-                                                tab,
-                                                true,
-                                                cx,
-                                            );
-                                        });
-                                    })
-                            })
-                            .child(lucide_icon("refresh-cw", px(13.0), p.muted_foreground))
-                            .child(recheck_lbl),
-                    )
-                    .child(
-                        div()
-                            .id("svc-done-btn")
-                            .px(px(14.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(p.muted)
-                            .text_xs()
-                            .text_color(p.foreground)
-                            .cursor_pointer()
+                    .gap(px(6.0))
+                    .when(running, |b| b.opacity(0.5))
+                    .when(!running, |b| {
+                        b.cursor_pointer()
+                            .hover(move |st| st.bg(p.muted))
                             .on_click(move |_, _, cx| {
-                                state_entity.update(cx, |s, cx| {
-                                    s.close_active_modal(cx);
+                                st_recheck.update(cx, |s, cx| {
+                                    s.run_service_check_opts(
+                                        node_recheck.clone(),
+                                        tab,
+                                        true,
+                                        cx,
+                                    );
                                 });
                             })
-                            .child(close_lbl),
-                    )
+                    })
+                    .child(lucide_icon("refresh-cw", px(13.0), p.muted_foreground))
+                    .child(recheck_lbl);
+                dialog_footer(
+                    Some(recheck_btn.into_any_element()),
+                    [dialog_cancel_btn(&p, "svc-done-btn", close_lbl, state_entity.clone())
+                        .into_any_element()],
+                )
             }),
     )
 }

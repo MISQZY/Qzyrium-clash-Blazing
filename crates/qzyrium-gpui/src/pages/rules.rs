@@ -2,16 +2,24 @@
 //! Displays live Mihomo applied rules in a 4-column table with Rule Type filter, search,
 //! click-to-copy payload, Rule Providers dialog, and full SplitTunnelingDialog persisting to custom_rules.
 
-use crate::components::{lucide_icon, modal_backdrop, render_emoji_text};
-use crate::components::{page_heading, page_spacing};
+use crate::components::dialog::{
+    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
+    dialog_footer, dialog_header, dialog_title_block,
+};
+use crate::components::form::{SelectConfig, plain_select};
+use crate::components::toolbar::{search_toolbar, toolbar_btn};
+use crate::components::{
+    copy_with_toast, empty_state, lucide_icon, maybe_scroll_box, modal_backdrop, page_heading,
+    page_spacing, proxy_target_colors, render_emoji_text,
+};
 use crate::i18n::ActiveI18n;
 use crate::pages::proxies::render_providers_dialog;
 use crate::state::{AppState, CoreState, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div,
-    prelude::FluentBuilder as _, px, list, ListAlignment, ListState,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, list, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::input::{Input, InputState};
@@ -22,7 +30,6 @@ use std::rc::Rc;
 pub struct RulesPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
-    type_picker_open: bool,
     split_app_input: Entity<InputState>,
     split_entries: Vec<(String, String, String)>, // (PROCESS-NAME|PROCESS-PATH, payload, route)
     split_route_idx: usize,
@@ -46,7 +53,6 @@ impl RulesPageView {
         Self {
             state,
             search_input,
-            type_picker_open: false,
             split_app_input,
             split_entries: Vec::new(),
             split_route_idx: 0,
@@ -99,9 +105,11 @@ impl Render for RulesPageView {
         let st_refresh = self.state.clone();
         let st_prov = self.state.clone();
         let st_list = self.state.clone();
+        let st_type = self.state.clone();
         let p_list = p.clone();
         let emoji_rc = std::rc::Rc::new(s.emoji_paths.clone());
-        let picker_open = self.type_picker_open;
+        let mut type_items = vec![("all".to_string(), cx.t("rules", "allTypes"))];
+        type_items.extend(unique_types.into_iter().map(|rt| (rt.clone(), rt)));
 
         div()
             .relative()
@@ -127,249 +135,99 @@ impl Render for RulesPageView {
                             .justify_end()
                             .gap(px(8.0))
                             .child(
-                                div()
-                                    .id("rules-providers-btn")
-                                    .h(px(32.0))
-                                    .px(px(11.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted).text_color(p.foreground))
-                                    .on_click(move |_, _, cx| {
-                                        st_prov.update(cx, |s, cx| s.open_providers_dialog(false, cx));
-                                    })
-                                    .child(lucide_icon("layers", px(14.0), p.muted_foreground))
-                                    .child(cx.t("common", "ruleProviders")),
+                                toolbar_btn(
+                                    &p,
+                                    "rules-providers-btn",
+                                    Some("layers"),
+                                    cx.t("common", "ruleProviders"),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    st_prov.update(cx, |s, cx| s.open_providers_dialog(false, cx));
+                                }),
                             )
                             .child(
-                                div()
-                                    .id("rules-split-btn")
-                                    .h(px(32.0))
-                                    .px(px(11.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted).text_color(p.foreground))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let Some(prof) = this.state.read(cx).active_profile().cloned() else {
-                                            let msg = cx.t("rules", "selectProfileForApps");
-                                            this.state.update(cx, |s, cx| {
-                                                s.push_toast(msg, ToastKind::Warning, cx);
-                                            });
-                                            return;
-                                        };
-                                        let entries = prof
-                                            .custom_rules
-                                            .iter()
-                                            .filter(|r| {
-                                                r.source_rule.is_none()
-                                                    && !r.is_deleted
-                                                    && r.enabled
-                                                    && r.position.as_deref() != Some("bottom")
-                                                    && matches!(
-                                                        r.rule_type.as_str(),
-                                                        "PROCESS-NAME" | "PROCESS-PATH"
-                                                    )
-                                            })
-                                            .map(|r| {
-                                                (
-                                                    r.rule_type.clone(),
-                                                    r.payload.clone(),
-                                                    r.proxy.clone(),
-                                                )
-                                            })
-                                            .collect();
-                                        this.split_entries = entries;
+                                toolbar_btn(
+                                    &p,
+                                    "rules-split-btn",
+                                    Some("sliders-horizontal"),
+                                    cx.t("rules", "splitTunneling"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let Some(prof) = this.state.read(cx).active_profile().cloned() else {
+                                        let msg = cx.t("rules", "selectProfileForApps");
                                         this.state.update(cx, |s, cx| {
-                                            s.closing_dialog = None;
-                                            s.split_tunnel_open = true;
-                                            if s.core_status == crate::state::CoreState::Running {
-                                                s.fetch_connections(cx);
-                                            }
-                                            cx.notify();
+                                            s.push_toast(msg, ToastKind::Warning, cx);
                                         });
-                                    }))
-                                    .child(lucide_icon("sliders-horizontal", px(14.0), p.muted_foreground))
-                                    .child(cx.t("rules", "splitTunneling")),
+                                        return;
+                                    };
+                                    let entries = prof
+                                        .custom_rules
+                                        .iter()
+                                        .filter(|r| {
+                                            r.source_rule.is_none()
+                                                && !r.is_deleted
+                                                && r.enabled
+                                                && r.position.as_deref() != Some("bottom")
+                                                && matches!(
+                                                    r.rule_type.as_str(),
+                                                    "PROCESS-NAME" | "PROCESS-PATH"
+                                                )
+                                        })
+                                        .map(|r| {
+                                            (
+                                                r.rule_type.clone(),
+                                                r.payload.clone(),
+                                                r.proxy.clone(),
+                                            )
+                                        })
+                                        .collect();
+                                    this.split_entries = entries;
+                                    this.state.update(cx, |s, cx| {
+                                        s.closing_dialog = None;
+                                        s.split_tunnel_open = true;
+                                        if s.core_status == crate::state::CoreState::Running {
+                                            s.fetch_connections(cx);
+                                        }
+                                        cx.notify();
+                                    });
+                                })),
                             )
                             .child(
-                                div()
-                                    .id("rules-refresh-btn")
-                                    .h(px(32.0))
-                                    .px(px(11.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.90))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted).text_color(p.foreground))
-                                    .on_click(move |_, _, cx| {
-                                        st_refresh.update(cx, |s, cx| s.fetch_rules(cx));
-                                    })
-                                    .child(lucide_icon("refresh-cw", px(14.0), p.muted_foreground))
-                                    .child(cx.t("rules", "refresh")),
+                                toolbar_btn(
+                                    &p,
+                                    "rules-refresh-btn",
+                                    Some("refresh-cw"),
+                                    cx.t("rules", "refresh"),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    st_refresh.update(cx, |s, cx| s.fetch_rules(cx));
+                                }),
                             ),
                     ),
             )
             // Toolbar: Adaptive Search left | [Rule Type filter] right
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(180.0))
-                            .max_w(px(320.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.92))
-                            .child(Input::new(&self.search_input)),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                div()
-                                    .id("rules-type-dropdown-btn")
-                                    .h(px(32.0))
-                                    .min_w(px(130.0))
-                                    .px(px(10.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.card.opacity(0.88))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .text_xs()
-                                    .text_color(if type_filter == "all" {
-                                        p.muted_foreground
-                                    } else {
-                                        p.foreground
-                                    })
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.type_picker_open = !this.type_picker_open;
-                                        cx.notify();
-                                    }))
-                                    .child(if type_filter == "all" {
-                                        cx.t("rules", "allTypes")
-                                    } else {
-                                        type_filter.clone()
-                                    })
-                                    .child(lucide_icon("chevron-down", px(13.0), p.muted_foreground)),
-                            )
-                            .when(picker_open, |wrap| {
-                                let st_all = self.state.clone();
-                                wrap.child(
-                                    deferred(
-                                        div()
-                                            .id("rules-type-popover")
-                                            .absolute()
-                                            .top(px(36.0))
-                                            .right_0()
-                                            .occlude()
-                                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                                            .on_scroll(|_, _, cx| cx.stop_propagation())
-                                            .w(px(200.0))
-                                            .max_h(px(260.0))
-                                            .overflow_y_scroll()
-                                            .p(px(4.0))
-                                            .rounded(px(9.0))
-                                            .bg(p.popover)
-                                            .border_1()
-                                            .border_color(p.border)
-                                            .shadow_lg()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .id("rt-all")
-                                                    .px(px(9.0))
-                                                    .py(px(5.0))
-                                                    .rounded(px(6.0))
-                                                    .text_xs()
-                                                    .text_color(if type_filter == "all" {
-                                                        p.primary
-                                                    } else {
-                                                        p.popover_foreground
-                                                    })
-                                                    .cursor_pointer()
-                                                    .hover(move |st| st.bg(p.muted))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.type_picker_open = false;
-                                                        st_all.update(cx, |s, cx| {
-                                                            s.rule_type_filter = "all".into();
-                                                            cx.notify();
-                                                        });
-                                                    }))
-                                                    .child(cx.t("rules", "allTypes")),
-                                            )
-                                            .children(unique_types.into_iter().map(|rt| {
-                                                let active = type_filter == rt;
-                                                let st_rt = self.state.clone();
-                                                let rt_c = rt.clone();
-                                                div()
-                                                    .id(SharedString::from(format!("rt-opt-{}", rt)))
-                                                    .px(px(9.0))
-                                                    .py(px(5.0))
-                                                    .rounded(px(6.0))
-                                                    .text_size(px(11.0))
-                                                    .font_family("Consolas")
-                                                    .text_color(if active {
-                                                        p.primary
-                                                    } else {
-                                                        p.popover_foreground
-                                                    })
-                                                    .cursor_pointer()
-                                                    .hover(move |st| st.bg(p.muted))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.type_picker_open = false;
-                                                        st_rt.update(cx, |s, cx| {
-                                                            s.rule_type_filter = rt_c.clone();
-                                                            cx.notify();
-                                                        });
-                                                    }))
-                                                    .child(rt)
-                                            })),
-                                    )
-                                    .with_priority(20),
-                                )
-                            }),
-                    ),
-            )
+            .child(search_toolbar(
+                &p,
+                &self.search_input,
+                None,
+                plain_select(
+                    "rules-type-dropdown-btn",
+                    type_filter.clone(),
+                    type_items,
+                    SelectConfig {
+                        min_width: Some(px(130.0)),
+                        menu_min_w: px(200.0),
+                        menu_max_h: px(260.0),
+                        ..Default::default()
+                    },
+                    move |rt, cx| {
+                        st_type.update(cx, |s, cx| {
+                            s.rule_type_filter = rt;
+                            cx.notify();
+                        });
+                    },
+                ),
+            ))
             // Virtualized 4-Column Rules Table (88px | 22% | 1fr | 24%)
             .child(
                 div()
@@ -407,46 +265,42 @@ impl Render for RulesPageView {
                             .flex_col()
                             .when(filtered_count == 0, |col| {
                                 let st_start = self.state.clone();
-                                col.items_center()
-                                    .justify_center()
-                                    .py(px(40.0))
-                                    .gap(px(12.0))
-                                    .child(lucide_icon("tabler/route", px(28.0), p.muted_foreground))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.muted_foreground)
-                                            .child(if !running {
-                                                cx.t("rules", "startMihomoToLoadTheActiveRules")
-                                            } else if searching || type_filter != "all" {
-                                                cx.t("rules", "noRulesMatchYourFilters")
-                                            } else {
-                                                cx.t("rules", "noRoutingRulesReturnedByTheCore")
-                                            }),
-                                    )
-                                    .when(!running && has_profile, |col| {
-                                        col.child(
-                                            div()
-                                                .id("rules-empty-start-core")
-                                                .h(px(32.0))
-                                                .px(px(14.0))
-                                                .rounded(px(8.0))
-                                                .bg(p.primary)
-                                                .text_color(p.primary_foreground)
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .text_xs()
-                                                .font_medium()
-                                                .cursor_pointer()
-                                                .hover(move |st| st.bg(p.primary.opacity(0.9)))
-                                                .on_click(move |_, _, cx| {
-                                                    st_start.update(cx, |s, cx| s.toggle_kernel(cx));
-                                                })
-                                                .child(lucide_icon("power", px(13.0), p.primary_foreground))
-                                                .child(cx.t("dashboard", "startCore")),
-                                        )
-                                    })
+                                let action = (!running && has_profile).then(|| {
+                                    div()
+                                        .id("rules-empty-start-core")
+                                        .h(px(32.0))
+                                        .px(px(14.0))
+                                        .rounded(px(8.0))
+                                        .bg(p.primary)
+                                        .text_color(p.primary_foreground)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .text_xs()
+                                        .font_medium()
+                                        .cursor_pointer()
+                                        .hover(move |st| st.bg(p.primary.opacity(0.9)))
+                                        .on_click(move |_, _, cx| {
+                                            st_start.update(cx, |s, cx| s.toggle_kernel(cx));
+                                        })
+                                        .child(lucide_icon("power", px(13.0), p.primary_foreground))
+                                        .child(cx.t("dashboard", "startCore"))
+                                        .into_any_element()
+                                });
+                                col.child(empty_state(
+                                    &p,
+                                    "tabler/route",
+                                    false,
+                                    if !running {
+                                        cx.t("rules", "startMihomoToLoadTheActiveRules")
+                                    } else if searching || type_filter != "all" {
+                                        cx.t("rules", "noRulesMatchYourFilters")
+                                    } else {
+                                        cx.t("rules", "noRoutingRulesReturnedByTheCore")
+                                    },
+                                    None,
+                                    action,
+                                ))
                             })
                             .when(filtered_count > 0, |col| {
                                 col.child(
@@ -519,19 +373,14 @@ impl Render for RulesPageView {
                                                     .hover(move |st| st.text_color(p_h2.primary))
                                                     .on_click(move |_, _, cx| {
                                                         if !payload_copy.is_empty() {
-                                                            cx.write_to_clipboard(
-                                                                gpui::ClipboardItem::new_string(
-                                                                    payload_copy.clone(),
-                                                                ),
+                                                            let copied_lbl =
+                                                                cx.t("connections", "copied");
+                                                            copy_with_toast(
+                                                                &st_copy,
+                                                                payload_copy.clone(),
+                                                                copied_lbl,
+                                                                cx,
                                                             );
-                                                            let copied_lbl = cx.t("connections", "copied");
-                                                            st_copy.update(cx, |s, cx| {
-                                                                s.push_toast(
-                                                                    copied_lbl,
-                                                                    ToastKind::Info,
-                                                                    cx,
-                                                                );
-                                                            });
                                                         }
                                                     })
                                                     .child(if r.payload.is_empty() {
@@ -545,7 +394,7 @@ impl Render for RulesPageView {
                                                     .w(gpui::relative(0.24)).flex_shrink_0().px(px(16.0))
                                                     .text_xs()
                                                     .font_medium()
-                                                    .text_color(p_c.primary)
+                                                    .text_color(proxy_target_colors(&p_c, &r.proxy).1)
                                                     .overflow_hidden()
                                                     .child(render_emoji_text(&r.proxy, &emoji_paths, 12.0)),
                                             )
@@ -602,65 +451,23 @@ impl RulesPageView {
             .collect();
 
         let entries = self.split_entries.clone();
+        let st_close = self.state.clone();
 
-        modal_backdrop("split-tunnel-backdrop", self.state.read(cx).closing_dialog,
-                div()
-                    .w(px(560.0))
-                    .max_w_full()
-                    .max_h(px(620.0))
-                    .overflow_hidden()
-                    .p(px(20.0))
-                    .rounded(px(14.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .shadow_lg()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(3.0))
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_semibold()
-                                            .text_color(p.foreground)
-                                            .child(cx.t("rules", "splitTunnelingTitle")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.muted_foreground)
-                                            .child(cx.t("rules", "splitTunnelingDescription")),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("split-x")
-                                    .flex_shrink_0()
-                                    .p(px(6.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.muted))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.update(cx, |s, cx| {
-                                            s.close_active_modal(cx);
-                                        });
-                                    }))
-                                    .child(lucide_icon("x", px(16.0), p.muted_foreground)),
-                            ),
-                    )
+        modal_backdrop(
+            "split-tunnel-backdrop",
+            self.state.read(cx).closing_dialog,
+            dialog_card(&p, px(560.0), 14.0, px(20.0), px(14.0))
+                .max_h(px(620.0))
+                .child(dialog_header(
+                    dialog_title_block(
+                        &p,
+                        cx.t("rules", "splitTunnelingTitle"),
+                        Some(cx.t("rules", "splitTunnelingDescription")),
+                    ),
+                    dialog_close_btn(&p, "split-x", move |cx| {
+                        st_close.update(cx, |s, cx| s.close_active_modal(cx));
+                    }),
+                ))
                     // Add custom app row + route selector
                     .child(
                         div()
@@ -741,23 +548,13 @@ impl RulesPageView {
                                             }))
                                             .child(crate::components::flag_text(r))
                                     }));
-                                if many {
-                                    div()
-                                        .id("split-route-list-wrap")
-                                        .w_full()
-                                        .h(px(104.0))
-                                        .occlude()
-                                        .child(
-                                            inner
-                                                .h(px(104.0))
-                                                .pr(px(10.0))
-                                                .overflow_y_scrollbar()
-                                                .id("split-route-list"),
-                                        )
-                                        .into_any_element()
-                                } else {
-                                    inner.into_any_element()
-                                }
+                                maybe_scroll_box(
+                                    "split-route-list-wrap",
+                                    "split-route-list",
+                                    many,
+                                    px(104.0),
+                                    inner,
+                                )
                             }),
                     )
                     // Active Processes quick-add chips
@@ -882,16 +679,17 @@ impl RulesPageView {
                                             .flex()
                                             .items_center()
                                             .gap(px(8.0))
-                                            .child(
+                                            .child({
+                                                let (r_bg, r_fg) = proxy_target_colors(&p, &route);
                                                 div()
                                                     .px(px(7.0))
                                                     .py(px(2.0))
                                                     .rounded(px(5.0))
-                                                    .bg(p.primary.opacity(0.14))
+                                                    .bg(r_bg)
                                                     .text_size(px(11.0))
-                                                    .text_color(p.primary)
-                                                    .child(crate::components::flag_text(&route)),
-                                            )
+                                                    .text_color(r_fg)
+                                                    .child(crate::components::flag_text(&route))
+                                            })
                                             .child(
                                                 div()
                                                     .id(("split-rm", idx))
@@ -908,67 +706,41 @@ impl RulesPageView {
                                             ),
                                     )
                             }));
-                        if many {
-                            div()
-                                .id("split-configured-wrap")
-                                .w_full()
-                                .h(px(220.0))
-                                .occlude()
-                                .child(
-                                    list.h(px(220.0))
-                                        .pr(px(10.0))
-                                        .overflow_y_scrollbar()
-                                        .id("split-configured-scroll"),
-                                )
-                                .into_any_element()
-                        } else {
-                            list.into_any_element()
-                        }
+                        maybe_scroll_box(
+                            "split-configured-wrap",
+                            "split-configured-scroll",
+                            many,
+                            px(220.0),
+                            list,
+                        )
                     })
                     // Footer Save / Cancel
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .id("split-cancel")
-                                    .px(px(14.0))
-                                    .py(px(7.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.muted)
-                                    .text_xs()
-                                    .text_color(p.foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.state.update(cx, |s, cx| {
-                                            s.close_active_modal(cx);
-                                        });
-                                    }))
-                                    .child(cx.t("rules", "cancel")),
+                    .child(dialog_footer(
+                        None,
+                        [
+                            dialog_cancel_btn(
+                                &p,
+                                "split-cancel",
+                                cx.t("rules", "cancel"),
+                                self.state.clone(),
                             )
-                            .child(
-                                div()
-                                    .id("split-save")
-                                    .px(px(16.0))
-                                    .py(px(7.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let to_save = this.split_entries.clone();
-                                        this.state.update(cx, |s, cx| {
-                                            s.split_tunnel_open = false;
-                                            s.save_split_tunneling_rules(to_save, cx);
-                                        });
-                                    }))
-                                    .child(cx.t("rules", "save")),
-                            ),
-                    ),
+                            .into_any_element(),
+                            dialog_action_btn(
+                                &p,
+                                "split-save",
+                                cx.t("rules", "save"),
+                                DialogBtnTone::Primary,
+                                cx.listener(|this, _, _, cx| {
+                                    let to_save = this.split_entries.clone();
+                                    this.state.update(cx, |s, cx| {
+                                        s.split_tunnel_open = false;
+                                        s.save_split_tunneling_rules(to_save, cx);
+                                    });
+                                }),
+                            )
+                            .into_any_element(),
+                        ],
+                    )),
             )
     }
 }
