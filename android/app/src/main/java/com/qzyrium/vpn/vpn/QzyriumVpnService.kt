@@ -1,22 +1,11 @@
 package com.qzyrium.vpn.vpn
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.ServiceInfo
-import android.net.ConnectivityManager
-import android.net.IpPrefix
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
-import java.net.InetAddress
 import android.os.DeadObjectException
 import android.os.Handler
 import android.os.IBinder
@@ -26,10 +15,7 @@ import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.util.Log
-import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
-import com.qzyrium.vpn.MainActivity
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.MihomoProcessManager
@@ -38,8 +24,6 @@ import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.data.RoutingMode
-import com.qzyrium.vpn.data.SplitTunnelMode
-import com.qzyrium.vpn.data.TrafficSample
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.VpnTrafficSnapshot
@@ -54,11 +38,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import okhttp3.WebSocket
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -73,8 +55,6 @@ class QzyriumVpnService : VpnService() {
 
     companion object {
         private const val TAG = "QzyriumVpnService"
-        private const val CHANNEL_ID = "qzyrium_vpn_status"
-        private const val NOTIFICATION_ID = 1042
 
         const val ACTION_START = "com.qzyrium.vpn.action.START"
         const val ACTION_STOP = "com.qzyrium.vpn.action.STOP"
@@ -222,23 +202,12 @@ class QzyriumVpnService : VpnService() {
     private lateinit var repository: AppRepository
     private lateinit var processManager: MihomoProcessManager
     private lateinit var apiClient: MihomoApiClient
-
-    private lateinit var openAppPendingIntent: PendingIntent
-    private lateinit var stopVpnPendingIntent: PendingIntent
+    private lateinit var notificationHelper: VpnNotificationHelper
+    private lateinit var networkMonitor: UnderlyingNetworkMonitor
+    private lateinit var trafficMonitor: VpnTrafficMonitor
 
     @Volatile
     private var vpnInterface: ParcelFileDescriptor? = null
-
-    private val trafficSocketLock = Any()
-
-    @Volatile
-    private var trafficSocket: WebSocket? = null
-
-    @Volatile
-    private var trafficSyncJob: Job? = null
-
-    @Volatile
-    private var trafficReconnectJob: Job? = null
 
     @Volatile
     private var activeEnableTun: Boolean = true
@@ -252,160 +221,12 @@ class QzyriumVpnService : VpnService() {
     private var latestStartId: Int = 0
 
     @Volatile
-    private var lastNotificationTitle: String = ""
-
-    @Volatile
-    private var lastNotificationDetail: String = ""
-
-    @Volatile
     private var isScreenInteractive: Boolean = true
 
     private var screenReceiverRegistered: Boolean = false
-    private var networkCallbackRegistered: Boolean = false
-
-    private val networkLock = Any()
-    private val availableUnderlyingNetworks = LinkedHashMap<Network, NetworkCapabilities>()
 
     @Volatile
-    private var lastUnderlyingNetwork: Network? = null
-
-    @Volatile
-    private var lastActiveNonNullNetwork: Network? = null
-
-    private fun networkPriority(caps: NetworkCapabilities): Int {
-        val validatedBonus = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 100 else 0
-        val transportScore = when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 30
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 20
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 10
-            else -> 1
-        }
-        return validatedBonus + transportScore
-    }
-
-    private fun selectBestUnderlyingNetwork(closeStaleOnSwitch: Boolean) {
-        val best = synchronized(networkLock) {
-            availableUnderlyingNetworks.entries
-                .maxByOrNull { networkPriority(it.value) }
-                ?.key
-        }
-        val prev = lastUnderlyingNetwork
-        val prevNonNull = lastActiveNonNullNetwork
-        if (best == prev) return
-        lastUnderlyingNetwork = best
-        if (best != null) {
-            lastActiveNonNullNetwork = best
-        }
-        runCatching {
-            setUnderlyingNetworks(if (best != null) arrayOf(best) else null)
-        }
-        // Close stale sockets both on direct Wi-Fi <-> 5G handoff AND when recovering from an offline gap (prev == null).
-        val switchedOrRecovered = best != null && (prevNonNull != null && (prev == null || prevNonNull != best))
-        if (closeStaleOnSwitch && switchedOrRecovered && _snapshot.value.state == VpnConnectionState.CONNECTED) {
-            scope.launch {
-                apiClient.closeAllConnections()
-            }
-        }
-    }
-
-    private val underlyingNetworkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            val cm = getSystemService(ConnectivityManager::class.java)
-            val caps = cm?.getNetworkCapabilities(network) ?: return
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
-            synchronized(networkLock) {
-                availableUnderlyingNetworks[network] = caps
-            }
-            selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
-        }
-
-        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            if (!networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            ) {
-                val removed = synchronized(networkLock) {
-                    availableUnderlyingNetworks.remove(network) != null
-                }
-                if (removed) {
-                    selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
-                }
-                return
-            }
-            synchronized(networkLock) {
-                availableUnderlyingNetworks[network] = networkCapabilities
-            }
-            selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
-        }
-
-        override fun onLost(network: Network) {
-            val removed = synchronized(networkLock) {
-                availableUnderlyingNetworks.remove(network) != null
-            }
-            if (removed) {
-                selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
-            }
-        }
-    }
-
-    private fun registerUnderlyingNetworkMonitor() {
-        if (networkCallbackRegistered) return
-        val cm = getSystemService(ConnectivityManager::class.java) ?: return
-        val req = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
-        runCatching {
-            cm.registerNetworkCallback(req, underlyingNetworkCallback)
-            networkCallbackRegistered = true
-            val active = cm.activeNetwork
-            val caps = active?.let { cm.getNetworkCapabilities(it) }
-            if (active != null && caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
-                synchronized(networkLock) {
-                    availableUnderlyingNetworks[active] = caps
-                }
-            }
-            selectBestUnderlyingNetwork(closeStaleOnSwitch = false)
-        }
-    }
-
-    private fun unregisterUnderlyingNetworkMonitor() {
-        if (!networkCallbackRegistered) return
-        val cm = getSystemService(ConnectivityManager::class.java)
-        runCatching { cm?.unregisterNetworkCallback(underlyingNetworkCallback) }
-        networkCallbackRegistered = false
-        synchronized(networkLock) {
-            availableUnderlyingNetworks.clear()
-        }
-        lastUnderlyingNetwork = null
-        lastActiveNonNullNetwork = null
-        runCatching { setUnderlyingNetworks(null) }
-    }
-
-    private fun suspendTrafficAndEvictSockets(reason: String) {
-        closeTrafficSocket(reason)
-        scope.launch {
-            apiClient.evictIdleConnections()
-            NetworkClients.evictSharedPool()
-        }
-    }
-
-    private fun updateConnectedNotification(
-        profileName: String,
-        mode: RoutingMode,
-        enableTun: Boolean = activeEnableTun,
-        mixedPort: Int = activeMixedPort,
-    ) {
-        val modeDetail = if (enableTun) {
-            "TUN · ${mode.wireValue.uppercase(Locale.US)}"
-        } else {
-            "Proxy :$mixedPort"
-        }
-        updateNotification(
-            title = "${getString(R.string.vpn_status_connected)} · $profileName",
-            detail = modeDetail,
-            force = true,
-        )
-    }
+    private var activeTransitionJob: Job? = null
 
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -413,32 +234,48 @@ class QzyriumVpnService : VpnService() {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
                     // Stop 1s WebSocket & evict idle loopback sockets while the screen is asleep.
-                    suspendTrafficAndEvictSockets("Screen off")
+                    trafficMonitor.suspendAndEvictSockets("Screen off")
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
                     if (ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
-                        syncTotalsAndOpenTrafficSocket()
+                        trafficMonitor.syncTotalsAndOpen()
                     }
                 }
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
                     val pm = getSystemService(PowerManager::class.java)
                     if (pm?.isDeviceIdleMode == true) {
-                        suspendTrafficAndEvictSockets("Device entered Doze")
+                        trafficMonitor.suspendAndEvictSockets("Device entered Doze")
                     }
                 }
             }
         }
     }
 
-    @Volatile
-    private var activeTransitionJob: Job? = null
-
     override fun onCreate() {
         super.onCreate()
         repository = AppRepository(applicationContext)
         processManager = MihomoProcessManager(applicationContext)
         apiClient = MihomoApiClient()
+        notificationHelper = VpnNotificationHelper(this)
+        networkMonitor = UnderlyingNetworkMonitor(
+            service = this,
+            isConnected = { _snapshot.value.state == VpnConnectionState.CONNECTED },
+            onNetworkSwitchedOrRecovered = {
+                scope.launch {
+                    apiClient.closeAllConnections()
+                }
+            },
+        )
+        trafficMonitor = VpnTrafficMonitor(
+            scope = scope,
+            apiClient = apiClient,
+            isUiActive = { isScreenInteractive && ipcClients.isNotEmpty() },
+            isConnected = { _snapshot.value.state == VpnConnectionState.CONNECTED },
+            isCoreConnected = { _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() },
+            currentTraffic = { _traffic.value },
+            publishTraffic = ::publishTraffic,
+        )
         isScreenInteractive = (getSystemService(PowerManager::class.java)?.isInteractive) != false
         val screenFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
@@ -454,19 +291,7 @@ class QzyriumVpnService : VpnService() {
             )
             screenReceiverRegistered = true
         }
-        openAppPendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        stopVpnPendingIntent = PendingIntent.getService(
-            this,
-            1,
-            Intent(this, QzyriumVpnService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        createNotificationChannel()
+        notificationHelper.createChannel()
     }
 
     private val ipcHandler = Handler(Looper.getMainLooper()) { msg ->
@@ -496,8 +321,8 @@ class QzyriumVpnService : VpnService() {
                         VpnIpcContract.logsSnapshotToBundle(currentLogsSnapshot()),
                     )
                 }
-                if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && trafficSocket == null) {
-                    syncTotalsAndOpenTrafficSocket()
+                if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && !trafficMonitor.hasOpenSocket) {
+                    trafficMonitor.syncTotalsAndOpen()
                 }
                 true
             }
@@ -509,7 +334,7 @@ class QzyriumVpnService : VpnService() {
                 }
                 if (ipcClients.isEmpty()) {
                     // Zero background polling, WebSocket wakeups, or idle OkHttp timers when UI is hidden.
-                    suspendTrafficAndEvictSockets("UI detached")
+                    trafficMonitor.suspendAndEvictSockets("UI detached")
                 }
                 true
             }
@@ -538,7 +363,12 @@ class QzyriumVpnService : VpnService() {
                 if (cur.mode != newMode) {
                     publishSnapshot(cur.copy(mode = newMode))
                     if (cur.state == VpnConnectionState.CONNECTED) {
-                        updateConnectedNotification(cur.activeProfileName, newMode)
+                        notificationHelper.updateConnected(
+                            profileName = cur.activeProfileName,
+                            mode = newMode,
+                            enableTun = activeEnableTun,
+                            mixedPort = activeMixedPort,
+                        )
                     }
                 }
                 true
@@ -589,7 +419,7 @@ class QzyriumVpnService : VpnService() {
             }
             ACTION_START, VpnService.SERVICE_INTERFACE -> {
                 val myGen = transitionGen.incrementAndGet()
-                val entered = enterForeground(buildNotification(getString(R.string.vpn_status_connecting), ""))
+                val entered = notificationHelper.enterForeground(getString(R.string.vpn_status_connecting), "")
                 if (!entered) {
                     val msg = "Failed to enter foreground service state; aborting VPN startup"
                     appendLog("error", msg, "app")
@@ -649,12 +479,12 @@ class QzyriumVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        unregisterUnderlyingNetworkMonitor()
+        networkMonitor.unregister()
         if (screenReceiverRegistered) {
             runCatching { unregisterReceiver(screenStateReceiver) }
             screenReceiverRegistered = false
         }
-        closeTrafficSocket("Service destroyed")
+        trafficMonitor.close("Service destroyed")
         HevTunBridge.stop()
         processManager.stopImmediate()
         runCatching { vpnInterface?.close() }
@@ -677,20 +507,6 @@ class QzyriumVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun enterForeground(notification: Notification): Boolean {
-        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        } else {
-            0
-        }
-        return runCatching {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
-            true
-        }.onFailure {
-            Log.e(TAG, "startForeground failed: ${it.message}")
-        }.getOrDefault(false)
-    }
-
     private suspend fun startTunnelLocked(expectedGen: Long) {
         try {
             startTunnelBodyLocked(expectedGen)
@@ -702,7 +518,7 @@ class QzyriumVpnService : VpnService() {
 
     private suspend fun startTunnelBodyLocked(expectedGen: Long) {
         // Ensure any previous TUN/HevTunBridge/trafficSocket is torn down cleanly on repeated ACTION_START
-        if (vpnInterface != null || processManager.isRunning() || networkCallbackRegistered) {
+        if (vpnInterface != null || processManager.isRunning() || networkMonitor.isRegistered) {
             teardownMediaLocked()
         }
         val settings = repository.loadSettings()
@@ -804,7 +620,7 @@ class QzyriumVpnService : VpnService() {
                 failAndStopLocked("Failed to establish Android TUN interface", settings, profile.name, expectedGen)
                 return
             }
-            registerUnderlyingNetworkMonitor()
+            networkMonitor.register()
             val bridged = HevTunBridge.start(
                 runDir = repository.runDir,
                 tunFd = pfd.fd,
@@ -834,14 +650,14 @@ class QzyriumVpnService : VpnService() {
                 connectedSinceMs = System.currentTimeMillis(),
             ),
         )
-        updateConnectedNotification(
+        notificationHelper.updateConnected(
             profileName = profile.name,
             mode = settings.mode,
             enableTun = settings.enableTun,
             mixedPort = settings.mixedPort,
         )
         if (isScreenInteractive && ipcClients.isNotEmpty()) {
-            openTrafficSocket()
+            trafficMonitor.open()
         }
         QzyriumTileService.requestTileSync(applicationContext)
     }
@@ -867,74 +683,7 @@ class QzyriumVpnService : VpnService() {
     private fun establishTunInterface(settings: AppSettings): ParcelFileDescriptor? {
         return runCatching {
             val builder = Builder()
-                .setSession("Qzyrium Clash")
-                .setMtu(8500)
-                .addAddress("198.18.0.1", 15)
-                .addDnsServer("198.18.0.2")
-                .addRoute("0.0.0.0", 0)
-
-            if (settings.ipv6) {
-                builder.addAddress("fdfe:dcba:9876::1", 126)
-                builder.addRoute("::", 0)
-            }
-            // When IPv6 is disabled, omit IPv6 address/route and do not call allowFamily(AF_INET6).
-            // Android's VpnService natively blocks IPv6 with immediate ENETUNREACH (zero IPv6 leak,
-            // zero AAAA queries, zero SYN retransmission storms against a TUN blackhole).
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                // Keep multicast, broadcast, and link-local discovery traffic (mDNS/SSDP/IGMP)
-                // out of tun0 so LAN chatter never wakes hev-socks5-tunnel + Mihomo in the background.
-                val excludeCidrs = mutableListOf(
-                    "169.254.0.0" to 16,
-                    "224.0.0.0" to 4,
-                    "240.0.0.0" to 4,
-                    "255.255.255.255" to 32,
-                )
-                if (settings.ipv6) {
-                    excludeCidrs.add("fe80::" to 10)
-                    excludeCidrs.add("ff00::" to 8)
-                }
-                for ((addr, prefix) in excludeCidrs) {
-                    runCatching {
-                        builder.excludeRoute(IpPrefix(InetAddress.getByName(addr), prefix))
-                    }
-                }
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                // Passing false lets Android dynamically inherit the metered state from the active
-                // underlying network reported via setUnderlyingNetworks() across Wi-Fi <-> 5G handoffs.
-                builder.setMetered(false)
-            }
-
-            // VpnService.Builder forbids mixing addAllowedApplication and addDisallowedApplication.
-            when (settings.splitTunnelMode) {
-                SplitTunnelMode.PROXY_ONLY_SELECTED -> {
-                    val targets = settings.splitTunnelPackages.filter { it != packageName }
-                    var addedCount = 0
-                    for (pkg in targets) {
-                        if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) {
-                            addedCount++
-                        }
-                    }
-                    if (addedCount == 0) {
-                        // No valid installed apps added -> fallback to excluding self so VPN never loops.
-                        runCatching { builder.addDisallowedApplication(packageName) }
-                    }
-                }
-                SplitTunnelMode.BYPASS_SELECTED -> {
-                    runCatching { builder.addDisallowedApplication(packageName) }
-                    for (pkg in settings.splitTunnelPackages) {
-                        if (pkg != packageName) {
-                            runCatching { builder.addDisallowedApplication(pkg) }
-                        }
-                    }
-                }
-                SplitTunnelMode.DISABLED -> {
-                    runCatching { builder.addDisallowedApplication(packageName) }
-                }
-            }
-
+            VpnTunBuilder.configure(builder, packageName, settings)
             // Always stop HevTunBridge before closing an existing TUN FD to avoid native use-after-close.
             HevTunBridge.stop()
             runCatching { vpnInterface?.close() }
@@ -945,93 +694,11 @@ class QzyriumVpnService : VpnService() {
         }.getOrNull()
     }
 
-    private fun closeTrafficSocket(reason: String) {
-        val prev: WebSocket?
-        synchronized(trafficSocketLock) {
-            trafficSyncJob?.cancel()
-            trafficSyncJob = null
-            trafficReconnectJob?.cancel()
-            trafficReconnectJob = null
-            prev = trafficSocket
-            trafficSocket = null
-        }
-        prev?.close(1000, reason)
-    }
-
-    private fun syncTotalsAndOpenTrafficSocket() {
-        synchronized(trafficSocketLock) {
-            trafficSyncJob?.cancel()
-            trafficSyncJob = scope.launch {
-                val totals = apiClient.getTrafficTotals()
-                if (totals != null && _snapshot.value.state == VpnConnectionState.CONNECTED) {
-                    val (dlTotal, ulTotal) = totals
-                    val cur = _traffic.value
-                    publishTraffic(
-                        cur.copy(
-                            sessionDownload = maxOf(cur.sessionDownload, dlTotal),
-                            sessionUpload = maxOf(cur.sessionUpload, ulTotal),
-                        ),
-                    )
-                }
-                if (isActive && isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
-                    openTrafficSocket()
-                }
-            }
-        }
-    }
-
-    private fun openTrafficSocket() {
-        synchronized(trafficSocketLock) {
-            if (!isScreenInteractive || ipcClients.isEmpty()) return
-            trafficReconnectJob?.cancel()
-            trafficReconnectJob = null
-            val prev = trafficSocket
-            trafficSocket = null
-            prev?.close(1000, "Reopening")
-            trafficSocket = apiClient.openTrafficStream(
-                onSample = { ws: WebSocket, sample: TrafficSample ->
-                    if (ws !== trafficSocket) return@openTrafficStream
-                    val snap = _snapshot.value
-                    if (snap.state != VpnConnectionState.CONNECTED) return@openTrafficStream
-                    if (!isScreenInteractive || ipcClients.isEmpty()) {
-                        closeTrafficSocket("UI backgrounded")
-                        return@openTrafficStream
-                    }
-                    val cur = _traffic.value
-                    publishTraffic(
-                        VpnTrafficSnapshot(
-                            up = sample.up,
-                            down = sample.down,
-                            sessionDownload = cur.sessionDownload + sample.down,
-                            sessionUpload = cur.sessionUpload + sample.up,
-                        ),
-                    )
-                },
-                onClosed = { ws ->
-                    // Ignore callbacks from superseded/closed sockets so reopening never causes a reconnect storm.
-                    if (ws !== trafficSocket) return@openTrafficStream
-                    if (isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
-                        synchronized(trafficSocketLock) {
-                            trafficReconnectJob?.cancel()
-                            trafficReconnectJob = scope.launch {
-                                delay(2000L)
-                                if (isActive && isScreenInteractive && ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
-                                    openTrafficSocket()
-                                }
-                            }
-                        }
-                    }
-                },
-            )
-        }
-    }
-
     private fun teardownMediaLocked() {
-        unregisterUnderlyingNetworkMonitor()
-        closeTrafficSocket("Stopping VPN")
+        networkMonitor.unregister()
+        trafficMonitor.close("Stopping VPN")
         publishTraffic(VpnTrafficSnapshot())
-        lastNotificationTitle = ""
-        lastNotificationDetail = ""
+        notificationHelper.resetCache()
         HevTunBridge.stop()
         processManager.stop()
         runCatching { vpnInterface?.close() }
@@ -1059,40 +726,5 @@ class QzyriumVpnService : VpnService() {
                 stopSelf()
             }
         }
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NotificationManager::class.java) ?: return
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.vpn_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            ).apply {
-                description = getString(R.string.vpn_channel_desc)
-                setShowBadge(false)
-            }
-            nm.createNotificationChannel(channel)
-        }
-    }
-
-    private fun buildNotification(title: String, detail: String): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_vpn_tile)
-            .setContentTitle(title)
-            .setContentText(detail.ifBlank { getString(R.string.app_name) })
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(openAppPendingIntent)
-            .addAction(0, getString(R.string.action_disconnect), stopVpnPendingIntent)
-            .build()
-    }
-
-    private fun updateNotification(title: String, detail: String, force: Boolean = false) {
-        if (!force && title == lastNotificationTitle && detail == lastNotificationDetail) return
-        lastNotificationTitle = title
-        lastNotificationDetail = detail
-        val nm = getSystemService(NotificationManager::class.java) ?: return
-        runCatching { nm.notify(NOTIFICATION_ID, buildNotification(title, detail)) }
     }
 }

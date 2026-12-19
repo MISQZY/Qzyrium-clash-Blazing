@@ -1,0 +1,123 @@
+package com.qzyrium.vpn.vpn
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import com.qzyrium.vpn.MainActivity
+import com.qzyrium.vpn.R
+import com.qzyrium.vpn.data.RoutingMode
+import java.util.Locale
+
+/**
+ * Manages the foreground service notification channel, PendingIntents, and debounced status updates
+ * for [QzyriumVpnService].
+ */
+internal class VpnNotificationHelper(
+    private val service: QzyriumVpnService,
+) {
+    companion object {
+        private const val TAG = "QzyriumVpnService"
+        private const val CHANNEL_ID = "qzyrium_vpn_status"
+        private const val NOTIFICATION_ID = 1042
+    }
+
+    private val openAppPendingIntent: PendingIntent = PendingIntent.getActivity(
+        service,
+        0,
+        Intent(service, MainActivity::class.java),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private val stopVpnPendingIntent: PendingIntent = PendingIntent.getService(
+        service,
+        1,
+        Intent(service, QzyriumVpnService::class.java).setAction(QzyriumVpnService.ACTION_STOP),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    @Volatile
+    private var lastNotificationTitle: String = ""
+
+    @Volatile
+    private var lastNotificationDetail: String = ""
+
+    fun createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = service.getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                service.getString(R.string.vpn_channel_name),
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = service.getString(R.string.vpn_channel_desc)
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    fun build(title: String, detail: String): Notification {
+        return NotificationCompat.Builder(service, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_vpn_tile)
+            .setContentTitle(title)
+            .setContentText(detail.ifBlank { service.getString(R.string.app_name) })
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openAppPendingIntent)
+            .addAction(0, service.getString(R.string.action_disconnect), stopVpnPendingIntent)
+            .build()
+    }
+
+    fun enterForeground(title: String, detail: String): Boolean {
+        val notification = build(title, detail)
+        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+        return runCatching {
+            ServiceCompat.startForeground(service, NOTIFICATION_ID, notification, fgType)
+            true
+        }.onFailure {
+            Log.e(TAG, "startForeground failed: ${it.message}")
+        }.getOrDefault(false)
+    }
+
+    fun update(title: String, detail: String, force: Boolean = false) {
+        if (!force && title == lastNotificationTitle && detail == lastNotificationDetail) return
+        lastNotificationTitle = title
+        lastNotificationDetail = detail
+        val nm = service.getSystemService(NotificationManager::class.java) ?: return
+        runCatching { nm.notify(NOTIFICATION_ID, build(title, detail)) }
+    }
+
+    fun updateConnected(
+        profileName: String,
+        mode: RoutingMode,
+        enableTun: Boolean,
+        mixedPort: Int,
+    ) {
+        val modeDetail = if (enableTun) {
+            "TUN · ${mode.wireValue.uppercase(Locale.US)}"
+        } else {
+            "Proxy :$mixedPort"
+        }
+        update(
+            title = "${service.getString(R.string.vpn_status_connected)} · $profileName",
+            detail = modeDetail,
+            force = true,
+        )
+    }
+
+    fun resetCache() {
+        lastNotificationTitle = ""
+        lastNotificationDetail = ""
+    }
+}
