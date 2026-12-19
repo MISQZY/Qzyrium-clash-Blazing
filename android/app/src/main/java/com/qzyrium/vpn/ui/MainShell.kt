@@ -53,6 +53,8 @@ import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.components.DesktopRoutingToggle
+import com.qzyrium.vpn.ui.components.BackgroundCropDialog
+import com.qzyrium.vpn.ui.components.PageBackgroundLayer
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.VpnStatusDot
 import com.qzyrium.vpn.ui.screens.ConnectionsScreen
@@ -112,6 +114,7 @@ internal fun AdaptiveQzyriumShell(
     onImportBackup: () -> Unit,
     onImportThemeFile: () -> Unit,
     onExportThemeTemplate: () -> Unit,
+    onPickBackgroundImage: () -> Unit,
     onDownloadAppUpdate: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
@@ -163,8 +166,21 @@ internal fun AdaptiveQzyriumShell(
             }
         },
     ) { innerPadding ->
+        val bgSource = state.settings.customBackgroundPath?.takeIf { it.isNotBlank() }
+            ?: state.activeProfile?.background?.takeIf { it.isNotBlank() }
+        val bgProxyPort = if (state.vpn.state == VpnConnectionState.CONNECTED) {
+            state.settings.mixedPort
+        } else {
+            null
+        }
         val contentBody: @Composable (Modifier) -> Unit = { contentMod ->
             Box(modifier = contentMod) {
+                PageBackgroundLayer(
+                    source = bgSource,
+                    enabled = state.settings.backgroundEnabled,
+                    blurPx = state.settings.backgroundBlur,
+                    proxyPort = bgProxyPort,
+                )
                 val isPhoneNetworkGroup = !isWide && (
                     state.activeDestination == NavDestination.RULES ||
                         state.activeDestination == NavDestination.CONNECTIONS ||
@@ -227,6 +243,7 @@ internal fun AdaptiveQzyriumShell(
                                 onImportBackup = onImportBackup,
                                 onImportThemeFile = onImportThemeFile,
                                 onExportThemeTemplate = onExportThemeTemplate,
+                                onPickBackgroundImage = onPickBackgroundImage,
                                 onDownloadAppUpdate = onDownloadAppUpdate,
                             )
                         }
@@ -242,6 +259,7 @@ internal fun AdaptiveQzyriumShell(
                         onImportBackup = onImportBackup,
                         onImportThemeFile = onImportThemeFile,
                         onExportThemeTemplate = onExportThemeTemplate,
+                        onPickBackgroundImage = onPickBackgroundImage,
                         onDownloadAppUpdate = onDownloadAppUpdate,
                     )
                 }
@@ -296,6 +314,14 @@ internal fun AdaptiveQzyriumShell(
             }
         }
     }
+
+    state.pendingBackgroundCrop?.let { prepared ->
+        BackgroundCropDialog(
+            prepared = prepared,
+            onApply = viewModel::applyCustomBackgroundCrop,
+            onDismiss = viewModel::cancelCustomBackgroundCrop,
+        )
+    }
 }
 
 @Composable
@@ -309,6 +335,7 @@ internal fun QzyriumDestinationContent(
     onImportBackup: () -> Unit,
     onImportThemeFile: () -> Unit,
     onExportThemeTemplate: () -> Unit,
+    onPickBackgroundImage: () -> Unit,
     onDownloadAppUpdate: () -> Unit,
 ) {
     when (destination) {
@@ -376,6 +403,10 @@ internal fun QzyriumDestinationContent(
             onImportThemeFile = onImportThemeFile,
             onExportThemeTemplate = onExportThemeTemplate,
             onDeleteCustomTheme = viewModel::deleteCustomTheme,
+            onPickBackgroundImage = onPickBackgroundImage,
+            onClearBackgroundImage = viewModel::clearCustomBackground,
+            onSetBackgroundEnabled = viewModel::setBackgroundEnabled,
+            onSetBackgroundBlur = viewModel::setBackgroundBlur,
             onSetTun = onSetTun,
             onSetIpv6 = viewModel::setIpv6,
             onSetAllowLan = viewModel::setAllowLan,

@@ -90,7 +90,6 @@ internal fun PhoneDashboardSheetLayout(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.background)
             .clipToBounds(),
     ) {
         val totalHeight = maxHeight

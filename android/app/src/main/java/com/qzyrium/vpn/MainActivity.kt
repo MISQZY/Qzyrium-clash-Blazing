@@ -178,6 +178,14 @@ class MainActivity : ComponentActivity() {
         loadPayload = { viewModel.sampleThemeTemplateJson() },
     )
 
+    private val pickBackgroundImageLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.prepareCustomBackgroundFromUri(uri)
+        }
+    }
+
     private fun launchDocumentAction(action: () -> Unit) {
         runCatching(action).onFailure {
             viewModel.showToast(
@@ -278,6 +286,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onExportThemeTemplate = {
                         launchDocumentAction { exportThemeTemplateLauncher.launch("qzyrium-theme-template.json") }
+                    },
+                    onPickBackgroundImage = {
+                        launchDocumentAction { pickBackgroundImageLauncher.launch(arrayOf("image/*")) }
                     },
                     onDownloadAppUpdate = {
                         viewModel.downloadAndInstallAppUpdate(

@@ -1,0 +1,92 @@
+package com.qzyrium.vpn.ui.components
+
+import android.os.Build
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.qzyrium.vpn.core.BackgroundImageManager
+import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
+import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+
+/**
+ * Flicker-free full-bleed page background wallpaper layer.
+ * - Keeps the previous decoded bitmap visible while a new image or software blur renders.
+ * - Uses zero-cost hardware GPU `Modifier.blur` on Android 12+ (API 31+) for 60/120fps live slider scrubbing.
+ * - Falls back to cached 3-pass downscaled software blur on Android 7–11 (API 24–30).
+ */
+@Composable
+fun PageBackgroundLayer(
+    source: String?,
+    enabled: Boolean,
+    blurPx: Int,
+    proxyPort: Int?,
+    modifier: Modifier = Modifier,
+) {
+    if (!enabled || source.isNullOrBlank()) return
+
+    val c = LocalQzyriumColors.current
+    val context = LocalContext.current
+    val clampedBlur = blurPx.coerceIn(0, MAX_BACKGROUND_BLUR)
+    val useGpuBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val effectiveSoftwareBlur = if (useGpuBlur) 0 else clampedBlur
+
+    var bitmap by remember {
+        mutableStateOf<ImageBitmap?>(
+            BackgroundImageManager.peekBlurred(source, effectiveSoftwareBlur)
+                ?: BackgroundImageManager.peekRaw(source),
+        )
+    }
+
+    LaunchedEffect(source, effectiveSoftwareBlur, proxyPort) {
+        val fastHit = BackgroundImageManager.peekBlurred(source, effectiveSoftwareBlur)
+        if (fastHit != null) {
+            bitmap = fastHit
+            return@LaunchedEffect
+        }
+        val loaded = BackgroundImageManager.loadBackground(
+            context = context,
+            source = source,
+            blurPx = effectiveSoftwareBlur,
+            proxyPort = proxyPort,
+        )
+        if (loaded != null) {
+            bitmap = loaded
+        } else if (BackgroundImageManager.peekRaw(source) == null) {
+            bitmap = null
+        }
+    }
+
+    val currentBitmap = bitmap ?: return
+    val imageAlpha = if (c.isDark) 0.24f else 0.20f
+    val blurModifier = if (useGpuBlur && clampedBlur > 0) {
+        // Scale 0..40px proportionally to crisp Compose dp blur radius without edge clipping.
+        Modifier.blur((clampedBlur * 0.65f).dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Image(
+            bitmap = currentBitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = imageAlpha,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(blurModifier),
+        )
+    }
+}

@@ -44,6 +44,7 @@ private data class SettingsUiSlice(
     val appUpdateNotes: String?,
     val proxyGroups: List<ProxyGroup>,
     val hasInstalledApps: Boolean,
+    val backgroundLoading: Boolean,
 ) {
     val downloadingGeo: Boolean get() = downloadingGeoTarget != null
 }
@@ -65,6 +66,10 @@ fun SettingsScreen(
     onImportThemeFile: () -> Unit,
     onExportThemeTemplate: () -> Unit,
     onDeleteCustomTheme: (String) -> Unit,
+    onPickBackgroundImage: () -> Unit,
+    onClearBackgroundImage: () -> Unit,
+    onSetBackgroundEnabled: (Boolean) -> Unit,
+    onSetBackgroundBlur: (Int) -> Unit,
     onSetTun: (Boolean) -> Unit,
     onSetIpv6: (Boolean) -> Unit,
     onSetAllowLan: (Boolean) -> Unit,
@@ -106,6 +111,7 @@ fun SettingsScreen(
         state.appUpdateNotes,
         state.proxyGroups,
         hasInstalledApps,
+        state.backgroundLoading,
     ) {
         SettingsUiSlice(
             vpnState = state.vpn.state,
@@ -124,6 +130,7 @@ fun SettingsScreen(
             appUpdateNotes = state.appUpdateNotes,
             proxyGroups = state.proxyGroups,
             hasInstalledApps = hasInstalledApps,
+            backgroundLoading = state.backgroundLoading,
         )
     }
 
@@ -136,6 +143,10 @@ fun SettingsScreen(
         onImportThemeFile = onImportThemeFile,
         onExportThemeTemplate = onExportThemeTemplate,
         onDeleteCustomTheme = onDeleteCustomTheme,
+        onPickBackgroundImage = onPickBackgroundImage,
+        onClearBackgroundImage = onClearBackgroundImage,
+        onSetBackgroundEnabled = onSetBackgroundEnabled,
+        onSetBackgroundBlur = onSetBackgroundBlur,
         onSetTun = onSetTun,
         onSetIpv6 = onSetIpv6,
         onSetAllowLan = onSetAllowLan,
@@ -176,6 +187,10 @@ private fun SettingsScreenContent(
     onImportThemeFile: () -> Unit,
     onExportThemeTemplate: () -> Unit,
     onDeleteCustomTheme: (String) -> Unit,
+    onPickBackgroundImage: () -> Unit,
+    onClearBackgroundImage: () -> Unit,
+    onSetBackgroundEnabled: (Boolean) -> Unit,
+    onSetBackgroundBlur: (Int) -> Unit,
     onSetTun: (Boolean) -> Unit,
     onSetIpv6: (Boolean) -> Unit,
     onSetAllowLan: (Boolean) -> Unit,
@@ -282,6 +297,12 @@ private fun SettingsScreenContent(
                 onExportThemeTemplate = onExportThemeTemplate,
                 onOpenPasteThemeDialog = { showPasteThemeDialog = true },
                 onDeleteCustomTheme = onDeleteCustomTheme,
+                backgroundLoading = slice.backgroundLoading,
+                hasProfileBackground = !slice.activeProfile?.background.isNullOrBlank(),
+                onPickBackgroundImage = onPickBackgroundImage,
+                onClearBackgroundImage = onClearBackgroundImage,
+                onSetBackgroundEnabled = onSetBackgroundEnabled,
+                onSetBackgroundBlur = onSetBackgroundBlur,
             )
         }
 

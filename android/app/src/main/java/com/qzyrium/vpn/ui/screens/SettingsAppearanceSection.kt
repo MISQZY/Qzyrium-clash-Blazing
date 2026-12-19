@@ -18,24 +18,31 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,17 +50,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.core.AppIconStyle
+import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.CustomThemePack
+import com.qzyrium.vpn.ui.components.DesktopSwitch
 import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
+import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
+import kotlin.math.roundToInt
 
 @Composable
 internal fun SettingsInterfaceCard(
@@ -71,6 +82,12 @@ internal fun SettingsInterfaceCard(
     onExportThemeTemplate: () -> Unit,
     onOpenPasteThemeDialog: () -> Unit,
     onDeleteCustomTheme: (String) -> Unit,
+    backgroundLoading: Boolean,
+    hasProfileBackground: Boolean,
+    onPickBackgroundImage: () -> Unit,
+    onClearBackgroundImage: () -> Unit,
+    onSetBackgroundEnabled: (Boolean) -> Unit,
+    onSetBackgroundBlur: (Int) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
@@ -274,6 +291,121 @@ internal fun SettingsInterfaceCard(
                         }
                     }
                 }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Page Background (wallpaper picker + clear + blur slider + enable toggle — mirrors Desktop)
+        val hasCustomBg = !settings.customBackgroundPath.isNullOrBlank()
+        var sliderBlur by remember(settings.backgroundBlur) {
+            mutableFloatStateOf(settings.backgroundBlur.coerceIn(0, MAX_BACKGROUND_BLUR).toFloat())
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.muted.copy(alpha = 0.35f))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = tr("Фон страницы", "Page Background"),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.foreground,
+                    )
+                    Text(
+                        text = when {
+                            hasCustomBg -> tr("Установлено пользовательское изображение", "Custom image active")
+                            hasProfileBackground -> tr("Используется фон из активной подписки", "Using background from active profile")
+                            else -> tr("Своё изображение или фон из подписки", "Custom image or subscription wallpaper")
+                        },
+                        fontSize = 12.sp,
+                        color = c.mutedForeground,
+                    )
+                }
+                DesktopSwitch(
+                    checked = settings.backgroundEnabled,
+                    onCheckedChange = onSetBackgroundEnabled,
+                )
+            }
+
+            if (!isTv) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    QzyriumFocusableChip(
+                        label = if (backgroundLoading) {
+                            tr("Загрузка…", "Loading…")
+                        } else {
+                            tr("Выбрать изображение", "Choose image")
+                        },
+                        icon = Icons.Rounded.Image,
+                        active = hasCustomBg,
+                        onClick = { if (!backgroundLoading) onPickBackgroundImage() },
+                    )
+                    if (hasCustomBg) {
+                        QzyriumIconButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            contentDescription = tr("Сбросить фон", "Clear background"),
+                            tint = c.destructive,
+                            onClick = onClearBackgroundImage,
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                        )
+                    }
+                }
+            }
+
+            // Blur slider with generous spacing so thumb never overlaps the icon
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (settings.backgroundEnabled) 1f else 0.45f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BlurOn,
+                    contentDescription = tr("Размытие фона", "Background blur"),
+                    tint = c.mutedForeground,
+                    modifier = Modifier.size(18.dp),
+                )
+                Slider(
+                    value = sliderBlur,
+                    onValueChange = {
+                        sliderBlur = it
+                        onSetBackgroundBlur(it.roundToInt())
+                    },
+                    valueRange = 0f..MAX_BACKGROUND_BLUR.toFloat(),
+                    enabled = settings.backgroundEnabled,
+                    colors = SliderDefaults.colors(
+                        thumbColor = c.primary,
+                        activeTrackColor = c.primary,
+                        inactiveTrackColor = c.border,
+                    ),
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${sliderBlur.roundToInt()}px",
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = c.mutedForeground,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
 
