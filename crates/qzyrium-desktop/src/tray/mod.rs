@@ -1,14 +1,23 @@
+#[cfg(windows)]
 mod icon;
+#[cfg(windows)]
 mod labels;
 
 use anyhow::Result;
+#[cfg(windows)]
 use icon::{cached_status_icon, TrayVisualState};
+#[cfg(windows)]
 use labels::TrayLabels;
 use qzyrium_core::{VpnMode, VpnStatusKind};
+#[cfg(windows)]
 use std::collections::HashMap;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
 use std::sync::{Arc, RwLock};
+#[cfg(windows)]
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(windows)]
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +42,7 @@ pub enum TrayAction {
     Quit,
 }
 
+#[cfg(windows)]
 pub struct TrayController {
     tray: TrayIcon,
     static_actions: HashMap<String, TrayAction>,
@@ -66,6 +76,7 @@ pub struct TrayController {
     last_tooltip: String,
 }
 
+#[cfg(windows)]
 impl TrayController {
     pub fn new(locale: &str) -> Result<Self> {
         let is_ru = locale.starts_with("ru");
@@ -416,6 +427,7 @@ impl TrayController {
     }
 }
 
+#[cfg(windows)]
 fn rebuild_check_submenu<'a>(
     submenu: &Submenu,
     items_slot: &mut Vec<CheckMenuItem>,
@@ -434,5 +446,40 @@ fn rebuild_check_submenu<'a>(
             let _ = submenu.append(&item);
             items_slot.push(item);
         }
+    }
+}
+
+#[cfg(not(windows))]
+pub struct TrayController;
+
+#[cfg(not(windows))]
+impl TrayController {
+    pub fn new(_locale: &str) -> Result<Self> {
+        anyhow::bail!("System tray is only supported on Windows")
+    }
+
+    pub fn start_event_channel(&self) -> tokio::sync::mpsc::UnboundedReceiver<TrayAction> {
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        rx
+    }
+
+    pub fn set_hover_window_enabled(&self, _enabled: bool) {}
+
+    pub fn sync_dynamic_submenus(
+        &mut self,
+        _profiles: &[(String, String, bool)],
+        _primary_group: Option<(&str, &[(String, bool)])>,
+    ) {
+    }
+
+    pub fn sync_state(
+        &mut self,
+        _status: VpnStatusKind,
+        _tun_enabled: bool,
+        _sys_proxy_enabled: bool,
+        _mode: VpnMode,
+        _locale: &str,
+        _tooltip: &str,
+    ) {
     }
 }

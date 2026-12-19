@@ -5755,7 +5755,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "flate2",
- "futures-util",
  "hex",
  "hmac",
  "image",
@@ -5788,7 +5787,6 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "libc",
- "open",
  "qzyrium-core",
  "qzyrium-gpui",
  "qzyrium-service",
@@ -5796,7 +5794,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -5820,12 +5817,10 @@ dependencies = [
  "image",
  "open",
  "qzyrium-core",
- "reqwest",
  "rfd",
  "rust-embed",
  "serde",
  "serde_json",
- "serde_yaml",
  "similar",
  "tokio",
  "tracing",
@@ -5838,13 +5833,11 @@ dependencies = [
 name = "qzyrium-mobile"
 version = "0.1.2"
 dependencies = [
- "anyhow",
  "jni",
  "qzyrium-core",
  "reqwest",
  "serde_json",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -5853,11 +5846,9 @@ version = "0.2.4"
 dependencies = [
  "anyhow",
  "futures-util",
- "hex",
  "qzyrium-core",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tokio",
  "tokio-tungstenite",
  "tracing",

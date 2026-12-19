@@ -11,10 +11,8 @@ gpui = { workspace = true }
 gpui-component = { workspace = true }
 gpui-kit-assets = "0.11.0"
 tokio = { workspace = true }
-reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 chrono = { workspace = true }
