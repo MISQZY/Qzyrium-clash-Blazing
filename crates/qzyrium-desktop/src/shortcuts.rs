@@ -159,6 +159,18 @@ impl Worker {
     }
 }
 
+fn toggle_routing_shortcut(
+    s: &mut AppState,
+    currently_enabled: bool,
+    target_mode: &'static str,
+    cx: &mut gpui::Context<AppState>,
+) -> bool {
+    let enable = !currently_enabled;
+    let was_stopped = s.core_status != qzyrium_gpui::CoreState::Running;
+    s.set_connection_routing(if enable { target_mode } else { "off" }, cx);
+    enable && was_stopped
+}
+
 pub fn install(
     state: Entity<AppState>,
     ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<crate::UiWindowCmd>,
@@ -235,20 +247,11 @@ pub fn install(
                 }
                 _ => state.update(cx, |s, cx| match event {
                     Event::Trigger(2) => {
-                        let enable_proxy = !s.sys_proxy_enabled;
-                        let was_stopped = s.core_status != qzyrium_gpui::CoreState::Running;
-                        s.set_connection_routing(if enable_proxy { "sysproxy" } else { "off" }, cx);
-                        if enable_proxy && was_stopped {
-                            deferred_start = true;
-                        }
+                        deferred_start =
+                            toggle_routing_shortcut(s, s.sys_proxy_enabled, "sysproxy", cx);
                     }
                     Event::Trigger(3) => {
-                        let enable_tun = !s.tun_enabled;
-                        let was_stopped = s.core_status != qzyrium_gpui::CoreState::Running;
-                        s.set_connection_routing(if enable_tun { "tun" } else { "off" }, cx);
-                        if enable_tun && was_stopped {
-                            deferred_start = true;
-                        }
+                        deferred_start = toggle_routing_shortcut(s, s.tun_enabled, "tun", cx);
                     }
                     Event::Trigger(4) => s.update_mode(TunnelMode::Rule, cx),
                     Event::Trigger(5) => s.update_mode(TunnelMode::Global, cx),

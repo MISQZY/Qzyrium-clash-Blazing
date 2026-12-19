@@ -31,6 +31,14 @@ pub(crate) enum UiWindowCmd {
     HidePopup,
 }
 
+#[derive(Clone, Copy)]
+struct PhysicalTrayRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
 pub(crate) fn show_main_window(window: &gpui::Window, visible: bool) {
     #[cfg(windows)]
     win_sys::show_window(window, visible);
@@ -238,6 +246,190 @@ pub(crate) fn restore_window(
     show_main_window(window, true);
 }
 
+fn resolve_logical_work_area(scale: f32, cx: &gpui::App) -> tray_popup::LogicalRect {
+    #[cfg(windows)]
+    if let Some(wa) = tray_popup::win_hover::primary_work_area_physical() {
+        return tray_popup::LogicalRect {
+            x: wa.x / scale,
+            y: wa.y / scale,
+            width: wa.width / scale,
+            height: wa.height / scale,
+        };
+    }
+    #[cfg(not(windows))]
+    let _ = scale;
+
+    if let Some(d) = cx.primary_display() {
+        let b = d.bounds();
+        let height = if cfg!(windows) {
+            (f32::from(b.size.height) - 48.0).max(200.0)
+        } else {
+            f32::from(b.size.height)
+        };
+        tray_popup::LogicalRect {
+            x: f32::from(b.origin.x),
+            y: f32::from(b.origin.y),
+            width: f32::from(b.size.width),
+            height,
+        }
+    } else {
+        tray_popup::LogicalRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1032.0,
+        }
+    }
+}
+
+fn open_tray_popup(
+    state: gpui::Entity<qzyrium_gpui::AppState>,
+    rect: PhysicalTrayRect,
+    scale: f32,
+    ui_cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
+    cx: &mut gpui::App,
+) -> Option<(
+    gpui::WindowHandle<Root>,
+    gpui::Entity<tray_popup::TrayPopupView>,
+)> {
+    ensure_fonts_registered(cx);
+    let popup_w = tray_popup::TRAY_POPUP_WIDTH;
+    let popup_h = tray_popup::TRAY_POPUP_HEIGHT;
+    let popup_size = size(px(popup_w), px(popup_h));
+
+    let tray_logical = tray_popup::LogicalRect {
+        x: (rect.x as f32) / scale,
+        y: (rect.y as f32) / scale,
+        width: (rect.width as f32) / scale,
+        height: (rect.height as f32) / scale,
+    };
+    let work_area = resolve_logical_work_area(scale, cx);
+    let (pos_x, pos_y) =
+        tray_popup::compute_tray_popup_position(tray_logical, work_area, popup_w, popup_h);
+
+    let bounds = Bounds {
+        origin: Point {
+            x: px(pos_x),
+            y: px(pos_y),
+        },
+        size: popup_size,
+    };
+    let opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        kind: WindowKind::PopUp,
+        titlebar: None,
+        is_resizable: false,
+        is_minimizable: false,
+        show: true,
+        focus: false,
+        ..Default::default()
+    };
+
+    let tx_open = ui_cmd_tx.clone();
+    let on_open: tray_popup::OpenMainCallback = Arc::new(move |_cx| {
+        let _ = tx_open.send(UiWindowCmd::OpenMain(None));
+    });
+    let tx_close = ui_cmd_tx.clone();
+    let tx_close_win = ui_cmd_tx.clone();
+    let on_close: tray_popup::ClosePopupCallback = Arc::new(move |_window, _cx| {
+        let _ = tx_close.send(UiWindowCmd::HidePopup);
+    });
+
+    let popup_view_slot: Arc<std::sync::Mutex<Option<gpui::Entity<tray_popup::TrayPopupView>>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let slot_for_open = popup_view_slot.clone();
+    let win_res = cx
+        .open_window(opts, |window, cx| {
+            window.set_window_title(qzyrium_desktop::PRODUCT_NAME);
+            window.on_window_should_close(cx, move |_, _| {
+                let _ = tx_close_win.send(UiWindowCmd::HidePopup);
+                false
+            });
+            let view = cx.new(|cx| tray_popup::TrayPopupView::new(state, on_open, on_close, cx));
+            if let Ok(mut g) = slot_for_open.lock() {
+                *g = Some(view.clone());
+            }
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .ok();
+    let view_ent = popup_view_slot.lock().ok().and_then(|mut g| g.take());
+    win_res.zip(view_ent)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_popup_auto_hide(
+    handle: gpui::WindowHandle<Root>,
+    popup_view: gpui::Entity<tray_popup::TrayPopupView>,
+    rect: PhysicalTrayRect,
+    gen_watch: Arc<std::sync::atomic::AtomicU64>,
+    my_gen: u64,
+    st_watch: gpui::Entity<qzyrium_gpui::AppState>,
+    tx_hide: tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
+    cx: &mut gpui::AsyncApp,
+) {
+    #[cfg(not(windows))]
+    let _ = (handle, rect, tx_hide);
+
+    // Auto-hide 200ms after cursor leaves both tray icon & popup window.
+    // Refresh ONLY the popup view at 1Hz (never broadcast `AppState::notify`
+    // at 5Hz, which repainted the hidden main window and leaked frame buffers).
+    cx.spawn(async move |cx| {
+        #[cfg(windows)]
+        let mut outside_ticks = 0u32;
+        let mut tick_count = 0u32;
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            if gen_watch.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+                break;
+            }
+            tick_count = tick_count.wrapping_add(1);
+            if tick_count.is_multiple_of(5) {
+                let is_running = st_watch
+                    .update(cx, |s, _| s.core_status == qzyrium_gpui::CoreState::Running);
+                if is_running {
+                    popup_view.update(cx, |_, cx| cx.notify());
+                }
+            }
+            #[cfg(windows)]
+            {
+                let Some((cx_pos, cy_pos)) = tray_popup::win_hover::cursor_pos_physical() else {
+                    continue;
+                };
+                let in_icon = tray_popup::win_hover::point_in_rect(
+                    cx_pos,
+                    cy_pos,
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                    14.0,
+                );
+                let pop_rect = handle
+                    .update(cx, |_, window, _| {
+                        tray_popup::win_hover::window_rect_physical(window)
+                    })
+                    .ok()
+                    .flatten();
+                let in_popup = pop_rect.is_some_and(|(px0, py0, pw, ph)| {
+                    tray_popup::win_hover::point_in_rect(cx_pos, cy_pos, px0, py0, pw, ph, 16.0)
+                });
+                if in_icon || in_popup {
+                    outside_ticks = 0;
+                } else {
+                    outside_ticks += 1;
+                    if outside_ticks >= 2 {
+                        let _ = tx_hide.send(UiWindowCmd::HidePopup);
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .detach();
+}
+
 /// Serialized window & GPU lifecycle coordinator (real WindowingRequest::Headless detach_gpu!).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_window_coordinator(
@@ -409,187 +601,30 @@ pub(crate) fn spawn_window_coordinator(
                         })
                         .max(1.0);
 
-                    let st_pop = state_entity.clone();
-                    let tx_open = ui_cmd_tx.clone();
-                    let tx_close = ui_cmd_tx.clone();
+                    let rect = PhysicalTrayRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    };
                     let opened = cx.update(|cx| {
-                        ensure_fonts_registered(cx);
-                        let popup_w = tray_popup::TRAY_POPUP_WIDTH;
-                        let popup_h = tray_popup::TRAY_POPUP_HEIGHT;
-                        let popup_size = size(px(popup_w), px(popup_h));
-
-                        let tray_logical = tray_popup::LogicalRect {
-                            x: (x as f32) / scale,
-                            y: (y as f32) / scale,
-                            width: (width as f32) / scale,
-                            height: (height as f32) / scale,
-                        };
-
-                        #[cfg(windows)]
-                        let work_area = tray_popup::win_hover::primary_work_area_physical()
-                            .map(|wa| tray_popup::LogicalRect {
-                                x: wa.x / scale,
-                                y: wa.y / scale,
-                                width: wa.width / scale,
-                                height: wa.height / scale,
-                            })
-                            .unwrap_or_else(|| {
-                                if let Some(d) = cx.primary_display() {
-                                    let b = d.bounds();
-                                    tray_popup::LogicalRect {
-                                        x: f32::from(b.origin.x),
-                                        y: f32::from(b.origin.y),
-                                        width: f32::from(b.size.width),
-                                        height: (f32::from(b.size.height) - 48.0).max(200.0),
-                                    }
-                                } else {
-                                    tray_popup::LogicalRect {
-                                        x: 0.0,
-                                        y: 0.0,
-                                        width: 1920.0,
-                                        height: 1032.0,
-                                    }
-                                }
-                            });
-                        #[cfg(not(windows))]
-                        let work_area = if let Some(d) = cx.primary_display() {
-                            let b = d.bounds();
-                            tray_popup::LogicalRect {
-                                x: f32::from(b.origin.x),
-                                y: f32::from(b.origin.y),
-                                width: f32::from(b.size.width),
-                                height: f32::from(b.size.height),
-                            }
-                        } else {
-                            tray_popup::LogicalRect {
-                                x: 0.0,
-                                y: 0.0,
-                                width: 1920.0,
-                                height: 1032.0,
-                            }
-                        };
-
-                        let (pos_x, pos_y) = tray_popup::compute_tray_popup_position(
-                            tray_logical,
-                            work_area,
-                            popup_w,
-                            popup_h,
-                        );
-                        let bounds = Bounds {
-                            origin: Point {
-                                x: px(pos_x),
-                                y: px(pos_y),
-                            },
-                            size: popup_size,
-                        };
-                        let opts = WindowOptions {
-                            window_bounds: Some(WindowBounds::Windowed(bounds)),
-                            kind: WindowKind::PopUp,
-                            titlebar: None,
-                            is_resizable: false,
-                            is_minimizable: false,
-                            show: true,
-                            focus: false,
-                            ..Default::default()
-                        };
-                        let on_open: tray_popup::OpenMainCallback = Arc::new(move |_cx| {
-                            let _ = tx_open.send(UiWindowCmd::OpenMain(None));
-                        });
-                        let tx_close_win = tx_close.clone();
-                        let on_close: tray_popup::ClosePopupCallback =
-                            Arc::new(move |_window, _cx| {
-                                let _ = tx_close.send(UiWindowCmd::HidePopup);
-                            });
-                        let popup_view_slot: Arc<
-                            std::sync::Mutex<Option<gpui::Entity<tray_popup::TrayPopupView>>>,
-                        > = Arc::new(std::sync::Mutex::new(None));
-                        let slot_for_open = popup_view_slot.clone();
-                        let win_res = cx
-                            .open_window(opts, |window, cx| {
-                                window.set_window_title(qzyrium_desktop::PRODUCT_NAME);
-                                window.on_window_should_close(cx, move |_, _| {
-                                    let _ = tx_close_win.send(UiWindowCmd::HidePopup);
-                                    false
-                                });
-                                let view = cx.new(|cx| {
-                                    tray_popup::TrayPopupView::new(st_pop, on_open, on_close, cx)
-                                });
-                                if let Ok(mut g) = slot_for_open.lock() {
-                                    *g = Some(view.clone());
-                                }
-                                cx.new(|cx| Root::new(view, window, cx))
-                            })
-                            .ok();
-                        let view_ent = popup_view_slot.lock().ok().and_then(|mut g| g.take());
-                        win_res.zip(view_ent)
+                        open_tray_popup(state_entity.clone(), rect, scale, &ui_cmd_tx, cx)
                     });
 
                     if let Some((handle, popup_view)) = opened {
                         popup_win = Some(handle);
                         let my_gen =
                             hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                        let gen_watch = hover_gen.clone();
-                        let st_watch = state_entity.clone();
-                        #[cfg(windows)]
-                        let tx_hide = ui_cmd_tx.clone();
-
-                        // Auto-hide 200ms after cursor leaves both tray icon & popup window.
-                        // Refresh ONLY the popup view at 1Hz (never broadcast `AppState::notify`
-                        // at 5Hz, which repainted the hidden main window and leaked frame buffers).
-                        cx.spawn(async move |cx| {
-                            #[cfg(windows)]
-                            let mut outside_ticks = 0u32;
-                            let mut tick_count = 0u32;
-                            loop {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(200))
-                                    .await;
-                                if gen_watch.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
-                                    break;
-                                }
-                                tick_count = tick_count.wrapping_add(1);
-                                if tick_count.is_multiple_of(5) {
-                                    let is_running = st_watch.update(cx, |s, _| {
-                                        s.core_status == qzyrium_gpui::CoreState::Running
-                                    });
-                                    if is_running {
-                                        popup_view.update(cx, |_, cx| cx.notify());
-                                    }
-                                }
-                                #[cfg(windows)]
-                                {
-                                    let Some((cx_pos, cy_pos)) =
-                                        tray_popup::win_hover::cursor_pos_physical()
-                                    else {
-                                        continue;
-                                    };
-                                    let in_icon = tray_popup::win_hover::point_in_rect(
-                                        cx_pos, cy_pos, x, y, width, height, 14.0,
-                                    );
-                                    let pop_rect = handle
-                                        .update(cx, |_, window, _| {
-                                            tray_popup::win_hover::window_rect_physical(window)
-                                        })
-                                        .ok()
-                                        .flatten();
-                                    let in_popup = pop_rect.is_some_and(|(px0, py0, pw, ph)| {
-                                        tray_popup::win_hover::point_in_rect(
-                                            cx_pos, cy_pos, px0, py0, pw, ph, 16.0,
-                                        )
-                                    });
-                                    if in_icon || in_popup {
-                                        outside_ticks = 0;
-                                    } else {
-                                        outside_ticks += 1;
-                                        if outside_ticks >= 2 {
-                                            let _ = tx_hide.send(UiWindowCmd::HidePopup);
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        })
-                        .detach();
+                        spawn_popup_auto_hide(
+                            handle,
+                            popup_view,
+                            rect,
+                            hover_gen.clone(),
+                            my_gen,
+                            state_entity.clone(),
+                            ui_cmd_tx.clone(),
+                            cx,
+                        );
                     } else {
                         detach_gpu_if_empty_and_trim(cx, false, main_win.is_none(), None).await;
                     }

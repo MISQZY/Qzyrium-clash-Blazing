@@ -7,10 +7,12 @@ mod monitors;
 mod paths;
 #[cfg(windows)]
 mod shortcuts;
+mod tray_bridge;
 mod tray_popup;
 #[cfg(windows)]
 mod win_sys;
 mod window;
+mod ws_client;
 
 pub(crate) use window::UiWindowCmd;
 
@@ -20,7 +22,7 @@ use crate::paths::{get_app_data_dir, locate_sidecar_for_channel};
 use anyhow::Result;
 use gpui::{AppContext, QuitMode, WindowingRequest};
 use qzyrium_core::{
-    LogMessage, MihomoApiClient, ProfileManager, SettingService, ThemeStore, TrafficSample, VpnMode,
+    LogMessage, MihomoApiClient, ProfileManager, SettingService, ThemeStore, TrafficSample,
 };
 #[cfg(windows)]
 use qzyrium_desktop::ensure_child_job;
@@ -29,13 +31,10 @@ use qzyrium_desktop::{
         acquire_startup_lock, ensure_elevation_task, notify_running_instance, register_uri_schemes,
         spawn_single_instance_ipc_server,
     },
-    DesktopSysProxy, FileLogger, MihomoSupervisor, TrayAction, TrayController,
+    DesktopSysProxy, FileLogger, MihomoSupervisor, TrayController,
 };
-use qzyrium_gpui::format::format_speed_locale;
-use qzyrium_gpui::i18n::ActiveI18n;
 use qzyrium_gpui::{
-    init_gpui, init_gpui_headless, CoreServices, CustomThemePack, DesktopHooks, QzyriumAssets,
-    TunnelMode,
+    init_gpui, init_gpui_headless, CoreServices, CustomThemePack, QzyriumAssets,
 };
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -217,23 +216,14 @@ fn run_app() -> Result<()> {
     // holding `hooks.operation` so autoConnect serializes cleanly behind this cleanup.
     #[cfg(windows)]
     if let Ok(startup_guard) = hooks.operation.clone().try_lock_owned() {
+        let hooks_cleanup = hooks.clone();
         tokio_handle.spawn(async move {
             let _guard = startup_guard;
-            let running = tokio::task::spawn_blocking(qzyrium_service::installer::is_service_running)
-                .await
-                .unwrap_or(false);
-            if running {
-                let _ = tokio::time::timeout(Duration::from_secs(5), async {
-                    if qzyrium_service::client::status()
-                        .await
-                        .is_ok_and(|st| st.core_running)
-                    {
-                        warn!("Stopping orphaned Qzyrium TUN Service core from previous session");
-                        let _ = qzyrium_service::client::stop_core().await;
-                    }
-                })
-                .await;
-            }
+            let _ = tokio::time::timeout(
+                Duration::from_secs(5),
+                hooks_cleanup.stop_service_core_if_running(false),
+            )
+            .await;
         });
     }
 
@@ -382,171 +372,15 @@ fn run_app() -> Result<()> {
         ipc::spawn_ipc_listener(ipc_rx, ui_cmd_tx.clone(), cx);
 
         // Event-driven System Tray (zero 150ms polling!) + 2s state-diffed icon/tooltip sync
-        if let Some(mut tray_ctrl) = tray {
-            let init_hover_mode = state_entity.read(cx).settings["general"]["trayHoverMode"]
-                .as_str()
-                .unwrap_or("window")
-                .to_string();
-            tray_ctrl.set_hover_window_enabled(init_hover_mode == "window");
-
-            let mut tray_rx = tray_ctrl.start_event_channel();
-            let st_tray_ev = state_entity.clone();
-            let st_tray_sync = state_entity;
-            let cmd_tray = ui_cmd_tx.clone();
-
-            // Instant tray hover/click/menu handler matching Electron TrayService.ts 1-to-1
-            cx.spawn(async move |cx| {
-                while let Some(action) = tray_rx.recv().await {
-                    match action {
-                        TrayAction::HidePopup => {
-                            let _ = cmd_tray.send(UiWindowCmd::HidePopup);
-                        }
-                        TrayAction::Open => {
-                            let _ = cmd_tray.send(UiWindowCmd::OpenMain(None));
-                        }
-                        TrayAction::HoverEnter {
-                            x,
-                            y,
-                            width,
-                            height,
-                        } => {
-                            let _ = cmd_tray.send(UiWindowCmd::HoverEnter {
-                                x,
-                                y,
-                                width,
-                                height,
-                            });
-                        }
-                        TrayAction::ToggleVpn => {
-                            st_tray_ev.update(cx, |s, cx| s.toggle_kernel(cx));
-                        }
-                        TrayAction::RestartCore => {
-                            st_tray_ev.update(cx, |s, cx| s.restart_kernel(cx));
-                        }
-                        TrayAction::EnterCoreOnly => {
-                            let _ = cmd_tray.send(UiWindowCmd::EnterHeadless);
-                        }
-                        TrayAction::SetRoutingOff => {
-                            st_tray_ev.update(cx, |s, cx| s.set_connection_routing("off", cx));
-                        }
-                        TrayAction::SetRoutingProxy => {
-                            st_tray_ev.update(cx, |s, cx| s.set_connection_routing("sysproxy", cx));
-                        }
-                        TrayAction::SetRoutingTun => {
-                            st_tray_ev.update(cx, |s, cx| s.set_connection_routing("tun", cx));
-                        }
-                        TrayAction::SetMode(m) => {
-                            let tm = match m {
-                                VpnMode::Global => TunnelMode::Global,
-                                VpnMode::Direct => TunnelMode::Direct,
-                                VpnMode::Rule => TunnelMode::Rule,
-                            };
-                            st_tray_ev.update(cx, |s, cx| s.update_mode(tm, cx));
-                        }
-                        TrayAction::SelectProfile(id) => {
-                            st_tray_ev.update(cx, |s, cx| s.activate_profile(id, cx));
-                        }
-                        TrayAction::SelectProxy(group, node) => {
-                            st_tray_ev.update(cx, |s, cx| s.select_proxy(group, node, cx));
-                        }
-                        TrayAction::Quit => {
-                            cx.update(|cx| window::quit_all_windows(None, cx));
-                            return;
-                        }
-                    }
-                }
-            })
-            .detach();
-
-            // State-diffed tray icon/radio/tooltip/submenus sync every 2s
-            cx.spawn(async move |cx| {
-                let mut last_proxies_ver: u64 = u64::MAX;
-                let mut last_profile_sig: (usize, Option<String>, TunnelMode) =
-                    (usize::MAX, None, TunnelMode::Rule);
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
-                    st_tray_sync.update(cx, |s, cx| {
-                        let status = s.vpn_status_kind();
-                        let prof = s
-                            .active_profile()
-                            .map(|p| p.name.as_str())
-                            .unwrap_or(qzyrium_desktop::PRODUCT_NAME);
-                        let locale = cx.locale().to_string();
-                        let hover_mode = s.settings["general"]["trayHoverMode"]
-                            .as_str()
-                            .unwrap_or("window");
-                        tray_ctrl.set_hover_window_enabled(hover_mode == "window");
-
-                        let tooltip = if s.core_status == qzyrium_gpui::CoreState::Running {
-                            format!(
-                                "Qzyrium - Clash (Blaze) — {}\n↓ {}  ↑ {}",
-                                prof,
-                                format_speed_locale(s.traffic.down, &locale),
-                                format_speed_locale(s.traffic.up, &locale)
-                            )
-                        } else {
-                            format!("Qzyrium - Clash (Blaze) — {}", prof)
-                        };
-                        tray_ctrl.sync_state(
-                            status,
-                            s.tun_enabled,
-                            s.sys_proxy_enabled,
-                            s.mode.to_vpn_mode(),
-                            &locale,
-                            &tooltip,
-                        );
-
-                        let prof_sig = (
-                            s.profiles_ui.items.len(),
-                            s.profiles_ui.active_id.clone(),
-                            s.mode,
-                        );
-                        if s.proxies_version != last_proxies_ver || prof_sig != last_profile_sig {
-                            last_proxies_ver = s.proxies_version;
-                            last_profile_sig = prof_sig;
-                            let prof_items: Vec<(String, String, bool)> = s
-                                .profiles_ui
-                                .items
-                                .iter()
-                                .map(|p| {
-                                    (
-                                        p.id.clone(),
-                                        p.name.clone(),
-                                        s.profiles_ui.active_id.as_deref() == Some(p.id.as_str()),
-                                    )
-                                })
-                                .collect();
-                            let primary_group =
-                                tray_popup::primary_selector_group(&s.proxies_ui.groups, s.mode)
-                                    .map(|g| {
-                                        let nodes: Vec<(String, bool)> =
-                                            g.all.iter().map(|n| (n.clone(), n == &g.now)).collect();
-                                        (g.name.clone(), nodes)
-                                    });
-                            let pg_ref = primary_group
-                                .as_ref()
-                                .map(|(name, nodes)| (name.as_str(), nodes.as_slice()));
-                            tray_ctrl.sync_dynamic_submenus(&prof_items, pg_ref);
-                        }
-                    });
-                }
-            })
-            .detach();
+        if let Some(tray_ctrl) = tray {
+            tray_bridge::spawn_tray_bridge(tray_ctrl, state_entity, ui_cmd_tx, cx);
         }
     });
 
     // Final safety cleanup if window loop exits cleanly: mark shutting_down first so no queued
     // background task can re-enable Windows System Proxy after stop_core() completes.
-    hooks
-        .shutting_down
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let stop_res = tokio_rt.block_on(hooks.stop_core());
+    let stop_res = tokio_rt.block_on(hooks.shutdown_and_restore_proxy());
     tokio_rt.shutdown_timeout(Duration::from_secs(2));
-    #[cfg(windows)]
-    {
-        let _ = DesktopSysProxy::restore_if_owned_by(std::process::id(), Some(&data_dir));
-        win_sys::stop_proxy_watchdog();
-    }
     file_logger.flush();
     stop_res?;
 

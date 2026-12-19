@@ -1,35 +1,36 @@
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, SetProcessWorkingSetSize, WaitForSingleObject, INFINITE,
+    PROCESS_SYNCHRONIZE,
+};
+
+// Minimal FFI for APIs whose `windows` crate features (`SystemInformation`, `Memory`, `Console`)
+// are not enabled in `crates/qzyrium-desktop/Cargo.toml` (`--locked`).
 #[link(name = "kernel32")]
 extern "system" {
     fn GetTickCount64() -> u64;
     fn QueryUnbiasedInterruptTime(unbiased_time: *mut u64) -> i32;
-    fn SetProcessWorkingSetSize(process: isize, min_size: usize, max_size: usize) -> i32;
-    fn GetCurrentProcess() -> isize;
     fn GetProcessHeap() -> isize;
     fn HeapCompact(h_heap: isize, dw_flags: u32) -> usize;
     fn SetConsoleCtrlHandler(
         handler: Option<unsafe extern "system" fn(u32) -> i32>,
         add: i32,
     ) -> i32;
-    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
-    fn WaitForSingleObject(h_handle: isize, dw_milliseconds: u32) -> u32;
-    fn CloseHandle(h_object: isize) -> i32;
-    fn GetLastError() -> u32;
 }
 
 pub(crate) fn run_proxy_watchdog(parent_pid: u32, data_dir: std::path::PathBuf) {
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    const INFINITE: u32 = 0xFFFF_FFFF;
-    const ERROR_INVALID_PARAMETER: u32 = 87;
     let should_restore = unsafe {
-        let handle = OpenProcess(SYNCHRONIZE, 0, parent_pid);
-        if handle != 0 {
-            let _ = WaitForSingleObject(handle, INFINITE);
-            let _ = CloseHandle(handle);
-            true
-        } else {
-            // Only restore if the parent PID is already gone (ERROR_INVALID_PARAMETER).
-            // Never kill a live VPN's proxy if EDR/AV denied OpenProcess (ERROR_ACCESS_DENIED).
-            GetLastError() == ERROR_INVALID_PARAMETER
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) {
+            Ok(handle) if !handle.is_invalid() => {
+                let _ = WaitForSingleObject(handle, INFINITE);
+                let _ = CloseHandle(handle);
+                true
+            }
+            _ => {
+                // Only restore if the parent PID is already gone (ERROR_INVALID_PARAMETER).
+                // Never kill a live VPN's proxy if EDR/AV denied OpenProcess (ERROR_ACCESS_DENIED).
+                GetLastError() == ERROR_INVALID_PARAMETER
+            }
         }
     };
     if !should_restore {

@@ -367,42 +367,47 @@ impl TrayController {
         }
 
         if profiles_changed {
-            for item in self.profile_items.drain(..) {
-                let _ = self.profiles_sub.remove(&item);
-            }
-            if let Ok(mut map) = self.dynamic_actions.write() {
-                map.retain(|_, v| !matches!(v, TrayAction::SelectProfile(_)));
-                for (id, name, active) in profiles.iter().take(24) {
-                    let item = CheckMenuItem::new(name, true, *active, None);
-                    map.insert(item.id().0.clone(), TrayAction::SelectProfile(id.clone()));
-                    let _ = self.profiles_sub.append(&item);
-                    self.profile_items.push(item);
-                }
-            }
+            rebuild_check_submenu(
+                &self.profiles_sub,
+                &mut self.profile_items,
+                &self.dynamic_actions,
+                |v| matches!(v, TrayAction::SelectProfile(_)),
+                profiles
+                    .iter()
+                    .take(24)
+                    .map(|(id, name, active)| {
+                        (name.as_str(), *active, TrayAction::SelectProfile(id.clone()))
+                    }),
+            );
             self.last_profiles_sig = profiles.to_vec();
         }
 
         if proxies_changed {
-            for item in self.proxy_items.drain(..) {
-                let _ = self.proxies_sub.remove(&item);
-            }
-            if let Ok(mut map) = self.dynamic_actions.write() {
-                map.retain(|_, v| !matches!(v, TrayAction::SelectProxy(_, _)));
-                let (ref group, ref nodes) = new_proxies_sig;
-                let labels = TrayLabels::for_locale(self.last_is_ru);
-                self.proxies_sub.set_text(labels.proxies_header(group));
-                if !group.is_empty() {
-                    for (node, active) in nodes.iter().take(28) {
-                        let item = CheckMenuItem::new(node, true, *active, None);
-                        map.insert(
-                            item.id().0.clone(),
+            let (ref group, ref nodes) = new_proxies_sig;
+            let labels = TrayLabels::for_locale(self.last_is_ru);
+            self.proxies_sub.set_text(labels.proxies_header(group));
+            let entries: Vec<(&str, bool, TrayAction)> = if group.is_empty() {
+                Vec::new()
+            } else {
+                nodes
+                    .iter()
+                    .take(28)
+                    .map(|(node, active)| {
+                        (
+                            node.as_str(),
+                            *active,
                             TrayAction::SelectProxy(group.clone(), node.clone()),
-                        );
-                        let _ = self.proxies_sub.append(&item);
-                        self.proxy_items.push(item);
-                    }
-                }
-            }
+                        )
+                    })
+                    .collect()
+            };
+            rebuild_check_submenu(
+                &self.proxies_sub,
+                &mut self.proxy_items,
+                &self.dynamic_actions,
+                |v| matches!(v, TrayAction::SelectProxy(_, _)),
+                entries,
+            );
             self.last_proxies_sig = new_proxies_sig;
         }
     }
@@ -489,6 +494,27 @@ impl TrayController {
                 let _ = self.tray.set_icon(Some(icon));
                 self.last_visual = Some(visual);
             }
+        }
+    }
+}
+
+fn rebuild_check_submenu<'a>(
+    submenu: &Submenu,
+    items_slot: &mut Vec<CheckMenuItem>,
+    dynamic_actions: &RwLock<HashMap<String, TrayAction>>,
+    should_remove_action: impl Fn(&TrayAction) -> bool,
+    entries: impl IntoIterator<Item = (&'a str, bool, TrayAction)>,
+) {
+    for item in items_slot.drain(..) {
+        let _ = submenu.remove(&item);
+    }
+    if let Ok(mut map) = dynamic_actions.write() {
+        map.retain(|_, v| !should_remove_action(v));
+        for (label, checked, action) in entries {
+            let item = CheckMenuItem::new(label, true, checked, None);
+            map.insert(item.id().0.clone(), action);
+            let _ = submenu.append(&item);
+            items_slot.push(item);
         }
     }
 }

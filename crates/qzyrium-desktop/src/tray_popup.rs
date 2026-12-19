@@ -94,34 +94,16 @@ pub fn compute_tray_popup_position(
 #[cfg(windows)]
 pub mod win_hover {
     use super::LogicalRect;
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetWindowRect, SystemParametersInfoW, SPI_GETWORKAREA,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
 
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct PointI32 {
-        x: i32,
-        y: i32,
-    }
-
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct RectI32 {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
-    }
-
+    // `Win32_UI_HiDpi` is not enabled in `crates/qzyrium-desktop/Cargo.toml` (`--locked`).
     #[link(name = "user32")]
     extern "system" {
-        fn GetCursorPos(lp_point: *mut PointI32) -> i32;
         fn GetDpiForSystem() -> u32;
-        fn SystemParametersInfoW(
-            ui_action: u32,
-            ui_param: u32,
-            pv_param: *mut core::ffi::c_void,
-            f_win_ini: u32,
-        ) -> i32;
-        fn GetWindowRect(hwnd: isize, lp_rect: *mut RectI32) -> i32;
     }
 
     pub fn system_scale_factor() -> f32 {
@@ -134,8 +116,8 @@ pub mod win_hover {
     }
 
     pub fn cursor_pos_physical() -> Option<(f64, f64)> {
-        let mut pt = PointI32::default();
-        if unsafe { GetCursorPos(&mut pt) } != 0 {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
             Some((pt.x as f64, pt.y as f64))
         } else {
             None
@@ -143,9 +125,16 @@ pub mod win_hover {
     }
 
     pub fn primary_work_area_physical() -> Option<LogicalRect> {
-        const SPI_GETWORKAREA: u32 = 0x0030;
-        let mut r = RectI32::default();
-        if unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut _ as *mut _, 0) } != 0
+        let mut r = RECT::default();
+        if unsafe {
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut r as *mut _ as *mut _),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        }
+        .is_ok()
         {
             Some(LogicalRect {
                 x: r.left as f32,
@@ -164,8 +153,8 @@ pub mod win_hover {
         let RawWindowHandle::Win32(raw) = handle.as_raw() else {
             return None;
         };
-        let mut r = RectI32::default();
-        if unsafe { GetWindowRect(raw.hwnd.get(), &mut r) } != 0 {
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(HWND(raw.hwnd.get() as *mut _), &mut r) }.is_ok() {
             Some((
                 r.left as f64,
                 r.top as f64,
@@ -226,6 +215,316 @@ impl TrayPopupView {
             on_close_popup,
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_header(
+        &self,
+        p: &QzyriumPalette,
+        profile_title_el: gpui::AnyElement,
+        dot_color: gpui::Hsla,
+        status_text: String,
+        power_visual: PowerButtonVisual,
+        down_rate: String,
+        up_rate: String,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let st_power = self.state.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .line_height(px(18.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(profile_title_el),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_size(px(11.0))
+                                    .line_height(px(15.0))
+                                    .text_color(p.muted_foreground)
+                                    .child(div().size(px(7.0)).rounded_full().bg(dot_color))
+                                    .child(status_text),
+                            ),
+                    )
+                    .child(neumorphic_power_button(
+                        "tray-popup-power",
+                        34.0,
+                        power_visual,
+                        !reduced_motion(),
+                        p,
+                        None,
+                        move |_, cx| {
+                            st_power.update(cx, |s, cx| s.toggle_kernel(cx));
+                        },
+                    )),
+            )
+            // Divided Download / Upload speed bar (matching Electron `<dl className="grid-cols-2 divide-x">`)
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(p.border.opacity(0.75))
+                    .bg(p.muted.opacity(0.4))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.0))
+                    .line_height(px(16.0))
+                    .child(traffic_stat_cell(
+                        p,
+                        "arrow-down",
+                        cx.t("dashboard", "download"),
+                        down_rate,
+                        true,
+                    ))
+                    .child(traffic_stat_cell(
+                        p,
+                        "arrow-up",
+                        cx.t("dashboard", "upload"),
+                        up_rate,
+                        false,
+                    )),
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_controls(
+        &self,
+        p: &QzyriumPalette,
+        busy: bool,
+        routing_val: &'static str,
+        mode: TunnelMode,
+        group_label_el: gpui::AnyElement,
+        primary_group: Option<(String, String, Vec<String>)>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let st_off = self.state.clone();
+        let st_proxy = self.state.clone();
+        let st_tun = self.state.clone();
+        let st_rule = self.state.clone();
+        let st_global = self.state.clone();
+        let st_direct = self.state.clone();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .flex_shrink_0()
+            .child(tray_switch(
+                p,
+                cx.t("common", "trayRoutingType"),
+                busy,
+                [
+                    (
+                        "tp-r-off",
+                        cx.t("common", "trayRoutingOff"),
+                        routing_val == "off",
+                    ),
+                    (
+                        "tp-r-proxy",
+                        cx.t("common", "trayRoutingProxy"),
+                        routing_val == "sysproxy",
+                    ),
+                    ("tp-r-tun", "TUN".to_string(), routing_val == "tun"),
+                ],
+                move |idx, cx| match idx {
+                    0 => st_off.update(cx, |s, cx| s.set_connection_routing("off", cx)),
+                    1 => st_proxy.update(cx, |s, cx| s.set_connection_routing("sysproxy", cx)),
+                    _ => st_tun.update(cx, |s, cx| s.set_connection_routing("tun", cx)),
+                },
+            ))
+            .child(tray_switch(
+                p,
+                cx.t("common", "routingMode"),
+                busy,
+                [
+                    (
+                        "tp-m-rule",
+                        cx.t("common", "rulesMode"),
+                        mode == TunnelMode::Rule,
+                    ),
+                    (
+                        "tp-m-global",
+                        cx.t("common", "globalMode"),
+                        mode == TunnelMode::Global,
+                    ),
+                    (
+                        "tp-m-direct",
+                        cx.t("dashboard", "direct"),
+                        mode == TunnelMode::Direct,
+                    ),
+                ],
+                move |idx, cx| match idx {
+                    0 => st_rule.update(cx, |s, cx| s.update_mode(TunnelMode::Rule, cx)),
+                    1 => st_global.update(cx, |s, cx| s.update_mode(TunnelMode::Global, cx)),
+                    _ => st_direct.update(cx, |s, cx| s.update_mode(TunnelMode::Direct, cx)),
+                },
+            ))
+            .child(self.render_proxy_dropdown(p, busy, group_label_el, primary_group, cx))
+    }
+
+    fn render_proxy_dropdown(
+        &self,
+        p: &QzyriumPalette,
+        busy: bool,
+        group_label_el: gpui::AnyElement,
+        primary_group: Option<(String, String, Vec<String>)>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let st_sel = self.state.clone();
+        let trigger_label = primary_group
+            .as_ref()
+            .map(|(_, now, _)| {
+                if now.is_empty() {
+                    cx.t("dashboard", "proxyGroup")
+                } else {
+                    now.clone()
+                }
+            })
+            .unwrap_or_else(|| cx.t("dashboard", "noProxies"));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .line_height(px(14.0))
+                    .text_color(p.muted_foreground)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(group_label_el),
+            )
+            .child(
+                Button::new("tp-proxy-select")
+                    .xsmall()
+                    .w_full()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .outline()
+                    .dropdown_caret(true)
+                    .disabled(busy || primary_group.is_none())
+                    .label(trigger_label)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        menu = menu.min_w(px(284.0)).max_h(px(180.0));
+                        if let Some((ref gname, ref now, ref all)) = primary_group {
+                            for node in all {
+                                let g = gname.clone();
+                                let n = node.clone();
+                                let st = st_sel.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::new(n.clone())
+                                        .checked(node == now)
+                                        .on_click(move |_, _, cx| {
+                                            st.update(cx, |s, cx| {
+                                                s.select_proxy(g.clone(), n.clone(), cx);
+                                            });
+                                        }),
+                                );
+                            }
+                        }
+                        menu
+                    }),
+            )
+    }
+
+    fn render_footer(
+        &self,
+        p: &QzyriumPalette,
+        busy: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let st_restart = self.state.clone();
+        let open_cb = self.on_open_main.clone();
+        let close_cb = self.on_close_popup.clone();
+        let p_open_h = p.clone();
+        let p_rst_h = p.clone();
+        let p_quit_h = p.clone();
+
+        div()
+            .mt_auto()
+            .pt(px(4.0))
+            .border_t_1()
+            .border_color(p.border.opacity(0.6))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .id("tp-open-app")
+                    .mr_auto()
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(p.foreground)
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(p_open_h.muted))
+                    .on_click(move |_, window, cx| {
+                        close_cb(window, cx);
+                        open_cb(cx);
+                    })
+                    .child(cx.t("common", "trayOpenApp")),
+            )
+            .child(
+                div()
+                    .id("tp-restart-core")
+                    .size(px(26.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(!busy, |el| {
+                        el.cursor_pointer()
+                            .hover(move |st| st.bg(p_rst_h.muted))
+                            .on_click(move |_, _, cx| {
+                                st_restart.update(cx, |s, cx| s.restart_kernel(cx));
+                            })
+                    })
+                    .when(busy, |el| el.opacity(0.45))
+                    .child(lucide_icon("rotate-cw", px(14.0), p.foreground)),
+            )
+            .child(
+                div()
+                    .id("tp-quit-app")
+                    .size(px(26.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(p_quit_h.destructive.opacity(0.14)))
+                    .on_click(move |_, window, cx| {
+                        crate::window::quit_all_windows(Some(window), cx);
+                    })
+                    .child(lucide_icon("log-out", px(14.0), p.destructive)),
+            )
+    }
 }
 
 impl Render for TrayPopupView {
@@ -278,24 +577,8 @@ impl Render for TrayPopupView {
             .map(|(n, _, _)| n.clone())
             .unwrap_or_else(|| cx.t("dashboard", "proxyGroup"));
         // Render emoji spans directly while borrowing `&s.emoji_paths` (zero HashMap clones per frame!)
-        let profile_title_el = render_emoji_text(&profile_label, &s.emoji_paths, 13.0);
-        let group_label_el = render_emoji_text(&group_label, &s.emoji_paths, 11.0);
-
-        let st_power = self.state.clone();
-        let st_off = self.state.clone();
-        let st_proxy = self.state.clone();
-        let st_tun = self.state.clone();
-        let st_rule = self.state.clone();
-        let st_global = self.state.clone();
-        let st_direct = self.state.clone();
-        let st_restart = self.state.clone();
-        let st_sel = self.state.clone();
-        let open_cb = self.on_open_main.clone();
-        let close_cb = self.on_close_popup.clone();
-
-        let p_open_h = p.clone();
-        let p_rst_h = p.clone();
-        let p_quit_h = p.clone();
+        let profile_title_el = render_emoji_text(&profile_label, &s.emoji_paths, 13.0).into_any_element();
+        let group_label_el = render_emoji_text(&group_label, &s.emoji_paths, 11.0).into_any_element();
 
         let routing_val = if tun {
             "tun"
@@ -317,275 +600,26 @@ impl Render for TrayPopupView {
             .flex()
             .flex_col()
             .gap(px(5.0))
-            // 1. Header: Profile name + Status dot left, Power circle button right, divided Traffic bar below
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .line_height(px(18.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .child(profile_title_el),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(5.0))
-                                            .text_size(px(11.0))
-                                            .line_height(px(15.0))
-                                            .text_color(p.muted_foreground)
-                                            .child(div().size(px(7.0)).rounded_full().bg(dot_color))
-                                            .child(status_text),
-                                    ),
-                            )
-                            .child(neumorphic_power_button(
-                                "tray-popup-power",
-                                34.0,
-                                power_visual,
-                                !reduced_motion(),
-                                &p,
-                                None,
-                                move |_, cx| {
-                                    st_power.update(cx, |s, cx| s.toggle_kernel(cx));
-                                },
-                            )),
-                    )
-                    // Divided Download / Upload speed bar (matching Electron `<dl className="grid-cols-2 divide-x">`)
-                    .child(
-                        div()
-                            .w_full()
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(p.border.opacity(0.75))
-                            .bg(p.muted.opacity(0.4))
-                            .flex()
-                            .items_center()
-                            .text_size(px(11.0))
-                            .line_height(px(16.0))
-                            .child(traffic_stat_cell(
-                                &p,
-                                "arrow-down",
-                                cx.t("dashboard", "download"),
-                                down_rate,
-                                true,
-                            ))
-                            .child(traffic_stat_cell(
-                                &p,
-                                "arrow-up",
-                                cx.t("dashboard", "upload"),
-                                up_rate,
-                                false,
-                            )),
-                    ),
-            )
-            // 2. Controls: Routing Type, Routing Mode, Proxy Group Selector
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .flex_shrink_0()
-                    .child(tray_switch(
-                        &p,
-                        cx.t("common", "trayRoutingType"),
-                        busy,
-                        [
-                            (
-                                "tp-r-off",
-                                cx.t("common", "trayRoutingOff"),
-                                routing_val == "off",
-                            ),
-                            (
-                                "tp-r-proxy",
-                                cx.t("common", "trayRoutingProxy"),
-                                routing_val == "sysproxy",
-                            ),
-                            ("tp-r-tun", "TUN".to_string(), routing_val == "tun"),
-                        ],
-                        move |idx, cx| match idx {
-                            0 => st_off.update(cx, |s, cx| s.set_connection_routing("off", cx)),
-                            1 => st_proxy
-                                .update(cx, |s, cx| s.set_connection_routing("sysproxy", cx)),
-                            _ => st_tun.update(cx, |s, cx| s.set_connection_routing("tun", cx)),
-                        },
-                    ))
-                    .child(tray_switch(
-                        &p,
-                        cx.t("common", "routingMode"),
-                        busy,
-                        [
-                            (
-                                "tp-m-rule",
-                                cx.t("common", "rulesMode"),
-                                mode == TunnelMode::Rule,
-                            ),
-                            (
-                                "tp-m-global",
-                                cx.t("common", "globalMode"),
-                                mode == TunnelMode::Global,
-                            ),
-                            (
-                                "tp-m-direct",
-                                cx.t("dashboard", "direct"),
-                                mode == TunnelMode::Direct,
-                            ),
-                        ],
-                        move |idx, cx| match idx {
-                            0 => st_rule.update(cx, |s, cx| s.update_mode(TunnelMode::Rule, cx)),
-                            1 => {
-                                st_global.update(cx, |s, cx| s.update_mode(TunnelMode::Global, cx))
-                            }
-                            _ => {
-                                st_direct.update(cx, |s, cx| s.update_mode(TunnelMode::Direct, cx))
-                            }
-                        },
-                    ))
-                    .child({
-                        let trigger_label = primary_group
-                            .as_ref()
-                            .map(|(_, now, _)| {
-                                if now.is_empty() {
-                                    cx.t("dashboard", "proxyGroup")
-                                } else {
-                                    now.clone()
-                                }
-                            })
-                            .unwrap_or_else(|| cx.t("dashboard", "noProxies"));
-                        let pg_clone = primary_group.clone();
-
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .line_height(px(14.0))
-                                    .text_color(p.muted_foreground)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(group_label_el),
-                            )
-                            .child(
-                                Button::new("tp-proxy-select")
-                                    .xsmall()
-                                    .w_full()
-                                    .h(px(28.0))
-                                    .px(px(8.0))
-                                    .outline()
-                                    .dropdown_caret(true)
-                                    .disabled(busy || pg_clone.is_none())
-                                    .label(trigger_label)
-                                    .dropdown_menu(move |mut menu, _, _| {
-                                        menu = menu.min_w(px(284.0)).max_h(px(180.0));
-                                        if let Some((ref gname, ref now, ref all)) = pg_clone {
-                                            for node in all {
-                                                let g = gname.clone();
-                                                let n = node.clone();
-                                                let st = st_sel.clone();
-                                                menu = menu.item(
-                                                    PopupMenuItem::new(n.clone())
-                                                        .checked(node == now)
-                                                        .on_click(move |_, _, cx| {
-                                                            st.update(cx, |s, cx| {
-                                                                s.select_proxy(
-                                                                    g.clone(),
-                                                                    n.clone(),
-                                                                    cx,
-                                                                );
-                                                            });
-                                                        }),
-                                                );
-                                            }
-                                        }
-                                        menu
-                                    }),
-                            )
-                    }),
-            )
-            // 3. Footer: Open App left, Restart Core & Quit icon buttons right (matching Electron `<footer>`)
-            .child(
-                div()
-                    .mt_auto()
-                    .pt(px(4.0))
-                    .border_t_1()
-                    .border_color(p.border.opacity(0.6))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .id("tp-open-app")
-                            .mr_auto()
-                            .h(px(26.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p_open_h.muted))
-                            .on_click(move |_, window, cx| {
-                                close_cb(window, cx);
-                                open_cb(cx);
-                            })
-                            .child(cx.t("common", "trayOpenApp")),
-                    )
-                    .child(
-                        div()
-                            .id("tp-restart-core")
-                            .size(px(26.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(!busy, |el| {
-                                el.cursor_pointer()
-                                    .hover(move |st| st.bg(p_rst_h.muted))
-                                    .on_click(move |_, _, cx| {
-                                        st_restart.update(cx, |s, cx| s.restart_kernel(cx));
-                                    })
-                            })
-                            .when(busy, |el| el.opacity(0.45))
-                            .child(lucide_icon("rotate-cw", px(14.0), p.foreground)),
-                    )
-                    .child(
-                        div()
-                            .id("tp-quit-app")
-                            .size(px(26.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p_quit_h.destructive.opacity(0.14)))
-                            .on_click(move |_, window, cx| {
-                                crate::window::quit_all_windows(Some(window), cx);
-                            })
-                            .child(lucide_icon("log-out", px(14.0), p.destructive)),
-                    ),
-            )
+            .child(self.render_header(
+                &p,
+                profile_title_el,
+                dot_color,
+                status_text,
+                power_visual,
+                down_rate,
+                up_rate,
+                cx,
+            ))
+            .child(self.render_controls(
+                &p,
+                busy,
+                routing_val,
+                mode,
+                group_label_el,
+                primary_group,
+                cx,
+            ))
+            .child(self.render_footer(&p, busy, cx))
     }
 }
 

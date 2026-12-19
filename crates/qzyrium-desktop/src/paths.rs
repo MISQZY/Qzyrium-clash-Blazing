@@ -45,12 +45,9 @@ pub(crate) fn core_binary_name() -> &'static str {
 }
 
 pub(crate) fn channel_dir(data_dir: &Path, channel: &str) -> PathBuf {
-    let ch = match channel.trim().to_ascii_lowercase().as_str() {
-        "alpha" => "alpha",
-        "prizrak" => "prizrak",
-        "custom" => "custom",
-        "local" => "local",
-        _ => "release",
+    let ch = match qzyrium_core::updater::normalize_core_channel(channel) {
+        "stable" => "release",
+        other => other,
     };
     data_dir.join("cores").join(ch)
 }
@@ -68,10 +65,7 @@ pub(crate) fn locate_sidecar_for_channel(data_dir: &Path, channel: &str) -> Path
     // Only fall back to legacy `cores/mihomo` and bundled sidecar for the default stable channel.
     // Non-stable channels (`alpha`, `prizrak`, `custom`, `local`) must report "not installed"
     // consistently at both startup and runtime instead of silently booting bundled stable Mihomo.
-    let is_default_stable = matches!(
-        channel.trim().to_ascii_lowercase().as_str(),
-        "stable" | "release" | ""
-    );
+    let is_default_stable = qzyrium_core::updater::normalize_core_channel(channel) == "stable";
     if !is_default_stable {
         return ch_core;
     }

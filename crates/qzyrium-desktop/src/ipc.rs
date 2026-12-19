@@ -3,14 +3,9 @@ use crate::window::UiWindowCmd;
 /// Detect a deep-link URL passed as a CLI argument
 /// (`clash://`, `clash-meta://`, `clashmeta://`, `mihomo://`, `qzyrium://`).
 pub(crate) fn detect_startup_deep_link() -> Option<String> {
-    std::env::args().skip(1).find(|a| {
-        let l = a.to_ascii_lowercase();
-        l.starts_with("clash://")
-            || l.starts_with("clash-meta://")
-            || l.starts_with("clashmeta://")
-            || l.starts_with("mihomo://")
-            || l.starts_with("qzyrium://")
-    })
+    std::env::args()
+        .skip(1)
+        .find(|a| qzyrium_core::is_deep_link_url(a))
 }
 
 fn open_prefilled_profile(

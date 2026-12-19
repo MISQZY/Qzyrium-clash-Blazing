@@ -15,14 +15,12 @@ pub fn is_elevated() -> bool {
 #[cfg(windows)]
 mod handoff {
     use super::*;
+    use qzyrium_service::security::spawn_elevated_process;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::sync::Mutex;
-    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::core::HSTRING;
     use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::*;
-    use windows::Win32::UI::Shell::{
-        ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-    };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     static PORTABLE_CHILD: Mutex<Option<OwnedHandle>> = Mutex::new(None);
@@ -33,39 +31,6 @@ mod handoff {
 
     fn task_event_name() -> HSTRING {
         HSTRING::from("Local\\QzyriumElevatedReady-Task")
-    }
-
-    struct ComStaGuard(bool);
-    impl ComStaGuard {
-        fn init() -> Self {
-            #[link(name = "ole32")]
-            extern "system" {
-                fn CoInitializeEx(pv_reserved: *mut core::ffi::c_void, dw_coinit: u32) -> i32;
-            }
-            const COINIT_APARTMENTTHREADED: u32 = 0x2;
-            const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
-            let hr = unsafe {
-                CoInitializeEx(
-                    core::ptr::null_mut(),
-                    COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
-                )
-            };
-            // S_OK (0) or S_FALSE (1) both require a matching CoUninitialize.
-            Self(hr == 0 || hr == 1)
-        }
-    }
-    impl Drop for ComStaGuard {
-        fn drop(&mut self) {
-            if self.0 {
-                #[link(name = "ole32")]
-                extern "system" {
-                    fn CoUninitialize();
-                }
-                unsafe {
-                    CoUninitialize();
-                }
-            }
-        }
     }
 
     /// Clean up any legacy unsafe on-demand elevation scheduled tasks.
@@ -80,8 +45,6 @@ mod handoff {
 
     pub fn launch() -> Result<()> {
         let exe = std::env::current_exe()?;
-        let _com = ComStaGuard::init();
-        let file = HSTRING::from(exe.as_os_str());
         let pid = std::process::id();
         let mut param_parts = vec![format!("--elevated-restart {pid}")];
         let is_portable = std::env::args_os().skip(1).any(|a| a == "--portable");
@@ -94,31 +57,16 @@ mod handoff {
         {
             param_parts.push("--silent".to_string());
         }
-        let args = HSTRING::from(param_parts.join(" "));
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-            lpVerb: w!("runas"),
-            lpFile: PCWSTR(file.as_ptr()),
-            lpParameters: PCWSTR(args.as_ptr()),
-            nShow: SW_SHOWNORMAL.0,
-            ..Default::default()
-        };
+        let args = param_parts.join(" ");
         unsafe {
             let ready =
                 OwnedHandle::from_raw_handle(CreateEventW(None, true, false, &event_name(pid))?.0);
             let _ = ResetEvent(HANDLE(ready.as_raw_handle()));
-            ShellExecuteExW(&mut info)?;
-            if info.hProcess.is_invalid() {
-                bail!("Windows did not return a replacement process");
-            }
-            let child = OwnedHandle::from_raw_handle(info.hProcess.0);
+            let child = spawn_elevated_process(&exe, &args, SW_SHOWNORMAL.0)?;
+            let child_handle = HANDLE(child.as_raw_handle());
             // Do not quit on cancellation, a failed launch, or an early child exit.
-            let status = WaitForMultipleObjects(
-                &[HANDLE(ready.as_raw_handle()), info.hProcess],
-                false,
-                15000,
-            );
+            let status =
+                WaitForMultipleObjects(&[HANDLE(ready.as_raw_handle()), child_handle], false, 15000);
             if status == WAIT_OBJECT_0 {
                 if is_portable {
                     *PORTABLE_CHILD.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
@@ -127,7 +75,7 @@ mod handoff {
             }
             if status.0 == WAIT_OBJECT_0.0 + 1 {
                 let mut exit_code = 0u32;
-                let _ = GetExitCodeProcess(info.hProcess, &mut exit_code);
+                let _ = GetExitCodeProcess(child_handle, &mut exit_code);
                 bail!(
                     "Elevated application exited unexpectedly before confirming startup (code 0x{exit_code:X})"
                 );
@@ -228,7 +176,8 @@ pub fn register_uri_schemes() {
                 let _ = app_key.set_value("FriendlyAppName", &crate::PRODUCT_NAME);
             }
         }
-        for scheme in ["clash", "clash-meta", "clashmeta", "qzyrium", "mihomo"] {
+        for raw_scheme in qzyrium_core::DEEP_LINK_SCHEMES {
+            let scheme = raw_scheme.trim_end_matches("://");
             let base = format!(r"Software\Classes\{}", scheme);
             let Ok((scheme_key, _)) = hkcu.create_subkey(&base) else {
                 continue;
@@ -253,20 +202,25 @@ pub fn register_uri_schemes() {
 
 #[cfg(windows)]
 mod ipc {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use qzyrium_service::security::OwnedSecurityDescriptor;
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, GENERIC_WRITE, HANDLE,
+    };
+    use windows::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE,
+        FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
+    };
 
     #[cfg(not(test))]
     const PIPE_NAME: &str = r"\\.\pipe\QzyriumVPNRustIPC";
-    const PIPE_ACCESS_INBOUND: u32 = 0x0000_0001;
     const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
     const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
     const PIPE_WAIT: u32 = 0x0000_0000;
-    const GENERIC_WRITE: u32 = 0x4000_0000;
-    const OPEN_EXISTING: u32 = 3;
-    const INVALID_HANDLE_VALUE: isize = -1;
-    const ERROR_PIPE_CONNECTED: u32 = 535;
+    const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
 
+    // `Win32_System_Pipes` is not enabled in qzyrium-desktop/Cargo.toml (`--locked`).
     #[link(name = "kernel32")]
     extern "system" {
         fn CreateNamedPipeW(
@@ -277,53 +231,10 @@ mod ipc {
             n_out_buffer_size: u32,
             n_in_buffer_size: u32,
             n_default_time_out: u32,
-            lp_security_attributes: *mut core::ffi::c_void,
-        ) -> isize;
-        fn ConnectNamedPipe(h_named_pipe: isize, lp_overlapped: *mut core::ffi::c_void) -> i32;
-        fn DisconnectNamedPipe(h_named_pipe: isize) -> i32;
-        fn CreateFileW(
-            lp_file_name: *const u16,
-            dw_desired_access: u32,
-            dw_share_mode: u32,
-            lp_security_attributes: *mut core::ffi::c_void,
-            dw_creation_disposition: u32,
-            dw_flags_and_attributes: u32,
-            h_template_file: isize,
-        ) -> isize;
-        fn ReadFile(
-            h_file: isize,
-            lp_buffer: *mut u8,
-            n_number_of_bytes_to_read: u32,
-            lp_number_of_bytes_read: *mut u32,
-            lp_overlapped: *mut core::ffi::c_void,
-        ) -> i32;
-        fn WriteFile(
-            h_file: isize,
-            lp_buffer: *const u8,
-            n_number_of_bytes_to_write: u32,
-            lp_number_of_bytes_written: *mut u32,
-            lp_overlapped: *mut core::ffi::c_void,
-        ) -> i32;
-        fn CloseHandle(h_object: isize) -> i32;
-        fn GetLastError() -> u32;
-        fn LocalFree(h_mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
-    }
-
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            string_sd: *const u16,
-            string_sd_revision: u32,
-            security_descriptor: *mut *mut core::ffi::c_void,
-            security_descriptor_size: *mut u32,
-        ) -> i32;
-    }
-
-    #[repr(C)]
-    struct SecurityAttributes {
-        n_length: u32,
-        lp_security_descriptor: *mut core::ffi::c_void,
-        b_inherit_handle: i32,
+            lp_security_attributes: *const SECURITY_ATTRIBUTES,
+        ) -> HANDLE;
+        fn ConnectNamedPipe(h_named_pipe: HANDLE, lp_overlapped: *mut core::ffi::c_void) -> i32;
+        fn DisconnectNamedPipe(h_named_pipe: HANDLE) -> i32;
     }
 
     /// Returns the current process token user SID string (e.g. `S-1-5-21-...`).
@@ -331,44 +242,16 @@ mod ipc {
         qzyrium_service::security::current_user_sid_string().ok()
     }
 
-    struct PipeSecurityDescriptor(*mut core::ffi::c_void);
-    impl PipeSecurityDescriptor {
-        /// Build a security descriptor granting the current user's medium-integrity processes
-        /// write access to an elevated instance's IPC pipe (so shortcuts & `clash://` links
-        /// still reach the app while running as Administrator for TUN mode).
-        fn for_current_user() -> Option<Self> {
-            let sid = current_user_sid_string()?;
-            // SYSTEM + Built-in Admins full access; current user read/write; Medium integrity label
-            let sddl = format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)");
-            let wide: Vec<u16> = OsStr::new(&sddl).encode_wide().chain(Some(0)).collect();
-            let mut sd: *mut core::ffi::c_void = core::ptr::null_mut();
-            const SDDL_REVISION_1: u32 = 1;
-            let ok = unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    wide.as_ptr(),
-                    SDDL_REVISION_1,
-                    &mut sd,
-                    core::ptr::null_mut(),
-                ) != 0
-            };
-            if ok && !sd.is_null() {
-                Some(Self(sd))
-            } else {
-                None
-            }
-        }
-    }
-    impl Drop for PipeSecurityDescriptor {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    LocalFree(self.0);
-                }
-            }
-        }
+    /// Build a security descriptor granting the current user's medium-integrity processes
+    /// write access to an elevated instance's IPC pipe (so shortcuts & `clash://` links
+    /// still reach the app while running as Administrator for TUN mode).
+    fn pipe_security_descriptor_for_current_user() -> Option<OwnedSecurityDescriptor> {
+        let sid = current_user_sid_string()?;
+        let sddl = format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{sid})S:(ML;;NW;;;ME)");
+        OwnedSecurityDescriptor::from_sddl(&sddl).ok()
     }
 
-    fn wide_pipe_name() -> Vec<u16> {
+    fn pipe_name() -> HSTRING {
         #[cfg(not(test))]
         let scoped = match current_user_sid_string() {
             Some(sid) => format!(r"{}-{}", PIPE_NAME, sid),
@@ -376,68 +259,54 @@ mod ipc {
         };
         #[cfg(test)]
         let scoped = format!(r"\\.\pipe\QzyriumVPNRustIPCTest{}", std::process::id());
-        OsStr::new(&scoped).encode_wide().chain(Some(0)).collect()
+        HSTRING::from(scoped)
     }
 
     pub fn notify(deep_link: Option<&str>) -> bool {
-        let name = wide_pipe_name();
+        let name = pipe_name();
         let payload = match deep_link {
             Some(url) => format!("URL:{}\n", url),
             None => "ACTIVATE\n".to_string(),
         };
         let bytes = payload.as_bytes();
         unsafe {
-            let h = CreateFileW(
-                name.as_ptr(),
-                GENERIC_WRITE,
-                0,
-                core::ptr::null_mut(),
+            let Ok(h) = CreateFileW(
+                &name,
+                GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
                 OPEN_EXISTING,
-                0,
-                0,
-            );
-            if h == INVALID_HANDLE_VALUE || h == 0 {
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            ) else {
                 return false;
-            }
+            };
             let mut written = 0u32;
-            let ok = WriteFile(
-                h,
-                bytes.as_ptr(),
-                bytes.len() as u32,
-                &mut written,
-                core::ptr::null_mut(),
-            ) != 0;
-            CloseHandle(h);
+            let ok = WriteFile(h, Some(bytes), Some(&mut written), None).is_ok();
+            let _ = CloseHandle(h);
             ok
         }
     }
 
-    const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
-    const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
-
     pub fn spawn_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         std::thread::spawn(move || {
-            let name = wide_pipe_name();
-            let sd = PipeSecurityDescriptor::for_current_user();
-            let mut sa = sd.as_ref().map(|d| SecurityAttributes {
-                n_length: core::mem::size_of::<SecurityAttributes>() as u32,
-                lp_security_descriptor: d.0,
-                b_inherit_handle: 0,
-            });
+            let name = pipe_name();
+            let sd = pipe_security_descriptor_for_current_user();
+            let sa = sd.as_ref().map(OwnedSecurityDescriptor::security_attributes);
             let mut first = true;
             loop {
                 if tx.is_closed() {
                     break;
                 }
                 let sa_ptr = sa
-                    .as_mut()
-                    .map(|s| s as *mut SecurityAttributes as *mut core::ffi::c_void)
-                    .unwrap_or(core::ptr::null_mut());
+                    .as_ref()
+                    .map(|s| s as *const SECURITY_ATTRIBUTES)
+                    .unwrap_or(core::ptr::null());
                 let open_mode = if first {
-                    PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE
+                    (PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE).0
                 } else {
-                    PIPE_ACCESS_INBOUND
+                    PIPE_ACCESS_INBOUND.0
                 };
                 let h = unsafe {
                     CreateNamedPipeW(
@@ -451,7 +320,7 @@ mod ipc {
                         sa_ptr,
                     )
                 };
-                if h == INVALID_HANDLE_VALUE || h == 0 {
+                if h.is_invalid() {
                     first = false;
                     std::thread::sleep(std::time::Duration::from_millis(250));
                     continue;
@@ -464,15 +333,7 @@ mod ipc {
                 if connected {
                     let mut buf = [0u8; 4096];
                     let mut read = 0u32;
-                    let ok = unsafe {
-                        ReadFile(
-                            h,
-                            buf.as_mut_ptr(),
-                            buf.len() as u32,
-                            &mut read,
-                            core::ptr::null_mut(),
-                        ) != 0
-                    };
+                    let ok = unsafe { ReadFile(h, Some(&mut buf), Some(&mut read), None).is_ok() };
                     if ok && read > 0 {
                         let msg = String::from_utf8_lossy(&buf[..read as usize])
                             .trim()
@@ -484,7 +345,7 @@ mod ipc {
                         if tx.send(event).is_err() {
                             unsafe {
                                 DisconnectNamedPipe(h);
-                                CloseHandle(h);
+                                let _ = CloseHandle(h);
                             }
                             break;
                         }
@@ -492,7 +353,7 @@ mod ipc {
                 }
                 unsafe {
                     DisconnectNamedPipe(h);
-                    CloseHandle(h);
+                    let _ = CloseHandle(h);
                 }
             }
         });
@@ -690,7 +551,12 @@ fn ipc_pipe_security_descriptor_builds_and_roundtrips() {
     let mut rx = spawn_single_instance_ipc_server();
     // Give listener thread a moment to call CreateNamedPipeW
     std::thread::sleep(std::time::Duration::from_millis(100));
-    assert!(notify_running_instance(Some("clash://install-config?url=https://example.com")));
+    assert!(notify_running_instance(Some(
+        "clash://install-config?url=https://example.com"
+    )));
     let msg = rx.blocking_recv().expect("IPC server must receive message");
-    assert_eq!(msg.as_deref(), Some("clash://install-config?url=https://example.com"));
+    assert_eq!(
+        msg.as_deref(),
+        Some("clash://install-config?url=https://example.com")
+    );
 }

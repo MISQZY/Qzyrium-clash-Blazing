@@ -1,6 +1,10 @@
 use anyhow::{bail, Context, Result};
-use qzyrium_core::process::{hidden_tokio_command, run_mihomo_config_test};
-use qzyrium_core::{KernelFailure, KernelFailureKind, LogMessage, LogSource, MihomoApiClient};
+pub use qzyrium_core::log_format::detect_log_level;
+use qzyrium_core::log_format::parse_mihomo_log_message;
+use qzyrium_core::process::{
+    build_mihomo_command, format_mihomo_test_error, hidden_tokio_command, run_mihomo_config_test,
+};
+use qzyrium_core::{KernelFailure, KernelFailureKind, LogMessage, MihomoApiClient};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -251,13 +255,9 @@ impl MihomoSupervisor {
         let out = run_mihomo_config_test(&bin, work_dir, config_path, Duration::from_secs(20))
             .await?;
         if !out.status.success() {
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let fail = classify_kernel_failure(&combined);
-            bail!("{}: {}", fail.message, fail.details.unwrap_or_default());
+            let detail = format_mihomo_test_error(&out);
+            let fail = classify_kernel_failure(&detail);
+            bail!("{}: {}", fail.message, fail.details.unwrap_or(detail));
         }
         Ok(())
     }
@@ -296,25 +296,13 @@ impl MihomoSupervisor {
             "Starting Mihomo core: {:?} with config {:?}",
             bin, config_path
         );
-        let mut cmd = hidden_tokio_command(&bin);
-        cmd.kill_on_drop(true);
-        cmd.arg("-d").arg(work_dir).arg("-f").arg(config_path);
-        if let Some(cp) = controller_port {
-            cmd.arg("-ext-ctl").arg(format!("127.0.0.1:{}", cp));
-        }
         let low_mem = self
             .low_memory_mode
             .load(std::sync::atomic::Ordering::Relaxed);
-        let mem_limit = std::env::var("QZYRIUM_MIHOMO_MEMLIMIT").unwrap_or_else(|_| {
-            if low_mem {
-                "32MiB".to_string()
-            } else {
-                "48MiB".to_string()
-            }
-        });
-        cmd.env("GOGC", if low_mem { "20" } else { "35" });
-        cmd.env("GOMEMLIMIT", mem_limit);
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut cmd = build_mihomo_command(&bin, work_dir, config_path, controller_port, low_mem);
+        if let Ok(mem_limit) = std::env::var("QZYRIUM_MIHOMO_MEMLIMIT") {
+            cmd.env("GOMEMLIMIT", mem_limit);
+        }
 
         let mut child = cmd
             .spawn()
@@ -467,57 +455,18 @@ fn spawn_mihomo_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
+            let Some(msg) = parse_mihomo_log_message(&line) else {
                 continue;
-            }
-            let (parsed_level, payload) =
-                qzyrium_core::log_format::parse_mihomo_log_line(trimmed);
-            if payload.is_empty() {
-                continue;
-            }
-            let level = parsed_level
-                .map(str::to_string)
-                .unwrap_or_else(|| detect_log_level(trimmed));
-            if always_record_stderr || level == "error" {
+            };
+            if always_record_stderr || msg.log_type == "error" {
                 if let Ok(mut buf) = err_buf.lock() {
                     if buf.len() >= 16 {
                         buf.remove(0);
                     }
-                    buf.push(payload.clone());
+                    buf.push(msg.payload.clone());
                 }
             }
-            let _ = tx.send(LogMessage {
-                log_type: level,
-                payload,
-                time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                source: LogSource::Mihomo,
-                timestamp_ms: chrono::Utc::now().timestamp_millis(),
-            });
+            let _ = tx.send(msg);
         }
     });
-}
-
-pub fn detect_log_level(line: &str) -> String {
-    let lower = line.to_ascii_lowercase();
-    if lower.contains("level=error")
-        || lower.contains("level=fatal")
-        || lower.starts_with("erro[")
-        || lower.starts_with("fata[")
-        || lower.contains(" [error] ")
-        || lower.contains(" fatal ")
-    {
-        "error".to_string()
-    } else if lower.contains("level=warning")
-        || lower.contains("level=warn")
-        || lower.starts_with("warn[")
-        || lower.contains(" [warn] ")
-        || lower.contains(" [warning] ")
-    {
-        "warning".to_string()
-    } else if lower.contains("level=debug") || lower.starts_with("debu[") {
-        "debug".to_string()
-    } else {
-        "info".to_string()
-    }
 }

@@ -94,73 +94,70 @@ fn xml_escape(input: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Configure Windows autostart via HKCU Run registry key or elevated Scheduled Task
-/// (using XML so battery & 72h execution time limits never kill the VPN).
-pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()> {
-    #[cfg(windows)]
-    {
-        use winreg::enums::*;
-        use winreg::RegKey;
+#[cfg(windows)]
+fn set_auto_start_windows(enabled: bool, as_admin: bool, silent: bool) -> Result<()> {
+    use winreg::enums::*;
+    use winreg::RegKey;
 
-        let exe = std::env::current_exe()?;
-        let exe_str = exe.to_string_lossy().to_string();
-        let args = if silent { "--silent" } else { "" };
-        let cmd_val = if silent {
-            format!("\"{}\" --silent", exe_str)
+    let exe = std::env::current_exe()?;
+    let exe_str = exe.to_string_lossy().to_string();
+    let args = if silent { "--silent" } else { "" };
+    let cmd_val = if silent {
+        format!("\"{}\" --silent", exe_str)
+    } else {
+        format!("\"{}\"", exe_str)
+    };
+    let schtasks = system32_binary("schtasks.exe");
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (run_key, _) = hkcu.create_subkey_with_flags(
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        KEY_SET_VALUE,
+    )?;
+
+    // Clean existing scheduled task first; fail cleanly if an elevated task exists and we lack privileges to remove it
+    let del_out = hidden_std_command(&schtasks)
+        .args(["/Delete", "/TN", crate::PRODUCT_NAME, "/F"])
+        .output();
+    let task_still_exists = hidden_std_command(&schtasks)
+        .args(["/Query", "/TN", crate::PRODUCT_NAME])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if task_still_exists && !del_out.is_ok_and(|o| o.status.success()) {
+        bail!(
+            "Administrator privileges are required to remove the existing elevated startup task"
+        );
+    }
+
+    if !enabled {
+        let _ = run_key.delete_value(crate::PRODUCT_NAME);
+        info!("Windows autostart disabled");
+        return Ok(());
+    }
+
+    // Only register a HighestAvailable scheduled task if the executable resides in an
+    // admin-protected directory (prevents LPE from user-writable install locations).
+    // When installed in a user-chosen folder, HKCU Run + QzyriumTunService starts TUN safely without UAC.
+    let can_register_elevated_task =
+        as_admin && qzyrium_service::security::is_path_admin_protected(&exe);
+    if as_admin && !can_register_elevated_task {
+        info!(
+            "Executable is in a user-writable folder; using safe HKCU Run autostart (QzyriumTunService handles TUN without UAC)"
+        );
+    }
+
+    if can_register_elevated_task {
+        if !crate::elevation::is_elevated() {
+            bail!("Administrator privileges are required to register an elevated startup task");
+        }
+        let _ = run_key.delete_value(crate::PRODUCT_NAME);
+        let args_xml = if args.is_empty() {
+            String::new()
         } else {
-            format!("\"{}\"", exe_str)
+            format!("<Arguments>{}</Arguments>", xml_escape(args))
         };
-        let schtasks = system32_binary("schtasks.exe");
-
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let (run_key, _) = hkcu.create_subkey_with_flags(
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            KEY_SET_VALUE,
-        )?;
-
-        // Clean existing scheduled task first; fail cleanly if an elevated task exists and we lack privileges to remove it
-        let del_out = hidden_std_command(&schtasks)
-            .args(["/Delete", "/TN", crate::PRODUCT_NAME, "/F"])
-            .output();
-        let task_still_exists = hidden_std_command(&schtasks)
-            .args(["/Query", "/TN", crate::PRODUCT_NAME])
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if task_still_exists && !del_out.is_ok_and(|o| o.status.success()) {
-            bail!(
-                "Administrator privileges are required to remove the existing elevated startup task"
-            );
-        }
-
-        if !enabled {
-            let _ = run_key.delete_value(crate::PRODUCT_NAME);
-            info!("Windows autostart disabled");
-            return Ok(());
-        }
-
-        // Only register a HighestAvailable scheduled task if the executable resides in an
-        // admin-protected directory (prevents LPE from user-writable install locations).
-        // When installed in a user-chosen folder, HKCU Run + QzyriumTunService starts TUN safely without UAC.
-        let can_register_elevated_task =
-            as_admin && qzyrium_service::security::is_path_admin_protected(&exe);
-        if as_admin && !can_register_elevated_task {
-            info!(
-                "Executable is in a user-writable folder; using safe HKCU Run autostart (QzyriumTunService handles TUN without UAC)"
-            );
-        }
-
-        if can_register_elevated_task {
-            if !crate::elevation::is_elevated() {
-                bail!("Administrator privileges are required to register an elevated startup task");
-            }
-            let _ = run_key.delete_value(crate::PRODUCT_NAME);
-            let args_xml = if args.is_empty() {
-                String::new()
-            } else {
-                format!("<Arguments>{}</Arguments>", xml_escape(args))
-            };
-            let task_xml = format!(
-                r#"<?xml version="1.0" encoding="UTF-16"?>
+        let task_xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <LogonTrigger>
@@ -194,59 +191,60 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
     </Exec>
   </Actions>
 </Task>"#,
-                xml_escape(&exe_str),
-                args_xml
-            );
-            let tmp_path = write_task_xml_temp(&task_xml)?;
-            let out = hidden_std_command(&schtasks)
-                .arg("/Create")
-                .arg("/TN")
-                .arg(crate::PRODUCT_NAME)
-                .arg("/XML")
-                .arg(&*tmp_path)
-                .arg("/F")
-                .output()?;
-            if out.status.success() {
-                info!("Windows elevated autostart task registered (XML)");
+            xml_escape(&exe_str),
+            args_xml
+        );
+        let tmp_path = write_task_xml_temp(&task_xml)?;
+        let out = hidden_std_command(&schtasks)
+            .arg("/Create")
+            .arg("/TN")
+            .arg(crate::PRODUCT_NAME)
+            .arg("/XML")
+            .arg(&*tmp_path)
+            .arg("/F")
+            .output()?;
+        if out.status.success() {
+            info!("Windows elevated autostart task registered (XML)");
+        } else {
+            let stderr = decode_windows_console_output(&out.stderr);
+            let stdout = decode_windows_console_output(&out.stdout);
+            let err = if !stderr.trim().is_empty() {
+                stderr
             } else {
-                let stderr = decode_windows_console_output(&out.stderr);
-                let stdout = decode_windows_console_output(&out.stdout);
-                let err = if !stderr.trim().is_empty() {
-                    stderr
-                } else {
-                    stdout
-                };
-                bail!("Failed to create elevated startup task: {}", err.trim());
-            }
-        } else {
-            run_key.set_value(crate::PRODUCT_NAME, &cmd_val)?;
-            info!("Windows HKCU Run autostart enabled");
+                stdout
+            };
+            bail!("Failed to create elevated startup task: {}", err.trim());
         }
+    } else {
+        run_key.set_value(crate::PRODUCT_NAME, &cmd_val)?;
+        info!("Windows HKCU Run autostart enabled");
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = as_admin;
-        let home = std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| anyhow::anyhow!("HOME environment variable not set"))?;
-        let agents_dir = home.join("Library").join("LaunchAgents");
-        let plist_path = agents_dir.join("com.misqzy.qzyrium.clash.blaze.plist");
-        if !enabled {
-            let _ = std::fs::remove_file(&plist_path);
-            info!("macOS LaunchAgent autostart disabled");
-            return Ok(());
-        }
-        std::fs::create_dir_all(&agents_dir)?;
-        let exe = std::env::current_exe()?;
-        let exe_str = exe.to_string_lossy();
-        let silent_arg = if silent {
-            "\n    <string>--silent</string>"
-        } else {
-            ""
-        };
-        let exe_escaped = xml_escape(&exe_str);
-        let plist = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn set_auto_start_macos(enabled: bool, silent: bool) -> Result<()> {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("HOME environment variable not set"))?;
+    let agents_dir = home.join("Library").join("LaunchAgents");
+    let plist_path = agents_dir.join("com.misqzy.qzyrium.clash.blaze.plist");
+    if !enabled {
+        let _ = std::fs::remove_file(&plist_path);
+        info!("macOS LaunchAgent autostart disabled");
+        return Ok(());
+    }
+    std::fs::create_dir_all(&agents_dir)?;
+    let exe = std::env::current_exe()?;
+    let exe_str = exe.to_string_lossy();
+    let silent_arg = if silent {
+        "\n    <string>--silent</string>"
+    } else {
+        ""
+    };
+    let exe_escaped = xml_escape(&exe_str);
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -261,52 +259,70 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
 </dict>
 </plist>
 "#
-        );
-        std::fs::write(&plist_path, plist)?;
-        info!("macOS LaunchAgent autostart enabled");
+    );
+    std::fs::write(&plist_path, plist)?;
+    info!("macOS LaunchAgent autostart enabled");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn set_auto_start_linux(enabled: bool, silent: bool) -> Result<()> {
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+        .ok_or_else(|| anyhow::anyhow!("HOME environment variable not set"))?;
+    let autostart_dir = config_dir.join("autostart");
+    let desktop_path = autostart_dir.join("qzyrium-clash-blaze.desktop");
+    if !enabled {
+        let _ = std::fs::remove_file(&desktop_path);
+        info!("Linux XDG autostart disabled");
+        return Ok(());
+    }
+    std::fs::create_dir_all(&autostart_dir)?;
+    let exe = std::env::current_exe()?;
+    let escaped_exe = exe
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
+    let exec_line = if silent {
+        format!("\"{}\" --silent", escaped_exe)
+    } else {
+        format!("\"{}\"", escaped_exe)
+    };
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName={}\nExec={}\nX-GNOME-Autostart-enabled=true\n",
+        crate::PRODUCT_NAME,
+        exec_line
+    );
+    std::fs::write(&desktop_path, entry)?;
+    info!("Linux XDG autostart enabled");
+    Ok(())
+}
+
+/// Configure OS autostart (Windows HKCU Run / elevated Scheduled Task XML, macOS LaunchAgent,
+/// or Linux XDG `.desktop` entry).
+pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        set_auto_start_windows(enabled, as_admin, silent)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = as_admin;
+        set_auto_start_macos(enabled, silent)
     }
     #[cfg(target_os = "linux")]
     {
         let _ = as_admin;
-        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-            })
-            .ok_or_else(|| anyhow::anyhow!("HOME environment variable not set"))?;
-        let autostart_dir = config_dir.join("autostart");
-        let desktop_path = autostart_dir.join("qzyrium-clash-blaze.desktop");
-        if !enabled {
-            let _ = std::fs::remove_file(&desktop_path);
-            info!("Linux XDG autostart disabled");
-            return Ok(());
-        }
-        std::fs::create_dir_all(&autostart_dir)?;
-        let exe = std::env::current_exe()?;
-        let escaped_exe = exe
-            .to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('%', "%%");
-        let exec_line = if silent {
-            format!("\"{}\" --silent", escaped_exe)
-        } else {
-            format!("\"{}\"", escaped_exe)
-        };
-        let entry = format!(
-            "[Desktop Entry]\nType=Application\nName={}\nExec={}\nX-GNOME-Autostart-enabled=true\n",
-            crate::PRODUCT_NAME,
-            exec_line
-        );
-        std::fs::write(&desktop_path, entry)?;
-        info!("Linux XDG autostart enabled");
+        set_auto_start_linux(enabled, silent)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (enabled, as_admin, silent);
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(windows)]
