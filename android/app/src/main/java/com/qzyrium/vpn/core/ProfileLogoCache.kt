@@ -7,6 +7,7 @@ import android.util.Base64
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
@@ -38,6 +39,7 @@ object ProfileLogoCache {
 
     private val memoryCache = object : LruCache<String, ImageBitmap>(MAX_MEMORY_ITEMS) {}
     private val failedKeys = mutableSetOf<String>()
+    private val inFlight = mutableMapOf<String, CompletableDeferred<ImageBitmap?>>()
     private val cacheLock = Any()
     @Volatile
     private var cachedProxyPort: Int = -1
@@ -117,14 +119,48 @@ object ProfileLogoCache {
         val src = logoSource?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext null
         val validProxyPort = proxyPort?.takeIf { it in 1024..65535 }
         val failKey = if (validProxyPort != null) "proxy:$src" else "direct:$src"
-        if (!forceRefresh) {
-            synchronized(cacheLock) {
+        val flightKey = if (forceRefresh) "force:$failKey" else failKey
+
+        var ownDeferred: CompletableDeferred<ImageBitmap?>? = null
+        val existingDeferred: CompletableDeferred<ImageBitmap?>? = synchronized(cacheLock) {
+            if (!forceRefresh) {
                 memoryCache.get(src)?.let { return@withContext it }
                 if (failKey in failedKeys) return@withContext null
             }
+            inFlight[flightKey] ?: CompletableDeferred<ImageBitmap?>().also {
+                inFlight[flightKey] = it
+                ownDeferred = it
+            }.let { null }
+        }
+        if (existingDeferred != null) {
+            return@withContext existingDeferred.await()
         }
 
-        val cacheFile = cacheFileFor(context.applicationContext, src)
+        val deferred = ownDeferred!!
+        try {
+            val result = decodeOrDownload(context.applicationContext, src, validProxyPort, failKey, forceRefresh)
+            deferred.complete(result)
+            result
+        } catch (t: Throwable) {
+            deferred.complete(null)
+            throw t
+        } finally {
+            synchronized(cacheLock) {
+                if (inFlight[flightKey] === deferred) {
+                    inFlight.remove(flightKey)
+                }
+            }
+        }
+    }
+
+    private fun decodeOrDownload(
+        appContext: Context,
+        src: String,
+        validProxyPort: Int?,
+        failKey: String,
+        forceRefresh: Boolean,
+    ): ImageBitmap? {
+        val cacheFile = cacheFileFor(appContext, src)
         if (!forceRefresh && cacheFile.exists() && cacheFile.length() > 0L) {
             decodeScaledBitmap(cacheFile.readBytes())?.let { bmp ->
                 val img = bmp.asImageBitmap()
@@ -133,7 +169,7 @@ object ProfileLogoCache {
                     failedKeys.remove("proxy:$src")
                     memoryCache.put(src, img)
                 }
-                return@withContext img
+                return img
             }
         }
 
@@ -141,7 +177,7 @@ object ProfileLogoCache {
         val decoded = rawBytes?.let { decodeScaledBitmap(it) }
         if (decoded == null) {
             synchronized(cacheLock) { failedKeys.add(failKey) }
-            return@withContext null
+            return null
         }
 
         // Persist compact 96x96 PNG to disk so future launches load instantaneously offline.
@@ -157,7 +193,7 @@ object ProfileLogoCache {
             failedKeys.remove("proxy:$src")
             memoryCache.put(src, img)
         }
-        img
+        return img
     }
 
     private fun cacheFileFor(appContext: Context, src: String): File {

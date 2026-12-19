@@ -7,6 +7,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,14 +49,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.data.ExitIpInfo
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
+import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.ServiceCheckResultItem
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.countryCodeToFlag
 import com.qzyrium.vpn.ui.QzyriumUiState
@@ -62,9 +67,7 @@ import com.qzyrium.vpn.ui.components.DelayBadge
 import com.qzyrium.vpn.ui.components.ProxyIconImage
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
-import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
-import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
 import com.qzyrium.vpn.ui.components.SectionTitle
@@ -77,10 +80,76 @@ import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
 
+private val HeaderCardShape = RoundedCornerShape(14.dp)
+private val TileCardShape = RoundedCornerShape(12.dp)
+private val TypeBadgeShape = RoundedCornerShape(6.dp)
+private val ChevronBadgeShape = RoundedCornerShape(8.dp)
+private val ServiceResultShape = RoundedCornerShape(8.dp)
+private val ServiceIpBoxShape = RoundedCornerShape(10.dp)
+
+@Immutable
+private data class ProxiesUiSlice(
+    val proxyGroups: List<ProxyGroup>,
+    val proxyNodes: Map<String, ProxyNodeInfo>,
+    val routingMode: RoutingMode,
+    val proxyPort: Int?,
+    val testingGroups: Set<String>,
+    val testingAllGroups: Boolean,
+)
+
+@Immutable
+private data class ServiceCheckSlice(
+    val open: Boolean,
+    val running: Boolean,
+    val ip: ExitIpInfo?,
+    val results: List<ServiceCheckResultItem>,
+)
+
+@Immutable
 private data class PreparedProxyGroup(
     val group: ProxyGroup,
     val nodes: List<String>,
 )
+
+@Immutable
+private data class ProxyNodeCell(
+    val groupName: String,
+    val nodeName: String,
+    val subtitle: String,
+    val delayMs: Int?,
+    val iconUrl: String?,
+    val selected: Boolean,
+)
+
+@Immutable
+private sealed interface ProxyListItem {
+    val key: String
+    val contentType: Int
+
+    @Immutable
+    data class GroupHeader(
+        override val key: String,
+        val groupName: String,
+        val groupType: String,
+        val currentNode: String,
+        val iconUrl: String?,
+        val visibleCount: Int,
+        val expanded: Boolean,
+        val isTesting: Boolean,
+        val topSpacing: Boolean,
+    ) : ProxyListItem {
+        override val contentType: Int get() = 1
+    }
+
+    @Immutable
+    data class NodeRow(
+        override val key: String,
+        val cells: List<ProxyNodeCell>,
+        val isLastRowInGroup: Boolean,
+    ) : ProxyListItem {
+        override val contentType: Int get() = 2
+    }
+}
 
 @Composable
 fun ProxiesScreen(
@@ -91,14 +160,67 @@ fun ProxiesScreen(
     onOpenServiceCheck: () -> Unit,
     onCloseServiceCheck: () -> Unit,
 ) {
-    val c = LocalQzyriumColors.current
+    // Isolate ProxiesListContent from 1-second VPN traffic/connection/log ticks in QzyriumUiState.
+    val proxyPort = if (state.vpn.state == VpnConnectionState.CONNECTED) state.settings.mixedPort else null
+    val slice = remember(
+        state.proxyGroups,
+        state.proxyNodes,
+        state.settings.mode,
+        proxyPort,
+        state.testingGroups,
+        state.testingAllGroups,
+    ) {
+        ProxiesUiSlice(
+            proxyGroups = state.proxyGroups,
+            proxyNodes = state.proxyNodes,
+            routingMode = state.settings.mode,
+            proxyPort = proxyPort,
+            testingGroups = state.testingGroups,
+            testingAllGroups = state.testingAllGroups,
+        )
+    }
+
+    ProxiesListContent(
+        slice = slice,
+        onSelectNode = onSelectNode,
+        onTestGroupDelays = onTestGroupDelays,
+        onTestAllDelays = onTestAllDelays,
+        onOpenServiceCheck = onOpenServiceCheck,
+    )
+
+    if (state.serviceCheckOpen) {
+        val serviceSlice = remember(
+            state.serviceCheckOpen,
+            state.serviceCheckRunning,
+            state.serviceCheckIp,
+            state.serviceCheckResults,
+        ) {
+            ServiceCheckSlice(
+                open = state.serviceCheckOpen,
+                running = state.serviceCheckRunning,
+                ip = state.serviceCheckIp,
+                results = state.serviceCheckResults,
+            )
+        }
+        ServiceCheckModal(
+            slice = serviceSlice,
+            onRecheck = onOpenServiceCheck,
+            onDismiss = onCloseServiceCheck,
+        )
+    }
+}
+
+@Composable
+private fun ProxiesListContent(
+    slice: ProxiesUiSlice,
+    onSelectNode: (group: String, node: String) -> Unit,
+    onTestGroupDelays: (groupName: String) -> Unit,
+    onTestAllDelays: () -> Unit,
+    onOpenServiceCheck: () -> Unit,
+) {
     val deviceClass = LocalDeviceClass.current
     val isTv = deviceClass == UiDeviceClass.TV
-    val columns = when (deviceClass) {
-        UiDeviceClass.TV -> 3
-        UiDeviceClass.TABLET -> 2
-        UiDeviceClass.PHONE -> 2
-    }
+    val columns = if (deviceClass == UiDeviceClass.TV) 3 else 2
 
     var searchQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableIntStateOf(0) } // 0 = Default, 1 = Latency, 2 = Name
@@ -106,14 +228,21 @@ fun ProxiesScreen(
     var expandedGroups by remember { mutableStateOf<Set<String>>(emptySet()) }
     var didAutoExpandFirst by remember { mutableStateOf(false) }
 
-    val visibleGroups = remember(state.proxyGroups, state.settings.mode) {
-        state.visibleProxyGroups()
+    val visibleGroups = remember(slice.proxyGroups, slice.routingMode) {
+        slice.proxyGroups.filter { g ->
+            !g.hidden &&
+                g.name != "DIRECT" &&
+                g.name != "REJECT" &&
+                (slice.routingMode == RoutingMode.GLOBAL || g.name != "GLOBAL")
+        }
     }
-    val proxyPort = if (state.vpn.state == VpnConnectionState.CONNECTED) state.settings.mixedPort else null
-    val groupIconsByName = remember(state.proxyGroups) {
-        state.proxyGroups.mapNotNull { g ->
-            g.icon?.trim()?.takeIf { it.isNotEmpty() }?.let { g.name to it }
-        }.toMap()
+    val groupIconsByName = remember(slice.proxyGroups) {
+        buildMap {
+            for (g in slice.proxyGroups) {
+                val icon = g.icon?.trim()
+                if (!icon.isNullOrEmpty()) put(g.name, icon)
+            }
+        }
     }
     val anyGroupHasIcon = remember(visibleGroups) {
         visibleGroups.any { !it.icon.isNullOrBlank() }
@@ -124,7 +253,7 @@ fun ProxiesScreen(
             expandedGroups = setOf(visibleGroups.first().name)
             didAutoExpandFirst = true
         } else if (visibleGroups.isNotEmpty()) {
-            val validNames = visibleGroups.map { it.name }.toSet()
+            val validNames = visibleGroups.mapTo(HashSet(visibleGroups.size)) { it.name }
             val cleaned = expandedGroups.intersect(validNames)
             if (cleaned.size != expandedGroups.size) {
                 expandedGroups = cleaned
@@ -132,7 +261,7 @@ fun ProxiesScreen(
         }
     }
 
-    val preparedGroups = remember(visibleGroups, state.proxyNodes, searchQuery, sortMode, onlyAvailable) {
+    val preparedGroups = remember(visibleGroups, slice.proxyNodes, searchQuery, sortMode, onlyAvailable) {
         val q = searchQuery.trim().lowercase()
         visibleGroups.mapNotNull { group ->
             val groupNameMatches = q.isNotEmpty() && group.name.lowercase().contains(q)
@@ -140,7 +269,7 @@ fun ProxiesScreen(
                 val matchesSearch = q.isEmpty() || groupNameMatches || nodeName.lowercase().contains(q)
                 if (!matchesSearch) return@filter false
                 if (!onlyAvailable) return@filter true
-                val d = state.proxyNodes[nodeName]?.delay
+                val d = slice.proxyNodes[nodeName]?.delay
                 d == null || d > 0
             }
             if (q.isNotEmpty() && filtered.isEmpty()) {
@@ -148,7 +277,7 @@ fun ProxiesScreen(
             }
             val sorted = when (sortMode) {
                 1 -> filtered.sortedBy { name ->
-                    val d = state.proxyNodes[name]?.delay
+                    val d = slice.proxyNodes[name]?.delay
                     if (d == null || d <= 0) Int.MAX_VALUE else d
                 }
                 2 -> filtered.sortedBy { it.lowercase() }
@@ -158,9 +287,87 @@ fun ProxiesScreen(
         }
     }
 
-    val allExpanded = visibleGroups.isNotEmpty() && visibleGroups.all { it.name in expandedGroups }
+    // Flatten headers + chunked node rows once per state change (zero chunking/map lookups in LazyColumn).
+    val flatItems = remember(
+        preparedGroups,
+        slice.proxyNodes,
+        slice.testingGroups,
+        groupIconsByName,
+        expandedGroups,
+        searchQuery,
+        columns,
+    ) {
+        val searchActive = searchQuery.isNotBlank()
+        buildList(preparedGroups.size * 6) {
+            preparedGroups.forEachIndexed { idx, prepared ->
+                val group = prepared.group
+                val isExpanded = searchActive || group.name in expandedGroups
+                add(
+                    ProxyListItem.GroupHeader(
+                        key = "hdr:${group.name}",
+                        groupName = group.name,
+                        groupType = group.type,
+                        currentNode = group.now,
+                        iconUrl = group.icon,
+                        visibleCount = prepared.nodes.size,
+                        expanded = isExpanded,
+                        isTesting = group.name in slice.testingGroups,
+                        topSpacing = idx > 0,
+                    ),
+                )
+                if (isExpanded && prepared.nodes.isNotEmpty()) {
+                    val nodes = prepared.nodes
+                    val totalRows = (nodes.size + columns - 1) / columns
+                    for (rowIdx in 0 until totalRows) {
+                        val start = rowIdx * columns
+                        val end = minOf(start + columns, nodes.size)
+                        val cells = ArrayList<ProxyNodeCell>(end - start)
+                        for (i in start until end) {
+                            val nodeName = nodes[i]
+                            val info = slice.proxyNodes[nodeName]
+                            val baseType = info?.type?.ifBlank { "Proxy" } ?: "Proxy"
+                            val nodeSubtitle = if (info?.udp == true) "$baseType · UDP" else baseType
+                            val nodeIconUrl = info?.icon?.takeIf { it.isNotBlank() }
+                                ?: groupIconsByName[nodeName]
+                            cells.add(
+                                ProxyNodeCell(
+                                    groupName = group.name,
+                                    nodeName = nodeName,
+                                    subtitle = nodeSubtitle,
+                                    delayMs = info?.delay,
+                                    iconUrl = nodeIconUrl,
+                                    selected = group.now == nodeName,
+                                ),
+                            )
+                        }
+                        add(
+                            ProxyListItem.NodeRow(
+                                key = "row:${group.name}:$rowIdx",
+                                cells = cells,
+                                isLastRowInGroup = rowIdx == totalRows - 1,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val onToggleExpand = remember {
+        { groupName: String ->
+            expandedGroups = if (groupName in expandedGroups) {
+                expandedGroups - groupName
+            } else {
+                expandedGroups + groupName
+            }
+        }
+    }
+
+    val allExpanded = remember(visibleGroups, expandedGroups) {
+        visibleGroups.isNotEmpty() && visibleGroups.all { it.name in expandedGroups }
+    }
+    val totalNodes = remember(visibleGroups) { visibleGroups.sumOf { it.all.size } }
     val subtitle = if (visibleGroups.isNotEmpty()) {
-        val totalNodes = visibleGroups.sumOf { it.all.size }
         val groupsLabel = trCount(visibleGroups.size, "группа", "группы", "групп", "group", "groups")
         val nodesLabel = trCount(totalNodes, "узел", "узла", "узлов", "node", "nodes")
         "$groupsLabel · $nodesLabel"
@@ -174,7 +381,6 @@ fun ProxiesScreen(
             .padding(horizontal = if (isTv) 28.dp else 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Header: Clean title + tonal secondary + solid primary CTA
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -196,7 +402,7 @@ fun ProxiesScreen(
                     onClick = onOpenServiceCheck,
                 )
                 QzyriumFocusableChip(
-                    label = if (state.testingAllGroups) tr("Тест…", "Testing…") else tr("Пинг", "Ping"),
+                    label = if (slice.testingAllGroups) tr("Тест…", "Testing…") else tr("Пинг", "Ping"),
                     icon = Icons.Rounded.Bolt,
                     active = true,
                     onClick = onTestAllDelays,
@@ -204,7 +410,6 @@ fun ProxiesScreen(
             }
         }
 
-        // Sleek borderless filled search pill (non-TV)
         if (!isTv && visibleGroups.isNotEmpty()) {
             QzyriumSearchBar(
                 value = searchQuery,
@@ -213,10 +418,9 @@ fun ProxiesScreen(
             )
         }
 
-        // Quiet borderless ghost toolbar controls (subordinate to proxy groups)
         if (visibleGroups.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                item {
+                item(key = "tb-expand") {
                     QzyriumFocusableChip(
                         label = if (allExpanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
                         icon = if (allExpanded) Icons.Rounded.UnfoldLess else Icons.Rounded.UnfoldMore,
@@ -226,12 +430,12 @@ fun ProxiesScreen(
                             expandedGroups = if (allExpanded) {
                                 emptySet()
                             } else {
-                                visibleGroups.map { it.name }.toSet()
+                                visibleGroups.mapTo(HashSet(visibleGroups.size)) { it.name }
                             }
                         },
                     )
                 }
-                item {
+                item(key = "tb-sort") {
                     QzyriumFocusableChip(
                         label = when (sortMode) {
                             1 -> tr("По пингу", "Latency")
@@ -244,7 +448,7 @@ fun ProxiesScreen(
                         onClick = { sortMode = (sortMode + 1) % 3 },
                     )
                 }
-                item {
+                item(key = "tb-avail") {
                     QzyriumFocusableChip(
                         label = tr("Доступные", "Available"),
                         icon = Icons.Rounded.CheckCircleOutline,
@@ -256,7 +460,7 @@ fun ProxiesScreen(
             }
         }
 
-        if (preparedGroups.isEmpty()) {
+        if (flatItems.isEmpty()) {
             QzyriumEmptyState(
                 icon = Icons.Rounded.Dns,
                 title = if (visibleGroups.isEmpty()) {
@@ -277,191 +481,34 @@ fun ProxiesScreen(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                preparedGroups.forEachIndexed { idx, prepared ->
-                    val group = prepared.group
-                    val isExpanded = searchQuery.isNotBlank() || group.name in expandedGroups
-                    val isTesting = group.name in state.testingGroups
-
-                    if (idx > 0) {
-                        item(key = "div:${group.name}") {
-                            Spacer(Modifier.height(6.dp))
-                        }
-                    }
-
-                    item(key = "hdr:${group.name}") {
-                        ProxyGroupHeaderRow(
-                            group = group,
-                            visibleCount = prepared.nodes.size,
-                            expanded = isExpanded,
-                            isTesting = isTesting,
-                            isTv = isTv,
-                            proxyPort = proxyPort,
-                            showIconPlaceholder = anyGroupHasIcon,
-                            onToggleExpand = {
-                                expandedGroups = if (group.name in expandedGroups) {
-                                    expandedGroups - group.name
-                                } else {
-                                    expandedGroups + group.name
-                                }
-                            },
-                            onTestGroup = { onTestGroupDelays(group.name) },
-                        )
-                    }
-
-                    if (isExpanded) {
-                        val rows = prepared.nodes.chunked(columns)
-                        itemsIndexed(
-                            items = rows,
-                            key = { rowIdx, _ -> "row:${group.name}:$rowIdx" },
-                        ) { _, rowNodes ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                rowNodes.forEach { nodeName ->
-                                    val info = state.proxyNodes[nodeName]
-                                    val selected = group.now == nodeName
-                                    val nodeIconUrl = info?.icon?.takeIf { it.isNotBlank() }
-                                        ?: groupIconsByName[nodeName]
-                                    ProxyNodeTile(
-                                        nodeName = nodeName,
-                                        info = info,
-                                        iconUrl = nodeIconUrl,
-                                        proxyPort = proxyPort,
-                                        selected = selected,
-                                        isTv = isTv,
-                                        onClick = { onSelectNode(group.name, nodeName) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                                repeat(columns - rowNodes.size) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
-                        item(key = "sp:${group.name}") {
-                            Spacer(Modifier.height(4.dp))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (state.serviceCheckOpen) {
-        QzyriumModalDialog(
-            title = tr("Проверка сервисов и IP", "Service Check & Exit IP"),
-            onDismiss = onCloseServiceCheck,
-            primaryActionLabel = if (state.serviceCheckRunning) null else tr("Повторить", "Recheck"),
-            onPrimaryAction = if (state.serviceCheckRunning) null else onOpenServiceCheck,
-        ) {
-            state.serviceCheckIp?.let { ip ->
-                val flag = countryCodeToFlag(ip.countryCode)
-                val locationLine = buildList {
-                    val countryLabel = buildString {
-                        if (flag.isNotEmpty()) append("$flag ")
-                        if (ip.country.isNotBlank()) append(ip.country)
-                        if (ip.countryCode.isNotBlank()) {
-                            if (ip.country.isNotBlank()) append(" (${ip.countryCode})") else append(ip.countryCode)
-                        }
-                    }.trim()
-                    if (countryLabel.isNotEmpty()) add(countryLabel)
-                    if (ip.city.isNotBlank()) add(ip.city)
-                    if (ip.isp.isNotBlank()) add(ip.isp)
-                }.joinToString(" · ")
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(c.muted.copy(alpha = 0.45f))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = ip.ip,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        color = c.primary,
-                        fontSize = 15.sp,
-                    )
-                    if (locationLine.isNotEmpty()) {
-                        Text(
-                            text = locationLine,
-                            fontSize = 13.sp,
-                            color = c.mutedForeground,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            if (state.serviceCheckRunning) {
-                Text(
-                    text = tr("Проверяем доступность сервисов…", "Checking streaming & AI services…"),
-                    color = c.mutedForeground,
-                    fontSize = 15.sp,
-                )
-            } else {
-                for (res in state.serviceCheckResults) {
-                    val regionFlag = countryCodeToFlag(res.region)
-                    val regionLabel = when {
-                        regionFlag.isNotEmpty() && res.region.isNotBlank() -> "$regionFlag ${res.region}"
-                        res.region.isNotBlank() -> res.region
-                        else -> ""
-                    }
-                    val badgeColor = when (res.statusKind) {
-                        "available" -> c.primary
-                        "restricted", "challenged" -> c.warning
-                        else -> c.destructive
-                    }
-                    val badgeText = when (res.statusKind) {
-                        "available" -> tr("Доступно", "Available")
-                        "restricted" -> tr("Ограничено", "Restricted")
-                        "challenged" -> tr("Капча", "CAPTCHA")
-                        "unreachable" -> tr("Недоступно", "Unreachable")
-                        else -> tr("Заблокировано", "Blocked")
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(c.muted.copy(alpha = 0.28f))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = res.name,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = c.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (regionLabel.isNotEmpty()) {
-                            Text(
-                                text = regionLabel,
-                                fontSize = 13.sp,
-                                color = c.foreground,
-                                maxLines = 1,
-                                softWrap = false,
+                items(
+                    items = flatItems,
+                    key = { it.key },
+                    contentType = { it.contentType },
+                ) { item ->
+                    when (item) {
+                        is ProxyListItem.GroupHeader -> {
+                            ProxyGroupHeaderRow(
+                                item = item,
+                                isTv = isTv,
+                                proxyPort = slice.proxyPort,
+                                showIconPlaceholder = anyGroupHasIcon,
+                                onToggleExpand = onToggleExpand,
+                                onTestGroup = onTestGroupDelays,
                             )
                         }
-                        Text(
-                            text = "${res.latencyMs} ms",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = c.mutedForeground,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        QzyriumBadge(
-                            text = badgeText,
-                            color = badgeColor,
-                        )
+                        is ProxyListItem.NodeRow -> {
+                            ProxyNodeRowItem(
+                                cells = item.cells,
+                                columns = columns,
+                                isLastRowInGroup = item.isLastRowInGroup,
+                                proxyPort = slice.proxyPort,
+                                isTv = isTv,
+                                onSelectNode = onSelectNode,
+                            )
+                        }
                     }
                 }
             }
@@ -470,73 +517,83 @@ fun ProxiesScreen(
 }
 
 /**
- * Clean borderless collapsible category header (no square border box around header or ping icon).
+ * Distinct card-styled collapsible proxy group header that stands out clearly against the page background.
  */
 @Composable
 private fun ProxyGroupHeaderRow(
-    group: ProxyGroup,
-    visibleCount: Int,
-    expanded: Boolean,
-    isTesting: Boolean,
+    item: ProxyListItem.GroupHeader,
     isTv: Boolean,
     proxyPort: Int?,
     showIconPlaceholder: Boolean,
-    onToggleExpand: () -> Unit,
-    onTestGroup: () -> Unit,
+    onToggleExpand: (String) -> Unit,
+    onTestGroup: (String) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     var headerFocused by remember { mutableStateOf(false) }
 
-    val spinAngle = if (isTesting) {
-        val transition = rememberInfiniteTransition(label = "groupPingSpin")
-        val a by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "angle",
-        )
-        a
-    } else {
-        0f
+    val cardBg = when {
+        headerFocused -> mixColor(c.primary, 0.12f, c.card)
+        item.expanded -> mixColor(c.primary, 0.04f, c.card)
+        else -> c.card
+    }
+    val borderColor = when {
+        headerFocused -> c.primary
+        item.expanded -> c.primary.copy(alpha = 0.42f)
+        else -> c.border.copy(alpha = 0.85f)
+    }
+    val borderWidth = if (headerFocused) 1.8.dp else 1.dp
+
+    val headerModifier = Modifier
+        .fillMaxWidth()
+        .padding(top = if (item.topSpacing) 4.dp else 0.dp)
+        .clip(HeaderCardShape)
+        .background(cardBg)
+        .border(borderWidth, borderColor, HeaderCardShape)
+        .padding(horizontal = if (isTv) 14.dp else 12.dp, vertical = if (isTv) 11.dp else 10.dp)
+
+    val toggleClick = remember(item.groupName, onToggleExpand) {
+        { onToggleExpand(item.groupName) }
     }
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .dpadFocusableSurface(
-                focused = headerFocused,
-                shape = RoundedCornerShape(12.dp),
-                backgroundColor = Color.Transparent,
-                focusedBackgroundColor = mixColor(c.primary, 0.14f, c.card),
-                focusedBorderColor = c.primary,
-                focusedBorderWidth = 1.8.dp,
-            )
-            .padding(horizontal = 4.dp, vertical = if (isTv) 10.dp else 8.dp),
+        modifier = headerModifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
+        val clickMod = if (isTv) {
+            Modifier
                 .weight(1f)
                 .dpadClickable(
                     onFocusChange = { headerFocused = it },
-                    onClick = onToggleExpand,
-                ),
+                    onClick = toggleClick,
+                )
+        } else {
+            Modifier
+                .weight(1f)
+                .clickable(onClick = toggleClick)
+        }
+        Row(
+            modifier = clickMod,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
-                contentDescription = if (expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
-                tint = if (expanded || headerFocused) c.primary else c.mutedForeground,
-                modifier = Modifier.size(20.dp),
-            )
-            if (!group.icon.isNullOrBlank() || showIconPlaceholder) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(ChevronBadgeShape)
+                    .background(if (item.expanded || headerFocused) c.primarySoft else c.muted.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (item.expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                    contentDescription = if (item.expanded) tr("Свернуть", "Collapse") else tr("Развернуть", "Expand"),
+                    tint = if (item.expanded || headerFocused) c.primary else c.mutedForeground,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (!item.iconUrl.isNullOrBlank() || showIconPlaceholder) {
                 ProxyIconImage(
-                    iconUrl = group.icon,
+                    iconUrl = item.iconUrl,
                     size = if (isTv) 36.dp else 32.dp,
                     cornerRadius = 8.dp,
                     proxyPort = proxyPort,
@@ -545,33 +602,41 @@ private fun ProxyGroupHeaderRow(
             }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Text(
-                        text = group.name,
-                        fontSize = if (isTv) 18.sp else 17.sp,
+                        text = item.groupName,
+                        fontSize = if (isTv) 17.sp else 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = c.foreground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Text(
-                        text = group.type,
-                        fontSize = 13.sp,
-                        color = c.mutedForeground,
-                        maxLines = 1,
-                    )
+                    if (item.groupType.isNotBlank()) {
+                        Text(
+                            text = item.groupType,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.mutedForeground,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(TypeBadgeShape)
+                                .background(c.muted.copy(alpha = 0.78f))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (group.now.isNotBlank()) {
+                    if (item.currentNode.isNotBlank()) {
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
@@ -579,8 +644,8 @@ private fun ProxyGroupHeaderRow(
                                 .background(c.primary),
                         )
                         Text(
-                            text = group.now,
-                            fontSize = 14.sp,
+                            text = item.currentNode,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = c.primary,
                             maxLines = 1,
@@ -589,13 +654,13 @@ private fun ProxyGroupHeaderRow(
                         )
                         Text(
                             text = "·",
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             color = c.mutedForeground,
                         )
                     }
                     Text(
-                        text = "$visibleCount ${tr("узл.", "nodes")}",
-                        fontSize = 14.sp,
+                        text = "${item.visibleCount} ${tr("узл.", "nodes")}",
+                        fontSize = 13.sp,
                         color = c.mutedForeground,
                         maxLines = 1,
                     )
@@ -603,52 +668,181 @@ private fun ProxyGroupHeaderRow(
             }
         }
 
-        // Keep button focusable while testing so TV D-Pad focus isn't ejected; ViewModel deduplicates clicks.
-        QzyriumIconButton(
-            icon = if (isTesting) Icons.Rounded.Sync else Icons.Rounded.Bolt,
+        GroupPingButton(
+            groupName = item.groupName,
+            isTesting = item.isTesting,
+            isTv = isTv,
+            onTestGroup = onTestGroup,
+        )
+    }
+}
+
+/**
+ * Isolated spinning button so 60fps rotation during latency testing never recomposes the group header.
+ */
+@Composable
+private fun GroupPingButton(
+    groupName: String,
+    isTesting: Boolean,
+    isTv: Boolean,
+    onTestGroup: (String) -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    var focused by remember { mutableStateOf(false) }
+
+    val spinState = if (isTesting) {
+        val transition = rememberInfiniteTransition(label = "groupPingSpin")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "angle",
+        )
+    } else {
+        null
+    }
+
+    val bg = when {
+        focused -> c.primary.copy(alpha = 0.20f)
+        isTesting -> c.primarySoft
+        else -> c.muted.copy(alpha = 0.65f)
+    }
+    val tint = if (focused || isTesting) c.primary else c.mutedForeground
+    val onClick = remember(groupName, isTesting, onTestGroup) {
+        { if (!isTesting) onTestGroup(groupName) }
+    }
+    val baseMod = Modifier.size(if (isTv) 40.dp else 34.dp)
+    val interactiveMod = if (isTv) {
+        baseMod
+            .dpadFocusableSurface(
+                focused = focused,
+                shape = CircleShape,
+                backgroundColor = bg,
+                focusedBackgroundColor = bg,
+                focusedBorderColor = c.primary,
+                focusedBorderWidth = 1.8.dp,
+            )
+            .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
+    } else {
+        baseMod
+            .clip(CircleShape)
+            .background(bg)
+            .clickable(onClick = onClick)
+    }
+
+    Box(
+        modifier = interactiveMod,
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = if (isTesting) Icons.Rounded.Sync else Icons.Rounded.Bolt,
             contentDescription = tr("Тест пинга группы", "Test group latency"),
-            active = isTesting,
-            enabled = true,
-            rotationDegrees = spinAngle,
-            onClick = { if (!isTesting) onTestGroup() },
-            size = if (isTv) 40.dp else 36.dp,
-            iconSize = 18.dp,
+            tint = tint,
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer {
+                    rotationZ = spinState?.value ?: 0f
+                },
         )
     }
 }
 
 @Composable
-private fun ProxyNodeTile(
-    nodeName: String,
-    info: ProxyNodeInfo?,
-    iconUrl: String?,
+private fun ProxyNodeRowItem(
+    cells: List<ProxyNodeCell>,
+    columns: Int,
+    isLastRowInGroup: Boolean,
     proxyPort: Int?,
-    selected: Boolean,
     isTv: Boolean,
-    onClick: () -> Unit,
+    onSelectNode: (group: String, node: String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = if (isLastRowInGroup) 4.dp else 0.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (cell in cells) {
+            ProxyNodeTile(
+                cell = cell,
+                proxyPort = proxyPort,
+                isTv = isTv,
+                onSelectNode = onSelectNode,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        val emptySlots = columns - cells.size
+        if (emptySlots > 0) {
+            for (i in 0 until emptySlots) {
+                Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/**
+ * Lightweight, scroll-optimized proxy tile (no Surface / animateColorAsState / TV key-event overhead on phones).
+ */
+@Composable
+private fun ProxyNodeTile(
+    cell: ProxyNodeCell,
+    proxyPort: Int?,
+    isTv: Boolean,
+    onSelectNode: (group: String, node: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
-    QzyriumFocusableCard(
-        modifier = modifier,
-        selected = selected,
-        cornerRadius = 12.dp,
-        contentPadding = if (isTv) 13.dp else 12.dp,
-        onClick = onClick,
-    ) {
+    var focused by remember { mutableStateOf(false) }
+
+    val bgColor = when {
+        isTv && focused -> mixColor(c.primary, 0.12f, c.card)
+        cell.selected -> mixColor(c.primary, 0.08f, c.card)
+        else -> c.card
+    }
+    val borderColor = when {
+        isTv && focused -> c.primary
+        cell.selected -> c.primary.copy(alpha = 0.60f)
+        else -> c.border.copy(alpha = 0.55f)
+    }
+    val borderWidth = when {
+        isTv && focused -> 2.dp
+        cell.selected -> 1.25.dp
+        else -> 1.dp
+    }
+
+    val clickAction = remember(cell.groupName, cell.nodeName, onSelectNode) {
+        { onSelectNode(cell.groupName, cell.nodeName) }
+    }
+    val tileModifier = modifier
+        .clip(TileCardShape)
+        .background(bgColor)
+        .border(borderWidth, borderColor, TileCardShape)
+        .let { m ->
+            if (isTv) {
+                m.dpadClickable(onFocusChange = { focused = it }, onClick = clickAction)
+            } else {
+                m.clickable(onClick = clickAction)
+            }
+        }
+        .padding(if (isTv) 13.dp else 12.dp)
+
+    Column(modifier = tileModifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (!iconUrl.isNullOrBlank()) {
+            if (!cell.iconUrl.isNullOrBlank()) {
                 ProxyIconImage(
-                    iconUrl = iconUrl,
+                    iconUrl = cell.iconUrl,
                     size = if (isTv) 22.dp else 20.dp,
                     cornerRadius = 5.dp,
                     proxyPort = proxyPort,
                 )
-            } else if (selected) {
+            } else if (cell.selected) {
                 Box(
                     modifier = Modifier
                         .size(6.dp)
@@ -657,10 +851,10 @@ private fun ProxyNodeTile(
                 )
             }
             Text(
-                text = nodeName,
+                text = cell.nodeName,
                 fontSize = if (isTv) 16.sp else 15.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) c.primary else c.foreground,
+                fontWeight = if (cell.selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (cell.selected) c.primary else c.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -672,17 +866,138 @@ private fun ProxyNodeTile(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = buildString {
-                    append(info?.type?.ifBlank { "Proxy" } ?: "Proxy")
-                    if (info?.udp == true) append(" · UDP")
-                },
+                text = cell.subtitle,
                 fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(end = 6.dp),
             )
-            DelayBadge(delayMs = info?.delay)
+            DelayBadge(delayMs = cell.delayMs)
+        }
+    }
+}
+
+@Composable
+private fun ServiceCheckModal(
+    slice: ServiceCheckSlice,
+    onRecheck: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    QzyriumModalDialog(
+        title = tr("Проверка сервисов и IP", "Service Check & Exit IP"),
+        onDismiss = onDismiss,
+        primaryActionLabel = if (slice.running) null else tr("Повторить", "Recheck"),
+        onPrimaryAction = if (slice.running) null else onRecheck,
+    ) {
+        slice.ip?.let { ip ->
+            val flag = countryCodeToFlag(ip.countryCode)
+            val locationLine = buildList {
+                val countryLabel = buildString {
+                    if (flag.isNotEmpty()) append("$flag ")
+                    if (ip.country.isNotBlank()) append(ip.country)
+                    if (ip.countryCode.isNotBlank()) {
+                        if (ip.country.isNotBlank()) append(" (${ip.countryCode})") else append(ip.countryCode)
+                    }
+                }.trim()
+                if (countryLabel.isNotEmpty()) add(countryLabel)
+                if (ip.city.isNotBlank()) add(ip.city)
+                if (ip.isp.isNotBlank()) add(ip.isp)
+            }.joinToString(" · ")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(ServiceIpBoxShape)
+                    .background(c.muted.copy(alpha = 0.45f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = ip.ip,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    color = c.primary,
+                    fontSize = 15.sp,
+                )
+                if (locationLine.isNotEmpty()) {
+                    Text(
+                        text = locationLine,
+                        fontSize = 13.sp,
+                        color = c.mutedForeground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        if (slice.running) {
+            Text(
+                text = tr("Проверяем доступность сервисов…", "Checking streaming & AI services…"),
+                color = c.mutedForeground,
+                fontSize = 15.sp,
+            )
+        } else {
+            for (res in slice.results) {
+                val regionFlag = countryCodeToFlag(res.region)
+                val regionLabel = when {
+                    regionFlag.isNotEmpty() && res.region.isNotBlank() -> "$regionFlag ${res.region}"
+                    res.region.isNotBlank() -> res.region
+                    else -> ""
+                }
+                val badgeColor = when (res.statusKind) {
+                    "available" -> c.primary
+                    "restricted", "challenged" -> c.warning
+                    else -> c.destructive
+                }
+                val badgeText = when (res.statusKind) {
+                    "available" -> tr("Доступно", "Available")
+                    "restricted" -> tr("Ограничено", "Restricted")
+                    "challenged" -> tr("Капча", "CAPTCHA")
+                    "unreachable" -> tr("Недоступно", "Unreachable")
+                    else -> tr("Заблокировано", "Blocked")
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(ServiceResultShape)
+                        .background(c.muted.copy(alpha = 0.28f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = res.name,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = c.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (regionLabel.isNotEmpty()) {
+                        Text(
+                            text = regionLabel,
+                            fontSize = 13.sp,
+                            color = c.foreground,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Text(
+                        text = "${res.latencyMs} ms",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.mutedForeground,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    QzyriumBadge(
+                        text = badgeText,
+                        color = badgeColor,
+                    )
+                }
+            }
         }
     }
 }

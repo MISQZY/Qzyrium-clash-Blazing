@@ -198,10 +198,11 @@ fun rememberCachedLogoBitmap(
     source: String?,
     proxyPort: Int? = null,
 ): ImageBitmap? {
+    if (source.isNullOrBlank()) return null
     val context = LocalContext.current
     var bitmap by remember(source) { mutableStateOf(ProfileLogoCache.peek(source)) }
-    LaunchedEffect(source, proxyPort) {
-        if (!source.isNullOrBlank() && bitmap == null) {
+    if (bitmap == null) {
+        LaunchedEffect(source, proxyPort) {
             bitmap = ProfileLogoCache.loadOrFetch(
                 context = context,
                 logoSource = source,
