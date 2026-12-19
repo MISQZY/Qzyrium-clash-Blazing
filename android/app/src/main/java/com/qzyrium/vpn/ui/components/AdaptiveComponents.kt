@@ -242,8 +242,8 @@ fun SectionTitle(
 }
 
 /**
- * Clean borderless tonal grouped container for lists, settings, presets, and rules.
- * Replaces stacks of individually bordered cards.
+ * Clean tonal grouped container with a subtle border for lists, settings, presets, and rules.
+ * Keeps grouped cards visually separated from light backgrounds without harsh outlines.
  */
 @Composable
 fun QzyriumGroupedSurface(
@@ -256,6 +256,7 @@ fun QzyriumGroupedSurface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(cornerRadius),
         color = c.card,
+        border = BorderStroke(1.dp, c.border.copy(alpha = 0.55f)),
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
     }
@@ -373,8 +374,8 @@ fun QzyriumIconButton(
 }
 
 /**
- * Calm tonal surface card: NO default harsh gray border.
- * Border highlights cleanly ONLY when selected or focused on TV.
+ * Lightweight tonal surface card with a subtle resting border for light-theme separation.
+ * Allocates D-pad focus state and animated fill ONLY when interactive on Android TV.
  */
 @Composable
 fun QzyriumFocusableCard(
@@ -386,40 +387,57 @@ fun QzyriumFocusableCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    var focused by remember { mutableStateOf(false) }
-
-    val borderStroke = when {
-        focused -> BorderStroke(2.dp, c.primary)
-        selected -> BorderStroke(1.2.dp, c.primary.copy(alpha = 0.55f))
-        else -> null
-    }
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            focused -> mixColor(c.primary, 0.10f, c.card)
-            selected -> mixColor(c.primary, 0.07f, c.card)
-            else -> c.card
-        },
-        animationSpec = tween(120),
-        label = "cardBg",
-    )
-
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     val shape = RoundedCornerShape(cornerRadius)
-    val interactiveModifier = if (onClick != null) {
-        modifier
-            .clip(shape)
-            .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
-    } else {
-        modifier
-    }
 
-    Surface(
-        modifier = interactiveModifier,
-        shape = shape,
-        color = bgColor,
-        border = borderStroke,
-    ) {
+    if (onClick != null && isTv) {
+        var focused by remember { mutableStateOf(false) }
+        val borderWidth = when {
+            focused -> 2.dp
+            selected -> 1.2.dp
+            else -> 1.dp
+        }
+        val borderColor = when {
+            focused -> c.primary
+            selected -> c.primary.copy(alpha = 0.55f)
+            else -> c.border.copy(alpha = 0.55f)
+        }
+        val bgColor by animateColorAsState(
+            targetValue = when {
+                focused -> mixColor(c.primary, 0.10f, c.card)
+                selected -> mixColor(c.primary, 0.07f, c.card)
+                else -> c.card
+            },
+            animationSpec = tween(120),
+            label = "cardBg",
+        )
         Column(
-            modifier = Modifier.padding(contentPadding),
+            modifier = modifier
+                .clip(shape)
+                .background(bgColor)
+                .border(borderWidth, borderColor, shape)
+                .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
+                .padding(contentPadding),
+            content = content,
+        )
+    } else {
+        val bgColor = if (selected) mixColor(c.primary, 0.07f, c.card) else c.card
+        val borderWidth = if (selected) 1.2.dp else 1.dp
+        val borderColor = if (selected) c.primary.copy(alpha = 0.55f) else c.border.copy(alpha = 0.55f)
+        val cardModifier = modifier
+            .clip(shape)
+            .background(bgColor)
+            .border(borderWidth, borderColor, shape)
+            .let { base ->
+                if (onClick != null) {
+                    base.clickable(onClick = onClick)
+                } else {
+                    base
+                }
+            }
+            .padding(contentPadding)
+        Column(
+            modifier = cardModifier,
             content = content,
         )
     }
