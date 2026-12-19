@@ -1,0 +1,393 @@
+//! Accordion group header and multi-column proxy node grid row rendering for ProxiesPage.
+
+use super::ProxiesPageView;
+use super::node_card::render_proxy_node_card;
+use crate::components::{lucide_icon, render_emoji_text};
+use crate::i18n::ActiveI18n;
+use crate::state::AppState;
+use crate::theme::QzyriumPalette;
+use gpui::{
+    App, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder as _, px,
+};
+use gpui_component::StyledExt;
+use std::collections::HashMap;
+
+#[derive(Clone)]
+pub(super) enum ProxyListRow {
+    GroupHeader {
+        name: String,
+        group_type: String,
+        now: String,
+        icon: Option<String>,
+        expanded: bool,
+        empty: bool,
+        rotation: f32,
+        is_testing: bool,
+    },
+    NodeRow {
+        group_name: String,
+        first: bool,
+        last: bool,
+        opacity: f32,
+        active_node: String,
+        nodes: Vec<String>,
+    },
+}
+
+pub(super) struct ProxyListRenderCtx {
+    pub state: Entity<AppState>,
+    pub page: Entity<ProxiesPageView>,
+    pub palette: QzyriumPalette,
+    pub columns: usize,
+    pub running: bool,
+    pub testing_all: bool,
+    pub protocols_hidden: bool,
+    pub spin_phase: f32,
+    pub border_pulse: f32,
+    pub hovered: Option<SharedString>,
+    pub leaving: Option<(SharedString, f32)>,
+    pub result_opacity: HashMap<String, f32>,
+    pub timeout_lbl: SharedString,
+    pub testing_lbl: SharedString,
+    pub test_group_lbl: SharedString,
+    pub active_node_lbl: SharedString,
+}
+
+pub(super) fn render_proxy_list_row(
+    idx: usize,
+    row: &ProxyListRow,
+    ctx: &ProxyListRenderCtx,
+    cx: &App,
+) -> gpui::AnyElement {
+    let st_read = ctx.state.read(cx);
+    match row {
+        ProxyListRow::GroupHeader {
+            name,
+            group_type,
+            now,
+            icon,
+            expanded,
+            empty,
+            rotation,
+            is_testing,
+        } => {
+            let gname_toggle = name.clone();
+            let gname_test = name.clone();
+            let st_toggle = ctx.state.clone();
+            let st_test = ctx.state.clone();
+            let p_c = ctx.palette.clone();
+            let group_icon_path = icon
+                .as_deref()
+                .and_then(|u| st_read.profiles_ui.logo_paths.get(u).cloned());
+            let running = ctx.running;
+            let testing_all = ctx.testing_all;
+            let border_pulse = ctx.border_pulse;
+
+            div()
+                .id(("proxy-grp-row", idx))
+                .w_full()
+                .when(!*expanded || *empty, |row| row.pb(px(10.0)))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("proxy-group-hdr-{}", name)))
+                        .w_full()
+                        .h(px(74.0))
+                        .px(px(16.0))
+                        .rounded(px(12.0))
+                        .when(*expanded, |h| h.rounded_bl(px(0.)).rounded_br(px(0.)))
+                        .border_1()
+                        .border_color(p_c.border.opacity(0.7))
+                        .bg(p_c.card)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .cursor_pointer()
+                        .hover(move |st| {
+                            st.bg(crate::theme::mix_hsla(p_c.muted, 0.55, p_c.card))
+                                .border_color(p_c.border)
+                        })
+                        .on_click(move |_, _, cx| {
+                            st_toggle.update(cx, |s, cx| {
+                                if s.proxies_ui.expanded_groups.contains(&gname_toggle) {
+                                    s.proxies_ui.expanded_groups.remove(&gname_toggle);
+                                } else {
+                                    s.proxies_ui.expanded_groups.insert(gname_toggle.clone());
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(if let Some(ip) = group_icon_path {
+                                    div()
+                                        .size(px(40.0))
+                                        .rounded(px(10.0))
+                                        .overflow_hidden()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            img(ip)
+                                                .size(px(40.0))
+                                                .rounded(px(10.0))
+                                                .object_fit(ObjectFit::Contain),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .size(px(40.0))
+                                        .rounded(px(10.0))
+                                        .bg(p_c.muted)
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(lucide_icon("server", px(18.0), p_c.muted_foreground))
+                                        .into_any_element()
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_semibold()
+                                                        .text_color(p_c.foreground)
+                                                        .overflow_hidden()
+                                                        .child(render_emoji_text(
+                                                            name,
+                                                            &st_read.emoji_paths,
+                                                            14.0,
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.0))
+                                                        .font_family("Consolas")
+                                                        .text_color(p_c.muted_foreground)
+                                                        .child(group_type.clone()),
+                                                ),
+                                        )
+                                        .when(!now.is_empty(), |col| {
+                                            col.child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .min_w(px(0.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(p_c.muted_foreground)
+                                                            .flex_shrink_0()
+                                                            .child(format!(
+                                                                "{}:",
+                                                                ctx.active_node_lbl
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .font_medium()
+                                                            .text_color(p_c.foreground)
+                                                            .overflow_hidden()
+                                                            .child(render_emoji_text(
+                                                                now,
+                                                                &st_read.emoji_paths,
+                                                                12.0,
+                                                            )),
+                                                    ),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child({
+                            let p_h = p_c.clone();
+                            let grp_busy = *is_testing || testing_all;
+                            let disabled = grp_busy || *empty;
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .when(running, |row| {
+                                    row.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "test-group-{}",
+                                                gname_test
+                                            )))
+                                            .px(px(10.0))
+                                            .h(px(32.0))
+                                            .rounded(px(6.0))
+                                            .border_1()
+                                            .border_color(if grp_busy {
+                                                p_c.primary.opacity(border_pulse)
+                                            } else {
+                                                gpui::transparent_black()
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .text_size(px(12.0))
+                                            .text_color(p_c.muted_foreground)
+                                            .when(grp_busy, |b| b.opacity(0.8))
+                                            .when(!disabled, |b| {
+                                                b.cursor_pointer().hover(move |st| {
+                                                    st.bg(p_h.muted).text_color(p_h.foreground)
+                                                })
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                if !disabled {
+                                                    st_test.update(cx, |s, cx| {
+                                                        s.test_group_delay(gname_test.clone(), cx);
+                                                    });
+                                                }
+                                            })
+                                            .child(lucide_icon(
+                                                "zap",
+                                                px(15.0),
+                                                p_c.muted_foreground,
+                                            ))
+                                            .child(if grp_busy {
+                                                ctx.testing_lbl.clone()
+                                            } else {
+                                                ctx.test_group_lbl.clone()
+                                            }),
+                                    )
+                                })
+                                .child(
+                                    gpui::svg()
+                                        .path("icons/chevron-down.svg")
+                                        .size(px(16.0))
+                                        .text_color(p_c.muted_foreground)
+                                        .with_transformation(gpui::Transformation::rotate(
+                                            gpui::radians(*rotation * std::f32::consts::PI),
+                                        )),
+                                )
+                        }),
+                )
+                .when(*expanded && *empty, |row| {
+                    row.child(
+                        div()
+                            .w_full()
+                            .py(px(24.))
+                            .text_center()
+                            .text_xs()
+                            .bg(p_c.card)
+                            .text_color(p_c.muted_foreground)
+                            .border_l_1()
+                            .border_r_1()
+                            .border_b_1()
+                            .border_color(p_c.border.opacity(0.7))
+                            .rounded_bl(px(12.))
+                            .rounded_br(px(12.))
+                            .child(cx.t(
+                                "proxies",
+                                if running {
+                                    "noProxyNodesMatchYourSearch"
+                                } else {
+                                    "noCachedNodes"
+                                },
+                            )),
+                    )
+                })
+                .into_any_element()
+        }
+        ProxyListRow::NodeRow {
+            first,
+            last,
+            opacity,
+            group_name,
+            active_node,
+            nodes,
+        } => {
+            let columns = ctx.columns;
+            let col_w = gpui::relative(1.0 / columns as f32);
+            let mut cells = Vec::with_capacity(columns);
+            for col_idx in 0..columns {
+                let cell = if let Some(nname) = nodes.get(col_idx) {
+                    render_proxy_node_card(
+                        &ctx.palette,
+                        ctx.state.clone(),
+                        st_read,
+                        group_name,
+                        active_node,
+                        nname,
+                        ctx.running,
+                        ctx.protocols_hidden,
+                        &ctx.timeout_lbl,
+                        cx,
+                        &ctx.result_opacity,
+                        ctx.page.clone(),
+                        ctx.hovered.as_ref(),
+                        ctx.leaving.as_ref(),
+                        ctx.spin_phase,
+                        ctx.border_pulse,
+                    )
+                    .into_any_element()
+                } else {
+                    div().w_full().into_any_element()
+                };
+                cells.push(
+                    div()
+                        .w(col_w)
+                        .min_w(px(0.0))
+                        .when(col_idx > 0, |c| c.pl(px(4.0)))
+                        .when(col_idx + 1 < columns, |c| c.pr(px(4.0)))
+                        .child(cell),
+                );
+            }
+
+            div()
+                .id(("proxy-pair-row", idx))
+                .w_full()
+                .when(*last, |row| row.pb(px(10.0)))
+                .child(
+                    div()
+                        .w_full()
+                        .bg(ctx.palette.card)
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(ctx.palette.border.opacity(0.7))
+                        .when(*last, |row| {
+                            row.border_b_1().rounded_bl(px(12.)).rounded_br(px(12.))
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .opacity(*opacity)
+                                .top(px(4.0 * (1.0 - *opacity)))
+                                .bg(ctx.palette.background.opacity(0.3))
+                                .when(*last, |row| {
+                                    row.rounded_bl(px(12.)).rounded_br(px(12.))
+                                })
+                                .px(px(14.))
+                                .pt(px(if *first { 10. } else { 0. }))
+                                .pb(px(if *last { 12. } else { 6. }))
+                                .flex()
+                                .children(cells),
+                        ),
+                )
+                .into_any_element()
+        }
+    }
+}

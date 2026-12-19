@@ -10,6 +10,7 @@ mod background_crop;
 mod config_preview;
 mod hub;
 mod hub_general;
+mod hub_network_general;
 mod hub_overview;
 mod hub_shortcuts;
 mod mihomo;

@@ -4,6 +4,7 @@
 
 mod details_dialog;
 mod list;
+mod list_rows;
 mod quick_rule_dialog;
 
 use crate::components::page_spacing;

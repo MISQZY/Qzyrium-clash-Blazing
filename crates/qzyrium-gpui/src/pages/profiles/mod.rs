@@ -9,6 +9,8 @@ mod diff_dialog;
 mod file_editor;
 mod info_dialog;
 mod rule_editor;
+mod rule_editor_form;
+mod rule_editor_ops;
 mod rule_editor_rows;
 
 use crate::components::dialog::{
