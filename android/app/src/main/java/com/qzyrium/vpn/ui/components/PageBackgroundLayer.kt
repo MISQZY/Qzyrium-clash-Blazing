@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.qzyrium.vpn.core.BackgroundImageManager
 import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import kotlinx.coroutines.delay
 
 /**
  * Flicker-free full-bleed page background wallpaper layer.
@@ -55,6 +56,10 @@ fun PageBackgroundLayer(
         if (fastHit != null) {
             bitmap = fastHit
             return@LaunchedEffect
+        }
+        // Debounce CPU software blur slightly on API < 31 so rapid slider dragging skips intermediate radii.
+        if (effectiveSoftwareBlur > 0 && bitmap != null) {
+            delay(45L)
         }
         val loaded = BackgroundImageManager.loadBackground(
             context = context,

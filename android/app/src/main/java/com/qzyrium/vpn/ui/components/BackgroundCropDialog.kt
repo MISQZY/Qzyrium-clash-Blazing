@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,7 +79,7 @@ fun BackgroundCropDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    var crop by remember(prepared.sourceUri) { mutableStateOf(NormalizedCropRect(0f, 0f, 1f, 1f)) }
+    val cropState = remember(prepared.sourceUri) { mutableStateOf(NormalizedCropRect(0f, 0f, 1f, 1f)) }
     var activeAspect by remember(prepared.sourceUri) { mutableStateOf<Float?>(null) }
 
     val imageAspect = (prepared.sourceWidth.toFloat() / max(1, prepared.sourceHeight).toFloat())
@@ -98,7 +99,7 @@ fun BackgroundCropDialog(
         }
         newW = newW.coerceIn(MIN_CROP_SIZE, 1f)
         newH = newH.coerceIn(MIN_CROP_SIZE, 1f)
-        crop = NormalizedCropRect(
+        cropState.value = NormalizedCropRect(
             x = (1f - newW) * 0.5f,
             y = (1f - newH) * 0.5f,
             width = newW,
@@ -110,7 +111,7 @@ fun BackgroundCropDialog(
         title = tr("Обрезка фона", "Crop Background"),
         onDismiss = onDismiss,
         primaryActionLabel = tr("Применить", "Apply"),
-        onPrimaryAction = { onApply(crop) },
+        onPrimaryAction = { onApply(cropState.value) },
     ) {
         Text(
             text = tr(
@@ -155,10 +156,11 @@ fun BackgroundCropDialog(
                                 val nx = offset.x / w
                                 val ny = offset.y / h
                                 val hit = max(0.08f, 28f / min(w, h))
-                                val left = crop.x
-                                val top = crop.y
-                                val right = crop.x + crop.width
-                                val bottom = crop.y + crop.height
+                                val cur = cropState.value
+                                val left = cur.x
+                                val top = cur.y
+                                val right = cur.x + cur.width
+                                val bottom = cur.y + cur.height
                                 dragMode = when {
                                     abs(nx - left) <= hit && abs(ny - top) <= hit -> CropDragMode.TOP_LEFT
                                     abs(nx - right) <= hit && abs(ny - top) <= hit -> CropDragMode.TOP_RIGHT
@@ -177,8 +179,8 @@ fun BackgroundCropDialog(
                                 val h = size.height.toFloat().coerceAtLeast(1f)
                                 val dx = dragAmount.x / w
                                 val dy = dragAmount.y / h
-                                crop = updateCropRect(
-                                    rect = crop,
+                                cropState.value = updateCropRect(
+                                    rect = cropState.value,
                                     mode = dragMode,
                                     dx = dx,
                                     dy = dy,
@@ -196,6 +198,7 @@ fun BackgroundCropDialog(
                     modifier = Modifier.fillMaxSize(),
                 )
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val crop = cropState.value
                     val left = crop.x * size.width
                     val top = crop.y * size.height
                     val rectW = crop.width * size.width
@@ -227,7 +230,7 @@ fun BackgroundCropDialog(
                         drawLine(guideColor, Offset(left, top + thirdH * i), Offset(right, top + thirdH * i), 1.dp.toPx())
                     }
 
-                    // Primary crop border + 4 corner handles
+                    // Primary crop border + 4 corner handles (zero per-frame list allocations)
                     drawRect(
                         color = primaryColor,
                         topLeft = Offset(left, top),
@@ -235,16 +238,15 @@ fun BackgroundCropDialog(
                         style = Stroke(width = 2.dp.toPx()),
                     )
                     val handleRadius = 6.dp.toPx()
-                    val corners = listOf(
-                        Offset(left, top),
-                        Offset(right, top),
-                        Offset(left, bottom),
-                        Offset(right, bottom),
-                    )
-                    for (pt in corners) {
-                        drawCircle(color = primaryColor, radius = handleRadius, center = pt)
-                        drawCircle(color = Color.White, radius = handleRadius * 0.45f, center = pt)
-                    }
+                    val innerRadius = handleRadius * 0.45f
+                    drawCircle(color = primaryColor, radius = handleRadius, center = Offset(left, top))
+                    drawCircle(color = Color.White, radius = innerRadius, center = Offset(left, top))
+                    drawCircle(color = primaryColor, radius = handleRadius, center = Offset(right, top))
+                    drawCircle(color = Color.White, radius = innerRadius, center = Offset(right, top))
+                    drawCircle(color = primaryColor, radius = handleRadius, center = Offset(left, bottom))
+                    drawCircle(color = Color.White, radius = innerRadius, center = Offset(left, bottom))
+                    drawCircle(color = primaryColor, radius = handleRadius, center = Offset(right, bottom))
+                    drawCircle(color = Color.White, radius = innerRadius, center = Offset(right, bottom))
                 }
             }
         }
@@ -254,12 +256,10 @@ fun BackgroundCropDialog(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val outW = (crop.width * prepared.sourceWidth).toInt().coerceAtLeast(1)
-            val outH = (crop.height * prepared.sourceHeight).toInt().coerceAtLeast(1)
-            Text(
-                text = "${outW} × ${outH} px",
-                fontSize = 12.sp,
-                color = c.mutedForeground,
+            CropDimensionsLabel(
+                cropState = cropState,
+                sourceWidth = prepared.sourceWidth,
+                sourceHeight = prepared.sourceHeight,
             )
             QzyriumFocusableChip(
                 label = tr("Сбросить область", "Reset crop"),
@@ -267,11 +267,28 @@ fun BackgroundCropDialog(
                 ghost = true,
                 onClick = {
                     activeAspect = null
-                    crop = NormalizedCropRect(0f, 0f, 1f, 1f)
+                    cropState.value = NormalizedCropRect(0f, 0f, 1f, 1f)
                 },
             )
         }
     }
+}
+
+@Composable
+private fun CropDimensionsLabel(
+    cropState: State<NormalizedCropRect>,
+    sourceWidth: Int,
+    sourceHeight: Int,
+) {
+    val c = LocalQzyriumColors.current
+    val crop = cropState.value
+    val outW = (crop.width * sourceWidth).toInt().coerceAtLeast(1)
+    val outH = (crop.height * sourceHeight).toInt().coerceAtLeast(1)
+    Text(
+        text = "${outW} × ${outH} px",
+        fontSize = 12.sp,
+        color = c.mutedForeground,
+    )
 }
 
 private fun updateCropRect(

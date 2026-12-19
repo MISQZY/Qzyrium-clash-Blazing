@@ -178,7 +178,7 @@ internal fun AdaptiveQzyriumShell(
                 PageBackgroundLayer(
                     source = bgSource,
                     enabled = state.settings.backgroundEnabled,
-                    blurPx = state.settings.backgroundBlur,
+                    blurPx = state.liveBackgroundBlur ?: state.settings.backgroundBlur,
                     proxyPort = bgProxyPort,
                 )
                 val isPhoneNetworkGroup = !isWide && (

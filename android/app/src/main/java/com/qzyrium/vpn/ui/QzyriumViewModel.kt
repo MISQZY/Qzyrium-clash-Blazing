@@ -98,6 +98,7 @@ data class QzyriumUiState(
     val appUpdateNotes: String? = null,
     val pendingBackgroundCrop: PreparedBackgroundCrop? = null,
     val backgroundLoading: Boolean = false,
+    val liveBackgroundBlur: Int? = null,
 ) {
     val downloadingGeo: Boolean get() = downloadingGeoTarget != null
 
@@ -625,8 +626,17 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
     fun clearCustomBackground() = performClearCustomBackground()
     fun setBackgroundEnabled(enabled: Boolean) = updateSettings { it.copy(backgroundEnabled = enabled) }
-    fun setBackgroundBlur(blurPx: Int) = updateSettings {
-        it.copy(backgroundBlur = blurPx.coerceIn(0, MAX_BACKGROUND_BLUR))
+    fun setBackgroundBlur(blurPx: Int, persist: Boolean = true) {
+        val clamped = blurPx.coerceIn(0, MAX_BACKGROUND_BLUR)
+        if (persist) {
+            _uiState.update { it.copy(liveBackgroundBlur = null) }
+            if (_uiState.value.settings.backgroundBlur != clamped) {
+                updateSettings { it.copy(backgroundBlur = clamped) }
+            }
+        } else if (_uiState.value.liveBackgroundBlur != clamped) {
+            // Live preview during slider drag: zero disk I/O and zero SettingsScreen recomposition.
+            _uiState.update { it.copy(liveBackgroundBlur = clamped) }
+        }
     }
     fun importCustomThemeJson(rawJson: String) = performImportCustomThemeJson(rawJson)
     fun deleteCustomTheme(id: String) = performDeleteCustomTheme(id)

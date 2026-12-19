@@ -87,7 +87,7 @@ internal fun SettingsInterfaceCard(
     onPickBackgroundImage: () -> Unit,
     onClearBackgroundImage: () -> Unit,
     onSetBackgroundEnabled: (Boolean) -> Unit,
-    onSetBackgroundBlur: (Int) -> Unit,
+    onSetBackgroundBlur: (Int, Boolean) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
@@ -387,7 +387,10 @@ internal fun SettingsInterfaceCard(
                     value = sliderBlur,
                     onValueChange = {
                         sliderBlur = it
-                        onSetBackgroundBlur(it.roundToInt())
+                        onSetBackgroundBlur(it.roundToInt(), false)
+                    },
+                    onValueChangeFinished = {
+                        onSetBackgroundBlur(sliderBlur.roundToInt(), true)
                     },
                     valueRange = 0f..MAX_BACKGROUND_BLUR.toFloat(),
                     enabled = settings.backgroundEnabled,
