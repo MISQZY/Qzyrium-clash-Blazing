@@ -700,19 +700,24 @@ impl AppState {
                 // On Windows setup/portable upgrades, stop Mihomo/proxy/watchdog BEFORE spawning
                 // the updater so the executable and sidecar files unlock cleanly without conflicts.
                 #[cfg(windows)]
-                let prepared_exit = if is_windows_self_replacing_installer(&path) {
-                    let _ = services.hooks.prepare_app_update_exit().await;
-                    true
-                } else {
-                    false
-                };
+                {
+                    let prepared_exit = if is_windows_self_replacing_installer(&path) {
+                        let _ = services.hooks.prepare_app_update_exit().await;
+                        true
+                    } else {
+                        false
+                    };
 
-                let launch_res = launch_downloaded_installer(path, relaunch_silent).await;
-                #[cfg(windows)]
-                if prepared_exit && !matches!(launch_res, Ok(true)) {
-                    services.hooks.cancel_app_update_exit();
+                    let launch_res = launch_downloaded_installer(path, relaunch_silent).await;
+                    if prepared_exit && !matches!(launch_res, Ok(true)) {
+                        services.hooks.cancel_app_update_exit();
+                    }
+                    launch_res
                 }
-                launch_res
+                #[cfg(not(windows))]
+                {
+                    launch_downloaded_installer(path, relaunch_silent).await
+                }
             },
             |res, s, cx| {
                 s.app_downloading_update = false;

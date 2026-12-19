@@ -118,14 +118,18 @@ impl DesktopBridgeHooks {
         self.shutting_down
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let _guard = self.operation.lock().await;
-        let stop_res = self.stop_core_impl().await;
         #[cfg(windows)]
         {
+            let stop_res = self.stop_core_impl().await;
             let _ =
                 DesktopSysProxy::restore_if_owned_by(std::process::id(), Some(&self.data_dir));
             win_sys::stop_proxy_watchdog();
+            stop_res
         }
-        stop_res
+        #[cfg(not(windows))]
+        {
+            self.stop_core_impl().await
+        }
     }
 }
 

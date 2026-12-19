@@ -54,15 +54,24 @@ impl DesktopBridgeHooks {
                 url
             };
             let dir = self.data_dir.clone();
-            let res = tokio::task::spawn_blocking(move || {
-                DesktopSysProxy::apply_pac(true, &pac_url, Some(&dir))
-            })
-            .await?;
             #[cfg(windows)]
-            if res.is_ok() {
-                win_sys::ensure_proxy_watchdog_spawned(&self.data_dir);
+            {
+                let res = tokio::task::spawn_blocking(move || {
+                    DesktopSysProxy::apply_pac(true, &pac_url, Some(&dir))
+                })
+                .await?;
+                if res.is_ok() {
+                    win_sys::ensure_proxy_watchdog_spawned(&self.data_dir);
+                }
+                res
             }
-            res
+            #[cfg(not(windows))]
+            {
+                tokio::task::spawn_blocking(move || {
+                    DesktopSysProxy::apply_pac(true, &pac_url, Some(&dir))
+                })
+                .await?
+            }
         } else {
             let dir = self.data_dir.clone();
             tokio::task::spawn_blocking(move || {
