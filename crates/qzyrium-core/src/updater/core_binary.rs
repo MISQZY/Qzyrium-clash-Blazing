@@ -2,8 +2,11 @@ use super::http::{apply_mirror, github_json};
 use super::types::{extract_github_asset_sha256, parse_sha256sums_entry};
 use crate::atomic::{verify_sha256, write_atomic_executable};
 use crate::models::CoreVersionInfo;
-use crate::net::{read_response_capped, shared_client};
+use crate::net::{
+    fetch_external_safe, read_response_capped, shared_client, validate_external_url, SafeFetchOpts,
+};
 use anyhow::{bail, Context, Result};
+use reqwest::header::HeaderMap;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +18,8 @@ pub const DEFAULT_MIHOMO_REPO: &str = "MetaCubeX/mihomo";
 pub const PRIZRAK_CORE_REPO: &str = "legiz-ru/Prizrak-Core";
 const MAX_CORE_ARCHIVE_BYTES: usize = 100 * 1024 * 1024;
 const MAX_CORE_BINARY_BYTES: usize = 200 * 1024 * 1024;
+const MAX_VERSION_TXT_BYTES: usize = 4 * 1024;
+const MAX_CHECKSUMS_TXT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Decoupled descriptor for a Mihomo-compatible core release source on GitHub.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +85,8 @@ pub fn is_valid_asset_prefix(prefix: &str) -> bool {
     !trimmed.is_empty()
         && trimmed.len() <= 64
         && !trimmed.contains("..")
+        && !trimmed.starts_with('.')
+        && !trimmed.ends_with('.')
         && trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
@@ -90,6 +97,8 @@ pub fn is_valid_release_tag(tag: &str) -> bool {
     !trimmed.is_empty()
         && trimmed.len() <= 96
         && !trimmed.contains("..")
+        && !trimmed.starts_with('.')
+        && !trimmed.ends_with('.')
         && trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
@@ -178,6 +187,7 @@ fn pick_core_asset_for_target<'a>(
                 .and_then(|s| s.chars().next())
                 .is_some_and(|c| c.is_ascii_digit())
     };
+    let is_compressed = |name: &str| name.contains("-compressed-");
     let pref = asset_prefix.to_ascii_lowercase();
     let ext = if target_os == "windows" {
         ".zip"
@@ -189,26 +199,43 @@ fn pick_core_asset_for_target<'a>(
         let p_v1 = format!("{pref}-windows-amd64-v1-");
         let p_compat = format!("{pref}-windows-amd64-compatible-");
         let p_generic = format!("{pref}-windows-amd64-");
-        // Prefer v1 (universal x86-64) -> compatible -> generic, avoiding AVX2 v3 SIGILL & go1xx
+        // Prefer v1 (universal x86-64) -> compatible -> generic, avoiding AVX2 v3 SIGILL, UPX -compressed-, & go1xx
         let find_win = |pred: &dyn Fn(&str) -> bool| {
             assets
                 .iter()
                 .find(|a| a["name"].as_str().is_some_and(|n| pred(&n.to_ascii_lowercase())))
         };
-        return find_win(&|n| n.starts_with(&p_v1) && n.ends_with(".zip") && !is_go_legacy(n))
-            .or_else(|| {
-                find_win(&|n| n.starts_with(&p_compat) && n.ends_with(".zip") && !is_go_legacy(n))
+        return find_win(&|n| {
+            n.starts_with(&p_v1) && n.ends_with(".zip") && !is_go_legacy(n) && !is_compressed(n)
+        })
+        .or_else(|| {
+            find_win(&|n| {
+                n.starts_with(&p_compat)
+                    && n.ends_with(".zip")
+                    && !is_go_legacy(n)
+                    && !is_compressed(n)
             })
-            .or_else(|| {
-                find_win(&|n| {
-                    n.starts_with(&p_generic)
-                        && !n.contains("-v2-")
-                        && !n.contains("-v3-")
-                        && n.ends_with(".zip")
-                        && !is_go_legacy(n)
-                })
+        })
+        .or_else(|| {
+            find_win(&|n| {
+                n.starts_with(&p_generic)
+                    && !n.contains("-v2-")
+                    && !n.contains("-v3-")
+                    && n.ends_with(".zip")
+                    && !is_go_legacy(n)
+                    && !is_compressed(n)
             })
-            .or_else(|| find_win(&|n| n.starts_with(&p_generic) && n.ends_with(".zip")));
+        })
+        .or_else(|| {
+            find_win(&|n| {
+                n.starts_with(&p_generic)
+                    && !n.contains("-v2-")
+                    && !n.contains("-v3-")
+                    && n.ends_with(".zip")
+                    && !is_go_legacy(n)
+            })
+        })
+        .or_else(|| find_win(&|n| n.starts_with(&p_generic) && n.ends_with(".zip")));
     }
 
     let arch_prefix = match (target_os, target_arch) {
@@ -219,10 +246,11 @@ fn pick_core_asset_for_target<'a>(
         ("android", "arm") => format!("{pref}-android-armv7-"),
         ("android", "x86_64") => format!("{pref}-android-amd64-"),
         ("linux", "aarch64") => format!("{pref}-linux-arm64-"),
-        _ => format!("{pref}-linux-amd64-"),
+        ("linux", "x86_64") => format!("{pref}-linux-amd64-"),
+        _ => return None,
     };
 
-    // For x86_64 Unix builds, prefer universal `-v1-` -> `-compatible-` -> generic non-v2/v3
+    // For x86_64 Unix builds, prefer universal `-v1-` -> `-compatible-` -> generic non-v2/v3/compressed
     if target_arch == "x86_64" && matches!(target_os, "linux" | "macos") {
         let p_v1 = format!("{arch_prefix}v1-");
         let p_compat = format!("{arch_prefix}compatible-");
@@ -230,7 +258,10 @@ fn pick_core_asset_for_target<'a>(
             if let Some(a) = assets.iter().find(|a| {
                 a["name"].as_str().is_some_and(|n| {
                     let nl = n.to_ascii_lowercase();
-                    nl.starts_with(needle) && nl.ends_with(ext) && !is_go_legacy(&nl)
+                    nl.starts_with(needle)
+                        && nl.ends_with(ext)
+                        && !is_go_legacy(&nl)
+                        && !is_compressed(&nl)
                 })
             }) {
                 return Some(a);
@@ -248,6 +279,19 @@ fn pick_core_asset_for_target<'a>(
                     && !nl.contains("-v2-")
                     && !nl.contains("-v3-")
                     && !is_go_legacy(&nl)
+                    && !is_compressed(&nl)
+            })
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                a["name"].as_str().is_some_and(|n| {
+                    let nl = n.to_ascii_lowercase();
+                    nl.starts_with(&arch_prefix)
+                        && nl.ends_with(ext)
+                        && !nl.contains("-v2-")
+                        && !nl.contains("-v3-")
+                        && !is_go_legacy(&nl)
+                })
             })
         })
         .or_else(|| {
@@ -280,6 +324,66 @@ fn release_api_endpoint(source: &CoreSourceSpec) -> String {
     }
 }
 
+fn is_official_repo_download_url(raw: &str, repo: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if url.scheme() != "https" {
+        return false;
+    }
+    if !url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
+    {
+        return false;
+    }
+    let expected_prefix = format!("/{}/releases/download/", repo.to_ascii_lowercase());
+    url.path()
+        .to_ascii_lowercase()
+        .starts_with(&expected_prefix)
+}
+
+fn extract_installed_version_token(installed: &str) -> Option<String> {
+    let trimmed = installed.trim();
+    if matches!(trimmed, "" | "unknown" | "not installed") {
+        return None;
+    }
+    for tok in trimmed.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        let looks_like_ver = (lower.starts_with('v')
+            && lower.as_bytes().get(1).is_some_and(|b| b.is_ascii_digit()))
+            || lower.starts_with("alpha-")
+            || lower.starts_with("beta-")
+            || (lower.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) && lower.contains('.'));
+        if looks_like_ver {
+            let norm = tok.trim_start_matches(['v', 'V']);
+            if !norm.is_empty() {
+                return Some(norm.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_https_capped(url_str: &str, timeout: Duration, max_bytes: usize) -> Result<Vec<u8>> {
+    let parsed = reqwest::Url::parse(url_str).context("Invalid HTTPS URL")?;
+    let resp = fetch_external_safe(
+        &parsed,
+        SafeFetchOpts {
+            allow_http: false,
+            max_redirects: 8,
+            timeout,
+            proxy_url: None,
+            user_agent: Some("Qzyrium-Clash-Blaze"),
+        },
+        |u| validate_external_url(u, false),
+        |_| HeaderMap::new(),
+    )
+    .await?
+    .error_for_status()?;
+    read_response_capped(resp, max_bytes).await
+}
+
 /// Check latest release for an explicit [`CoreSourceSpec`] (`MetaCubeX/mihomo`, `legiz-ru/Prizrak-Core`,
 /// or a user-configured Mihomo-compatible GitHub repository).
 pub async fn check_core_release_for_source(
@@ -303,19 +407,31 @@ pub async fn check_core_release_for_source(
         if let Some(assets) = resp["assets"].as_array() {
             if let Some(ver_url) = assets
                 .iter()
-                .find(|a| a["name"].as_str() == Some("version.txt"))
+                .find(|a| {
+                    a["name"]
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("version.txt"))
+                })
                 .and_then(|a| a["browser_download_url"].as_str())
+                .filter(|u| is_official_repo_download_url(u, &source.repo))
             {
-                if let Ok(r) = client
-                    .get(ver_url)
-                    .timeout(Duration::from_secs(10))
-                    .send()
-                    .await
-                {
-                    if let Ok(txt) = r.text().await {
-                        let t = txt.trim();
-                        if !t.is_empty() && t.len() <= 64 {
-                            latest = t.to_string();
+                let mut candidates = Vec::new();
+                let mirrored = apply_mirror(ver_url, mirror);
+                if mirrored != ver_url {
+                    candidates.push(mirrored);
+                }
+                candidates.push(ver_url.to_string());
+                for cand in candidates {
+                    if let Ok(bytes) =
+                        fetch_https_capped(&cand, Duration::from_secs(10), MAX_VERSION_TXT_BYTES)
+                            .await
+                    {
+                        if let Ok(txt) = std::str::from_utf8(&bytes) {
+                            let t = txt.trim();
+                            if !t.is_empty() && t.len() <= 64 && is_valid_release_tag(t) {
+                                latest = t.to_string();
+                                break;
+                            }
                         }
                     }
                 }
@@ -323,20 +439,20 @@ pub async fn check_core_release_for_source(
         }
     }
 
-    let download_url = resp["assets"]
+    let picked_asset = resp["assets"]
         .as_array()
-        .and_then(|assets| pick_core_asset(assets, &source.asset_prefix))
+        .and_then(|assets| pick_core_asset(assets, &source.asset_prefix));
+    let download_url = picked_asset
         .and_then(|asset| asset["browser_download_url"].as_str())
         .map(|u| apply_mirror(u, mirror));
 
-    let norm_latest = latest.trim_start_matches('v');
-    let installed_missing = matches!(
-        installed_version.trim(),
-        "" | "unknown" | "not installed"
-    );
+    let norm_latest = latest.trim_start_matches(['v', 'V']);
+    let installed_token = extract_installed_version_token(installed_version);
     let update_available = download_url.is_some()
         && !norm_latest.is_empty()
-        && (installed_missing || !installed_version.contains(norm_latest));
+        && installed_token
+            .as_deref()
+            .is_none_or(|tok| !tok.eq_ignore_ascii_case(norm_latest));
 
     Ok(CoreVersionInfo {
         installed_version: installed_version.to_string(),
@@ -363,61 +479,77 @@ async fn fetch_official_core_sha256(
     source: &CoreSourceSpec,
     asset_name: &str,
 ) -> Result<String> {
-    let mut endpoints = vec![release_api_endpoint(source)];
-    let latest_ep = format!("https://api.github.com/repos/{}/releases/latest", source.repo);
-    if !endpoints.contains(&latest_ep) {
-        endpoints.push(latest_ep);
-    }
-    let official_dl_prefix = format!("https://github.com/{}/releases/download/", source.repo);
+    // Only query the exact release endpoint for this source (never fall back to /releases/latest
+    // when a specific tag is pinned, preventing cross-tag digest confusion).
+    let endpoint = release_api_endpoint(source);
+    let json = github_json::<Value>(client, endpoint, Duration::from_secs(15)).await?;
+    let Some(assets) = json["assets"].as_array() else {
+        bail!(
+            "No assets found on {} release for '{}'",
+            source.repo,
+            asset_name
+        );
+    };
 
-    for ep in endpoints {
-        let Ok(json) = github_json::<Value>(client, ep, Duration::from_secs(15)).await else {
+    // 1. Check GitHub native asset digest (`sha256:...`)
+    if let Some(hash) = assets
+        .iter()
+        .find(|a| a["name"].as_str() == Some(asset_name))
+        .and_then(extract_github_asset_sha256)
+    {
+        return Ok(hash);
+    }
+
+    // 2. Fallback: inspect all checksum files (`checksums.txt`, `sha256sums*`, `SHA256SUMS*`)
+    // directly from official github.com (never via mirror, capped at 2 MiB, SSRF-checked).
+    for asset in assets {
+        let Some(name) = asset["name"].as_str() else {
             continue;
         };
-        let Some(assets) = json["assets"].as_array() else {
+        let lower = name.to_ascii_lowercase();
+        if lower != "checksums.txt" && !lower.starts_with("sha256sums") {
             continue;
-        };
-        // 1. Check GitHub native asset digest (`sha256:...`)
-        if let Some(hash) = assets
-            .iter()
-            .find(|a| a["name"].as_str() == Some(asset_name))
-            .and_then(extract_github_asset_sha256)
-        {
-            return Ok(hash);
         }
-        // 2. Fallback: fetch checksums.txt directly from official github.com (never via mirror)
-        if let Some(cs_url) = assets
-            .iter()
-            .find(|a| {
-                a["name"]
-                    .as_str()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("checksums.txt") || n.starts_with("SHA256SUMS"))
-            })
-            .and_then(|a| a["browser_download_url"].as_str())
+        let Some(cs_url) = asset["browser_download_url"].as_str() else {
+            continue;
+        };
+        if !is_official_repo_download_url(cs_url, &source.repo) {
+            continue;
+        }
+        if let Ok(bytes) =
+            fetch_https_capped(cs_url, Duration::from_secs(15), MAX_CHECKSUMS_TXT_BYTES).await
         {
-            if cs_url.starts_with(&official_dl_prefix) {
-                if let Ok(r) = client
-                    .get(cs_url)
-                    .timeout(Duration::from_secs(15))
-                    .send()
-                    .await
-                {
-                    if let Ok(r) = r.error_for_status() {
-                        if let Ok(text) = r.text().await {
-                            if let Some(hash) = parse_sha256sums_entry(&text, asset_name) {
-                                return Ok(hash);
-                            }
-                        }
-                    }
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                if let Some(hash) = parse_sha256sums_entry(text, asset_name) {
+                    return Ok(hash);
                 }
             }
         }
     }
+
     bail!(
         "Could not verify official SHA-256 checksum for {} asset '{}'",
         source.repo,
         asset_name
     )
+}
+
+fn is_non_binary_zip_entry(name_lower: &str) -> bool {
+    if name_lower.ends_with('/') {
+        return true;
+    }
+    let base = name_lower.rsplit('/').next().unwrap_or(name_lower);
+    base.ends_with(".txt")
+        || base.ends_with(".md")
+        || base.ends_with(".json")
+        || base.ends_with(".yaml")
+        || base.ends_with(".yml")
+        || base.ends_with(".sha256")
+        || base.ends_with(".sig")
+        || base.ends_with(".asc")
+        || base.starts_with("readme")
+        || base.starts_with("license")
+        || base.starts_with("notice")
 }
 
 /// Download a core release archive for `source`, verify its official SHA-256 digest from GitHub,
@@ -428,65 +560,91 @@ pub async fn download_and_install_core_for_source(
     dest_binary: &Path,
 ) -> Result<()> {
     let parsed = reqwest::Url::parse(download_url).context("Invalid core download URL")?;
-    if parsed.scheme() != "https" {
-        bail!("Core download URL must use HTTPS");
-    }
+    validate_external_url(&parsed, false).context("Core download URL failed security validation")?;
+
     let expected_prefix = format!("{}-", source.asset_prefix.to_ascii_lowercase());
-    let asset_name = parsed
+    let raw_seg = parsed
         .path_segments()
         .and_then(|mut s| s.next_back())
-        .filter(|s| {
-            let sl = s.to_ascii_lowercase();
-            sl.starts_with(&expected_prefix) && (sl.ends_with(".zip") || sl.ends_with(".gz"))
-        })
-        .with_context(|| {
-            format!(
-                "Core download URL does not point to a recognized '{}' archive",
-                source.asset_prefix
-            )
-        })?
-        .to_string();
+        .context("Core download URL is missing filename segment")?;
+    let decoded_seg = urlencoding::decode(raw_seg)
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| raw_seg.to_string());
+    let seg_lower = decoded_seg.to_ascii_lowercase();
+    if !seg_lower.starts_with(&expected_prefix)
+        || (!seg_lower.ends_with(".zip") && !seg_lower.ends_with(".gz"))
+    {
+        bail!(
+            "Core download URL does not point to a recognized '{}' archive",
+            source.asset_prefix
+        );
+    }
+    let asset_name = decoded_seg;
 
     let client = shared_client()?;
     let expected_sha256 = fetch_official_core_sha256(client, source, &asset_name).await?;
 
-    let resp = client
-        .get(download_url)
-        .timeout(Duration::from_secs(120))
-        .send()
-        .await?
-        .error_for_status()?;
-    let bytes = read_response_capped(resp, MAX_CORE_ARCHIVE_BYTES).await?;
+    let bytes = fetch_https_capped(
+        download_url,
+        Duration::from_secs(120),
+        MAX_CORE_ARCHIVE_BYTES,
+    )
+    .await?;
 
     verify_sha256(&bytes, &expected_sha256, "Core archive")?;
 
     let dest = dest_binary.to_path_buf();
     let is_zip = asset_name.to_ascii_lowercase().ends_with(".zip");
+    let pref_lower = source.asset_prefix.to_ascii_lowercase();
     tokio::task::spawn_blocking(move || -> Result<()> {
         if is_zip {
             let cursor = std::io::Cursor::new(bytes);
             let mut archive =
                 zip::ZipArchive::new(cursor).context("Invalid core zip archive")?;
+            // Pick best candidate index (Windows: first .exe; Unix: binary matching prefix or largest non-doc file)
+            let mut chosen_idx: Option<usize> = None;
+            let mut best_score: (u8, u64) = (0, 0);
             for i in 0..archive.len() {
                 let entry = archive.by_index(i)?;
-                let name = entry.name().to_ascii_lowercase();
-                if name.ends_with(".exe") || (!cfg!(windows) && !name.ends_with('/')) {
-                    if entry.size() as usize > MAX_CORE_BINARY_BYTES {
-                        bail!("Core binary inside archive exceeds size limit");
+                let name_lower = entry.name().to_ascii_lowercase();
+                if cfg!(windows) {
+                    if name_lower.ends_with(".exe") {
+                        chosen_idx = Some(i);
+                        break;
                     }
-                    let mut bin_bytes =
-                        Vec::with_capacity((entry.size() as usize).min(32 * 1024 * 1024));
-                    entry
-                        .take((MAX_CORE_BINARY_BYTES + 1) as u64)
-                        .read_to_end(&mut bin_bytes)?;
-                    if bin_bytes.len() > MAX_CORE_BINARY_BYTES {
-                        bail!("Core binary inside archive exceeds size limit");
+                } else if !is_non_binary_zip_entry(&name_lower) {
+                    let base = name_lower.rsplit('/').next().unwrap_or(&name_lower);
+                    let rank = if base.starts_with(&pref_lower)
+                        || base.contains("mihomo")
+                        || base.contains("prizrak")
+                    {
+                        2u8
+                    } else {
+                        1u8
+                    };
+                    let score = (rank, entry.size());
+                    if score > best_score {
+                        best_score = score;
+                        chosen_idx = Some(i);
                     }
-                    write_atomic_executable(&dest, &bin_bytes, true)?;
-                    return Ok(());
                 }
             }
-            bail!("No executable found inside core zip archive")
+            let idx = chosen_idx.context("No executable found inside core zip archive")?;
+            let entry = archive.by_index(idx)?;
+            if entry.size() > MAX_CORE_BINARY_BYTES as u64 {
+                bail!("Core binary inside archive exceeds size limit");
+            }
+            let cap = usize::try_from(entry.size())
+                .unwrap_or(32 * 1024 * 1024)
+                .min(32 * 1024 * 1024);
+            let mut bin_bytes = Vec::with_capacity(cap);
+            entry
+                .take((MAX_CORE_BINARY_BYTES + 1) as u64)
+                .read_to_end(&mut bin_bytes)?;
+            if bin_bytes.len() > MAX_CORE_BINARY_BYTES {
+                bail!("Core binary inside archive exceeds size limit");
+            }
+            write_atomic_executable(&dest, &bin_bytes, true)
         } else {
             let cursor = std::io::Cursor::new(bytes);
             let mut decoder = flate2::read::GzDecoder::new(cursor);
@@ -567,5 +725,62 @@ mod tests {
             linux["name"].as_str(),
             Some("prizrak-core-linux-amd64-v1-v1.19.35-r1.gz")
         );
+        // Unsupported arch must return None instead of silently falling back to linux-amd64
+        assert!(pick_core_asset_for_target(&prizrak_assets, "prizrak-core", "linux", "riscv64").is_none());
+
+        // Non-compressed assets must be preferred over UPX -compressed- assets
+        let kroha_assets = vec![
+            json!({"name": "prizrak-kroha-linux-amd64-compressed-v1.19.35-r1.gz"}),
+            json!({"name": "prizrak-kroha-linux-amd64-v1.19.35-r1.gz"}),
+        ];
+        let kroha = pick_core_asset_for_target(&kroha_assets, "prizrak-kroha", "linux", "x86_64")
+            .unwrap();
+        assert_eq!(
+            kroha["name"].as_str(),
+            Some("prizrak-kroha-linux-amd64-v1.19.35-r1.gz")
+        );
+    }
+
+    #[test]
+    fn adversarial_validation_and_version_token_checks() {
+        assert!(!is_valid_release_tag("."));
+        assert!(!is_valid_release_tag(".hidden"));
+        assert!(!is_valid_asset_prefix("."));
+        assert!(!is_valid_asset_prefix("foo."));
+        assert!(is_valid_release_tag("v1.19.35+r1"));
+
+        // Case-insensitive official repo URL check
+        assert!(is_official_repo_download_url(
+            "https://github.com/legiz-ru/Prizrak-Core/releases/download/v1.19.35-r1/sha256sums.txt",
+            "legiz-ru/prizrak-core"
+        ));
+        assert!(!is_official_repo_download_url(
+            "https://evil.com/legiz-ru/Prizrak-Core/releases/download/v1/sha256sums.txt",
+            "legiz-ru/Prizrak-Core"
+        ));
+
+        // Exact version token extraction avoids substring false negatives ("1.19.35-r1" vs "1.19.35")
+        assert_eq!(
+            extract_installed_version_token("Mihomo Meta v1.19.35-r1 windows amd64 with go1.24"),
+            Some("1.19.35-r1".to_string())
+        );
+        assert_ne!(
+            extract_installed_version_token("Mihomo Meta v1.19.35-r1 windows amd64").as_deref(),
+            Some("1.19.35")
+        );
+        assert_eq!(
+            extract_installed_version_token("Mihomo Meta alpha-148bb6b windows amd64"),
+            Some("alpha-148bb6b".to_string())
+        );
+        assert_eq!(extract_installed_version_token("not installed"), None);
+
+        // Mirror URL SSRF & malformed checks
+        assert!(crate::settings::validate_mirror_url("https://ghfast.top").is_ok());
+        assert!(crate::settings::validate_mirror_url("https://127.0.0.1:8443").is_err());
+        assert!(crate::settings::validate_mirror_url("https://localhost:9095").is_err());
+        assert!(crate::settings::validate_mirror_url("https://169.254.169.254").is_err());
+        assert!(crate::settings::validate_mirror_url("https://user:pass@ghfast.top").is_err());
+        assert!(crate::settings::validate_mirror_url("https://ghfast.top?x=1").is_err());
+        assert!(crate::settings::validate_mirror_url("https://").is_err());
     }
 }

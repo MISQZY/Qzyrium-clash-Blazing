@@ -209,6 +209,24 @@ fn require_enum(obj: &Value, key: &str, allowed: &[&str]) -> Result<()> {
     Ok(())
 }
 
+pub fn validate_mirror_url(raw: &str) -> Result<reqwest::Url> {
+    let m = raw.trim();
+    if m.chars().any(|c| c.is_control()) {
+        bail!("coreDownloadMirror contains invalid control characters");
+    }
+    let url = reqwest::Url::parse(m).context("coreDownloadMirror must be a valid https:// URL")?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        bail!("coreDownloadMirror must not include credentials, query, or fragment");
+    }
+    crate::net::validate_external_url(&url, false)
+        .context("coreDownloadMirror must be a public https:// URL")?;
+    Ok(url)
+}
+
 pub fn validate_settings_value(val: &Value) -> Result<()> {
     if !val.is_object() {
         bail!("Settings must be an object");
@@ -258,8 +276,8 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
         if let Some(mirror_val) = kernel.get("coreDownloadMirror") {
             if let Some(mirror) = mirror_val.as_str() {
                 let m = mirror.trim();
-                if !m.is_empty() && !m.starts_with("https://") {
-                    bail!("coreDownloadMirror must start with https://");
+                if !m.is_empty() {
+                    validate_mirror_url(m)?;
                 }
             } else if !mirror_val.is_null() {
                 bail!("coreDownloadMirror must be a string");
@@ -379,36 +397,43 @@ pub fn subscription_user_agent(value: Option<&str>) -> String {
 }
 
 fn sync_general_invariants(val: &mut Value, patch: Option<&Value>) {
-    let Some(gen) = val.get_mut("general").and_then(|v| v.as_object_mut()) else {
-        return;
-    };
-    if let Some(ua) = gen.get("userAgent").and_then(|v| v.as_str()) {
-        let normalized = subscription_user_agent(Some(ua));
-        gen.insert("userAgent".to_string(), Value::String(normalized));
+    if let Some(gen) = val.get_mut("general").and_then(|v| v.as_object_mut()) {
+        if let Some(ua) = gen.get("userAgent").and_then(|v| v.as_str()) {
+            let normalized = subscription_user_agent(Some(ua));
+            gen.insert("userAgent".to_string(), Value::String(normalized));
+        }
+        let patch_gen = patch
+            .and_then(|p| p.get("general"))
+            .and_then(|g| g.as_object());
+        let patched_close = patch_gen.is_some_and(|g| g.contains_key("closeAction"));
+        let patched_minimize = patch_gen.is_some_and(|g| g.contains_key("minimizeToTray"));
+        if patched_minimize && !patched_close {
+            let min_tray = gen
+                .get("minimizeToTray")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            gen.insert(
+                "closeAction".to_string(),
+                Value::String(if min_tray { "tray" } else { "quit" }.to_string()),
+            );
+        } else if patched_close || patch.is_none() {
+            let close_action = gen
+                .get("closeAction")
+                .and_then(|v| v.as_str())
+                .unwrap_or("tray");
+            gen.insert(
+                "minimizeToTray".to_string(),
+                Value::Bool(close_action != "quit"),
+            );
+        }
     }
-    let patch_gen = patch
-        .and_then(|p| p.get("general"))
-        .and_then(|g| g.as_object());
-    let patched_close = patch_gen.is_some_and(|g| g.contains_key("closeAction"));
-    let patched_minimize = patch_gen.is_some_and(|g| g.contains_key("minimizeToTray"));
-    if patched_minimize && !patched_close {
-        let min_tray = gen
-            .get("minimizeToTray")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        gen.insert(
-            "closeAction".to_string(),
-            Value::String(if min_tray { "tray" } else { "quit" }.to_string()),
-        );
-    } else if patched_close || patch.is_none() {
-        let close_action = gen
-            .get("closeAction")
-            .and_then(|v| v.as_str())
-            .unwrap_or("tray");
-        gen.insert(
-            "minimizeToTray".to_string(),
-            Value::Bool(close_action != "quit"),
-        );
+    if let Some(kernel) = val.get_mut("kernel").and_then(|v| v.as_object_mut()) {
+        if let Some(ch) = kernel.get("channel").and_then(|v| v.as_str()) {
+            let normalized = ch.trim().to_ascii_lowercase();
+            if !normalized.is_empty() {
+                kernel.insert("channel".to_string(), Value::String(normalized));
+            }
+        }
     }
 }
 

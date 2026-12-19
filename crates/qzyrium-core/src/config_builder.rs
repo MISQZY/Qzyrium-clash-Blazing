@@ -498,8 +498,10 @@ impl ActiveConfigBuilder {
             let raw_mirror = kernel["coreDownloadMirror"].as_str().unwrap_or("").trim();
             let mirror = if raw_mirror.is_empty() {
                 "https://ghfast.top"
-            } else {
+            } else if crate::settings::validate_mirror_url(raw_mirror).is_ok() {
                 raw_mirror
+            } else {
+                "https://ghfast.top"
             };
             let mirror_prefix = format!("{}/", mirror.trim_end_matches('/'));
             for section in ["rule-providers", "proxy-providers"] {
