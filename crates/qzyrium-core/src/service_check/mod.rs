@@ -2,6 +2,9 @@ mod classifier;
 mod presets;
 mod runner;
 
+pub use classifier::{
+    classify_service_check_response, ClassifiedServiceCheck, NETFLIX_ORIGINALS_PROBE_URL,
+};
 pub use presets::{
     default_service_check_targets, matches_service_http_status, remnawave_geocheck_targets,
     validate_service_check_targets, MAX_SERVICE_CHECK_TARGETS,

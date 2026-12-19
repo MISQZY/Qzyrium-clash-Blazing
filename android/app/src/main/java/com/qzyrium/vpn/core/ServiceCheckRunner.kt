@@ -10,7 +10,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -47,11 +46,22 @@ data class ServiceCheckTarget(
     val kind: String = "http",
     val preset: ServiceCheckPreset? = null,
     val content: ServiceCheckContentMatcherDto? = null,
-)
+) {
+    fun toDto(): ServiceCheckTargetDto = ServiceCheckTargetDto(
+        id = id,
+        name = name,
+        url = url,
+        expected = expected,
+        kind = kind,
+        preset = preset?.wireValue,
+        content = content,
+    )
+}
 
 /**
  * Checks exit IP & streaming/AI service availability through Mihomo's local proxy
- * (`127.0.0.1:<mixedPort>`), synchronized with `crates/qzyrium-core/src/service_check.rs`.
+ * (`127.0.0.1:<mixedPort>`), delegating response classification to Rust
+ * `qzyrium_core::service_check::classify_service_check_response` via `NativeCore`.
  */
 object ServiceCheckRunner {
     private const val MAX_SNIPPET_BYTES = 512 * 1024L
@@ -78,18 +88,8 @@ object ServiceCheckRunner {
     private val TRACE_LOC_REGEX = Regex("""(?m)^loc=([A-Za-z]{2})\s*$""")
     private val COUNTRY_CODE_JSON_REGEX = Regex(""""(?:countryCode|country_code|country)"\s*:\s*"([A-Za-z]{2})"""")
     private val NETFLIX_URL_REGION_REGEX = Regex("""netflix\.com/([a-z]{2})(?:-[a-z]{2})?/""", RegexOption.IGNORE_CASE)
-    private val CHALLENGE_MARKERS = listOf(
-        "captcha",
-        "cf-challenge",
-        "cf-chl-",
-        "challenge-platform",
-        "verify you are human",
-        "just a moment",
-        "g-recaptcha",
-        "unusual traffic",
-    )
 
-    /** Synchronized 10-target fallback matching `qzyrium_core::service_check::remnawave_geocheck_targets()`. */
+    /** Fallback target list used only when `libqzyrium_mobile.so` is unavailable. */
     private val FALLBACK_GEOCHECK_TARGETS: List<ServiceCheckTarget> = listOf(
         regionalTarget("netflix", "Netflix", "https://www.netflix.com/title/70143836", "200"),
         regionalTarget("youtube-premium", "YouTube Premium", "https://www.youtube.com/premium", "200"),
@@ -227,182 +227,60 @@ object ServiceCheckRunner {
             }
         }
 
-    private fun extractJsonPath(body: String, path: String): String? = runCatching {
-        var cur: JsonElement = JsonFormats.Default.parseToJsonElement(body)
-        for (seg in path.split('.')) {
-            if (seg.isEmpty()) continue
-            cur = (cur as? JsonObject)?.get(seg) ?: return@runCatching null
-        }
-        (cur as? JsonPrimitive)?.takeIf { it.isString }?.content ?: cur.toString()
-    }.getOrNull()
+    private fun probeNetflixOriginals(followClient: OkHttpClient): Boolean = runCatching {
+        val origReq = Request.Builder()
+            .url(NETFLIX_ORIGINALS_PROBE_URL)
+            .header("User-Agent", UA)
+            .build()
+        followClient.newCall(origReq).execute().use { it.code == 200 }
+    }.getOrDefault(false)
 
     private fun classifyResponse(
         followClient: OkHttpClient,
         target: ServiceCheckTarget,
         code: Int,
         snippet: String,
-        lower: String,
         finalUrl: String,
-    ): Triple<String, Boolean, String> {
-        val challenged = code == 429 || CHALLENGE_MARKERS.any { lower.contains(it) }
-        when (target.kind) {
-            "content" -> {
-                val matcher = target.content
-                if (matcher != null) {
-                    val isJson = matcher.source == "json"
-                    val hay = if (isJson) {
-                        extractJsonPath(snippet, matcher.path.orEmpty()).orEmpty()
-                    } else {
-                        snippet
-                    }
-                    val hayLower = hay.lowercase(Locale.US)
-                    val availLower = matcher.available.lowercase(Locale.US)
-                    fun matchesVal(needle: String): Boolean =
-                        if (isJson) hayLower == needle else hayLower.contains(needle)
-
-                    return when {
-                        !matchesExpectedStatus(target.expected, code) -> {
-                            val status = if (code == 403 || code == 451) "blocked" else "rejected"
-                            Triple(status, false, "HTTP $code")
-                        }
-                        !matcher.blocked.isNullOrEmpty() &&
-                            matchesVal(matcher.blocked.lowercase(Locale.US)) ->
-                            Triple("blocked", false, "HTTP $code")
-                        matchesVal(availLower) ->
-                            Triple("available", true, "HTTP $code")
-                        else ->
-                            Triple("unknown", false, "HTTP $code")
-                    }
-                }
-                return if (matchesExpectedStatus(target.expected, code)) {
-                    Triple("available", true, "HTTP $code")
+        detectedRegion: String,
+    ): Pair<Triple<String, Boolean, String>, String> {
+        val nativeResult = NativeCore.safeClassifyServiceCheck(
+            target = target.toDto(),
+            statusCode = code,
+            body = snippet,
+            finalUrl = finalUrl,
+            regionHint = detectedRegion,
+        )
+        if (nativeResult != null) {
+            val region = nativeResult.region?.takeIf { it.isNotBlank() } ?: detectedRegion
+            if (nativeResult.needsNetflixOriginalsProbe) {
+                val outcome = if (probeNetflixOriginals(followClient)) {
+                    Triple("restricted", false, "Originals only")
                 } else {
-                    Triple("rejected", false, "HTTP $code")
+                    Triple("blocked", false, "HTTP 404")
                 }
+                return outcome to region
             }
-            "regional" -> {
-                val preset = target.preset ?: ServiceCheckPreset.GENERIC
-                if (preset == ServiceCheckPreset.NETFLIX && code == 404) {
-                    val originalsOk = runCatching {
-                        val origReq = Request.Builder()
-                            .url(NETFLIX_ORIGINALS_PROBE_URL)
-                            .header("User-Agent", UA)
-                            .build()
-                        followClient.newCall(origReq).execute().use { it.code == 200 }
-                    }.getOrDefault(false)
-                    return if (originalsOk) {
-                        Triple("restricted", false, "Originals only")
-                    } else {
-                        Triple("blocked", false, "HTTP 404")
-                    }
-                }
-                if (challenged) {
-                    return Triple("challenged", false, "CAPTCHA")
-                }
-                return when (preset) {
-                    ServiceCheckPreset.NETFLIX -> {
-                        if (code == 200 && lower.contains("netflix")) {
-                            Triple("available", true, "Full")
-                        } else if (code == 404) {
-                            Triple("restricted", false, "Originals only")
-                        } else {
-                            Triple("blocked", false, "HTTP $code")
-                        }
-                    }
-                    ServiceCheckPreset.YOUTUBE_PREMIUM -> {
-                        if (code == 200 &&
-                            !lower.contains("not available in your country") &&
-                            (lower.contains("ad-free") || lower.contains("youtube premium"))
-                        ) {
-                            Triple("available", true, "Full")
-                        } else {
-                            Triple("blocked", false, "Not available")
-                        }
-                    }
-                    ServiceCheckPreset.CHATGPT -> {
-                        if (code == 200) {
-                            val hasConsentFlag = runCatching {
-                                val obj = JsonFormats.Default.decodeFromString<JsonObject>(snippet)
-                                (obj["cookie_consent_required"] as? JsonPrimitive)?.booleanOrNull != null
-                            }.getOrDefault(false)
-                            if (hasConsentFlag ||
-                                (!lower.contains("unsupported_country") && !lower.contains("access denied"))
-                            ) {
-                                Triple("available", true, "Clean")
-                            } else {
-                                Triple("blocked", false, "Unsupported country")
-                            }
-                        } else {
-                            Triple("blocked", false, "HTTP $code")
-                        }
-                    }
-                    ServiceCheckPreset.GEMINI, ServiceCheckPreset.NOTEBOOKLM -> {
-                        if (code == 403 ||
-                            code == 451 ||
-                            lower.contains("isn't supported in your country") ||
-                            lower.contains("not available in your country") ||
-                            finalUrl.contains("unsupported")
-                        ) {
-                            Triple("blocked", false, "Unsupported region")
-                        } else if (matchesExpectedStatus(target.expected, code)) {
-                            Triple("available", true, "Clean")
-                        } else {
-                            Triple("rejected", false, "HTTP $code")
-                        }
-                    }
-                    ServiceCheckPreset.CLAUDE -> {
-                        if (code == 403 ||
-                            code == 451 ||
-                            lower.contains("app unavailable") ||
-                            lower.contains("not available in your region")
-                        ) {
-                            Triple("blocked", false, "Unsupported region")
-                        } else if (matchesExpectedStatus(target.expected, code)) {
-                            Triple("available", true, "Clean")
-                        } else {
-                            Triple("rejected", false, "HTTP $code")
-                        }
-                    }
-                    ServiceCheckPreset.GOOGLE_SEARCH -> {
-                        if (code == 200 && !lower.contains("unusual traffic")) {
-                            Triple("available", true, "Clean")
-                        } else {
-                            Triple("challenged", false, "CAPTCHA")
-                        }
-                    }
-                    ServiceCheckPreset.DISNEY, ServiceCheckPreset.TIKTOK -> {
-                        if (code == 403 ||
-                            code == 451 ||
-                            lower.contains("not available in your region") ||
-                            lower.contains("unavailable in your country")
-                        ) {
-                            Triple("blocked", false, "Geo-blocked")
-                        } else if (matchesExpectedStatus(target.expected, code)) {
-                            Triple("available", true, "Full")
-                        } else {
-                            Triple("rejected", false, "HTTP $code")
-                        }
-                    }
-                    ServiceCheckPreset.SPOTIFY, ServiceCheckPreset.GENERIC -> {
-                        if (code == 403 || code == 451 || lower.contains("not available in your country")) {
-                            Triple("blocked", false, "HTTP $code")
-                        } else if (matchesExpectedStatus(target.expected, code)) {
-                            Triple("available", true, "HTTP $code")
-                        } else {
-                            Triple("rejected", false, "HTTP $code")
-                        }
-                    }
-                }
-            }
-            else -> {
-                return when {
-                    matchesExpectedStatus(target.expected, code) -> Triple("available", true, "HTTP $code")
-                    challenged -> Triple("challenged", false, "CAPTCHA")
-                    code == 403 || code == 451 -> Triple("blocked", false, "HTTP $code")
-                    else -> Triple("rejected", false, "HTTP $code")
-                }
-            }
+            val status = nativeResult.status
+            val details = nativeResult.details?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+            return Triple(status, status == "available", details) to region
         }
+
+        // Minimal HTTP fallback when libqzyrium_mobile.so is unavailable or predates classifyServiceCheck.
+        if (target.kind == "regional" && target.preset == ServiceCheckPreset.NETFLIX && code == 404) {
+            val outcome = if (probeNetflixOriginals(followClient)) {
+                Triple("restricted", false, "Originals only")
+            } else {
+                Triple("blocked", false, "HTTP 404")
+            }
+            return outcome to detectedRegion
+        }
+        val fallback = when {
+            matchesExpectedStatus(target.expected, code) -> Triple("available", true, "HTTP $code")
+            code == 429 -> Triple("challenged", false, "CAPTCHA")
+            code == 403 || code == 451 -> Triple("blocked", false, "HTTP $code")
+            else -> Triple("rejected", false, "HTTP $code")
+        }
+        return fallback to detectedRegion
     }
 
     private fun checkTarget(
@@ -421,23 +299,23 @@ object ServiceCheckRunner {
                 val code = resp.code
                 val finalUrl = resp.request.url.toString()
                 val snippet = runCatching { resp.peekBody(MAX_SNIPPET_BYTES).string() }.getOrDefault("")
-                val lower = snippet.lowercase(Locale.US)
                 val detectedRegion = detectRegionFromResponse(target, snippet, finalUrl)
-                val (kind, ok, statusText) = classifyResponse(
+                val (classified, region) = classifyResponse(
                     followClient = followClient,
                     target = target,
                     code = code,
                     snippet = snippet,
-                    lower = lower,
                     finalUrl = finalUrl,
+                    detectedRegion = detectedRegion,
                 )
+                val (kind, ok, statusText) = classified
                 ServiceCheckResultItem(
                     id = target.id,
                     name = target.name,
                     available = ok,
                     statusKind = kind,
                     statusText = statusText,
-                    region = detectedRegion,
+                    region = region,
                     latencyMs = elapsed,
                 )
             }

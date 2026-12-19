@@ -2,7 +2,10 @@ use super::{err_json, ok_json, parse_optional_json_vec};
 use qzyrium_core::converter::{
     extract_yaml_comment_title, parse_clash_deep_link, parse_metadata, parse_offline_proxies,
 };
-use qzyrium_core::service_check::{default_service_check_targets, remnawave_geocheck_targets};
+use qzyrium_core::models::ServiceCheckTarget;
+use qzyrium_core::service_check::{
+    classify_service_check_response, default_service_check_targets, remnawave_geocheck_targets,
+};
 use qzyrium_core::{convert_subscription, ActiveConfigBuilder, CustomRuleItem};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Value};
@@ -150,4 +153,20 @@ pub fn bridge_service_check_presets() -> String {
         "default": default_service_check_targets(),
     }))
     .unwrap_or_else(|_| r#"{"geocheck":[],"default":[]}"#.to_string())
+}
+
+pub fn bridge_classify_service_check(
+    target_json: &str,
+    status_code: u16,
+    body: &str,
+    final_url: &str,
+    region_hint: &str,
+) -> String {
+    let target: ServiceCheckTarget = match serde_json::from_str(target_json) {
+        Ok(t) => t,
+        Err(e) => return err_json(format!("Invalid target JSON: {e}")),
+    };
+    let hint = (!region_hint.trim().is_empty()).then(|| region_hint.trim().to_ascii_uppercase());
+    let result = classify_service_check_response(&target, status_code, body, final_url, hint);
+    serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_string())
 }

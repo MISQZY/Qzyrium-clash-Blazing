@@ -10,7 +10,7 @@ pub use crate::bridge::*;
 mod jni_exports {
     use crate::bridge::*;
     use jni::objects::{JClass, JString};
-    use jni::sys::{jboolean, jstring};
+    use jni::sys::{jboolean, jint, jstring};
     use jni::JNIEnv;
 
     fn jstr_checked(env: &mut JNIEnv, input: &JString) -> Result<Option<String>, ()> {
@@ -181,6 +181,30 @@ mod jni_exports {
         _: JClass,
     ) -> jstring {
         jni_catch_string!(env, { Some(bridge_service_check_presets()) })
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_classifyServiceCheck(
+        mut env: JNIEnv,
+        _: JClass,
+        target_json: JString,
+        status_code: jint,
+        body: JString,
+        final_url: JString,
+        region_hint: JString,
+    ) -> jstring {
+        jni_catch_string!(env, {
+            let target = jni_str_arg!(env, target_json, "{}");
+            let body_s = jni_str_arg!(env, body);
+            let url_s = jni_str_arg!(env, final_url);
+            let region_s = jni_str_arg!(env, region_hint);
+            let code = u16::try_from(status_code).unwrap_or(0);
+            Some(bridge_classify_service_check(
+                &target, code, &body_s, &url_s, &region_s,
+            ))
+        })
     }
 
     /// # Safety

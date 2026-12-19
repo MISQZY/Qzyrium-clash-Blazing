@@ -12,8 +12,8 @@ mod updater;
 
 pub use config::{
     bridge_build_config, bridge_build_config_with_settings,
-    bridge_build_config_with_settings_result, bridge_convert_subscription,
-    bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
+    bridge_build_config_with_settings_result, bridge_classify_service_check,
+    bridge_convert_subscription, bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
     bridge_parse_subscription_metadata, bridge_service_check_presets, checked_ports,
 };
 pub use globe::bridge_resolve_globe_locations;
@@ -378,5 +378,34 @@ mod tests {
         let oversized = " ".repeat(256 * 1024 + 1);
         let size_err = bridge_validate_custom_theme(&oversized).unwrap_err();
         assert!(size_err.contains("256 KiB"));
+    }
+
+    #[test]
+    fn service_check_classification_bridge_handles_regional_and_content() {
+        let nf_target = r#"{"id":"netflix","name":"Netflix","url":"https://www.netflix.com/title/70143836","expected":"200","kind":"regional","preset":"netflix"}"#;
+        let nf_res: Value = serde_json::from_str(&bridge_classify_service_check(
+            nf_target,
+            404,
+            "",
+            "https://www.netflix.com/title/70143836",
+            "US",
+        ))
+        .expect("valid json");
+        assert_eq!(nf_res["needsNetflixOriginalsProbe"], true);
+        assert_eq!(nf_res["status"], "blocked");
+        assert_eq!(nf_res["region"], "US");
+
+        let yt_target = r#"{"id":"youtube-premium","name":"YouTube","url":"https://www.youtube.com/premium","expected":"200","kind":"regional","preset":"youtube-premium"}"#;
+        let yt_res: Value = serde_json::from_str(&bridge_classify_service_check(
+            yt_target,
+            200,
+            r#"{"countryCode":"nl"} YouTube Premium ad-free"#,
+            "https://www.youtube.com/premium",
+            "",
+        ))
+        .expect("valid json");
+        assert_eq!(yt_res["status"], "available");
+        assert_eq!(yt_res["region"], "NL");
+        assert_eq!(yt_res["needsNetflixOriginalsProbe"], false);
     }
 }

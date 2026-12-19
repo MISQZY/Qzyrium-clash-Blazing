@@ -1,10 +1,21 @@
 use super::presets::matches_service_http_status;
 use crate::models::{ServiceCheckResult, ServiceCheckTarget};
 use reqwest::Client;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Instant;
 
 const MAX_CHECK_BODY_BYTES: usize = 512 * 1024;
+pub const NETFLIX_ORIGINALS_PROBE_URL: &str = "https://www.netflix.com/title/80197526";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassifiedServiceCheck {
+    pub status: String,
+    pub details: Option<String>,
+    pub region: Option<String>,
+    pub needs_netflix_originals_probe: bool,
+}
 
 pub(super) fn unreachable_results(
     targets: &[ServiceCheckTarget],
@@ -79,17 +90,55 @@ pub(super) async fn check_single_target(
     let code = resp.status().as_u16();
     let final_url = resp.url().as_str().to_string();
     let body = read_body_capped(resp).await;
-    let body_lower = body.to_ascii_lowercase();
 
+    let mut classified =
+        classify_service_check_response(target, code, &body, &final_url, region_hint);
+    if classified.needs_netflix_originals_probe {
+        // Probe Netflix Originals title 80197526 to distinguish Originals-only vs Blocked
+        match follow_client.get(NETFLIX_ORIGINALS_PROBE_URL).send().await {
+            Ok(orig_resp) if orig_resp.status().as_u16() == 200 => {
+                classified.status = "restricted".into();
+                classified.details = Some("Originals only".into());
+            }
+            _ => {
+                classified.status = "blocked".into();
+                classified.details = Some("HTTP 404".into());
+            }
+        }
+    }
+
+    ServiceCheckResult {
+        id: target.id.clone(),
+        name: target.name.clone(),
+        status: classified.status,
+        delay: Some(delay),
+        region: classified.region,
+        http_status: Some(code),
+        details: classified.details,
+        ip_info: None,
+    }
+}
+
+/// Pure, non-I/O service-check response classifier shared by Desktop and Mobile (JNI).
+pub fn classify_service_check_response(
+    target: &ServiceCheckTarget,
+    code: u16,
+    body: &str,
+    final_url: &str,
+    region_hint: Option<String>,
+) -> ClassifiedServiceCheck {
+    let body_lower = body.to_ascii_lowercase();
     let kind = target.kind.as_deref().unwrap_or("http");
+    let mut needs_netflix_originals_probe = false;
+
     let (status, details, region) = match kind {
         "content" => {
             if let Some(ref matcher) = target.content {
                 let hay = if matcher.source == "json" {
-                    extract_json_path(&body, matcher.path.as_deref().unwrap_or(""))
+                    extract_json_path(body, matcher.path.as_deref().unwrap_or(""))
                         .unwrap_or_default()
                 } else {
-                    body.clone()
+                    body.to_owned()
                 };
                 let hay_lower = hay.to_ascii_lowercase();
                 let avail_lower = matcher.available.to_ascii_lowercase();
@@ -143,26 +192,15 @@ pub(super) async fn check_single_target(
         "regional" => {
             let preset = target.preset.as_deref().unwrap_or(&target.id);
             if preset == "netflix" && code == 404 {
-                // Probe Netflix Originals title 80197526 to distinguish Originals-only vs Blocked
-                match follow_client
-                    .get("https://www.netflix.com/title/80197526")
-                    .send()
-                    .await
-                {
-                    Ok(orig_resp) if orig_resp.status().as_u16() == 200 => (
-                        "restricted".into(),
-                        Some("Originals only".into()),
-                        region_hint,
-                    ),
-                    _ => ("blocked".into(), Some("HTTP 404".into()), region_hint),
-                }
+                needs_netflix_originals_probe = true;
+                ("blocked".into(), Some("HTTP 404".into()), region_hint)
             } else {
                 classify_regional_response(
                     preset,
                     code,
-                    &body,
+                    body,
                     &body_lower,
-                    &final_url,
+                    final_url,
                     &target.expected,
                     region_hint,
                 )
@@ -189,15 +227,11 @@ pub(super) async fn check_single_target(
         }
     };
 
-    ServiceCheckResult {
-        id: target.id.clone(),
-        name: target.name.clone(),
+    ClassifiedServiceCheck {
         status,
-        delay: Some(delay),
-        region,
-        http_status: Some(code),
         details,
-        ip_info: None,
+        region,
+        needs_netflix_originals_probe,
     }
 }
 
@@ -370,4 +404,76 @@ fn extract_json_path(body: &str, path: &str) -> Option<String> {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ServiceCheckContentMatcher;
+
+    fn regional_target(preset: &str, expected: &str) -> ServiceCheckTarget {
+        ServiceCheckTarget {
+            id: preset.into(),
+            name: preset.into(),
+            url: "https://example.com".into(),
+            expected: expected.into(),
+            kind: Some("regional".into()),
+            preset: Some(preset.into()),
+            content: None,
+        }
+    }
+
+    #[test]
+    fn netflix_404_requests_originals_probe_and_youtube_extracts_region() {
+        let nf = regional_target("netflix", "200");
+        let res = classify_service_check_response(&nf, 404, "", "https://www.netflix.com", None);
+        assert!(res.needs_netflix_originals_probe);
+        assert_eq!(res.status, "blocked");
+
+        let yt = regional_target("youtube-premium", "200");
+        let yt_res = classify_service_check_response(
+            &yt,
+            200,
+            r#"{"countryCode":"de"} YouTube Premium ad-free"#,
+            "https://www.youtube.com/premium",
+            Some("US".into()),
+        );
+        assert_eq!(yt_res.status, "available");
+        assert_eq!(yt_res.region.as_deref(), Some("DE"));
+        assert!(!yt_res.needs_netflix_originals_probe);
+    }
+
+    #[test]
+    fn content_and_http_classification_distinguish_blocked_rejected_unknown() {
+        let content_target = ServiceCheckTarget {
+            id: "api".into(),
+            name: "API".into(),
+            url: "https://example.com/status".into(),
+            expected: "200".into(),
+            kind: Some("content".into()),
+            preset: None,
+            content: Some(ServiceCheckContentMatcher {
+                source: "json".into(),
+                path: Some("data.state".into()),
+                available: "ok".into(),
+                blocked: Some("geo_blocked".into()),
+            }),
+        };
+        assert_eq!(
+            classify_service_check_response(&content_target, 200, r#"{"data":{"state":"ok"}}"#, "", None).status,
+            "available"
+        );
+        assert_eq!(
+            classify_service_check_response(&content_target, 200, r#"{"data":{"state":"geo_blocked"}}"#, "", None).status,
+            "blocked"
+        );
+        assert_eq!(
+            classify_service_check_response(&content_target, 200, r#"{"data":{"state":"other"}}"#, "", None).status,
+            "unknown"
+        );
+        assert_eq!(
+            classify_service_check_response(&content_target, 502, "", "", None).status,
+            "rejected"
+        );
+    }
 }

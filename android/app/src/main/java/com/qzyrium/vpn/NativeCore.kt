@@ -104,6 +104,15 @@ class NativeCore {
         external fun serviceCheckPresets(): String?
 
         @JvmStatic
+        external fun classifyServiceCheck(
+            targetJson: String,
+            statusCode: Int,
+            body: String,
+            finalUrl: String,
+            regionHint: String,
+        ): String?
+
+        @JvmStatic
         external fun validateRule(ruleType: String, payload: String): String?
 
         @JvmStatic
@@ -233,6 +242,29 @@ class NativeCore {
             return runCatching {
                 json.decodeFromString<ServiceCheckPresetsDto>(raw)
             }.getOrNull()
+        }
+
+        fun safeClassifyServiceCheck(
+            target: ServiceCheckTargetDto,
+            statusCode: Int,
+            body: String,
+            finalUrl: String,
+            regionHint: String,
+        ): ClassifiedServiceCheckDto? {
+            if (!isLoaded) return null
+            val raw = try {
+                val targetJson = json.encodeToString(target)
+                classifyServiceCheck(targetJson, statusCode, body, finalUrl, regionHint)
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "classifyServiceCheck failed: ${t.message}")
+                return null
+            }
+            if (raw.isNullOrBlank()) return null
+            return runCatching {
+                json.decodeFromString<ClassifiedServiceCheckDto>(raw)
+            }.getOrNull()?.takeIf { it.status.isNotBlank() }
         }
 
         /**
@@ -748,6 +780,14 @@ data class ServiceCheckTargetDto(
 data class ServiceCheckPresetsDto(
     val geocheck: List<ServiceCheckTargetDto> = emptyList(),
     val default: List<ServiceCheckTargetDto> = emptyList(),
+)
+
+@Serializable
+data class ClassifiedServiceCheckDto(
+    val status: String = "",
+    val details: String? = null,
+    val region: String? = null,
+    val needsNetflixOriginalsProbe: Boolean = false,
 )
 
 @Serializable
