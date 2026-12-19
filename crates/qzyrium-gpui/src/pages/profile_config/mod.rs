@@ -1,0 +1,561 @@
+//! Dedicated ProfileConfigPage ported 1-to-1 from `QzyriumVPN/src/renderer/src/pages/ProfileConfigPage.tsx`.
+//! Handles `NavTab::Dns`, `NavTab::Sniffer`, and `NavTab::Resources` with:
+//! - Back to Settings header + per-section override switch (`null` = inherit vs object = override)
+//! - DNS: DoH Presets (Cloudflare, Google, AdGuard, Quad9), Resilient DNS Fallback, and full Mihomo DNS fields
+//! - Sniffer: full Mihomo Sniffer fields
+//! - Resources: geodata-mode/loader/auto-update + manual Country.mmdb & geosite.dat updates
+//! - Floating SaveBar (Discard + Save & Reload Core).
+
+mod dns;
+mod resources;
+mod sniffer;
+
+use crate::components::{page_spacing, render_switch_visual, spinning_icon};
+use crate::i18n::ActiveI18n;
+use crate::pages::settings::subpage_header;
+use crate::state::{AppState, NavTab};
+use crate::theme::ActiveQzyriumPalette;
+use gpui::{
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::StyledExt;
+use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::scroll::ScrollableElement as _;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveStatus {
+    Idle,
+    Saving,
+    Saved,
+    Failed,
+}
+
+pub struct ProfileConfigPageView {
+    status: SaveStatus,
+    save_generation: u64,
+    state: Entity<AppState>,
+    loaded_tab: Option<NavTab>,
+    dirty: bool,
+    // DNS draft
+    dns_override: bool,
+    dns_enable: bool,
+    dns_enhanced_mode: String,
+    dns_ipv6: bool,
+    dns_prefer_h3: bool,
+    dns_use_hosts: bool,
+    dns_use_system_hosts: bool,
+    dns_respect_rules: bool,
+    dns_listen_input: Entity<InputState>,
+    dns_fakeip_range_input: Entity<InputState>,
+    dns_fakeip_range6_input: Entity<InputState>,
+    dns_ipv6_timeout_input: Entity<InputState>,
+    dns_fakeip_filter_mode: String,
+    dns_cache_algorithm: String,
+    dns_default_ns_input: Entity<TextareaState>,
+    dns_nameserver_input: Entity<TextareaState>,
+    dns_proxy_server_ns_input: Entity<TextareaState>,
+    dns_direct_ns_input: Entity<TextareaState>,
+    dns_fallback_input: Entity<TextareaState>,
+    dns_fakeip_filter_input: Entity<TextareaState>,
+    resilient_dns: bool,
+    fallback_dns_input: Entity<TextareaState>,
+    // Sniffer draft
+    sniffer_override: bool,
+    sniffer_enable: bool,
+    sniffer_parse_pure_ip: bool,
+    sniffer_override_dest: bool,
+    sniffer_force_dns_mapping: bool,
+    sniffer_force_domain_input: Entity<TextareaState>,
+    sniffer_skip_domain_input: Entity<TextareaState>,
+    sniffer_skip_src_input: Entity<TextareaState>,
+    sniffer_skip_dst_input: Entity<TextareaState>,
+    // Resources draft
+    res_override: bool,
+    res_geodata_mode: bool,
+    res_geodata_loader: String,
+    res_geo_auto_update: bool,
+    res_geo_interval_input: Entity<InputState>,
+    res_store_selected: bool,
+    res_store_fake_ip: bool,
+    res_geox_mmdb_input: Entity<InputState>,
+    res_geox_geoip_input: Entity<InputState>,
+    res_geox_geosite_input: Entity<InputState>,
+    _subs: Vec<Subscription>,
+    initial_text: Vec<String>,
+}
+
+impl ProfileConfigPageView {
+    pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sub = cx.observe(&state, |_, _, cx| cx.notify());
+        let mut page = Self {
+            state,
+            loaded_tab: None,
+            dirty: false,
+            status: SaveStatus::Idle,
+            save_generation: 0,
+            dns_override: false,
+            dns_enable: true,
+            dns_enhanced_mode: "fake-ip".into(),
+            dns_ipv6: false,
+            dns_prefer_h3: false,
+            dns_use_hosts: true,
+            dns_use_system_hosts: true,
+            dns_respect_rules: false,
+            dns_listen_input: cx.new(|cx| InputState::new(window, cx).placeholder("0.0.0.0:1053")),
+            dns_fakeip_range_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("198.18.0.1/16")),
+            dns_fakeip_range6_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("fc00::/18")),
+            dns_ipv6_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("300")),
+            dns_fakeip_filter_mode: "blacklist".into(),
+            dns_cache_algorithm: "lru".into(),
+            dns_default_ns_input: cx
+                .new(|cx| TextareaState::new(window, cx).placeholder("1.1.1.1\n8.8.8.8")),
+            dns_nameserver_input: cx.new(|cx| {
+                TextareaState::new(window, cx).placeholder(
+                    "https://dns.cloudflare.com/dns-query\nhttps://dns.google/dns-query",
+                )
+            }),
+            dns_proxy_server_ns_input: cx.new(|cx| {
+                TextareaState::new(window, cx).placeholder("https://dns.cloudflare.com/dns-query")
+            }),
+            dns_direct_ns_input: cx.new(|cx| TextareaState::new(window, cx).placeholder("system")),
+            dns_fallback_input: cx.new(|cx| {
+                TextareaState::new(window, cx).placeholder("https://dns.quad9.net/dns-query")
+            }),
+            dns_fakeip_filter_input: cx
+                .new(|cx| TextareaState::new(window, cx).placeholder("*.lan\n+.local")),
+            resilient_dns: false,
+            fallback_dns_input: cx
+                .new(|cx| TextareaState::new(window, cx).placeholder("77.88.8.8")),
+            sniffer_override: false,
+            sniffer_enable: true,
+            sniffer_parse_pure_ip: true,
+            sniffer_override_dest: true,
+            sniffer_force_dns_mapping: true,
+            sniffer_force_domain_input: cx
+                .new(|cx| TextareaState::new(window, cx).placeholder("+.v2ex.com")),
+            sniffer_skip_domain_input: cx
+                .new(|cx| TextareaState::new(window, cx).placeholder("Mijia Cloud")),
+            sniffer_skip_src_input: cx
+                .new(|cx| TextareaState::new(window, cx).placeholder("192.168.1.0/24")),
+            sniffer_skip_dst_input: cx
+                .new(|cx| TextareaState::new(window, cx).placeholder("192.168.0.0/16")),
+            res_override: false,
+            res_geodata_mode: true,
+            res_geodata_loader: "memconservative".into(),
+            res_geo_auto_update: true,
+            res_geo_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("24")),
+            res_store_selected: true,
+            res_store_fake_ip: true,
+            res_geox_mmdb_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(
+                    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
+                )
+            }),
+            res_geox_geoip_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(
+                    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat",
+                )
+            }),
+            res_geox_geosite_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(
+                    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
+                )
+            }),
+            _subs: vec![sub],
+            initial_text: Vec::new(),
+        };
+        for input in page.inputs() {
+            page._subs.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+        }
+        for input in page.lists() {
+            page._subs.push(cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }));
+        }
+        page
+    }
+
+    fn inputs(&self) -> [Entity<InputState>; 8] {
+        [
+            self.dns_listen_input.clone(),
+            self.dns_fakeip_range_input.clone(),
+            self.dns_fakeip_range6_input.clone(),
+            self.dns_ipv6_timeout_input.clone(),
+            self.res_geo_interval_input.clone(),
+            self.res_geox_mmdb_input.clone(),
+            self.res_geox_geoip_input.clone(),
+            self.res_geox_geosite_input.clone(),
+        ]
+    }
+
+    fn lists(&self) -> [Entity<TextareaState>; 11] {
+        [
+            self.dns_default_ns_input.clone(),
+            self.dns_nameserver_input.clone(),
+            self.dns_proxy_server_ns_input.clone(),
+            self.dns_direct_ns_input.clone(),
+            self.dns_fallback_input.clone(),
+            self.dns_fakeip_filter_input.clone(),
+            self.fallback_dns_input.clone(),
+            self.sniffer_force_domain_input.clone(),
+            self.sniffer_skip_domain_input.clone(),
+            self.sniffer_skip_src_input.clone(),
+            self.sniffer_skip_dst_input.clone(),
+        ]
+    }
+
+    fn text_values(&self, cx: &App) -> Vec<String> {
+        self.inputs()
+            .iter()
+            .map(|input| input.read(cx).value().to_string())
+            .chain(
+                self.lists()
+                    .iter()
+                    .map(|input| input.read(cx).value().to_string()),
+            )
+            .collect()
+    }
+
+    fn load_from_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.status = SaveStatus::Idle;
+        self.save_generation += 1;
+        let s = self.state.read(cx).settings.clone();
+        let k = &s["kernel"];
+
+        self.load_dns_from_kernel(k, window, cx);
+        self.load_sniffer_from_kernel(k, window, cx);
+        self.load_resources_from_kernel(k, window, cx);
+
+        self.initial_text = self.text_values(cx);
+        self.dirty = false;
+    }
+
+    fn save_current_tab(&mut self, tab: NavTab, cx: &mut Context<Self>) {
+        if self.status == SaveStatus::Saving {
+            return;
+        }
+        let mut patch = match tab {
+            NavTab::Dns => self.build_dns_patch(cx),
+            NavTab::Sniffer => self.build_sniffer_patch(cx),
+            _ => self.build_resources_patch(cx),
+        };
+
+        // The settings store replaces these objects wholesale. Keep keys managed by
+        // other editors, but allow a user to explicitly clear a list in this form.
+        let section = tab.id();
+        if let Some(fields) = patch["kernel"][section].as_object_mut() {
+            if let Some(existing) = self.state.read(cx).settings["kernel"][section].as_object() {
+                let editable_lists: &[&str] = match tab {
+                    NavTab::Dns => &[
+                        "default-nameserver",
+                        "nameserver",
+                        "proxy-server-nameserver",
+                        "direct-nameserver",
+                        "fallback",
+                        "fake-ip-filter",
+                        "fake-ip-range6",
+                        "ipv6-timeout",
+                    ],
+                    NavTab::Sniffer => &[
+                        "force-domain",
+                        "skip-domain",
+                        "skip-src-address",
+                        "skip-dst-address",
+                    ],
+                    _ => &["geox-url"],
+                };
+                for (key, value) in existing {
+                    if !editable_lists.contains(&key.as_str()) && !fields.contains_key(key) {
+                        fields.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        let submitted = self.text_values(cx);
+        self.dirty = false;
+        self.status = SaveStatus::Saving;
+        self.save_generation += 1;
+        let generation = self.save_generation;
+        let page = cx.weak_entity();
+        self.state.update(cx, |s, cx| {
+            s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
+                if saved {
+                    s.reload_core_if_running(cx);
+                }
+                let _ = page.update(cx, |this, cx| {
+                    if this.save_generation != generation {
+                        return;
+                    }
+                    if saved {
+                        // Only the submitted fields are clean. Keep edits made during the write.
+                        this.initial_text = submitted;
+                        this.status = SaveStatus::Saved;
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(1200))
+                                .await;
+                            let _ = this.update(cx, |page, cx| {
+                                if page.save_generation == generation {
+                                    page.status = SaveStatus::Idle;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .detach();
+                    } else {
+                        this.dirty = true;
+                        this.status = SaveStatus::Failed;
+                    }
+                    cx.notify();
+                });
+            });
+        });
+        cx.notify();
+    }
+}
+
+impl Render for ProfileConfigPageView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (padding, gap) = page_spacing(window);
+        let p = cx.palette().clone();
+        let tab = self.state.read(cx).active_tab;
+        if self.loaded_tab != Some(tab) {
+            self.loaded_tab = Some(tab);
+            self.load_from_settings(window, cx);
+        }
+
+        let title = cx.t("common", tab.id());
+        let override_on = match tab {
+            NavTab::Dns => self.dns_override,
+            NavTab::Sniffer => self.sniffer_override,
+            _ => self.res_override,
+        };
+        let dirty = self.dirty || self.text_values(cx) != self.initial_text;
+        let st_back = self.state.clone();
+
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(padding)
+            .gap(gap)
+            .child(subpage_header(
+                &p,
+                title.clone(),
+                cx.t("networksettings", "backToSettings"),
+                move |cx| {
+                    st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
+                },
+            ))
+            // Scrollable section body with visual scrollbar and large-screen centered max-width
+            .child(
+                div()
+                    .id("pc-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.0))
+                    .when_some(crate::components::page_content_max_width(window), |c, mw| {
+                        c.w_full().max_w(mw).mx_auto()
+                    })
+                    // Override toggle banner (allows enabling OR disabling section override)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .p(px(14.0))
+                            .rounded(px(10.0))
+                            .bg(p.muted.opacity(0.78))
+                            .border_1()
+                            .border_color(p.border)
+                            .text_xs()
+                            .text_color(p.muted_foreground)
+                            .when(!override_on, |el| {
+                                el.child(cx.t("networksettings", "subscriptionSettingsHint"))
+                            })
+                            .child(
+                                div()
+                                    .when(!override_on, |el| el.mt(px(8.)))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .id("pc-toggle-override")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                match tab {
+                                                    NavTab::Dns => {
+                                                        this.dns_override = !this.dns_override
+                                                    }
+                                                    NavTab::Sniffer => {
+                                                        this.sniffer_override =
+                                                            !this.sniffer_override
+                                                    }
+                                                    _ => this.res_override = !this.res_override,
+                                                }
+                                                this.dirty = true;
+                                                cx.notify();
+                                            }))
+                                            .child(render_switch_visual(override_on, &p)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(p.foreground)
+                                            .font_medium()
+                                            .child(cx.t_args(
+                                                "networksettings",
+                                                "overrideSection",
+                                                &[("name", &title)],
+                                            )),
+                                    ),
+                            ),
+                    )
+                    // DNS Section
+                    .when(tab == NavTab::Dns, |col| {
+                        self.append_dns_section(col, &p, override_on, cx)
+                    })
+                    // Sniffer Section
+                    .when(tab == NavTab::Sniffer && self.sniffer_override, |col| {
+                        self.append_sniffer_section(col, &p, cx)
+                    })
+                    // Resources Section
+                    .when(tab == NavTab::Resources, |col| {
+                        self.append_resources_section(col, &p, cx)
+                    })
+                    .overflow_y_scrollbar(),
+            )
+            // Floating SaveBar
+            .when(dirty || self.status != SaveStatus::Idle, |page| {
+                let busy = self.status == SaveStatus::Saving;
+                let (key, icon, color) = match self.status {
+                    SaveStatus::Saving => ("saving", "loader-circle", p.primary),
+                    SaveStatus::Failed => (
+                        "changesCouldNotBeAppliedCheckTheErrorAbove",
+                        "triangle-alert",
+                        p.destructive,
+                    ),
+                    SaveStatus::Saved if !dirty => ("changesSaved", "circle-check", p.success),
+                    _ => ("unsavedChangesNotice", "triangle-alert", p.warning),
+                };
+                let bar = div()
+                    .relative()
+                    .w_full()
+                    .max_w(px(896.0))
+                    .mx_auto()
+                    .min_h(px(52.0))
+                    .flex_shrink_0()
+                    .px(px(24.))
+                    .py(px(14.))
+                    .rounded(px(16.))
+                    .bg(p.card.opacity(0.96))
+                    .border_1()
+                    .border_color(if self.status == SaveStatus::Failed {
+                        p.destructive.opacity(0.55)
+                    } else {
+                        p.border.opacity(0.75)
+                    })
+                    .shadow_xl()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(spinning_icon("saving", icon, busy, px(16.), color))
+                    .child(
+                        div()
+                            .min_w(px(0.))
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_semibold()
+                            .text_color(if self.status == SaveStatus::Failed {
+                                p.destructive
+                            } else {
+                                p.foreground
+                            })
+                            .child(cx.t("networksettings", key)),
+                    )
+                    .when(dirty && !busy, |el| {
+                        el.child(
+                            div()
+                                .id("pc-discard")
+                                .px(px(12.))
+                                .h(px(32.))
+                                .flex()
+                                .items_center()
+                                .rounded(px(8.))
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .cursor_pointer()
+                                .hover(move |el| el.bg(p.muted).text_color(p.foreground))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.load_from_settings(window, cx);
+                                    cx.notify();
+                                }))
+                                .child(cx.t("networksettings", "discard")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("pc-save")
+                            .px(px(16.))
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded(px(8.))
+                            .text_xs()
+                            .font_semibold()
+                            .when(dirty && !busy, |el| {
+                                el.bg(p.primary)
+                                    .text_color(p.primary_foreground)
+                                    .cursor_pointer()
+                                    .hover(move |el| el.bg(p.primary.opacity(0.88)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.save_current_tab(tab, cx)
+                                    }))
+                            })
+                            .when(!dirty || busy, |el| {
+                                el.bg(p.secondary)
+                                    .text_color(p.secondary_foreground)
+                                    .opacity(0.5)
+                            })
+                            .child(spinning_icon(
+                                "saving-button",
+                                if busy { "loader-circle" } else { "save" },
+                                busy,
+                                px(14.),
+                                if busy || !dirty {
+                                    p.secondary_foreground
+                                } else {
+                                    p.primary_foreground
+                                },
+                            ))
+                            .child(cx.t(
+                                "networksettings",
+                                if busy { "saving" } else { "saveChanges" },
+                            )),
+                    );
+                let wrapper = div().flex().justify_center().w_full().flex_shrink_0();
+                if crate::components::reduced_motion() {
+                    page.child(wrapper.child(bar))
+                } else {
+                    use gpui::AnimationExt;
+                    page.child(wrapper.child(bar.with_animation(
+                        "config-save-enter",
+                        gpui::Animation::new(std::time::Duration::from_millis(200)),
+                        |bar, t| bar.opacity(crate::components::cubic_bezier(t, 0., 0., 0.2, 1.)),
+                    )))
+                }
+            })
+    }
+}

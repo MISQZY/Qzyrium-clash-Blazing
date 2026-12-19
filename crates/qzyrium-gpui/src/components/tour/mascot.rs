@@ -1,0 +1,366 @@
+//! Exact vector Cyber-Glitch Cat Mascot (`TourMascot.tsx` 8 poses + theme-adaptive SVG colors).
+
+use crate::theme::{QzyriumPalette, ThemeModeKind};
+use gpui::{Image, ImageFormat, IntoElement, ObjectFit, ParentElement, Rgba, Styled, StyledImage, div, img, px};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MascotPose {
+    Smirk,
+    Navigate,
+    File,
+    Cool,
+    Guard,
+    Power,
+    Confused,
+    Peace,
+}
+
+fn mix_rgb(base: (u8, u8, u8), primary: (u8, u8, u8), primary_weight: f32) -> String {
+    let w = primary_weight.clamp(0.0, 1.0);
+    let r = (base.0 as f32 * (1.0 - w) + primary.0 as f32 * w).round() as u8;
+    let g = (base.1 as f32 * (1.0 - w) + primary.1 as f32 * w).round() as u8;
+    let b = (base.2 as f32 * (1.0 - w) + primary.2 as f32 * w).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", r, g, b)
+}
+
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn build_mascot_svg(
+    primary_rgb: (u8, u8, u8),
+    is_dark: bool,
+    pose: MascotPose,
+    mascot_name: &str,
+) -> String {
+    let cur = format!(
+        "#{:02x}{:02x}{:02x}",
+        primary_rgb.0, primary_rgb.1, primary_rgb.2
+    );
+    let (fur_top, fur_bottom, paws, tag, ink, edge, visor, eye_white, glitch) = if is_dark {
+        (
+            mix_rgb((0x16, 0x10, 0x2a), primary_rgb, 0.06),
+            "#08060e".to_string(),
+            "#0e0a18".to_string(),
+            "#12101e".to_string(),
+            "#040208".to_string(),
+            mix_rgb((0xd3, 0xd9, 0xf2), primary_rgb, 0.65),
+            "#0c0816".to_string(),
+            mix_rgb((0xf0, 0xe6, 0xff), primary_rgb, 0.20),
+            mix_rgb((0x8c, 0xdd, 0xf8), primary_rgb, 0.45),
+        )
+    } else {
+        (
+            mix_rgb((0xff, 0xff, 0xff), primary_rgb, 0.07),
+            mix_rgb((0xd7, 0xdf, 0xeb), primary_rgb, 0.13),
+            mix_rgb((0xee, 0xf1, 0xf8), primary_rgb, 0.09),
+            "#f9fafc".to_string(),
+            "#222532".to_string(),
+            mix_rgb((0x35, 0x39, 0x4a), primary_rgb, 0.50),
+            mix_rgb((0xc5, 0xce, 0xdc), primary_rgb, 0.15),
+            mix_rgb((0xff, 0xff, 0xff), primary_rgb, 0.07),
+            mix_rgb((0x54, 0x7b, 0xb8), primary_rgb, 0.45),
+        )
+    };
+
+    const HEAD: &str = "M31 88 21 80 32 75 25 19 67 43 79 35 78 42 100 35 111 40 126 33 124 43 180 23 169 75 182 81 172 89 186 94 169 101 178 108 161 114 165 125 144 127 Q99 150 55 129 L37 131 41 118 24 116 32 105 17 101Z";
+    const BODY: &str = "M65 128 58 144 65 145 53 162 60 161 48 187 58 184 52 205 Q97 219 152 205 L146 190 155 192 146 167 151 170 140 145 145 146 133 127Z";
+
+    let tired = pose == MascotPose::Peace;
+    let (eye_l, eye_r) = match pose {
+        MascotPose::Confused => (
+            "M48 90 Q67 80 86 92 Q87 119 65 116 48 113 48 90Z",
+            "M113 96 153 86 Q150 111 132 112 119 111 113 96Z",
+        ),
+        MascotPose::Guard | MascotPose::Power => (
+            "M47 87 87 99 Q80 119 62 109 51 104 47 87Z",
+            "M112 99 153 87 Q149 111 132 111 119 110 112 99Z",
+        ),
+        MascotPose::Peace | MascotPose::Navigate => (
+            "M47 96 87 99 Q81 118 62 112 51 109 47 96Z",
+            "M112 100 153 94 Q148 115 130 113 119 111 112 100Z",
+        ),
+        _ => (
+            "M47 86 87 96 Q79 118 61 109 49 103 47 86Z",
+            "M112 96 153 84 Q150 110 131 110 118 108 112 96Z",
+        ),
+    };
+
+    let tilt: i32 = match pose {
+        MascotPose::Confused => 9,
+        MascotPose::Smirk => -6,
+        MascotPose::Navigate => -4,
+        MascotPose::Peace => 5,
+        _ => 0,
+    };
+
+    let tail_d = if tired {
+        "M146 201Q187 214 185 184L179 176 173 183Q182 206 151 190Z"
+    } else {
+        "M148 198Q194 201 187 161L179 149 183 143 168 152 174 168Q184 190 150 183Z"
+    };
+
+    let body_transform = if tired {
+        r#" transform="rotate(4 100 180)""#
+    } else {
+        ""
+    };
+
+    let default_paws = if pose != MascotPose::Navigate {
+        format!(
+            r#"<g>
+<path d="M62 176Q54 180 53 201L50 207Q64 217 85 210L86 190 78 177 74 182 70 174Z" fill="{paws}" stroke="{edge}" stroke-width="1.6"/>
+<path d="M124 184 131 175 136 180 140 176Q152 184 150 202L154 207Q140 217 119 210Z" fill="{paws}" stroke="{edge}" stroke-width="1.6"/>
+<path d="m62 201-1 8m9-7v9m62-10-1 8m9-7 1 9" stroke="{edge}" stroke-width="1.3" opacity="0.65"/>
+</g>"#
+        )
+    } else {
+        String::new()
+    };
+
+    let head_transform = if pose == MascotPose::Navigate {
+        format!("translate(0 7) rotate({tilt} 100 98)")
+    } else {
+        format!("rotate({tilt} 100 98)")
+    };
+
+    let brows_d = match pose {
+        MascotPose::Guard => "m46 81 42 13m23 0 43-13",
+        MascotPose::Confused => "m48 81 37-2m28 10 41-12",
+        _ => "m46 82 41 10m25 0 42-12",
+    };
+
+    let mouth_d = match pose {
+        MascotPose::Confused => "M96 130q6-4 11 0",
+        MascotPose::Peace => "M94 129h13",
+        _ => "M94 128q9 5 17-4l-2 8",
+    };
+
+    let fang = if !tired && pose != MascotPose::Confused {
+        format!(r#"<path d="m105 128 5-2-2 6z" fill="{eye_white}"/>"#)
+    } else {
+        String::new()
+    };
+
+    let sunglasses = if pose == MascotPose::Cool {
+        format!(
+            r#"<g>
+<path d="m42 84 49 8-4 23-35-8zm66 8 50-10-9 26-35 7z" fill="{ink}" stroke="{cur}" stroke-width="2"/>
+<path d="m89 95 20-1m-65-8-8-2m121 0 9-4" stroke="{cur}" stroke-width="3"/>
+<path d="m54 92 15 3m-11 1 16 3m48-4 15-3m-11 7 15-3" stroke="{eye_white}" stroke-width="3"/>
+</g>"#
+        )
+    } else {
+        String::new()
+    };
+
+    let pose_prop = match pose {
+        MascotPose::Navigate => format!(
+            r#"<g>
+<path d="m49 171 104-2 7 7-2 32-111 2-5-7 1-26z" fill="{tag}" stroke="{cur}" stroke-width="1.8"/>
+<path d="m49 178 103-2m-98 27 96-2" stroke="{edge}" stroke-width="1" opacity="0.55"/>
+<path d="M61 166Q55 156 65 155Q77 153 83 164L85 175Q72 183 58 176Z" fill="{paws}" stroke="{edge}" stroke-width="1.6"/>
+<path d="M123 164Q128 153 140 154Q151 155 145 167L148 175Q134 183 120 175Z" fill="{paws}" stroke="{edge}" stroke-width="1.6"/>
+<path d="m66 169-1 7m9-8v8m56-7v7m9-7 1 6" fill="none" stroke="{edge}" stroke-width="1.2"/>
+<path d="M84 192h31m-11-9 11 9-11 10" fill="none" stroke="{cur}" stroke-width="2.7" stroke-linejoin="miter"/>
+<path d="M48 188h6m93 11h10" stroke="{glitch}" stroke-width="2"/>
+</g>"#
+        ),
+        MascotPose::File => format!(
+            r#"<g transform="rotate(-9 105 179)">
+<path d="M76 155h44l13 14v34H76Z" fill="{tag}" stroke="{cur}" stroke-width="1.8"/>
+<path d="M119 156v14h13m-46 9 6 4-6 4m14 0h13m-27 8h29" fill="none" stroke="{cur}" stroke-width="2"/>
+<path d="M70 174q-9-4-12 5t12 12l11-4-1-11zm67-1q11-1 12 8t-17 10l-8-4 2-11z" fill="{paws}" stroke="{edge}" stroke-width="1.6"/>
+</g>"#
+        ),
+        MascotPose::Guard => format!(
+            r#"<g>
+<path d="m87 158 26-7 26 7-3 24q-7 14-23 22-20-9-26-22z" fill="{tag}" stroke="{cur}" stroke-width="2"/>
+<path d="m94 164 19-5 18 5-2 16q-4 10-16 16-13-7-17-16z" fill="{cur}" opacity="0.15"/>
+<path d="m102 175 8 8 15-16" stroke="{cur}" stroke-width="3" fill="none"/>
+<path d="M82 175q-15-6-17 6t23 11m52-17q13-6 15 6t-20 11" fill="{paws}" stroke="{edge}" stroke-width="1.6"/>
+</g>"#
+        ),
+        MascotPose::Power => format!(
+            r#"<g>
+<circle cx="112" cy="178" r="23" fill="{tag}" stroke="{cur}" stroke-width="1.8"/>
+<path d="M103 167a14 14 0 1 0 18 0m-9-9v18" fill="none" stroke="{cur}" stroke-width="3"/>
+<path d="M64 179q4-12 20-6l18 10-4 10-22-1Z" fill="{paws}" stroke="{edge}" stroke-width="1.7"/>
+<path d="m148 152 8-9-1 11 8-2-10 13 1-12z" fill="{glitch}"/>
+</g>"#
+        ),
+        MascotPose::Confused => format!(
+            r#"<g>
+<path d="M64 172q-13-10-22-7l-8 6 7 8 21 4m77-11q13-10 22-7l8 6-7 8-21 4" fill="{paws}" stroke="{edge}" stroke-width="1.7"/>
+<path d="M167 39q-2-12 8-12 10 0 8 8-1 5-8 7v6m0 7v3" fill="none" stroke="{cur}" stroke-width="2.7"/>
+</g>"#
+        ),
+        MascotPose::Peace => format!(
+            r#"<g>
+<path d="M137 182q10-5 12-22l-3-16q1-6 5-2l7 13 6-21q3-6 6-1l-1 23 8-5 6 6-8 13-8 4q-3 17-20 21Z" fill="{paws}" stroke="{edge}" stroke-width="1.7"/>
+<path d="m157 163 14 6m-8-21 5 1" stroke="{cur}" stroke-width="1.5"/>
+</g>"#
+        ),
+        _ => String::new(),
+    };
+
+    let crown = if matches!(pose, MascotPose::Smirk | MascotPose::Cool | MascotPose::Peace) {
+        format!(
+            r#"<path d="m79 25-2-17 12 10 9-16 8 15 15-9-6 18-20 3z" fill="none" stroke="{cur}" stroke-width="1.8" transform="rotate(-9 99 16)"/>"#
+        )
+    } else {
+        String::new()
+    };
+
+    let safe_name = escape_xml(mascot_name);
+
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="440" viewBox="0 0 200 220">
+<defs>
+<linearGradient id="fur" x1="0" y1="0" x2="0.8" y2="1"><stop offset="0" stop-color="{fur_top}"/><stop offset="1" stop-color="{fur_bottom}"/></linearGradient>
+<linearGradient id="ear" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{glitch}"/><stop offset="0.55" stop-color="{cur}"/><stop offset="1" stop-color="{fur_bottom}"/></linearGradient>
+<pattern id="noise" width="43" height="37" patternUnits="userSpaceOnUse">
+<path d="M0 4h18m9 2h12M8 19h27m-6 3h14M0 33h11" stroke="{cur}" stroke-width="0.6" opacity="0.22"/>
+<path d="M4 6h7v2H4zm22 20h10v2H26z" fill="{glitch}" opacity="0.22"/>
+<text x="8" y="15" font-size="5" font-family="Consolas, monospace" fill="{cur}" opacity="0.18">0101</text>
+</pattern>
+<pattern id="scan" width="4" height="3" patternUnits="userSpaceOnUse"><path d="M0 0h4" stroke="{ink}" opacity="0.13" stroke-width="0.5"/></pattern>
+<clipPath id="head-c"><path d="{HEAD}"/></clipPath>
+<clipPath id="body-c"><path d="{BODY}"/></clipPath>
+<clipPath id="eye-0"><path d="{eye_l}"/></clipPath>
+<clipPath id="eye-1"><path d="{eye_r}"/></clipPath>
+</defs>
+<ellipse cx="103" cy="213" rx="79" ry="5" fill="{cur}" opacity="0.12"/>
+<path d="{tail_d}" fill="url(#fur)" stroke="{edge}" stroke-width="2"/>
+<path d="m177 161 9 3m-10 2 11 3" stroke="{glitch}" stroke-width="2"/>
+<g{body_transform}>
+<path d="{BODY}" fill="url(#fur)" stroke="{edge}" stroke-width="2"/>
+<path d="{BODY}" fill="url(#noise)"/>
+<g clip-path="url(#body-c)">
+<path d="m61 140 20 7-12 11 28-8-11 17 21-12 25 14-5-17 23 8" fill="{paws}" opacity="0.7"/>
+<path d="M50 183h27v3H47m94-20h17v4h-24M57 202h23v2H55" fill="{cur}" opacity="0.7"/>
+<path d="M63 150h9m40 44h24m-60 6h12" stroke="{glitch}" stroke-width="2"/>
+</g>
+{default_paws}
+</g>
+<g transform="{head_transform}">
+<path d="{HEAD}" transform="translate(-1.8 1)" fill="none" stroke="{glitch}" stroke-width="2.3" opacity="0.75"/>
+<path d="{HEAD}" transform="translate(1.6 -0.6)" fill="none" stroke="{cur}" stroke-width="2.2" opacity="0.8"/>
+<path d="{HEAD}" fill="url(#fur)" stroke="{edge}" stroke-width="1.6"/>
+<path d="m32 29 30 22-25 16zm139 4-34 20 27 15z" fill="url(#ear)"/>
+<path d="m33 31 5 31 12-9m118-18-5 29-11-9" stroke="{eye_white}" stroke-width="1.3" fill="none" opacity="0.7"/>
+<g clip-path="url(#head-c)">
+<path d="{HEAD}" fill="url(#noise)"/>
+<path d="M20 56h24v4H20m-2 28h29v3H18m136-39h31v4h-27m-4 52h30v3h-30M30 113h27v4H28M91 39h16v3H91" fill="{cur}" opacity="0.8"/>
+<path d="M27 62h18m-20 2h8m124-5h19m-23 38h29m-29 3h13M29 118h20" stroke="{glitch}" stroke-width="2.1"/>
+<path d="m41 42 7 5-6 4 12 5-14 4m124-10-10 5 10 4-13 3" fill="{eye_white}" opacity="0.6"/>
+</g>
+<g>
+<path d="{eye_l}" fill="{eye_white}" stroke="{ink}" stroke-width="2"/>
+<g clip-path="url(#eye-0)">
+<ellipse cx="72" cy="98" rx="8" ry="14" fill="{cur}"/>
+<ellipse cx="73" cy="98" rx="2.8" ry="11" fill="{ink}"/>
+<path d="M67 94v4" stroke="#ffffff" stroke-width="2"/>
+<path d="{eye_l}" fill="url(#scan)"/>
+</g>
+</g>
+<g>
+<path d="{eye_r}" fill="{eye_white}" stroke="{ink}" stroke-width="2"/>
+<g clip-path="url(#eye-1)">
+<ellipse cx="132" cy="98" rx="8" ry="14" fill="{cur}"/>
+<ellipse cx="133" cy="98" rx="2.8" ry="11" fill="{ink}"/>
+<path d="M127 94v4" stroke="#ffffff" stroke-width="2"/>
+<path d="{eye_r}" fill="url(#scan)"/>
+</g>
+</g>
+<path d="{brows_d}" stroke="{edge}" stroke-width="2.5"/>
+<path d="m96 115 7 2-4 4z" fill="{cur}"/>
+<path d="{mouth_d}" fill="none" stroke="{edge}" stroke-width="1.8"/>
+{fang}
+<path d="M48 112 16 106m30 11-33 6m143-10 31-8m-30 13 30 9" fill="none" stroke="{edge}" stroke-width="1.3"/>
+<path d="M43 71q-9 2-8 8m1-3q-8 4-4 10" fill="none" stroke="{glitch}" stroke-width="2"/>
+{sunglasses}
+<path d="m57 131 88-3-7 12-74 6z" fill="{visor}" stroke="{edge}" stroke-width="1.5"/>
+<path d="m68 132 9-1 1 11-9 1zm61-3 8-1-1 11-9 1z" fill="{paws}" stroke="{edge}"/>
+<path d="m80 140 44-2 2 15-45 2z" fill="{tag}" stroke="{cur}" stroke-width="1.3"/>
+<text x="103" y="150" transform="rotate(-3 103 150)" text-anchor="middle" font-size="8" font-weight="700" font-family="Segoe UI, sans-serif" fill="{cur}">{safe_name}</text>
+</g>
+{pose_prop}
+{crown}
+<g fill="{cur}"><path d="M15 69h13v3H15m-7 24h16v2H8m161-40h18v3h-18m-11 62h24v2h-24M23 193h19v2H23m124 11h26v2h-26"/><path d="M20 74h4v4h-4m159 20h5v5h-5M31 182h5v5h-5" opacity="0.7"/></g>
+<path d="M12 71h10m153-11h17m-15 68h12M22 198h16m104 14h27" stroke="{glitch}" stroke-width="2" opacity="0.8"/>
+</svg>"##
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MascotCacheKey {
+    rgb: (u8, u8, u8),
+    is_dark: bool,
+    pose: MascotPose,
+    name: String,
+}
+
+fn cached_mascot_image(
+    p: &QzyriumPalette,
+    pose: MascotPose,
+    mascot_name: &str,
+) -> Arc<Image> {
+    static CACHE: OnceLock<Mutex<HashMap<MascotCacheKey, Arc<Image>>>> = OnceLock::new();
+    let rgba: Rgba = p.primary.into();
+    let rgb = (
+        (rgba.r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgba.g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgba.b * 255.0).round().clamp(0.0, 255.0) as u8,
+    );
+    let is_dark = p.mode == ThemeModeKind::Dark;
+    let key = MascotCacheKey {
+        rgb,
+        is_dark,
+        pose,
+        name: mascot_name.to_string(),
+    };
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.get(&key) {
+        return existing.clone();
+    }
+    if guard.len() > 64 {
+        guard.clear();
+    }
+    let svg = build_mascot_svg(rgb, is_dark, pose, mascot_name);
+    let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
+    guard.insert(key, image.clone());
+    image
+}
+
+/// Render the exact Electron Cyber-Glitch Cat Tour Mascot (`TourMascot.tsx`) with theme-adaptive
+/// colors, 8 dynamic poses, and localized collar tag (`Цифрик` / `Qzy`).
+pub fn render_tour_mascot(
+    p: &QzyriumPalette,
+    pose: MascotPose,
+    mascot_name: &str,
+    height_px: f32,
+) -> impl IntoElement {
+    let image = cached_mascot_image(p, pose, mascot_name);
+    let width_px = height_px * (200.0 / 220.0);
+    div()
+        .flex_shrink_0()
+        .w(px(width_px))
+        .h(px(height_px))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            img(image)
+                .w(px(width_px))
+                .h(px(height_px))
+                .object_fit(ObjectFit::Contain),
+        )
+}

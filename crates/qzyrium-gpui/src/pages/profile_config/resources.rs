@@ -1,0 +1,333 @@
+//! Resources & GeoData section loading, patch serialization, and rendering for ProfileConfigPageView.
+
+use super::ProfileConfigPageView;
+use crate::components::form::{accent_chip, field_block, parse_clamped_u64};
+use crate::components::lucide_icon;
+use crate::i18n::ActiveI18n;
+use crate::state::AppState;
+use crate::theme::QzyriumPalette;
+use gpui::{
+    Context, Div, Entity, InteractiveElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::StyledExt;
+use serde_json::{Value, json};
+
+impl ProfileConfigPageView {
+    pub(super) fn load_resources_from_kernel(
+        &mut self,
+        k: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let res = &k["resources"];
+        self.res_override = res.is_object();
+        self.res_geodata_mode = res["geodata-mode"].as_bool().unwrap_or(true);
+        self.res_geodata_loader = res["geodata-loader"]
+            .as_str()
+            .unwrap_or("memconservative")
+            .to_string();
+        self.res_geo_auto_update = res["geo-auto-update"].as_bool().unwrap_or(true);
+        self.res_geo_interval_input.update(cx, |i, cx| {
+            i.set_value(
+                res["geo-update-interval"].as_u64().unwrap_or(24).to_string(),
+                window,
+                cx,
+            );
+        });
+        self.res_store_selected = res["profile"]["store-selected"].as_bool().unwrap_or(true);
+        self.res_store_fake_ip = res["profile"]["store-fake-ip"].as_bool().unwrap_or(true);
+        self.res_geox_mmdb_input.update(cx, |i, cx| {
+            i.set_value(res["geox-url"]["mmdb"].as_str().unwrap_or(""), window, cx);
+        });
+        self.res_geox_geoip_input.update(cx, |i, cx| {
+            i.set_value(res["geox-url"]["geoip"].as_str().unwrap_or(""), window, cx);
+        });
+        self.res_geox_geosite_input.update(cx, |i, cx| {
+            i.set_value(
+                res["geox-url"]["geosite"].as_str().unwrap_or(""),
+                window,
+                cx,
+            );
+        });
+    }
+
+    pub(super) fn build_resources_patch(&self, cx: &Context<Self>) -> Value {
+        let res_val = if self.res_override {
+            let iv = parse_clamped_u64(&self.res_geo_interval_input, 24, 1, 720, cx);
+            let mut obj = json!({
+                "geodata-mode": self.res_geodata_mode,
+                "geodata-loader": self.res_geodata_loader,
+                "geo-auto-update": self.res_geo_auto_update,
+                "geo-update-interval": iv,
+                "profile": {
+                    "store-selected": self.res_store_selected,
+                    "store-fake-ip": self.res_store_fake_ip,
+                },
+            });
+            let mut geox = serde_json::Map::new();
+            let mmdb = self.res_geox_mmdb_input.read(cx).value().trim().to_string();
+            let geoip = self.res_geox_geoip_input.read(cx).value().trim().to_string();
+            let geosite = self.res_geox_geosite_input.read(cx).value().trim().to_string();
+            if !mmdb.is_empty() {
+                geox.insert("mmdb".into(), json!(mmdb));
+            }
+            if !geoip.is_empty() {
+                geox.insert("geoip".into(), json!(geoip));
+            }
+            if !geosite.is_empty() {
+                geox.insert("geosite".into(), json!(geosite));
+            }
+            if !geox.is_empty() {
+                obj["geox-url"] = Value::Object(geox);
+            }
+            obj
+        } else {
+            Value::Null
+        };
+        json!({ "kernel": { "resources": res_val } })
+    }
+
+    pub(super) fn append_resources_section(
+        &self,
+        col: Stateful<Div>,
+        p: &QzyriumPalette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let loader = self.res_geodata_loader.clone();
+        let st_geoip = self.state.clone();
+        let st_geosite = self.state.clone();
+        col.when(self.res_override, |c| {
+            c.child(
+                div()
+                    .flex_shrink_0()
+                    .p(px(16.0))
+                    .rounded(px(12.0))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(accent_chip(
+                                p,
+                                "res-gmode",
+                                cx.t("profileconfig", "resGeodataMode"),
+                                self.res_geodata_mode,
+                                cx.listener(|this, _, _, cx| {
+                                    this.res_geodata_mode = !this.res_geodata_mode;
+                                    this.dirty = true;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(accent_chip(
+                                p,
+                                "res-auto",
+                                cx.t("profileconfig", "resGeoAutoUpdate"),
+                                self.res_geo_auto_update,
+                                cx.listener(|this, _, _, cx| {
+                                    this.res_geo_auto_update = !this.res_geo_auto_update;
+                                    this.dirty = true;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(accent_chip(
+                                p,
+                                "res-store-sel",
+                                cx.t("profileconfig", "resStoreSelected"),
+                                self.res_store_selected,
+                                cx.listener(|this, _, _, cx| {
+                                    this.res_store_selected = !this.res_store_selected;
+                                    this.dirty = true;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(accent_chip(
+                                p,
+                                "res-store-fip",
+                                cx.t("profileconfig", "resStoreFakeIp"),
+                                self.res_store_fake_ip,
+                                cx.listener(|this, _, _, cx| {
+                                    this.res_store_fake_ip = !this.res_store_fake_ip;
+                                    this.dirty = true;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(format!(
+                                        "{}:",
+                                        cx.t("profileconfig", "resGeodataLoader")
+                                    )),
+                            )
+                            .children(["standard", "memconservative"].iter().map(|l| {
+                                let active = loader == *l;
+                                let ls = (*l).to_string();
+                                let lbl = if *l == "standard" {
+                                    cx.t("networksettings", "optionStandard")
+                                } else {
+                                    cx.t("networksettings", "optionMemoryConservative")
+                                };
+                                div()
+                                    .id(SharedString::from(format!("res-ldr-{}", *l)))
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(6.0))
+                                    .bg(if active { p.primary } else { p.muted })
+                                    .text_xs()
+                                    .text_color(if active {
+                                        p.primary_foreground
+                                    } else {
+                                        p.foreground
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.res_geodata_loader = ls.clone();
+                                        this.dirty = true;
+                                        cx.notify();
+                                    }))
+                                    .child(lbl)
+                            })),
+                    )
+                    .child(field_block(
+                        p,
+                        cx.t("profileconfig", "resGeoUpdateInterval"),
+                        &self.res_geo_interval_input,
+                    ))
+                    .child(field_block(
+                        p,
+                        cx.t("profileconfig", "resGeoxMmdb"),
+                        &self.res_geox_mmdb_input,
+                    ))
+                    .child(field_block(
+                        p,
+                        cx.t("profileconfig", "resGeoxGeoip"),
+                        &self.res_geox_geoip_input,
+                    ))
+                    .child(field_block(
+                        p,
+                        cx.t("profileconfig", "resGeoxGeosite"),
+                        &self.res_geox_geosite_input,
+                    )),
+            )
+        })
+        // Manual GeoIP / GeoSite database update card
+        .child(
+            div()
+                .flex_shrink_0()
+                .p(px(16.0))
+                .rounded(px(12.0))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.border)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(240.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(p.foreground)
+                                .child(cx.t("networksettings", "geoDatabases")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted_foreground)
+                                .child(cx.t("networksettings", "geoDatabasesDescription")),
+                        ),
+                )
+                .child({
+                    let run_dir = self.state.read(cx).services.data_dir.join("run");
+                    let locale = cx.locale().to_string();
+                    let geo_btn = |id: &'static str,
+                                   kind: &'static str,
+                                   file: &'static str,
+                                   st: Entity<AppState>,
+                                   p: &QzyriumPalette| {
+                        let size_txt = std::fs::metadata(run_dir.join(file))
+                            .or_else(|_| {
+                                std::fs::metadata(run_dir.join(file.to_ascii_lowercase()))
+                            })
+                            .map(|m| crate::format::format_bytes_locale(m.len(), &locale))
+                            .unwrap_or_else(|_| "—".to_string());
+                        let p_h = p.clone();
+                        div()
+                            .id(id)
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(p.card.opacity(0.88))
+                            .border_1()
+                            .border_color(p.border)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_xs()
+                            .font_medium()
+                            .whitespace_nowrap()
+                            .text_color(p.foreground)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(p_h.muted))
+                            .on_click(move |_, _, cx| {
+                                st.update(cx, |s, cx| s.download_geodata(kind, cx));
+                            })
+                            .child(lucide_icon("download", px(13.0), p.primary))
+                            .child(file)
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_normal()
+                                    .font_family("Consolas")
+                                    .text_color(p.muted_foreground)
+                                    .child(size_txt),
+                            )
+                    };
+                    let st_geoip_dat = self.state.clone();
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(geo_btn("pc-dl-geoip", "geoip", "Country.mmdb", st_geoip, p))
+                        .child(geo_btn(
+                            "pc-dl-geoip-dat",
+                            "geoip-dat",
+                            "geoip.dat",
+                            st_geoip_dat,
+                            p,
+                        ))
+                        .child(geo_btn(
+                            "pc-dl-geosite",
+                            "geosite",
+                            "geosite.dat",
+                            st_geosite,
+                            p,
+                        ))
+                }),
+        )
+    }
+}
