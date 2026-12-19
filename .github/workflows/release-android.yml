@@ -94,7 +94,8 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          SDK_BASE="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          NDK_DIR=$(ls -d "${SDK_BASE}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$NDK_DIR" ]; then
             echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           fi
@@ -114,11 +115,16 @@ jobs:
           python scripts/build-android.py --release --test --lint --fetch-deps --abis arm64-v8a armeabi-v7a x86_64
           OUT_DIR="dist/android/${VER}"
           mkdir -p "$OUT_DIR"
+          SDK_BASE="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          APKSIGNER=$(ls "${SDK_BASE}/build-tools/"*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)
           for abi in arm64-v8a armeabi-v7a x86_64 universal; do
-            APK_SRC=$(ls android/app/build/outputs/apk/release/*-"${abi}"-release*.apk 2>/dev/null | head -n 1 || true)
-            if [ -z "$APK_SRC" ]; then
-              echo "Missing expected release APK for ABI: ${abi}" >&2
+            APK_SRC="android/app/build/outputs/apk/release/app-${abi}-release.apk"
+            if [ ! -f "$APK_SRC" ]; then
+              echo "Missing expected signed release APK for ABI: ${abi} (${APK_SRC})" >&2
               exit 1
+            fi
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --verbose "$APK_SRC"
             fi
             cp "$APK_SRC" "${OUT_DIR}/Qzyrium-clash-Blazing_${VER}_android_${abi}.apk"
           done

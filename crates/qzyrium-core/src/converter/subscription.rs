@@ -363,11 +363,12 @@ pub fn parse_clash_deep_link(raw: &str) -> Option<(String, Option<String>)> {
         }
     }
     let u = sub_url?;
-    if u.starts_with("http://") || u.starts_with("https://") {
-        Some((u, name))
-    } else {
-        None
+    let sub_parsed = Url::parse(&u).ok()?;
+    if !sub_parsed.username().is_empty() || sub_parsed.password().is_some() {
+        return None;
     }
+    crate::net::validate_external_url(&sub_parsed, true).ok()?;
+    Some((u, name))
 }
 
 /// Strict heuristic matching Electron's `isProbableSubscriptionUrl` so clipboard auto-detect avoids false positives.
@@ -489,5 +490,30 @@ pub fn compute_subscription_health(
         days_remaining,
         is_expired,
         is_expiring_soon,
+    }
+}
+
+#[cfg(test)]
+mod deep_link_tests {
+    use super::*;
+
+    #[test]
+    fn parse_clash_deep_link_accepts_public_and_rejects_ssrf_and_credentials() {
+        assert_eq!(
+            parse_clash_deep_link("clash://install-config?url=https%3A%2F%2Fexample.com%2Fsub&name=MyVPN"),
+            Some(("https://example.com/sub".to_string(), Some("MyVPN".to_string())))
+        );
+        assert_eq!(
+            parse_clash_deep_link("clash://install-config?url=http%3A%2F%2F127.0.0.1%3A9095%2Fsub"),
+            None
+        );
+        assert_eq!(
+            parse_clash_deep_link("clash://install-config?url=https%3A%2F%2F192.168.1.1%2Fsub"),
+            None
+        );
+        assert_eq!(
+            parse_clash_deep_link("clash://install-config?url=https%3A%2F%2Fuser%3Apass%40example.com%2Fsub"),
+            None
+        );
     }
 }

@@ -152,7 +152,8 @@ jobs:
           tool: cargo-ndk
       - name: Locate Android NDK
         run: |
-          NDK_DIR=$(ls -d "$ANDROID_SDK_ROOT/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
+          SDK_BASE="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          NDK_DIR=$(ls -d "${SDK_BASE}/ndk/"* 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$NDK_DIR" ]; then
             echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
           fi

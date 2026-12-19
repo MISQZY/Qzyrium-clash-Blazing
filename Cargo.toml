@@ -66,3 +66,9 @@ lto = "thin"
 codegen-units = 8
 panic = "abort"
 strip = true
+
+# Mobile shared/static libraries cross an FFI/JNI boundary with `catch_unwind` guards.
+# Must unwind rather than abort so a Rust panic returns an error string instead of SIGABRT.
+[profile.mobile-release]
+inherits = "release"
+panic = "unwind"

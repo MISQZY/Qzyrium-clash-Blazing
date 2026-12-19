@@ -218,8 +218,11 @@ def fetch_mihomo_android(
             raise RuntimeError(f"Could not find {repo} Android asset for ABI {abi}")
 
         name = asset["name"]
+        dl_url = asset.get("browser_download_url", "")
+        if not _is_official_repo_download_url(dl_url, repo):
+            raise RuntimeError(f"Refusing untrusted Android core download URL: {dl_url}")
         print(f"Downloading {name} -> jniLibs/{abi}/libmihomo.so")
-        raw = http_get_bytes(asset["browser_download_url"])
+        raw = http_get_bytes(dl_url)
         expected = asset.get("digest") or checksums.get(name.lower())
         verify_sha256(raw, expected, name)
 
@@ -255,7 +258,10 @@ def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
         )
         if not aar:
             raise RuntimeError("No prebuilt Android AAR found in heiher/hev-socks5-tunnel release")
-        raw = http_get_bytes(aar["browser_download_url"])
+        aar_url = aar.get("browser_download_url", "")
+        if not _is_official_repo_download_url(aar_url, "heiher/hev-socks5-tunnel"):
+            raise RuntimeError(f"Refusing untrusted hev-socks5-tunnel download URL: {aar_url}")
+        raw = http_get_bytes(aar_url)
         verify_sha256(raw, aar.get("digest"), aar["name"])
         extracted = 0
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
@@ -307,8 +313,72 @@ def build_rust_jni(abis: list[str], release: bool) -> None:
         cmd.extend(["-t", abi])
     cmd.extend(["-o", str(JNI_LIBS), "build", "--locked", "-p", "qzyrium-mobile"])
     if release:
-        cmd.append("--release")
+        # Use mobile-release (panic = "unwind") so JNI catch_unwind guards stay active.
+        cmd.extend(["--profile", "mobile-release"])
     run(cmd, cwd=ROOT)
+
+
+def _check_elf64_16k_alignment(so_path: Path) -> None:
+    import struct
+
+    data = so_path.read_bytes()
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2:
+        return
+    e_phoff = struct.unpack_from("<Q", data, 32)[0]
+    e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+    for idx in range(e_phnum):
+        off = e_phoff + idx * e_phentsize
+        if off + 56 > len(data):
+            break
+        p_type = struct.unpack_from("<I", data, off)[0]
+        if p_type == 1:  # PT_LOAD
+            p_align = struct.unpack_from("<Q", data, off + 48)[0]
+            if p_align < 0x4000:
+                raise RuntimeError(
+                    f"{so_path.relative_to(ROOT)} PT_LOAD segment #{idx} has p_align={hex(p_align)} < 0x4000 (Android 15+ 16KB page requirement)"
+                )
+
+
+def _expected_jni_symbols() -> list[str]:
+    native_kt = (
+        ANDROID_DIR / "app" / "src" / "main" / "java" / "com" / "qzyrium" / "vpn" / "NativeCore.kt"
+    ).read_text(encoding="utf-8")
+    return [
+        f"Java_com_qzyrium_vpn_NativeCore_{m}"
+        for m in re.findall(r"\bexternal\s+fun\s+([A-Za-z0-9_]+)\s*\(", native_kt)
+    ]
+
+
+def verify_jni_libs(abis: list[str], require_all: bool) -> None:
+    if JNI_LIBS.is_dir():
+        for child in list(JNI_LIBS.iterdir()):
+            if child.is_dir() and child.name not in abis:
+                shutil.rmtree(child)
+                print(f"Pruned unselected ABI directory: {child.relative_to(ROOT)}")
+
+    expected_syms = _expected_jni_symbols()
+    required_libs = (
+        ["libqzyrium_mobile.so", "libmihomo.so", "libhev-socks5-tunnel.so"]
+        if require_all
+        else ["libqzyrium_mobile.so"]
+    )
+    for abi in abis:
+        abi_dir = JNI_LIBS / abi
+        for lib_name in required_libs:
+            so = abi_dir / lib_name
+            if not so.is_file() or so.stat().st_size == 0:
+                raise RuntimeError(f"Missing or empty native library: {so.relative_to(ROOT)}")
+            if abi in ("arm64-v8a", "x86_64"):
+                _check_elf64_16k_alignment(so)
+        mobile_so = abi_dir / "libqzyrium_mobile.so"
+        if mobile_so.is_file() and expected_syms:
+            raw = mobile_so.read_bytes()
+            missing = [s for s in expected_syms if s.encode("ascii") not in raw]
+            if missing:
+                raise RuntimeError(
+                    f"{mobile_so.relative_to(ROOT)} is missing {len(missing)} JNI symbol(s): {', '.join(missing[:5])}"
+                )
+    print(f"Verified JNI libraries and {len(expected_syms)} JNI symbols for ABIs: {', '.join(abis)}")
 
 
 def copy_geo_assets() -> None:
@@ -406,7 +476,7 @@ def read_android_version() -> tuple[str, int]:
     return version_name, version_code
 
 
-def run_gradle(release: bool, lint: bool = False, run_tests: bool = False) -> None:
+def run_gradle(release: bool, lint: bool = False, run_tests: bool = False, abis: list[str] | None = None) -> None:
     wrapper = ANDROID_DIR / ("gradlew.bat" if os.name == "nt" else "gradlew")
     gradle_bin = str(wrapper) if wrapper.exists() else ("gradle.bat" if os.name == "nt" else "gradle")
     tasks = []
@@ -415,7 +485,8 @@ def run_gradle(release: bool, lint: bool = False, run_tests: bool = False) -> No
     if lint:
         tasks.append(":app:lintDebug")
     tasks.append(":app:assembleRelease" if release else ":app:assembleDebug")
-    run([gradle_bin, *tasks], cwd=ANDROID_DIR)
+    extra_args = [f"-PtargetAbis={','.join(abis)}"] if abis else []
+    run([gradle_bin, *extra_args, *tasks], cwd=ANDROID_DIR)
 
 
 def main() -> int:
@@ -488,8 +559,9 @@ def main() -> int:
         fetch_geodata_assets()
     copy_mihomo_binaries(args.mihomo_dir, args.abis, asset_prefix=core_spec[1])
     copy_hev_tunnel_libs(args.hev_dir, args.abis)
+    verify_jni_libs(args.abis, require_all=args.release)
     if not args.skip_gradle:
-        run_gradle(args.release, lint=args.lint, run_tests=args.test)
+        run_gradle(args.release, lint=args.lint, run_tests=args.test, abis=args.abis)
     print("Android build pipeline finished successfully.")
     return 0
 

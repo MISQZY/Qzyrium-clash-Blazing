@@ -218,6 +218,10 @@ public enum QzyriumNativeBridge {
         takeCString(qzyrium_sample_theme_template()) ?? "{}"
     }
 
+    public static func parseMihomoLogLine(_ raw: String) -> String {
+        callC(raw, fallback: "{}") { qzyrium_parse_mihomo_log_line($0) }
+    }
+
     public static func parseSubscriptionMetadata(headersJson: String = "{}", yamlContent: String = "") -> String {
         callC(headersJson, yamlContent, fallback: "{}") {
             qzyrium_parse_subscription_metadata($0, $1)

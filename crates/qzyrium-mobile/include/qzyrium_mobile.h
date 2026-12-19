@@ -72,6 +72,7 @@ char *qzyrium_resolve_globe_locations(
     const char *mode,
     bool core_running
 );
+char *qzyrium_parse_mihomo_log_line(const char *raw);
 char *qzyrium_core_version(void);
 char *qzyrium_check_app_update(const char *target, const char *current_version);
 char *qzyrium_check_app_update_ex(

@@ -275,3 +275,13 @@ pub unsafe extern "C" fn qzyrium_resolve_globe_locations(
         ))
     })
 }
+
+/// # Safety
+/// `raw` must be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn qzyrium_parse_mihomo_log_line(raw: *const c_char) -> *mut c_char {
+    c_catch_ptr!({
+        let text = c_opt_str!(raw);
+        Some(crate::bridge::bridge_parse_mihomo_log_line(text))
+    })
+}
