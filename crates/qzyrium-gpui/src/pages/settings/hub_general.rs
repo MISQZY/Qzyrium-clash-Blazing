@@ -24,11 +24,21 @@ impl SettingsPageView {
         let p = cx.palette().clone();
         let (sb_pos, lite_dash, custom_themes, custom_locs) = {
             let s = self.state.read(cx);
+            let mut sorted_themes: Vec<_> = s.custom_themes.iter().collect();
+            sorted_themes.sort_by(|a, b| {
+                let rank = |m: crate::theme::ThemeModeKind| match m {
+                    crate::theme::ThemeModeKind::Dark => 0u8,
+                    crate::theme::ThemeModeKind::Light => 1u8,
+                };
+                rank(a.mode)
+                    .cmp(&rank(b.mode))
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
             (
                 s.sidebar_position,
                 s.lite_dashboard,
-                s.custom_themes
-                    .iter()
+                sorted_themes
+                    .into_iter()
                     .map(|theme| (theme.id.clone(), theme.name.clone()))
                     .collect::<Vec<_>>(),
                 s.custom_localizations

@@ -164,7 +164,12 @@ impl SettingsPageView {
             .flex()
             .flex_col()
             .gap(px(5.));
-        let row = |id: &str, name: &str, active: bool, base_lang: Option<String>, detail: gpui::Div| {
+        let row = |id: &str,
+                   name: &str,
+                   active: bool,
+                   base_lang: Option<String>,
+                   leading_icon: Option<&'static str>,
+                   detail: gpui::Div| {
             let state_sel = self.state.clone();
             let state_del = self.state.clone();
             let id_sel = id.to_owned();
@@ -211,6 +216,17 @@ impl SettingsPageView {
                             s.save_settings_patch(patch, cx);
                         }
                     });
+                })
+                .when_some(leading_icon, |el, icon_name| {
+                    el.child(lucide_icon(
+                        icon_name,
+                        px(12.5),
+                        if active {
+                            p.primary
+                        } else {
+                            p.muted_foreground
+                        },
+                    ))
                 })
                 .child(
                     div()
@@ -275,26 +291,86 @@ impl SettingsPageView {
         };
         if themes && !state.custom_themes.is_empty() {
             let item_count = state.custom_themes.len();
-            for theme in &state.custom_themes {
-                let colors = QzyriumPalette::from_pack(theme);
-                let preview = div().flex().gap(px(4.)).children(
-                    [colors.background, colors.card, colors.primary, colors.foreground].map(|color| {
+            let mut dark_themes: Vec<&crate::theme::CustomThemePack> = state
+                .custom_themes
+                .iter()
+                .filter(|t| t.mode == crate::theme::ThemeModeKind::Dark)
+                .collect();
+            let mut light_themes: Vec<&crate::theme::CustomThemePack> = state
+                .custom_themes
+                .iter()
+                .filter(|t| t.mode == crate::theme::ThemeModeKind::Light)
+                .collect();
+            dark_themes.sort_by_key(|a| a.name.to_lowercase());
+            light_themes.sort_by_key(|a| a.name.to_lowercase());
+
+            let groups: [(&'static str, String, Vec<&crate::theme::CustomThemePack>); 2] = [
+                ("moon", cx.t("networksettings", "dark"), dark_themes),
+                ("sun", cx.t("networksettings", "light"), light_themes),
+            ];
+            let mut first_group = true;
+            for (mode_icon, group_label, group_items) in groups {
+                if group_items.is_empty() {
+                    continue;
+                }
+                let header = div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(4.))
+                    .pt(if first_group { px(0.) } else { px(6.) })
+                    .pb(px(1.))
+                    .child(lucide_icon(mode_icon, px(11.5), p.muted_foreground))
+                    .child(
                         div()
-                            .size(px(14.))
-                            .rounded_full()
-                            .bg(color)
-                            .border_1()
-                            .border_color(p.border)
-                    }),
-                );
-                let is_active = active_theme_id == theme.id;
-                list = list.child(row(&theme.id, &theme.name, is_active, None, preview));
+                            .text_size(px(10.5))
+                            .font_semibold()
+                            .text_color(p.muted_foreground)
+                            .child(group_label),
+                    )
+                    .child(
+                        div()
+                            .px(px(5.))
+                            .py(px(0.5))
+                            .rounded(px(4.))
+                            .bg(p.muted)
+                            .text_size(px(10.))
+                            .text_color(p.muted_foreground)
+                            .child(group_items.len().to_string()),
+                    );
+                first_group = false;
+                list = list.child(header);
+                for theme in group_items {
+                    let colors = QzyriumPalette::from_pack(theme);
+                    let preview = div().flex().gap(px(4.)).children(
+                        [colors.background, colors.card, colors.primary, colors.foreground].map(
+                            |color| {
+                                div()
+                                    .size(px(14.))
+                                    .rounded_full()
+                                    .bg(color)
+                                    .border_1()
+                                    .border_color(p.border)
+                            },
+                        ),
+                    );
+                    let is_active = active_theme_id == theme.id;
+                    list = list.child(row(
+                        &theme.id,
+                        &theme.name,
+                        is_active,
+                        None,
+                        Some(mode_icon),
+                        preview,
+                    ));
+                }
             }
             body = body.child(maybe_scroll_box(
                 SharedString::from(format!("{key}-list-wrap")),
                 SharedString::from(format!("{key}-list")),
                 item_count > 6,
-                px(220.),
+                px(240.),
                 list,
             ));
         } else if !themes && !state.custom_localizations.is_empty() {
@@ -311,6 +387,7 @@ impl SettingsPageView {
                     &loc.name,
                     is_active,
                     Some(loc.base_language.clone()),
+                    None,
                     div().text_size(px(10.)).child(locale.clone()),
                 ));
             }
