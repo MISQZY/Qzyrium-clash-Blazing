@@ -1,11 +1,11 @@
 //! Reusable virtualized YAML & diff viewer (unified + side-by-side) with click-to-copy.
 
-use crate::components::app_tooltip;
+use crate::components::{app_tooltip, copy_with_toast};
 use crate::pages::{DiffCell, compute_normalized_diff};
-use crate::state::{AppState, ToastKind};
+use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    ClipboardItem, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, UniformListScrollHandle, div, prelude::FluentBuilder as _,
     px, uniform_list,
 };
@@ -192,11 +192,7 @@ pub fn render_diff_pane(
                                     .overflow_x_scroll()
                                     .whitespace_nowrap()
                                     .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            line_cp.to_string(),
-                                        ));
-                                        let m = msg_row.clone();
-                                        st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
+                                        copy_with_toast(&st_row, line_cp.as_ref(), msg_row.clone(), cx);
                                     })
                                     .when(long, |el| el.tooltip(app_tooltip(tip)))
                                     .child(format!("{}{}", prefix, txt))
@@ -265,13 +261,7 @@ pub fn render_diff_pane(
                                         .whitespace_nowrap()
                                         .when_some(copy_txt, |el, raw_t| {
                                             el.cursor_pointer().on_click(move |_, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    raw_t.to_string(),
-                                                ));
-                                                let m = msg_row.clone();
-                                                st_row.update(cx, |s, cx| {
-                                                    s.push_toast(m, ToastKind::Info, cx);
-                                                });
+                                                copy_with_toast(&st_row, raw_t.as_ref(), msg_row.clone(), cx);
                                             })
                                         })
                                         .when(long, |el| {
@@ -345,9 +335,7 @@ pub fn render_yaml_lines_pane(
                             .overflow_x_scroll()
                             .whitespace_nowrap()
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(line_cp.to_string()));
-                                let m = msg_row.clone();
-                                st_row.update(cx, |s, cx| s.push_toast(m, ToastKind::Info, cx));
+                                copy_with_toast(&st_row, line_cp.as_ref(), msg_row.clone(), cx);
                             })
                             .when(long, |el| el.tooltip(app_tooltip(tip)))
                             .child(

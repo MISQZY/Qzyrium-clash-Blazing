@@ -1,10 +1,12 @@
 //! Reusable modal dialog shell & chrome factories.
 
 use crate::components::lucide_icon;
+use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt as _;
 
@@ -30,7 +32,7 @@ pub fn dialog_close_btn(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
     on_click: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let hover_bg = p.muted;
     div()
         .id(id)
@@ -61,12 +63,58 @@ pub fn dialog_header(title: impl IntoElement, actions: impl IntoElement) -> Div 
         )
 }
 
+/// Standard modal title + optional muted subtitle column.
+pub fn dialog_title_block(
+    p: &QzyriumPalette,
+    title: impl Into<String>,
+    subtitle: Option<String>,
+) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .min_w(px(0.0))
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(p.foreground)
+                .truncate()
+                .child(title.into()),
+        )
+        .when_some(subtitle.filter(|s| !s.is_empty()), |col, sub| {
+            col.child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted_foreground)
+                    .truncate()
+                    .child(sub),
+            )
+        })
+}
+
+/// Standard modal footer row with optional left slot and right-aligned action buttons.
+pub fn dialog_footer(
+    left: Option<AnyElement>,
+    right: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(div().flex().items_center().gap(px(8.0)).children(left))
+        .child(div().flex().items_center().gap(px(8.0)).children(right))
+}
+
 /// Visual tone for dialog footer action buttons.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DialogBtnTone {
     Secondary,
     Primary,
     Destructive,
+    SoftDestructive,
 }
 
 /// Consistent modal footer action button factory.
@@ -75,26 +123,78 @@ pub fn dialog_action_btn(
     id: impl Into<ElementId>,
     label: impl Into<String>,
     tone: DialogBtnTone,
-    on_click: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
-    let (bg, fg, pad_x, medium) = match tone {
-        DialogBtnTone::Secondary => (p.muted, p.foreground, 14.0, false),
-        DialogBtnTone::Primary => (p.primary, p.primary_foreground, 16.0, true),
-        DialogBtnTone::Destructive => (p.destructive, p.destructive_foreground, 14.0, true),
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (bg, fg, pad_x, medium, border, hover_bg) = match tone {
+        DialogBtnTone::Secondary => (
+            p.muted,
+            p.foreground,
+            14.0,
+            false,
+            None,
+            Some(crate::theme::mix_hsla(p.foreground, 0.08, p.muted)),
+        ),
+        DialogBtnTone::Primary => (
+            p.primary,
+            p.primary_foreground,
+            16.0,
+            true,
+            None,
+            Some(p.primary.opacity(0.9)),
+        ),
+        DialogBtnTone::Destructive => (
+            p.destructive,
+            p.destructive_foreground,
+            14.0,
+            true,
+            None,
+            Some(p.destructive.opacity(0.9)),
+        ),
+        DialogBtnTone::SoftDestructive => (
+            crate::theme::mix_hsla(p.destructive, 0.16, p.card),
+            p.destructive,
+            14.0,
+            true,
+            Some(p.destructive.opacity(0.4)),
+            Some(crate::theme::mix_hsla(p.destructive, 0.28, p.card)),
+        ),
     };
-    let mut el = div()
+    div()
         .id(id)
         .px(px(pad_x))
         .py(px(7.0))
         .rounded(px(8.0))
         .bg(bg)
+        .when_some(border, |el, bc| el.border_1().border_color(bc))
         .text_xs()
+        .when(medium, |el| el.font_medium())
         .text_color(fg)
         .cursor_pointer()
-        .on_click(move |_, _, cx| on_click(cx))
-        .child(label.into());
-    if medium {
-        el = el.font_medium();
-    }
-    el
+        .when_some(hover_bg, |el, hbg| el.hover(move |st| st.bg(hbg)))
+        .on_click(on_click)
+        .child(label.into())
+}
+
+/// Standard modal Cancel/Close button wired directly to `AppState::close_active_modal`.
+pub fn dialog_cancel_btn(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    state: Entity<AppState>,
+) -> Stateful<Div> {
+    dialog_action_btn(p, id, label, DialogBtnTone::Secondary, move |_, _, cx| {
+        state.update(cx, |s, cx| s.close_active_modal(cx));
+    })
+}
+
+/// Occluding dim overlay placed over header/sidebar shells while a page modal is active.
+pub fn modal_guard(id: &'static str, closing: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .child(crate::components::modal_dim(closing))
 }

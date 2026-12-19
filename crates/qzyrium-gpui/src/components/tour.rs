@@ -2,6 +2,9 @@
 //! (`TourMascot.tsx` 8 poses + theme-adaptive SVG colors), floating SmartClipboardBanner,
 //! and real GitHub-backed WhatsNewDialog.
 
+use super::dialog::{
+    DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+};
 use super::{app_tooltip, lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab};
@@ -513,158 +516,123 @@ pub fn render_whats_new_dialog(
     let current_ver = state_entity.read(cx).services.app_version.clone();
     let has_releases = !releases.is_empty();
 
-    modal_backdrop("whats-new-backdrop", state_entity.read(cx).closing_dialog,
-            div()
-                .id("whats-new-modal")
-                .w(px(540.0))
-                .max_w_full()
-                .max_h(px(580.0))
-                .overflow_hidden()
-                .p(px(22.0))
-                .rounded(px(14.0))
-                .bg(p.card)
-                .border_1()
-                .border_color(p.border)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(12.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(lucide_icon("sparkles", px(18.0), p.primary))
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(p.foreground)
-                                        .child(title),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px(px(8.0))
-                                        .py(px(2.0))
-                                        .rounded(px(6.0))
-                                        .bg(p.primary.opacity(0.14))
-                                        .text_size(px(11.0))
-                                        .font_medium()
-                                        .text_color(p.primary)
-                                        .child(format!("v{}", current_ver)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("whats-new-x")
-                                .flex_shrink_0()
-                                .p(px(6.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(p.muted))
-                                .on_click(move |_, _, cx| {
-                                    st_close.update(cx, |s, cx| {
-                                        s.close_active_modal(cx);
-                                    });
-                                })
-                                .child(lucide_icon("x", px(16.0), p.muted_foreground)),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("whats-new-scroll")
-                        .w_full()
-                        .min_h(px(160.0))
-                        .max_h(px(400.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .overflow_y_scrollbar()
-                        .when(loading, |col| {
-                            col.items_center()
-                                .justify_center()
-                                .py(px(40.0))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .child(loading_lbl),
-                                )
-                        })
-                        .when(!loading && has_releases, |col| {
-                            col.children(releases.iter().map(|rel| {
-                                let heading = match &rel.previous_version {
-                                    Some(from) => cx.t_args("app", "whatsNewDescription", &[
-                                        ("from", from.as_str()), ("to", rel.version.as_str()),
-                                    ]),
-                                    None => format!("v{}", rel.version),
-                                };
+    modal_backdrop(
+        "whats-new-backdrop",
+        state_entity.read(cx).closing_dialog,
+        dialog_card(&p, px(540.0), 14.0, px(22.0), px(14.0))
+            .id("whats-new-modal")
+            .max_h(px(580.0))
+            .child(dialog_header(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(lucide_icon("sparkles", px(18.0), p.primary))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(p.foreground)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(6.0))
+                            .bg(p.primary.opacity(0.14))
+                            .text_size(px(11.0))
+                            .font_medium()
+                            .text_color(p.primary)
+                            .child(format!("v{}", current_ver)),
+                    ),
+                dialog_close_btn(&p, "whats-new-x", move |cx| {
+                    st_close.update(cx, |s, cx| {
+                        s.close_active_modal(cx);
+                    });
+                }),
+            ))
+            .child(
+                div()
+                    .id("whats-new-scroll")
+                    .w_full()
+                    .min_h(px(160.0))
+                    .max_h(px(400.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .overflow_y_scrollbar()
+                    .when(loading, |col| {
+                        col.items_center()
+                            .justify_center()
+                            .py(px(40.0))
+                            .child(
                                 div()
-                                    .flex_shrink_0()
-                                    .w_full()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.0))
-                                    .text_size(px(13.0))
+                                    .text_xs()
                                     .text_color(p.muted_foreground)
-                                    .child(div().font_semibold().text_color(p.foreground).child(heading))
-                                    .when(rel.notes.is_empty(), |el| el.child(empty_lbl.clone()))
-                                    .children(rel.notes.iter().map(|note| {
-                                        div()
-                                            .flex()
-                                            .flex_shrink_0()
-                                            .gap(px(8.0))
-                                            .child(div().text_color(p.primary).child("\u{2022}"))
-                                            .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(note.clone()))
-                                    }))
-                            }))
-                        })
-                        .when(!loading && !has_releases, |col| {
-                            col.items_center()
-                                .justify_center()
-                                .py(px(36.0))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .child(empty_lbl),
-                                )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(
+                                    .child(loading_lbl),
+                            )
+                    })
+                    .when(!loading && has_releases, |col| {
+                        col.children(releases.iter().map(|rel| {
+                            let heading = match &rel.previous_version {
+                                Some(from) => cx.t_args("app", "whatsNewDescription", &[
+                                    ("from", from.as_str()), ("to", rel.version.as_str()),
+                                ]),
+                                None => format!("v{}", rel.version),
+                            };
                             div()
-                                .id("whats-new-ok")
-                                .px(px(18.0))
-                                .py(px(8.0))
-                                .rounded(px(8.0))
-                                .bg(p.primary)
-                                .text_xs()
-                                .font_medium()
-                                .text_color(p.primary_foreground)
-                                .cursor_pointer()
-                                .on_click(move |_, _, cx| {
-                                    st_ok.update(cx, |s, cx| {
-                                        s.close_active_modal(cx);
-                                    });
-                                })
-                                .child(close_lbl),
-                        ),
-                ),
-        )
-        .into_any_element()
+                                .flex_shrink_0()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .text_size(px(13.0))
+                                .text_color(p.muted_foreground)
+                                .child(div().font_semibold().text_color(p.foreground).child(heading))
+                                .when(rel.notes.is_empty(), |el| el.child(empty_lbl.clone()))
+                                .children(rel.notes.iter().map(|note| {
+                                    div()
+                                        .flex()
+                                        .flex_shrink_0()
+                                        .gap(px(8.0))
+                                        .child(div().text_color(p.primary).child("\u{2022}"))
+                                        .child(div().flex_1().min_w(px(0.)).whitespace_normal().child(note.clone()))
+                                }))
+                        }))
+                    })
+                    .when(!loading && !has_releases, |col| {
+                        col.items_center()
+                            .justify_center()
+                            .py(px(36.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(empty_lbl),
+                            )
+                    }),
+            )
+            .child(dialog_footer(
+                None,
+                [dialog_action_btn(
+                    &p,
+                    "whats-new-ok",
+                    close_lbl,
+                    DialogBtnTone::Primary,
+                    move |_, _, cx| {
+                        st_ok.update(cx, |s, cx| {
+                            s.close_active_modal(cx);
+                        });
+                    },
+                )
+                .px(px(18.0))
+                .py(px(8.0))
+                .into_any_element()],
+            )),
+    )
+    .into_any_element()
 }
 
 /// Floating top-right SmartClipboardBanner matching `SmartClipboardBanner.tsx`.

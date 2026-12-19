@@ -7,14 +7,18 @@ pub mod process_icon;
 pub mod sidebar;
 pub mod titlebar;
 pub mod toast;
+pub mod toolbar;
 pub mod tour;
 
 use crate::theme::QzyriumPalette;
 use gpui::{
-    AnyView, App, Bounds, BoxShadow, Corners, ElementId, Hsla, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, PathBuilder, Pixels, SharedString, Stateful, Styled, StyledImage,
-    Window, canvas, div, img, point, prelude::FluentBuilder as _, px, size, svg,
+    AnyElement, AnyView, App, Bounds, BoxShadow, ClipboardItem, Corners, Div, ElementId, Entity,
+    Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, Pixels,
+    SharedString, Stateful, Styled, StyledImage, Window, canvas, div, img, point,
+    prelude::FluentBuilder as _, px, size, svg,
 };
+use gpui_component::StyledExt as _;
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
 use qzyrium_core::split_emoji_segments;
 use std::collections::HashMap;
@@ -171,7 +175,7 @@ pub(crate) const DIALOG_DURATION: Duration = Duration::from_millis(PANEL_MS + OV
 fn dialog_opacity(t: f32, closing: bool) -> (f32, f32) {
     let ms = t * DIALOG_DURATION.as_millis() as f32;
     let panel = |elapsed: f32| cubic_bezier(elapsed / PANEL_MS as f32, 0.25, 0.1, 0.25, 1.);
-    let overlay = |elapsed: f32| cubic_bezier(elapsed / OVERLAY_MS as f32, 0.42, 0., 0.58, 1.);
+    let overlay = |elapsed: f32| ease_in_out(elapsed / OVERLAY_MS as f32);
     if closing {
         (1. - panel(ms - OVERLAY_MS as f32), 1. - overlay(ms))
     } else {
@@ -437,6 +441,170 @@ pub fn cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
 
 pub fn ease_ui(t: f32) -> f32 {
     cubic_bezier(t, 0.22, 1., 0.36, 1.)
+}
+
+/// Standard CSS `ease-out` curve (`cubic-bezier(0, 0, 0.58, 1)`).
+pub fn ease_out(t: f32) -> f32 {
+    cubic_bezier(t, 0.0, 0.0, 0.58, 1.0)
+}
+
+/// Standard CSS `ease-in-out` curve (`cubic-bezier(0.42, 0, 0.58, 1)`).
+pub fn ease_in_out(t: f32) -> f32 {
+    cubic_bezier(t, 0.42, 0.0, 0.58, 1.0)
+}
+
+/// Smooth breathing opacity pulse (`0.25..=0.95`) repeating every `period_secs`.
+pub fn pulse_alpha(elapsed_secs: f32, period_secs: f32) -> f32 {
+    if period_secs <= 0.0 {
+        return 1.0;
+    }
+    let half = period_secs * 0.5;
+    let phase = 1.0 - (elapsed_secs.rem_euclid(period_secs) / half - 1.0).abs();
+    0.25 + 0.70 * ease_in_out(phase)
+}
+
+/// Copy `text` to the system clipboard and push an informational toast notification.
+pub fn copy_with_toast(
+    state: &Entity<crate::state::AppState>,
+    text: impl Into<String>,
+    toast_msg: impl Into<String>,
+    cx: &mut App,
+) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    let msg = toast_msg.into();
+    state.update(cx, |s, cx| {
+        s.push_toast(msg, crate::state::ToastKind::Info, cx);
+    });
+}
+
+/// Centered empty-state placeholder with optional circular icon badge, subtitle, and action CTA.
+pub fn empty_state(
+    p: &QzyriumPalette,
+    icon: &str,
+    icon_badge: bool,
+    title: impl Into<String>,
+    subtitle: Option<String>,
+    action: Option<AnyElement>,
+) -> Div {
+    div()
+        .flex_1()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .p(px(32.0))
+        .gap(px(10.0))
+        .child(if icon_badge {
+            div()
+                .size(px(48.0))
+                .rounded_full()
+                .bg(p.muted.opacity(0.6))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(lucide_icon(icon, px(24.0), p.muted_foreground))
+                .into_any_element()
+        } else {
+            lucide_icon(icon, px(32.0), p.muted_foreground).into_any_element()
+        })
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(p.foreground)
+                .child(title.into()),
+        )
+        .when_some(subtitle.filter(|s| !s.is_empty()), |el, sub| {
+            el.child(div().text_xs().text_color(p.muted_foreground).child(sub))
+        })
+        .when_some(action, |el, act| el.child(div().mt(px(4.0)).child(act)))
+}
+
+/// Wrap `inner` in an occluding fixed-height vertical scroll container only when `should_scroll` is true.
+pub fn maybe_scroll_box(
+    wrap_id: impl Into<ElementId>,
+    scroll_id: impl Into<ElementId>,
+    should_scroll: bool,
+    height: Pixels,
+    inner: Div,
+) -> AnyElement {
+    if should_scroll {
+        div()
+            .id(wrap_id)
+            .w_full()
+            .h(height)
+            .occlude()
+            .child(inner.h(height).pr(px(12.0)).overflow_y_scrollbar().id(scroll_id))
+            .into_any_element()
+    } else {
+        inner.into_any_element()
+    }
+}
+
+/// Render either a continuously spinning icon or a static Lucide icon depending on `spinning`.
+pub fn spinning_icon(
+    id: impl Into<ElementId>,
+    name: &str,
+    spinning: bool,
+    size: Pixels,
+    color: Hsla,
+) -> AnyElement {
+    if spinning {
+        rotating_icon(id, name, size, color).into_any_element()
+    } else {
+        lucide_icon(name, size, color).into_any_element()
+    }
+}
+
+/// Semantic visual tone for compact inline badges.
+#[derive(Clone, Copy, PartialEq)]
+pub enum BadgeTone {
+    Muted,
+    Primary,
+    Success,
+    Warning,
+    Destructive,
+    Custom(Hsla, Hsla),
+}
+
+/// Compact inline pill badge with semantic tone and optional monospace font.
+pub fn badge_pill(
+    p: &QzyriumPalette,
+    label: impl Into<String>,
+    tone: BadgeTone,
+    monospace: bool,
+) -> Div {
+    let (bg, fg) = match tone {
+        BadgeTone::Muted => (p.muted, p.foreground),
+        BadgeTone::Primary => (p.primary.opacity(0.14), p.primary),
+        BadgeTone::Success => (p.success.opacity(0.14), p.success),
+        BadgeTone::Warning => (p.warning.opacity(0.16), p.warning),
+        BadgeTone::Destructive => (p.destructive.opacity(0.15), p.destructive),
+        BadgeTone::Custom(bg, fg) => (bg, fg),
+    };
+    div()
+        .flex_shrink_0()
+        .px(px(6.0))
+        .py(px(1.5))
+        .rounded(px(4.0))
+        .bg(bg)
+        .text_size(px(10.5))
+        .font_medium()
+        .text_color(fg)
+        .when(monospace, |el| el.font_family("Consolas"))
+        .child(label.into())
+}
+
+/// Semantic `(background, foreground)` colors for a Mihomo routing target (`DIRECT` / `REJECT` / proxy group).
+pub fn proxy_target_colors(p: &QzyriumPalette, proxy: &str) -> (Hsla, Hsla) {
+    if proxy.eq_ignore_ascii_case("DIRECT") {
+        (p.muted, p.muted_foreground)
+    } else if proxy.eq_ignore_ascii_case("REJECT") || proxy.eq_ignore_ascii_case("REJECT-DROP") {
+        (p.destructive.opacity(0.15), p.destructive)
+    } else {
+        (p.primary.opacity(0.14), p.primary)
+    }
 }
 
 pub fn page_spacing(window: &Window) -> (Pixels, Pixels) {

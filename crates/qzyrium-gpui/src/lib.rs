@@ -326,31 +326,17 @@ impl Render for QzyriumRootView {
                                             .update(cx, |s, cx| s.update_profile(id.clone(), cx))
                                     })
                             })
-                            .child(if is_updating_active {
-                                components::rotating_icon(
-                                    "ws-refresh",
-                                    "refresh-cw",
-                                    px(14.),
-                                    p.muted_foreground,
-                                )
-                                .into_any_element()
-                            } else {
-                                lucide_icon("refresh-cw", px(14.), p.muted_foreground)
-                                    .into_any_element()
-                            }),
+                            .child(components::spinning_icon(
+                                "ws-refresh",
+                                "refresh-cw",
+                                is_updating_active,
+                                px(14.),
+                                p.muted_foreground,
+                            )),
                     ),
             )
             .when(page_modal_open, |hdr| {
-                hdr.child(
-                    div()
-                        .id("header-modal-guard")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                        .on_scroll(|_, _, cx| cx.stop_propagation())
-                        .child(components::modal_dim(closing)),
-                )
+                hdr.child(components::dialog::modal_guard("header-modal-guard", closing))
             });
 
         let sidebar_wrapped =
@@ -359,16 +345,10 @@ impl Render for QzyriumRootView {
                 .flex_shrink_0()
                 .child(sidebar_el)
                 .when(page_modal_open, |sb| {
-                    sb.child(
-                        div()
-                            .id("sidebar-modal-guard")
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                            .on_scroll(|_, _, cx| cx.stop_propagation())
-                            .child(components::modal_dim(closing)),
-                    )
+                    sb.child(components::dialog::modal_guard(
+                        "sidebar-modal-guard",
+                        closing,
+                    ))
                 });
 
         let skip_glows = {

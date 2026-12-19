@@ -1,4 +1,4 @@
-use super::lucide_icon;
+use super::{copy_with_toast, lucide_icon, maybe_scroll_box};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
@@ -7,7 +7,6 @@ use gpui::{
     Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use gpui_component::scroll::ScrollableElement as _;
 
 /// Rich bottom-right notification stack matching `ToastNotification.tsx`
 /// (supports title, expandable technical details box, and inline Restart as Administrator button).
@@ -153,24 +152,13 @@ pub fn render_toasts(
                             .font_family("Consolas")
                             .text_color(p.foreground)
                             .child(crate::components::flag_text(det));
-                        if est_lines > 7 {
-                            card.child(
-                                div()
-                                    .id(("toast-details-wrap", tid as usize))
-                                    .w_full()
-                                    .h(px(160.0))
-                                    .occlude()
-                                    .child(
-                                        content
-                                            .h(px(160.0))
-                                            .pr(px(12.0))
-                                            .overflow_y_scrollbar()
-                                            .id(("toast-details", tid as usize)),
-                                    ),
-                            )
-                        } else {
-                            card.child(content)
-                        }
+                        card.child(maybe_scroll_box(
+                            ("toast-details-wrap", tid as usize),
+                            ("toast-details", tid as usize),
+                            est_lines > 7,
+                            px(160.0),
+                            content,
+                        ))
                     } else {
                         card
                     }
@@ -236,12 +224,13 @@ pub fn render_toasts(
                                         .cursor_pointer()
                                         .hover(move |s| s.text_color(p.foreground))
                                         .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            let copied_msg = cx.t("logs", "copied");
+                                            copy_with_toast(
+                                                &entity_copy,
                                                 copy_payload.clone(),
-                                            ));
-                                            entity_copy.update(cx, |s, cx| {
-                                                s.push_toast(cx.t("logs", "copied"), ToastKind::Info, cx);
-                                            });
+                                                copied_msg,
+                                                cx,
+                                            );
                                         })
                                         .child(lucide_icon("copy", px(11.0), p.muted_foreground))
                                         .child(copy_label),

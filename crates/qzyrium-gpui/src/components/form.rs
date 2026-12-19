@@ -3,8 +3,9 @@
 use crate::components::{lucide_icon, render_emoji_text, render_switch_visual};
 use crate::theme::QzyriumPalette;
 use gpui::{
-    App, ClickEvent, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use gpui_component::{Sizable as _, StyledExt as _};
 use gpui_component::button::Button;
@@ -238,19 +239,123 @@ pub fn settings_select<T: AsRef<str> + Clone + 'static>(
         })
 }
 
-/// Dropdown select factory that renders Twemoji SVG flags/emojis in both trigger and items.
-pub fn emoji_select(
+/// Sizing and scroll configuration for `plain_select`.
+#[derive(Clone, Copy, Debug)]
+pub struct SelectConfig {
+    pub width: Option<Pixels>,
+    pub min_width: Option<Pixels>,
+    pub height: Pixels,
+    pub menu_min_w: Pixels,
+    pub menu_max_h: Pixels,
+    pub scrollable: bool,
+}
+
+impl Default for SelectConfig {
+    fn default() -> Self {
+        Self {
+            width: None,
+            min_width: None,
+            height: px(32.0),
+            menu_min_w: px(160.0),
+            menu_max_h: px(280.0),
+            scrollable: true,
+        }
+    }
+}
+
+/// Configurable dropdown select factory for arbitrary `PartialEq` values with plain text labels.
+pub fn plain_select<T: PartialEq + Clone + 'static>(
     id: impl Into<ElementId>,
-    selected: String,
-    items: Vec<String>,
+    selected: T,
+    items: Vec<(T, String)>,
+    cfg: SelectConfig,
+    on_select: impl Fn(T, &mut App) + 'static,
+) -> impl IntoElement {
+    let label = items
+        .iter()
+        .find(|(value, _)| value == &selected)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_default();
+    let on_select = Rc::new(on_select);
+    let btn = Button::new(id)
+        .h(cfg.height)
+        .px(px(10.))
+        .text_xs()
+        .outline()
+        .dropdown_caret(true)
+        .label(label);
+    let btn = match cfg.width {
+        Some(w) => btn.w(w).flex_shrink_0(),
+        None if cfg.min_width.is_some() => btn.flex_shrink_0(),
+        None => btn.w_full(),
+    };
+    let btn = match cfg.min_width {
+        Some(mw) => btn.min_w(mw),
+        None => btn,
+    };
+    btn.dropdown_menu(move |mut menu, _, _| {
+        menu = menu.min_w(cfg.menu_min_w).max_h(cfg.menu_max_h);
+        if cfg.scrollable {
+            menu = menu.scrollable(true);
+        }
+        for (value, label) in &items {
+            let checked = value == &selected;
+            let value = value.clone();
+            let on_select = on_select.clone();
+            menu = menu.item(
+                PopupMenuItem::new(label.clone())
+                    .checked(checked)
+                    .on_click(move |_, _, cx| on_select(value.clone(), cx)),
+            );
+        }
+        menu
+    })
+}
+
+/// Dropdown select factory for `(value, label)` pairs that renders Twemoji SVG flags/emojis.
+#[allow(clippy::too_many_arguments)]
+pub fn emoji_select_pairs<T: PartialEq + Clone + 'static>(
+    id: impl Into<ElementId>,
+    selected: T,
+    items: Vec<(T, String)>,
     emoji_paths: Rc<HashMap<String, PathBuf>>,
     width: Option<Pixels>,
     height: Pixels,
     menu_min_w: Pixels,
-    on_select: impl Fn(usize, String, &mut App) + 'static,
+    on_select: impl Fn(T, &mut App) + 'static,
+) -> impl IntoElement {
+    let trigger_label = items
+        .iter()
+        .find(|(value, _)| value == &selected)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_default();
+    emoji_select_inner(
+        id,
+        trigger_label,
+        selected,
+        items,
+        emoji_paths,
+        width,
+        height,
+        menu_min_w,
+        on_select,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emoji_select_inner<T: PartialEq + Clone + 'static>(
+    id: impl Into<ElementId>,
+    trigger_label: String,
+    selected: T,
+    items: Vec<(T, String)>,
+    emoji_paths: Rc<HashMap<String, PathBuf>>,
+    width: Option<Pixels>,
+    height: Pixels,
+    menu_min_w: Pixels,
+    on_select: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_select = Rc::new(on_select);
-    let trigger = render_emoji_text(&selected, &emoji_paths, 13.0);
+    let trigger = render_emoji_text(&trigger_label, &emoji_paths, 13.0);
     let btn = Button::new(id)
         .h(height)
         .px(px(10.))
@@ -264,10 +369,10 @@ pub fn emoji_select(
     btn.child(div().flex_1().min_w(px(0.)).overflow_hidden().child(trigger))
         .dropdown_menu(move |mut menu, _, _| {
             menu = menu.min_w(menu_min_w).max_h(px(260.)).scrollable(true);
-            for (idx, item) in items.iter().enumerate() {
-                let checked = item == &selected;
-                let item_owned = item.clone();
-                let item_label = item.clone();
+            for (value, label) in &items {
+                let checked = value == &selected;
+                let value = value.clone();
+                let item_label = label.clone();
                 let emoji_item = emoji_paths.clone();
                 let on_select = on_select.clone();
                 menu = menu.item(
@@ -280,9 +385,167 @@ pub fn emoji_select(
                             .child(render_emoji_text(&item_label, &emoji_item, 13.0))
                     })
                     .checked(checked)
-                    .on_click(move |_, _, cx| on_select(idx, item_owned.clone(), cx)),
+                    .on_click(move |_, _, cx| on_select(value.clone(), cx)),
                 );
             }
             menu
         })
+}
+
+/// Dropdown select factory that renders Twemoji SVG flags/emojis in both trigger and items.
+#[allow(clippy::too_many_arguments)]
+pub fn emoji_select(
+    id: impl Into<ElementId>,
+    selected: String,
+    items: Vec<String>,
+    emoji_paths: Rc<HashMap<String, PathBuf>>,
+    width: Option<Pixels>,
+    height: Pixels,
+    menu_min_w: Pixels,
+    on_select: impl Fn(usize, String, &mut App) + 'static,
+) -> impl IntoElement {
+    let selected_idx = items.iter().position(|item| item == &selected);
+    let pairs: Vec<(Option<usize>, String)> = items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, item)| (Some(idx), item))
+        .collect();
+    let items_for_cb: Rc<Vec<String>> =
+        Rc::new(pairs.iter().map(|(_, label)| label.clone()).collect());
+    emoji_select_inner(
+        id,
+        selected,
+        selected_idx,
+        pairs,
+        emoji_paths,
+        width,
+        height,
+        menu_min_w,
+        move |opt_idx, cx| {
+            if let Some(idx) = opt_idx {
+                if let Some(label) = items_for_cb.get(idx) {
+                    on_select(idx, label.clone(), cx);
+                }
+            }
+        },
+    )
+}
+
+/// Standard icon + label item for deferred overflow popovers.
+pub fn popover_menu_item(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    icon: &str,
+    label: impl Into<String>,
+    destructive: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let fg = if destructive {
+        p.destructive
+    } else {
+        p.popover_foreground
+    };
+    let icon_color = if destructive {
+        p.destructive
+    } else {
+        p.muted_foreground
+    };
+    let hover_bg = if destructive {
+        crate::theme::mix_hsla(p.destructive, 0.22, p.card)
+    } else {
+        p.muted
+    };
+    div()
+        .id(id)
+        .px(px(10.0))
+        .py(px(7.0))
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .text_xs()
+        .whitespace_nowrap()
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |st| st.bg(hover_bg))
+        .on_click(on_click)
+        .child(lucide_icon(icon, px(13.0), icon_color))
+        .child(label.into())
+}
+
+/// Selectable accent-bordered choice chip used across dialogs and configuration forms.
+pub fn accent_chip(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let hover_bg = p.muted;
+    let hover_fg = p.foreground;
+    div()
+        .id(id)
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(7.0))
+        .bg(if active {
+            p.primary.opacity(0.16)
+        } else {
+            p.background
+        })
+        .border_1()
+        .border_color(if active { p.primary } else { p.border })
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .text_xs()
+        .when(active, |el| el.font_medium())
+        .text_color(if active {
+            p.primary
+        } else {
+            p.muted_foreground
+        })
+        .cursor_pointer()
+        .when(!active, |el| {
+            el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+        })
+        .on_click(on_click)
+        .child(label.into())
+}
+
+/// Parse an unsigned integer from an `InputState`, falling back to `default` and clamping to `[min, max]`.
+pub fn parse_clamped_u64(
+    input: &Entity<InputState>,
+    default: u64,
+    min: u64,
+    max: u64,
+    cx: &App,
+) -> u64 {
+    input
+        .read(cx)
+        .value()
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(default)
+        .clamp(min, max)
+}
+
+/// Split a comma/semicolon/newline-delimited textarea value into trimmed non-empty strings.
+pub fn parse_string_list(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '\n'])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Join a JSON array of strings into a newline-delimited string for multiline form editors.
+pub fn join_json_string_list(val: &serde_json::Value) -> String {
+    val.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
