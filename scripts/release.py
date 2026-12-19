@@ -8,11 +8,13 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
 import tarfile
 import tomllib
+import urllib.parse
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +47,23 @@ def fetch(url, expected):
         return path.read_bytes()
 
 
+MAX_DECOMPRESSED_CORE_BYTES = 200 * 1024 * 1024
+_REPO_PART_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$")
+_PREFIX_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$")
+_TAG_RE = re.compile(r"^[A-Za-z0-9_+-](?:[A-Za-z0-9._+-]{0,94}[A-Za-z0-9_+-])?$")
+_GO_LEGACY_RE = re.compile(r"-go1\d", re.IGNORECASE)
+
+
+def _validate_core_spec(repo, prefix, tag):
+    parts = repo.split("/")
+    if len(parts) != 2 or not all(_REPO_PART_RE.match(p) and ".." not in p for p in parts):
+        raise ValueError(f"Invalid GitHub repository {repo!r} (expected 'owner/repo')")
+    if not _PREFIX_RE.match(prefix) or ".." in prefix:
+        raise ValueError(f"Invalid core asset prefix {prefix!r}")
+    if tag and tag.lower() != "latest" and (not _TAG_RE.match(tag) or ".." in tag):
+        raise ValueError(f"Invalid core release tag {tag!r}")
+
+
 def resolve_core_spec(preset=None, repo=None, prefix=None, tag=None):
     core_cfg = dict(LOCK.get("core") or {})
     presets = core_cfg.get("presets") or {}
@@ -52,14 +71,72 @@ def resolve_core_spec(preset=None, repo=None, prefix=None, tag=None):
         if preset not in presets:
             raise ValueError(f"Unknown core preset {preset!r} (available: {', '.join(sorted(presets))})")
         core_cfg.update(presets[preset])
-    resolved_repo = (repo or core_cfg.get("repo") or "MetaCubeX/mihomo").strip()
-    resolved_prefix = (prefix or core_cfg.get("asset_prefix") or resolved_repo.split("/")[-1].lower()).strip()
+    base_repo = (core_cfg.get("repo") or "MetaCubeX/mihomo").strip()
+    resolved_repo = (repo or base_repo).strip()
+    if prefix:
+        resolved_prefix = prefix.strip()
+    elif repo and resolved_repo.lower() != base_repo.lower():
+        resolved_prefix = resolved_repo.split("/")[-1].lower()
+    else:
+        resolved_prefix = (core_cfg.get("asset_prefix") or resolved_repo.split("/")[-1].lower()).strip()
     resolved_tag = (tag or core_cfg.get("tag") or "latest").strip()
+    _validate_core_spec(resolved_repo, resolved_prefix, resolved_tag)
     return resolved_repo, resolved_prefix, resolved_tag
+
+
+def _is_official_repo_download_url(url, repo):
+    parsed = urllib.parse.urlparse(url)
+    return (
+        parsed.scheme == "https"
+        and (parsed.hostname or "").lower() == "github.com"
+        and parsed.path.lower().startswith(f"/{repo.lower()}/releases/download/")
+    )
+
+
+def _pick_desktop_asset(assets, asset_prefix):
+    pref = asset_prefix.lower()
+    ext = ".zip" if OS == "windows" else ".gz"
+    base = f"{pref}-{OS}-amd64-"
+    candidates = [
+        a for a in assets
+        if a.get("name", "").lower().startswith(base) and a.get("name", "").lower().endswith(ext)
+    ]
+    def first_matching(pred):
+        return next((a for a in candidates if pred(a["name"].lower())), None)
+    return (
+        first_matching(lambda n: n.startswith(f"{base}v1-") and not _GO_LEGACY_RE.search(n) and "-compressed-" not in n)
+        or first_matching(lambda n: n.startswith(f"{base}compatible-") and not _GO_LEGACY_RE.search(n) and "-compressed-" not in n)
+        or first_matching(lambda n: "-v2-" not in n and "-v3-" not in n and not _GO_LEGACY_RE.search(n) and "-compressed-" not in n)
+        or first_matching(lambda n: "-v2-" not in n and "-v3-" not in n and not _GO_LEGACY_RE.search(n))
+        or first_matching(lambda _: True)
+    )
+
+
+def _fetch_checksum_fallback(assets, repo, asset_name):
+    curl = "curl.exe" if OS == "windows" else "curl"
+    for a in assets:
+        name = (a.get("name") or "").lower()
+        if name != "checksums.txt" and not name.startswith("sha256sums"):
+            continue
+        url = a.get("browser_download_url") or ""
+        if not _is_official_repo_download_url(url, repo):
+            continue
+        try:
+            raw = subprocess.check_output(
+                [curl, "-fsSL", "--proto", "=https", "--max-time", "30", "--max-filesize", str(2 * 1024 * 1024), url]
+            )
+        except Exception:
+            continue
+        for line in raw.decode("utf-8", "ignore").splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and len(parts[0]) == 64 and parts[-1].lstrip("*") == asset_name:
+                return parts[0].lower()
+    return None
 
 
 def latest_core(core_spec=None):
     repo, asset_prefix, wanted_tag = core_spec or resolve_core_spec()
+    _validate_core_spec(repo, asset_prefix, wanted_tag)
     cmd = [
         "curl.exe" if OS == "windows" else "curl", "-fsSL", "--proto", "=https",
         "--retry", "3", "--max-time", "60",
@@ -72,32 +149,49 @@ def latest_core(core_spec=None):
         # Pass Authorization header via stdin config so token never appears in process argv
         cmd.extend(["-K", "-"])
         stdin_cfg = f'header = "Authorization: Bearer {token}"\n'.encode("utf-8")
+    encoded_tag = urllib.parse.quote(wanted_tag, safe="")
     endpoint = (
         f"https://api.github.com/repos/{repo}/releases/latest"
         if not wanted_tag or wanted_tag.lower() == "latest"
-        else f"https://api.github.com/repos/{repo}/releases/tags/{wanted_tag}"
+        else f"https://api.github.com/repos/{repo}/releases/tags/{encoded_tag}"
     )
     cmd.append(endpoint)
     release = json.loads(subprocess.check_output(cmd, input=stdin_cfg))
-    tag = release["tag_name"]
-    filename = f"{asset_prefix}-{OS}-amd64-v1-{tag}" + (".zip" if OS == "windows" else ".gz")
-    asset = next((a for a in release["assets"] if a["name"] == filename), None)
-    if not asset or not (asset.get("digest") or "").startswith("sha256:"):
-        raise ValueError(f"No verified {filename} asset available in {repo}. Supply --mihomo PATH.")
-    archive = fetch(asset["browser_download_url"], asset["digest"][7:])
+    assets = release.get("assets") or []
+    asset = _pick_desktop_asset(assets, asset_prefix)
+    if not asset:
+        raise ValueError(f"No matching {asset_prefix}-{OS}-amd64 asset available in {repo}. Supply --mihomo PATH.")
+    expected_sha = None
+    if (asset.get("digest") or "").startswith("sha256:"):
+        expected_sha = asset["digest"][7:].lower()
+    else:
+        expected_sha = _fetch_checksum_fallback(assets, repo, asset["name"])
+    if not expected_sha or len(expected_sha) != 64:
+        raise ValueError(f"No verified SHA-256 checksum for {asset['name']} in {repo}. Supply --mihomo PATH.")
+    archive = fetch(asset["browser_download_url"], expected_sha)
     if OS == "windows":
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
-            exe, = [file for file in z.namelist() if file.endswith(".exe")]
-            return z.read(exe)
-    return gzip.decompress(archive)
+            exes = [file for file in z.namelist() if file.lower().endswith(".exe")]
+            if len(exes) != 1:
+                raise ValueError(f"Expected exactly 1 .exe in {asset['name']}, found {len(exes)}")
+            with z.open(exes[0]) as member:
+                data = member.read(MAX_DECOMPRESSED_CORE_BYTES + 1)
+                if len(data) > MAX_DECOMPRESSED_CORE_BYTES:
+                    raise ValueError(f"Extracted core binary exceeds {MAX_DECOMPRESSED_CORE_BYTES} bytes")
+                return data
+    with gzip.GzipFile(fileobj=io.BytesIO(archive)) as gz:
+        data = gz.read(MAX_DECOMPRESSED_CORE_BYTES + 1)
+        if len(data) > MAX_DECOMPRESSED_CORE_BYTES:
+            raise ValueError(f"Decompressed core binary exceeds {MAX_DECOMPRESSED_CORE_BYTES} bytes")
+        return data
 
 
-def prepare_core(dest, source, core_spec=None):
+def prepare_core(dest, source, core_spec=None, explicit_core_spec=False):
     target = dest / "sidecar" / CORE
     target.parent.mkdir(parents=True, exist_ok=True)
-    local = source or ROOT / "resources/sidecar" / CORE
+    local = source or (None if explicit_core_spec else ROOT / "resources/sidecar" / CORE)
     if not target.exists():
-        data = local.read_bytes() if source or local.is_file() else latest_core(core_spec)
+        data = local.read_bytes() if (local is not None and (source or local.is_file())) else latest_core(core_spec)
         with target.open("xb") as stream:
             stream.write(data)
     if source and digest(target) != digest(source):
@@ -109,8 +203,8 @@ def prepare_core(dest, source, core_spec=None):
     print("Core:", version.splitlines()[0], "SHA-256:", digest(target))
 
 
-def prepare(dest, source=None, core_spec=None):
-    prepare_core(dest, source, core_spec)
+def prepare(dest, source=None, core_spec=None, explicit_core_spec=False):
+    prepare_core(dest, source, core_spec, explicit_core_spec=explicit_core_spec)
     entries = [(Path("files") / g["name"], g) for g in LOCK["geodata"]["files"]]
     for rel, item in entries:
         target = dest / rel
@@ -131,7 +225,7 @@ def prepare(dest, source=None, core_spec=None):
         print("Verified", rel)
 
 
-def bundle(dest, source):
+def bundle(dest, source, core_spec=None, explicit_core_spec=False):
     meta = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--format-version=1", "--no-deps"], cwd=ROOT))
     binary = Path(meta["target_directory"]) / "release" / CARGO_BIN
@@ -144,7 +238,7 @@ def bundle(dest, source):
                 f"Missing {svc_bin}. Build with `cargo build --locked --release -p qzyrium-service --bin qzyrium-service`."
             )
         shutil.copy2(svc_bin, dest / "qzyrium-service.exe")
-    prepare(dest / "resources", source)
+    prepare(dest / "resources", source, core_spec=core_spec, explicit_core_spec=explicit_core_spec)
     notices = dest / "licenses"
     shutil.copytree(ROOT / "resources/licenses", notices)
     shutil.copyfile(ROOT / "LICENSE", notices / "GPL-3.0")
@@ -158,9 +252,9 @@ def bundle(dest, source):
         run(binary, "-t", "-d", work, "-f", config, cwd=work, timeout=30)
 
 
-def windows(work, out, source):
+def windows(work, out, source, core_spec=None, explicit_core_spec=False):
     payload = work / "payload"
-    bundle(payload, source)
+    bundle(payload, source, core_spec=core_spec, explicit_core_spec=explicit_core_spec)
     nsis = os.environ.get("MAKENSIS") or shutil.which("makensis") or r"C:\Program Files (x86)\NSIS\makensis.exe"
     def build(kind):
         target = out / (NAME + ("_setup" if kind == "setup" else "") + ".exe")
@@ -175,10 +269,10 @@ def windows(work, out, source):
         list(pool.map(build, ("portable", "setup")))
 
 
-def linux(work, out, source):
+def linux(work, out, source, core_spec=None, explicit_core_spec=False):
     root = work / "root"
     payload = root / "opt/qzyrium-blazing"
-    bundle(payload, source)
+    bundle(payload, source, core_spec=core_spec, explicit_core_spec=explicit_core_spec)
     slug = "qzyrium-blazing"
     desktop = root / f"usr/share/applications/{slug}.desktop"
     desktop.parent.mkdir(parents=True)
@@ -259,9 +353,10 @@ def main():
     parser.add_argument("--core-tag", default=os.environ.get("CORE_TAG"),
                         help="Override release tag (default: latest)")
     args = parser.parse_args()
+    explicit_core_spec = any((args.core_preset, args.core_repo, args.core_prefix, args.core_tag))
     core_spec = resolve_core_spec(args.core_preset, args.core_repo, args.core_prefix, args.core_tag)
     if args.command == "prepare":
-        prepare(args.dest, args.mihomo, core_spec)
+        prepare(args.dest, args.mihomo, core_spec, explicit_core_spec=explicit_core_spec)
         return
     expected_tags = (f"desktop-v{VERSION}", f"v{VERSION}")
     if args.tag not in expected_tags:
@@ -278,9 +373,9 @@ def main():
         stage = work / "assets"
         stage.mkdir()
         if OS == "windows":
-            windows(work, stage, args.mihomo)
+            windows(work, stage, args.mihomo, core_spec=core_spec, explicit_core_spec=explicit_core_spec)
         elif OS == "linux":
-            linux(work, stage, args.mihomo)
+            linux(work, stage, args.mihomo, core_spec=core_spec, explicit_core_spec=explicit_core_spec)
         else:
             raise ValueError(f"Unsupported desktop packaging host OS: {OS}")
         files = sorted(stage.iterdir())

@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -33,6 +34,21 @@ GEO_ASSETS = ANDROID_DIR / "app" / "src" / "main" / "assets" / "geo"
 DEFAULT_ABIS = ["arm64-v8a", "armeabi-v7a", "x86_64"]
 USER_AGENT = "QzyriumClash-AndroidBuilder/1.0"
 RESOURCES_LOCK_PATH = ROOT / "scripts" / "resources.lock.json"
+MAX_DECOMPRESSED_BYTES = 200 * 1024 * 1024
+_REPO_PART_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$")
+_PREFIX_RE = re.compile(r"^[A-Za-z0-9_-](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?$")
+_TAG_RE = re.compile(r"^[A-Za-z0-9_+-](?:[A-Za-z0-9._+-]{0,94}[A-Za-z0-9_+-])?$")
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        if urllib.parse.urlparse(resolved).scheme != "https":
+            raise RuntimeError(f"Refusing non-HTTPS redirect target: {resolved}")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+_HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler)
 
 
 def load_geodata_lock() -> list[dict[str, str]]:
@@ -46,7 +62,6 @@ def run(cmd: list[str], cwd: Path = ROOT) -> None:
 
 
 def http_get_bytes(url: str, max_bytes: int = 120 * 1024 * 1024) -> bytes:
-    import urllib.parse
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https":
         raise RuntimeError(f"Refusing non-HTTPS URL: {url}")
@@ -55,7 +70,7 @@ def http_get_bytes(url: str, max_bytes: int = 120 * 1024 * 1024) -> bytes:
     if token and parsed.hostname == "api.github.com":
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with _HTTPS_OPENER.open(req, timeout=60) as resp:
         data = resp.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise RuntimeError(f"Download exceeded {max_bytes} bytes: {url}")
@@ -74,6 +89,25 @@ def verify_sha256(data: bytes, expected_hex: str | None, label: str) -> None:
     print(f"Verified SHA-256 for {label}: {actual[:12]}…")
 
 
+def _validate_core_spec(repo: str, prefix: str, tag: str) -> None:
+    parts = repo.split("/")
+    if len(parts) != 2 or not all(_REPO_PART_RE.match(p) and ".." not in p for p in parts):
+        raise RuntimeError(f"Invalid GitHub repository {repo!r} (expected 'owner/repo')")
+    if not _PREFIX_RE.match(prefix) or ".." in prefix:
+        raise RuntimeError(f"Invalid core asset prefix {prefix!r}")
+    if tag and tag.lower() != "latest" and (not _TAG_RE.match(tag) or ".." in tag):
+        raise RuntimeError(f"Invalid core release tag {tag!r}")
+
+
+def _is_official_repo_download_url(url: str, repo: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return (
+        parsed.scheme == "https"
+        and (parsed.hostname or "").lower() == "github.com"
+        and parsed.path.lower().startswith(f"/{repo.lower()}/releases/download/")
+    )
+
+
 def load_core_spec(
     preset: str | None = None,
     repo: str | None = None,
@@ -87,9 +121,16 @@ def load_core_spec(
         if preset not in presets:
             raise RuntimeError(f"Unknown core preset {preset!r} (available: {', '.join(sorted(presets))})")
         cfg.update(presets[preset])
-    resolved_repo = (repo or cfg.get("repo") or "MetaCubeX/mihomo").strip()
-    resolved_prefix = (prefix or cfg.get("asset_prefix") or resolved_repo.split("/")[-1].lower()).strip()
+    base_repo = (cfg.get("repo") or "MetaCubeX/mihomo").strip()
+    resolved_repo = (repo or base_repo).strip()
+    if prefix:
+        resolved_prefix = prefix.strip()
+    elif repo and resolved_repo.lower() != base_repo.lower():
+        resolved_prefix = resolved_repo.split("/")[-1].lower()
+    else:
+        resolved_prefix = (cfg.get("asset_prefix") or resolved_repo.split("/")[-1].lower()).strip()
     resolved_tag = (tag or cfg.get("tag") or "latest").strip()
+    _validate_core_spec(resolved_repo, resolved_prefix, resolved_tag)
     return resolved_repo, resolved_prefix, resolved_tag
 
 
@@ -98,32 +139,39 @@ def fetch_mihomo_android(
     core_spec: tuple[str, str, str] | None = None,
 ) -> None:
     repo, asset_prefix, wanted_tag = core_spec or load_core_spec()
+    _validate_core_spec(repo, asset_prefix, wanted_tag)
     print(f"Fetching {repo} ({wanted_tag}) Android binaries...")
+    encoded_tag = urllib.parse.quote(wanted_tag, safe="")
     endpoint = (
         f"https://api.github.com/repos/{repo}/releases/latest"
         if not wanted_tag or wanted_tag.lower() == "latest"
-        else f"https://api.github.com/repos/{repo}/releases/tags/{wanted_tag}"
+        else f"https://api.github.com/repos/{repo}/releases/tags/{encoded_tag}"
     )
     rel = json.loads(http_get_bytes(endpoint))
     assets = rel.get("assets", [])
 
-    # Load optional checksums.txt if present
+    # Load all optional checksum files (checksums.txt, sha256sums*, SHA256SUMS*) from official repo URLs
     checksums: dict[str, str] = {}
     for a in assets:
-        if a.get("name") == "checksums.txt":
-            txt = http_get_bytes(a["browser_download_url"], max_bytes=2 * 1024 * 1024).decode("utf-8", "ignore")
-            for line in txt.splitlines():
-                parts = line.strip().split()
-                if len(parts) >= 2 and len(parts[0]) == 64:
-                    checksums[parts[-1].lstrip("*")] = parts[0].lower()
-            break
+        aname = (a.get("name") or "").lower()
+        if aname != "checksums.txt" and not aname.startswith("sha256sums"):
+            continue
+        cs_url = a.get("browser_download_url") or ""
+        if not _is_official_repo_download_url(cs_url, repo):
+            continue
+        txt = http_get_bytes(cs_url, max_bytes=2 * 1024 * 1024).decode("utf-8", "ignore")
+        for line in txt.splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2 and len(parts[0]) == 64:
+                checksums[parts[-1].lstrip("*")] = parts[0].lower()
 
     esc = re.escape(asset_prefix)
+    ver_pat = r"(?:v[\d.A-Za-z+-]+|alpha-[0-9A-Za-z._+-]+|beta-[0-9A-Za-z._+-]+)"
     patterns = {
-        "arm64-v8a": re.compile(rf"^{esc}-android-arm64-v8-v[\d.A-Za-z-]+\.gz$", re.IGNORECASE),
-        "armeabi-v7a": re.compile(rf"^{esc}-android-armv7-v[\d.A-Za-z-]+\.gz$", re.IGNORECASE),
+        "arm64-v8a": re.compile(rf"^{esc}-android-arm64-v8-{ver_pat}\.gz$", re.IGNORECASE),
+        "armeabi-v7a": re.compile(rf"^{esc}-android-armv7-{ver_pat}\.gz$", re.IGNORECASE),
         "x86_64": re.compile(
-            rf"^{esc}-android-amd64-compatible-v[\d.A-Za-z-]+\.gz$|^{esc}-android-amd64-v[\d.A-Za-z-]+\.gz$",
+            rf"^{esc}-android-amd64-(?:v1-|compatible-)?{ver_pat}\.gz$",
             re.IGNORECASE,
         ),
     }
@@ -134,11 +182,11 @@ def fetch_mihomo_android(
             continue
         asset = next((a for a in assets if pat.match(a.get("name", ""))), None)
         if not asset:
-            # Relaxed fallback excluding go1xx variants
+            # Relaxed fallback excluding go1xx, v2/v3 AVX, and UPX -compressed- variants
             prefix = {
-                "arm64-v8a": f"{asset_prefix}-android-arm64",
-                "armeabi-v7a": f"{asset_prefix}-android-armv7",
-                "x86_64": f"{asset_prefix}-android-amd64",
+                "arm64-v8a": f"{asset_prefix}-android-arm64-",
+                "armeabi-v7a": f"{asset_prefix}-android-armv7-",
+                "x86_64": f"{asset_prefix}-android-amd64-",
             }[abi].lower()
             asset = next(
                 (
@@ -147,6 +195,9 @@ def fetch_mihomo_android(
                     if a.get("name", "").lower().startswith(prefix)
                     and a.get("name", "").lower().endswith(".gz")
                     and "-go1" not in a.get("name", "").lower()
+                    and "-v2-" not in a.get("name", "").lower()
+                    and "-v3-" not in a.get("name", "").lower()
+                    and "-compressed-" not in a.get("name", "").lower()
                 ),
                 None,
             )
@@ -163,7 +214,10 @@ def fetch_mihomo_android(
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_file = dest_dir / "libmihomo.so"
         with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
-            dest_file.write_bytes(gz.read())
+            decompressed = gz.read(MAX_DECOMPRESSED_BYTES + 1)
+            if len(decompressed) > MAX_DECOMPRESSED_BYTES:
+                raise RuntimeError(f"Decompressed {name} exceeds {MAX_DECOMPRESSED_BYTES} bytes")
+            dest_file.write_bytes(decompressed)
         dest_file.chmod(0o755)
 
 
@@ -199,7 +253,11 @@ def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
                     if f"/{abi}/" in f"/{member}":
                         dest_dir = JNI_LIBS / abi
                         dest_dir.mkdir(parents=True, exist_ok=True)
-                        (dest_dir / "libhev-socks5-tunnel.so").write_bytes(zf.read(member))
+                        with zf.open(member) as mf:
+                            lib_bytes = mf.read(MAX_DECOMPRESSED_BYTES + 1)
+                            if len(lib_bytes) > MAX_DECOMPRESSED_BYTES:
+                                raise RuntimeError(f"Extracted {member} exceeds {MAX_DECOMPRESSED_BYTES} bytes")
+                            (dest_dir / "libhev-socks5-tunnel.so").write_bytes(lib_bytes)
                         print(f"Extracted jniLibs/{abi}/libhev-socks5-tunnel.so")
                         extracted += 1
         if extracted < len(abis):
@@ -260,13 +318,31 @@ def copy_geo_assets() -> None:
                 print(f"Skipping {candidate} (SHA-256 mismatch with resources.lock.json)")
 
 
-def copy_mihomo_binaries(mihomo_dir: Path | None, abis: list[str]) -> None:
+def copy_mihomo_binaries(
+    mihomo_dir: Path | None,
+    abis: list[str],
+    asset_prefix: str = "mihomo",
+) -> None:
     if not mihomo_dir or not mihomo_dir.is_dir():
         return
+    prefixes = [asset_prefix.lower()]
+    if "mihomo" not in prefixes:
+        prefixes.append("mihomo")
     mapping = {
-        "arm64-v8a": ["mihomo-android-arm64-v8", "mihomo-android-arm64", "libmihomo-arm64-v8a.so"],
-        "armeabi-v7a": ["mihomo-android-armv7", "libmihomo-armeabi-v7a.so"],
-        "x86_64": ["mihomo-android-amd64", "mihomo-android-x86_64", "libmihomo-x86_64.so"],
+        "arm64-v8a": [
+            *[f"{p}-android-arm64-v8" for p in prefixes],
+            *[f"{p}-android-arm64" for p in prefixes],
+            "libmihomo-arm64-v8a.so",
+        ],
+        "armeabi-v7a": [
+            *[f"{p}-android-armv7" for p in prefixes],
+            "libmihomo-armeabi-v7a.so",
+        ],
+        "x86_64": [
+            *[f"{p}-android-amd64" for p in prefixes],
+            *[f"{p}-android-x86_64" for p in prefixes],
+            "libmihomo-x86_64.so",
+        ],
     }
     for abi in abis:
         dest_dir = JNI_LIBS / abi
@@ -383,12 +459,12 @@ def main() -> int:
     if not args.skip_rust:
         build_rust_jni(args.abis, args.release)
     copy_geo_assets()
+    core_spec = load_core_spec(args.core_preset, args.core_repo, args.core_prefix, args.core_tag)
     if args.fetch_deps:
-        core_spec = load_core_spec(args.core_preset, args.core_repo, args.core_prefix, args.core_tag)
         fetch_mihomo_android(args.abis, core_spec)
         fetch_hev_socks5_tunnel(args.abis, strict=args.release)
         fetch_geodata_assets()
-    copy_mihomo_binaries(args.mihomo_dir, args.abis)
+    copy_mihomo_binaries(args.mihomo_dir, args.abis, asset_prefix=core_spec[1])
     copy_hev_tunnel_libs(args.hev_dir, args.abis)
     if not args.skip_gradle:
         run_gradle(args.release, lint=args.lint)
