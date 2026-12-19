@@ -2,6 +2,7 @@ pub const PRODUCT_NAME: &str = "Qzyrium - Clash (Blaze)";
 pub mod elevation;
 pub mod file_logger;
 pub mod pac;
+pub mod portable_update;
 pub mod process_job;
 pub mod process_manager;
 pub mod startup;

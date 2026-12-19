@@ -86,6 +86,16 @@ fn main() {
         }
         return;
     }
+    #[cfg(windows)]
+    if let Some(upd) =
+        qzyrium_desktop::portable_update::parse_apply_portable_update_args(std::env::args_os())
+    {
+        if let Err(e) = qzyrium_desktop::portable_update::run_portable_update(upd) {
+            eprintln!("Portable self-update failed: {e:?}");
+            std::process::exit(1);
+        }
+        return;
+    }
     logging::init_tracing();
     logging::install_panic_hook();
     if let Err(e) = run_app() {
@@ -147,6 +157,29 @@ fn run_app() -> Result<()> {
 
     let data_dir = get_app_data_dir();
     std::fs::create_dir_all(&data_dir)?;
+    {
+        let cleanup_dir = data_dir.clone();
+        let mut skip_paths = Vec::new();
+        if let Ok(cur) = std::env::current_exe() {
+            skip_paths.push(cur);
+        }
+        let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if let Some(pos) = raw_args.iter().position(|a| a == "--portable-exe") {
+            if let Some(p) = raw_args.get(pos + 1) {
+                skip_paths.push(std::path::PathBuf::from(p));
+            }
+        }
+        tokio_handle.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                qzyrium_desktop::portable_update::cleanup_stale_update_installers(
+                    &cleanup_dir,
+                    &skip_paths,
+                );
+            })
+            .await;
+        });
+    }
     #[cfg(windows)]
     win_sys::install_termination_proxy_cleanup(data_dir.clone());
     if let Err(e) = DesktopSysProxy::apply_manual(false, "127.0.0.1", 0, &[], Some(&data_dir)) {

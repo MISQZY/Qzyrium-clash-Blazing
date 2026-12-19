@@ -38,10 +38,16 @@ mod imp {
         if is_portable {
             param_parts.push("--portable".to_string());
         }
-        if std::env::args_os()
-            .skip(1)
-            .any(|a| a == "--silent" || a == "-s")
-        {
+        let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if let Some(pos) = raw_args.iter().position(|a| a == "--portable-exe") {
+            if let Some(path_arg) = raw_args.get(pos + 1) {
+                let p = path_arg.to_string_lossy().replace('"', "");
+                if !p.is_empty() {
+                    param_parts.push(format!("--portable-exe \"{p}\""));
+                }
+            }
+        }
+        if raw_args.iter().any(|a| a == "--silent" || a == "-s") {
             param_parts.push("--silent".to_string());
         }
         let args = param_parts.join(" ");

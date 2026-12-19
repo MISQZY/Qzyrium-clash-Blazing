@@ -22,6 +22,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Copyright (C) MISQZY"
 SetCompressor lzma
 Var CheckBundle
 Var IsUpdate
+Var RelaunchSilent
 
 !ifdef SETUP
   !include "MUI2.nsh"
@@ -29,6 +30,7 @@ Var IsUpdate
   InstallDirRegKey HKCU "${UNINSTALL}" "InstallLocation"
   !define MUI_ICON "..\resources\icon.ico"
   !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipDirPageOnUpgrade
   !insertmacro MUI_PAGE_DIRECTORY
   !insertmacro MUI_PAGE_INSTFILES
   !insertmacro MUI_PAGE_FINISH
@@ -36,6 +38,14 @@ Var IsUpdate
   !insertmacro MUI_UNPAGE_INSTFILES
   !insertmacro MUI_LANGUAGE "English"
   !insertmacro MUI_LANGUAGE "Russian"
+
+  Function SkipDirPageOnUpgrade
+    ; Skip folder selection when upgrading over an existing installation.
+    IfFileExists "$INSTDIR\${APP_EXE}" 0 +2
+      Abort
+    IfFileExists "$INSTDIR\qzyrium-vpn.exe" 0 +2
+      Abort
+  FunctionEnd
 !else
   SilentInstall silent
   AutoCloseWindow true
@@ -45,15 +55,21 @@ Function .onInit
   ${GetParameters} $R0
   StrCpy $CheckBundle 0
   StrCpy $IsUpdate 0
+  StrCpy $RelaunchSilent 0
   StrCmp $R0 "/CHECKBUNDLE" 0 check_update_flag
     SetSilent silent
     StrCpy $CheckBundle 1
     Goto init_done
   check_update_flag:
+  ClearErrors
   ${GetOptions} $R0 "/UPDATE" $R1
   IfErrors init_done
     SetSilent silent
     StrCpy $IsUpdate 1
+    ClearErrors
+    ${GetOptions} $R0 "/SILENTLAUNCH" $R1
+    IfErrors init_done
+      StrCpy $RelaunchSilent 1
   init_done:
 FunctionEnd
 
@@ -157,10 +173,14 @@ Section
     WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     StrCmp $IsUpdate 1 0 done
-      Exec '"$INSTDIR\${APP_EXE}"'
+      StrCmp $RelaunchSilent 1 0 relaunch_normal
+        Exec '"$INSTDIR\${APP_EXE}" --silent'
+        Goto done
+      relaunch_normal:
+        Exec '"$INSTDIR\${APP_EXE}"'
   !else
     ClearErrors
-    ExecWait '"$INSTDIR\${APP_EXE}" --portable $R0' $0
+    ExecWait '"$INSTDIR\${APP_EXE}" --portable --portable-exe "$EXEPATH" $R0' $0
     IfErrors failed
     SetErrorLevel $0
   !endif

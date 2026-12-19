@@ -22,10 +22,48 @@ pub fn normalized_core_channel(settings: &Value) -> String {
         .to_ascii_lowercase()
 }
 
+#[cfg(windows)]
+fn resolve_portable_target_exe() -> Option<PathBuf> {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let candidate = raw_args
+        .iter()
+        .position(|a| a == "--portable-exe")
+        .and_then(|idx| raw_args.get(idx + 1))
+        .map(PathBuf::from)
+        .or_else(|| {
+            if raw_args.iter().any(|a| a == "--portable") {
+                std::env::current_exe().ok()
+            } else {
+                None
+            }
+        })?;
+    let path_str = candidate.to_string_lossy().to_ascii_lowercase();
+    if !path_str.ends_with(".exe") || path_str.contains("\\temp\\") || !candidate.is_file() {
+        return None;
+    }
+    Some(candidate)
+}
+
+#[cfg(windows)]
+fn is_windows_self_replacing_installer(path: &std::path::Path) -> bool {
+    let name_lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !name_lower.ends_with(".exe") {
+        return false;
+    }
+    if name_lower.contains("setup") {
+        return true;
+    }
+    resolve_portable_target_exe().is_some_and(|target| target != path)
+}
+
 /// Spawn the downloaded platform installer off the UI thread.
 /// Returns `Ok(true)` when the current app should exit cleanly so the installer can
-/// overwrite the running binary (Windows NSIS setup upgrade).
-async fn launch_downloaded_installer(path: PathBuf) -> Result<bool> {
+/// overwrite the running binary silently (Windows NSIS setup or portable self-update).
+async fn launch_downloaded_installer(path: PathBuf, relaunch_silent: bool) -> Result<bool> {
     tokio::task::spawn_blocking(move || -> Result<bool> {
         #[cfg(windows)]
         {
@@ -38,7 +76,12 @@ async fn launch_downloaded_installer(path: PathBuf) -> Result<bool> {
             let is_setup = name_lower.ends_with(".exe") && name_lower.contains("setup");
             if is_setup {
                 let mut cmd = std::process::Command::new(&path);
-                cmd.arg("/UPDATE");
+                // Native `/S` activates silent mode before `.onInit` (zero wizard flash),
+                // while `/UPDATE` tells the installer to relaunch Qzyrium after copying files.
+                cmd.arg("/S").arg("/UPDATE");
+                if relaunch_silent {
+                    cmd.arg("/SILENTLAUNCH");
+                }
                 if let Ok(exe) = std::env::current_exe() {
                     if let Some(dir) = exe.parent() {
                         let dir_str = dir.to_string_lossy();
@@ -58,8 +101,20 @@ async fn launch_downloaded_installer(path: PathBuf) -> Result<bool> {
                 return Ok(true);
             }
             if name_lower.ends_with(".exe") {
-                // Portable build: reveal the downloaded executable in Explorer so the user can
-                // replace their portable copy instead of running from `%APPDATA%/updates`.
+                if let Some(target_exe) = resolve_portable_target_exe() {
+                    if target_exe != path {
+                        let mut cmd = std::process::Command::new(&path);
+                        cmd.arg("--apply-portable-update")
+                            .arg(&target_exe)
+                            .arg(std::process::id().to_string());
+                        if relaunch_silent {
+                            cmd.arg("--silent");
+                        }
+                        cmd.spawn()?;
+                        return Ok(true);
+                    }
+                }
+                // Legacy portable build without `--portable-exe`: reveal downloaded exe in Explorer.
                 let mut select_arg = std::ffi::OsString::from("/select,");
                 select_arg.push(&path);
                 if std::process::Command::new("explorer.exe")
@@ -75,6 +130,7 @@ async fn launch_downloaded_installer(path: PathBuf) -> Result<bool> {
         }
         #[cfg(not(windows))]
         {
+            let _ = relaunch_silent;
             open::that(&path)?;
             Ok(false)
         }
@@ -419,6 +475,7 @@ impl AppState {
         let initial_installer_url = self.app_update_installer_url.clone();
         let initial_expected_sha = self.app_update_installer_sha256.clone();
         let fallback_proxy = self.local_proxy_url();
+        let relaunch_silent = self.view_suspended;
         self.app_downloading_update = true;
         self.app_update_progress = Some(0);
         cx.notify();
@@ -480,22 +537,14 @@ impl AppState {
                 )
                 .await?;
 
-                // On Windows setup upgrades, stop Mihomo/proxy/watchdog BEFORE spawning the installer
-                // so the executable and sidecar files unlock cleanly without conflicts.
-                let is_win_setup = cfg!(windows)
-                    && path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|n| {
-                            let l = n.to_ascii_lowercase();
-                            l.ends_with(".exe") && l.contains("setup")
-                        })
-                        .unwrap_or(false);
-                if is_win_setup {
+                // On Windows setup/portable upgrades, stop Mihomo/proxy/watchdog BEFORE spawning
+                // the updater so the executable and sidecar files unlock cleanly without conflicts.
+                #[cfg(windows)]
+                if is_windows_self_replacing_installer(&path) {
                     let _ = services.hooks.prepare_app_update_exit().await;
                 }
 
-                launch_downloaded_installer(path).await
+                launch_downloaded_installer(path, relaunch_silent).await
             },
             |res, s, cx| {
                 s.app_downloading_update = false;
