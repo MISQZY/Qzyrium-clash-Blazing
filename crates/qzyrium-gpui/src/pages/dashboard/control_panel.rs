@@ -1,0 +1,322 @@
+use super::DashboardLayout;
+use super::traffic::{render_subscription_usage, render_traffic_grid};
+use crate::components::power_button::{PowerButtonVisual, neumorphic_power_button};
+use crate::components::{lucide_icon, tour_target_probe};
+use crate::format::format_duration;
+use crate::i18n::ActiveI18n;
+use crate::state::{AppState, CoreState, NavTab};
+use crate::theme::{QzyriumPalette, mix_hsla};
+use gpui::{
+    App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::StyledExt;
+use qzyrium_core::compute_subscription_health;
+
+fn quick_capture_btn(
+    p: &QzyriumPalette,
+    id: &'static str,
+    label: String,
+    bordered: bool,
+    on_click: impl Fn(&mut App) + 'static,
+) -> Stateful<Div> {
+    let warn = p.warning;
+    div()
+        .id(id)
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .when(bordered, |el| {
+            el.border_1()
+                .border_color(warn.opacity(0.35))
+                .font_medium()
+                .hover(move |st| st.bg(warn.opacity(0.18)))
+        })
+        .when(!bordered, |el| {
+            el.hover(move |st| st.bg(warn.opacity(0.12)))
+        })
+        .text_color(warn)
+        .text_size(px(11.0))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .on_click(move |_, _, cx| on_click(cx))
+        .child(label)
+}
+
+pub(super) fn render_control_panel(
+    p: &QzyriumPalette,
+    state_entity: &Entity<AppState>,
+    layout: &DashboardLayout,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = p.clone();
+    let s = state_entity.read(cx);
+    let running = s.core_status == CoreState::Running;
+    let connecting = s.core_status == CoreState::Starting;
+    let is_error = s.core_status == CoreState::Error;
+    let switching = s.busy || connecting;
+    let is_unprotected = running && !switching && !s.tun_enabled && !s.sys_proxy_enabled;
+    let active_profile = s.active_profile().cloned();
+    let support_url = active_profile
+        .as_ref()
+        .and_then(|prof| prof.support_url.clone());
+    let animate = window.is_window_active() && !crate::components::reduced_motion();
+    let tour_open = s.tour_open;
+    let locale = cx.locale().to_string();
+
+    let status_label = if switching {
+        cx.t("dashboard", "pleaseWait")
+    } else if is_error {
+        cx.t("dashboard", "connectionError")
+    } else if running && is_unprotected {
+        cx.t("dashboard", "coreRunningState")
+    } else if running {
+        cx.t("dashboard", "connectedState")
+    } else {
+        cx.t("dashboard", "disconnectedState")
+    };
+
+    let duration_str = match (running, s.session_started_at) {
+        (true, Some(start)) => format_duration(start.elapsed().as_millis() as u64),
+        _ => "00:00:00".to_string(),
+    };
+
+    let runtime_vpn_delta = s.traffic_accounting.runtime_vpn_delta();
+    let sub_health = active_profile.as_ref().and_then(|prof| {
+        let info = prof.extra.as_ref()?;
+        let health = compute_subscription_health(info, runtime_vpn_delta);
+        if health.total > 0 || health.days_remaining.is_some() {
+            Some(health)
+        } else {
+            None
+        }
+    });
+
+    let (power_state, status_color) = if switching {
+        (
+            PowerButtonVisual::Switching {
+                was_running: running,
+            },
+            p.primary,
+        )
+    } else if is_error {
+        (PowerButtonVisual::Error, p.destructive)
+    } else if running {
+        (PowerButtonVisual::Running, p.primary)
+    } else {
+        (PowerButtonVisual::Stopped, p.muted_foreground)
+    };
+
+    let toggle_entity = state_entity.clone();
+    let sysproxy_entity = state_entity.clone();
+    let tun_entity = state_entity.clone();
+    let settings_entity = state_entity.clone();
+    let support_entity = state_entity.clone();
+
+    div()
+        .id("overview-control-panel")
+        .w(px(layout.panel_width))
+        .when(layout.stacked, |el| el.w_full())
+        .flex_shrink_1()
+        .min_h(px(0.0))
+        .when(!layout.stacked && !layout.lite_mode, |el| {
+            el.overflow_y_scroll()
+        })
+        .rounded(px(16.0))
+        .border_1()
+        .border_color(p.border)
+        .bg(p.card)
+        .flex()
+        .flex_col()
+        // Power section
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(layout.responsive(
+                    14.0,
+                    if layout.dense_panel { 8.0 } else { 10.0 },
+                    6.0,
+                )))
+                .pt(px(layout.responsive(
+                    22.0,
+                    if layout.dense_panel { 12.0 } else { 14.0 },
+                    8.0,
+                )))
+                .pb(px(layout.responsive(
+                    16.0,
+                    if layout.dense_panel { 10.0 } else { 12.0 },
+                    6.0,
+                )))
+                .px(px(layout.responsive(
+                    if layout.narrow { 16.0 } else { 20.0 },
+                    14.0,
+                    12.0,
+                )))
+                .child(
+                    div()
+                        .min_h(px(20.0))
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(status_color)
+                        .child(status_label),
+                )
+                .child(neumorphic_power_button(
+                    "overview-power-btn",
+                    layout.power_size,
+                    power_state,
+                    animate,
+                    &p,
+                    Some(tour_target_probe("connect", tour_open).into_any_element()),
+                    move |_, cx| {
+                        toggle_entity.update(cx, |state, cx| state.toggle_kernel(cx));
+                    },
+                ))
+                // 24px normal-weight monospace duration; invisible when stopped (matches Electron)
+                .child(
+                    div()
+                        .text_size(px(layout.duration_size))
+                        .line_height(px(layout.duration_size * 1.2))
+                        .font_family("Consolas")
+                        .font_normal()
+                        .text_color(p.foreground)
+                        .opacity(if running { 1.0 } else { 0.0 })
+                        .child(duration_str),
+                ),
+        )
+        // Unprotected traffic notice (matching Electron DashboardPage.tsx + quick TUN toggle)
+        .when(is_unprotected, |el| {
+            let banner_pad = if layout.tiny || layout.compact {
+                8.0
+            } else {
+                10.0
+            };
+            let banner_mb = if layout.tiny || layout.compact {
+                6.0
+            } else {
+                10.0
+            };
+            el.child(
+                div()
+                    .flex_shrink_0()
+                    .mx(px(12.0))
+                    .mb(px(banner_mb))
+                    .p(px(banner_pad))
+                    .rounded(px(10.0))
+                    .bg(mix_hsla(p.warning, 0.16, p.card))
+                    .border_1()
+                    .border_color(p.warning.opacity(0.28))
+                    .flex()
+                    .flex_col()
+                    .gap(px(if layout.tiny || layout.compact {
+                        4.0
+                    } else {
+                        6.0
+                    }))
+                    .text_size(px(11.0))
+                    .line_height(px(15.0))
+                    .text_color(p.warning)
+                    .child(cx.t("dashboard", "localProxyIsAvailableEnableACaptureModeBelow"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(quick_capture_btn(
+                                &p,
+                                "enable-sysproxy-quick",
+                                cx.t("dashboard", "systemProxy"),
+                                true,
+                                move |cx| {
+                                    sysproxy_entity.update(cx, |s, cx| {
+                                        s.set_connection_routing("sysproxy", cx);
+                                    });
+                                },
+                            ))
+                            .child(quick_capture_btn(
+                                &p,
+                                "enable-tun-quick",
+                                "TUN".to_string(),
+                                true,
+                                move |cx| {
+                                    tun_entity.update(cx, |s, cx| {
+                                        s.set_connection_routing("tun", cx);
+                                    });
+                                },
+                            ))
+                            .child(quick_capture_btn(
+                                &p,
+                                "open-settings-quick",
+                                cx.t("dashboard", "connectionSettings"),
+                                false,
+                                move |cx| {
+                                    settings_entity.update(cx, |s, cx| {
+                                        s.set_tab(NavTab::Settings, cx);
+                                    });
+                                },
+                            )),
+                    ),
+            )
+        })
+        .child(render_traffic_grid(&p, state_entity, layout, window, cx))
+        .when_some(sub_health, |el, health| {
+            el.child(render_subscription_usage(&p, &health, &locale, layout, cx))
+        })
+        // Provider Support link matching Electron (`h-9 rounded-xl bg-secondary/80 border-border/80` + external-link)
+        .when_some(support_url, |el, url| {
+            el.child(
+                div()
+                    .px(px(layout.responsive(
+                        if layout.narrow { 14.0 } else { 16.0 },
+                        12.0,
+                        10.0,
+                    )))
+                    .py(px(layout.responsive(9.0, 7.0, 5.0)))
+                    .border_t_1()
+                    .border_color(p.border)
+                    .child(
+                        div()
+                            .id("dashboard-support-btn")
+                            .w_full()
+                            .h(px(layout.responsive(36.0, 32.0, 28.0)))
+                            .px(px(12.0))
+                            .rounded(px(12.0))
+                            .bg(p.secondary.opacity(0.80))
+                            .border_1()
+                            .border_color(p.border.opacity(0.80))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_xs()
+                            .font_medium()
+                            .text_color(p.foreground)
+                            .cursor_pointer()
+                            .hover(move |st| st.bg(p.secondary))
+                            .on_click(move |_, _, cx| {
+                                let _ = support_entity
+                                    .read(cx)
+                                    .services
+                                    .hooks
+                                    .open_external_url(url.clone());
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(lucide_icon(
+                                        "tabler/headset",
+                                        px(16.0),
+                                        p.muted_foreground,
+                                    ))
+                                    .child(cx.t("dashboard", "support")),
+                            )
+                            .child(lucide_icon("external-link", px(14.0), p.muted_foreground)),
+                    ),
+            )
+        })
+}

@@ -1,9 +1,9 @@
 use super::{app_tooltip, lucide_icon, tour_target_probe};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab, SidebarPosition, TunnelMode};
-use crate::theme::{ActiveQzyriumPalette, mix_hsla};
+use crate::theme::{ActiveQzyriumPalette, QzyriumPalette, mix_hsla};
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    App, Div, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
@@ -150,6 +150,330 @@ impl gpui::Render for VpnRippleDotView {
     }
 }
 
+struct SidebarFrame {
+    palette: QzyriumPalette,
+    state: Entity<AppState>,
+    position: SidebarPosition,
+    is_horizontal: bool,
+    open: bool,
+    animate: bool,
+    width: f32,
+    label_alpha: f32,
+    route_progress: f32,
+    show_labels: bool,
+    compact_vertical: bool,
+    tour_open: bool,
+}
+
+fn render_sidebar_toggle(frame: &SidebarFrame, window: &mut Window, cx: &mut App) -> Div {
+    let p = &frame.palette;
+    let (progress, hover) = link_hover("toggle-hover", frame.animate, window, cx);
+    let fg = mix_hsla(p.foreground, progress, p.sidebar_foreground);
+    let collapse_label = cx.t("common", if frame.open { "collapse" } else { "expand" });
+    let collapse_tip = collapse_label.clone();
+    let toggle_entity = frame.state.clone();
+
+    div()
+        .h(px(44.0))
+        .flex_shrink_0()
+        .border_b_1()
+        .border_color(p.border)
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .id("sidebar-toggle")
+                .w_full()
+                .h(px(36.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .pl(px(10.0 + 5.5 * (256.0 - frame.width) / 192.0))
+                .rounded(px(6.0))
+                .text_xs()
+                .text_color(fg)
+                .bg(p.sidebar_accent.opacity(progress))
+                .cursor_pointer()
+                .when(!frame.open, |b| b.tooltip(app_tooltip(collapse_tip)))
+                .on_hover(move |hovered, window, cx| {
+                    hover.update(cx, |(value, _), _| *value = *hovered);
+                    window.refresh();
+                })
+                .on_click(move |_, _, cx| {
+                    toggle_entity.update(cx, |s, cx| s.toggle_sidebar(cx));
+                })
+                .child(lucide_icon(
+                    if frame.position == SidebarPosition::Right {
+                        "panel-right"
+                    } else {
+                        "panel-left"
+                    },
+                    px(16.0),
+                    fg,
+                ))
+                .when(frame.show_labels, |b| {
+                    b.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .opacity(frame.label_alpha)
+                            .child(collapse_label),
+                    )
+                }),
+        )
+}
+
+fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl IntoElement {
+    let p = &frame.palette;
+    let s = frame.state.read(cx);
+    let app_downloading_update = s.app_downloading_update;
+    let app_update_progress = s.app_update_progress;
+    let st = frame.state.clone();
+    let hover_bg = p.primary.opacity(0.22);
+    let tip = cx.t_args("networksettings", "updateAvailable", &[("version", &ver)]);
+    let dl_label = if app_downloading_update {
+        match app_update_progress {
+            Some(pct) => format!("{} {}%", cx.t("networksettings", "updateDownloading"), pct),
+            None => cx.t("networksettings", "updateDownloading"),
+        }
+    } else {
+        format!("v{}", ver)
+    };
+
+    div()
+        .id("sidebar-update-indicator")
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .min_h(px(44.0))
+        .mb(px(8.0))
+        .when(!frame.is_horizontal && !frame.compact_vertical, |b| {
+            b.pl(px(10.0 + 5.5 * (256.0 - frame.width) / 192.0))
+                .pr(px(10.0))
+        })
+        .when(frame.compact_vertical, |b| {
+            b.flex_col()
+                .justify_center()
+                .gap(px(3.0))
+                .py(px(6.0))
+                .px(px(0.0))
+        })
+        .when(frame.is_horizontal, |b| {
+            b.size(px(36.0))
+                .min_h(px(36.0))
+                .mb(px(0.0))
+                .gap(px(2.0))
+                .justify_center()
+        })
+        .rounded(px(8.0))
+        .bg(p.primary.opacity(0.12))
+        .text_xs()
+        .font_medium()
+        .text_color(p.primary)
+        .when(!app_downloading_update, |b| {
+            b.cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_, _, cx| {
+                    st.update(cx, |s, cx| s.download_and_launch_app_update(cx));
+                })
+        })
+        .tooltip(app_tooltip(tip))
+        .child(if app_downloading_update {
+            super::rotating_icon("sidebar-upd-spin", "loader-circle", px(16.0), p.primary)
+                .into_any_element()
+        } else {
+            lucide_icon("download", px(16.0), p.primary).into_any_element()
+        })
+        .when(frame.show_labels && !frame.compact_vertical, |b| {
+            b.child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .opacity(frame.label_alpha)
+                    .child(dl_label),
+            )
+        })
+        .when(frame.compact_vertical && app_downloading_update, |b| {
+            b.child(
+                div()
+                    .text_size(px(10.0))
+                    .line_height(px(12.0))
+                    .child(format!("{}%", app_update_progress.unwrap_or(0))),
+            )
+        })
+}
+
+fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App) -> Div {
+    let p = &frame.palette;
+    let s = frame.state.read(cx);
+    let mode = s.mode;
+    let status_kind = s.vpn_status_kind();
+    let busy = s.busy || matches!(status_kind, VpnStatusKind::Starting);
+    let rule_active = mode == TunnelMode::Rule;
+    let global_active = mode == TunnelMode::Global;
+
+    let status_text = match status_kind {
+        VpnStatusKind::Starting => cx.t("common", "vpnStarting"),
+        VpnStatusKind::Error => cx.t("common", "vpnError"),
+        VpnStatusKind::Tun => cx.t("common", "tunMode"),
+        VpnStatusKind::SysProxy => cx.t("common", "systemProxy"),
+        VpnStatusKind::CoreOnly => cx.t("dashboard", "coreRunningState"),
+        VpnStatusKind::Disconnected => cx.t("common", "disconnected"),
+    };
+    let (dot_color, has_ripple) = match status_kind {
+        VpnStatusKind::Tun => (p.success, true),
+        VpnStatusKind::SysProxy => (p.info, true),
+        VpnStatusKind::CoreOnly => (p.warning, true),
+        VpnStatusKind::Starting => (p.warning, true),
+        VpnStatusKind::Error => (p.destructive, false),
+        VpnStatusKind::Disconnected => (p.muted_foreground, false),
+    };
+    let status_tip = status_text.clone();
+    let rules_mode_tip = cx.t("common", "rulesMode");
+    let global_mode_tip = cx.t("common", "globalMode");
+
+    let render_mode_btn = |id: &'static str,
+                           icon: &'static str,
+                           tip: String,
+                           active: bool,
+                           target_mode: TunnelMode| {
+        let mode_entity = frame.state.clone();
+        let hover_bg = p.muted;
+        let fg = if active { p.primary } else { p.muted_foreground };
+        div()
+            .id(id)
+            .when(busy, |b| b.opacity(0.5))
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(32.0))
+            .h(px(28.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .tooltip(app_tooltip(tip))
+            .text_color(fg)
+            .when(!busy && !active, |m| m.hover(move |s| s.bg(hover_bg)))
+            .on_click(move |_, _, cx| {
+                mode_entity.update(cx, |s, cx| s.update_mode(target_mode, cx));
+            })
+            .child(lucide_icon(icon, px(16.0), fg))
+    };
+
+    let ripple_dot = window.use_state(cx, |_, _| VpnRippleDotView::default());
+    let stopping = busy && !matches!(status_kind, VpnStatusKind::Starting);
+    let ms = if busy { 1250 } else { 2800 };
+    ripple_dot.update(cx, |v, _| {
+        v.dot_color = dot_color;
+        v.has_ripple = has_ripple;
+        v.animate = frame.animate;
+        v.stopping = stopping;
+        v.ms = ms;
+    });
+
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .border_color(p.border)
+        .map(|f| {
+            if frame.is_horizontal {
+                f.flex_row().border_l_1().pl(px(12.0)).gap(px(12.0))
+            } else if !frame.compact_vertical {
+                f.flex_row().border_t_1().py(px(12.0))
+            } else {
+                f.flex_col().border_t_1().items_center().py(px(12.0))
+            }
+        })
+        // VPN status dot with isolated ripple halo (never forces root view 60-144 FPS repaints)
+        .child(
+            div()
+                .id("sidebar-vpn-status")
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .min_h(px(36.0))
+                .px(px(8.0))
+                .when(frame.compact_vertical, |b| {
+                    b.w_full().justify_center().px(px(0.0))
+                })
+                .when(!frame.open, |b| b.tooltip(app_tooltip(status_tip)))
+                .child(ripple_dot)
+                .when(frame.show_labels && !frame.compact_vertical, |b| {
+                    b.child(
+                        div()
+                            .text_size(px(11.0))
+                            .line_height(px(14.0))
+                            .text_color(p.muted_foreground)
+                            .max_w(px(115.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .opacity(frame.label_alpha)
+                            .child(status_text),
+                    )
+                }),
+        )
+        // Routing mode toggle (Rule / Global)
+        .child(
+            div()
+                .relative()
+                .flex()
+                .gap(px(2.0))
+                .p(px(3.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(p.border)
+                .bg(p.background)
+                .when(frame.compact_vertical, |r| r.flex_col())
+                .relative()
+                .child(tour_target_probe("routing", frame.tour_open))
+                .when(rule_active || global_active, |r| {
+                    let vertical = frame.compact_vertical;
+                    r.child(
+                        div()
+                            .absolute()
+                            .left(px(
+                                3.0 + if vertical {
+                                    0.0
+                                } else {
+                                    34.0 * frame.route_progress
+                                },
+                            ))
+                            .top(px(
+                                3.0 + if vertical {
+                                    30.0 * frame.route_progress
+                                } else {
+                                    0.0
+                                },
+                            ))
+                            .w(px(32.0))
+                            .h(px(28.0))
+                            .rounded(px(6.0))
+                            .bg(p.sidebar_accent),
+                    )
+                })
+                .child(render_mode_btn(
+                    "mode-rule",
+                    "tabler/route",
+                    rules_mode_tip,
+                    rule_active,
+                    TunnelMode::Rule,
+                ))
+                .child(render_mode_btn(
+                    "mode-global",
+                    "tabler/world",
+                    global_mode_tip,
+                    global_active,
+                    TunnelMode::Global,
+                )),
+        )
+}
+
 pub fn render_sidebar(
     state_entity: Entity<AppState>,
     window: &mut Window,
@@ -161,23 +485,17 @@ pub fn render_sidebar(
     let is_horizontal = position.is_horizontal();
     let open = if is_horizontal { false } else { s.sidebar_open };
     let active_tab = s.active_tab;
-    let mode = s.mode;
-    let status_kind = s.vpn_status_kind();
-    let busy = s.busy || matches!(status_kind, VpnStatusKind::Starting);
+    let global_active = s.mode == TunnelMode::Global;
     let low_memory = s.settings["general"]["lowMemoryMode"]
         .as_bool()
         .unwrap_or(false);
     let app_update_version = s.app_update_version.clone();
-    let app_downloading_update = s.app_downloading_update;
-    let app_update_progress = s.app_update_progress;
     let tour_open = s.tour_open;
 
     let animate = window.is_window_active()
         && !s.has_page_modal_open()
         && !super::reduced_motion()
         && !low_memory;
-    let rule_active = mode == TunnelMode::Rule;
-    let global_active = mode == TunnelMode::Global;
     let motion = window.use_state(cx, |_, _| SidebarMotion {
         width: Transition::new(open),
         label: Transition::new(open),
@@ -207,27 +525,22 @@ pub fn render_sidebar(
     let show_labels = !is_horizontal && (open || label_alpha > 0.0);
     // Switch footer & routing orientation smoothly mid-collapse instead of snapping before width shrinks.
     let compact_vertical = !is_horizontal && width < 148.0;
-    let status_text = match status_kind {
-        VpnStatusKind::Starting => cx.t("common", "vpnStarting"),
-        VpnStatusKind::Error => cx.t("common", "vpnError"),
-        VpnStatusKind::Tun => cx.t("common", "tunMode"),
-        VpnStatusKind::SysProxy => cx.t("common", "systemProxy"),
-        VpnStatusKind::CoreOnly => cx.t("dashboard", "coreRunningState"),
-        VpnStatusKind::Disconnected => cx.t("common", "disconnected"),
+
+    let frame = SidebarFrame {
+        palette: p.clone(),
+        state: state_entity.clone(),
+        position,
+        is_horizontal,
+        open,
+        animate,
+        width,
+        label_alpha,
+        route_progress,
+        show_labels,
+        compact_vertical,
+        tour_open,
     };
 
-    let (dot_color, has_ripple) = match status_kind {
-        VpnStatusKind::Tun => (p.success, true),
-        VpnStatusKind::SysProxy => (p.info, true),
-        VpnStatusKind::CoreOnly => (p.warning, true),
-        VpnStatusKind::Starting => (p.warning, true),
-        VpnStatusKind::Error => (p.destructive, false),
-        VpnStatusKind::Disconnected => (p.muted_foreground, false),
-    };
-
-    let collapse_label = cx.t("common", if open { "collapse" } else { "expand" });
-    let rules_mode_tip = cx.t("common", "rulesMode");
-    let global_mode_tip = cx.t("common", "globalMode");
     let mut render_nav_btn = |tab: NavTab| {
         let is_active =
             active_tab == tab || (tab == NavTab::Settings && active_tab.is_network_subtab());
@@ -291,37 +604,7 @@ pub fn render_sidebar(
         .map(&mut render_nav_btn)
         .collect();
     let settings_btn = render_nav_btn(NavTab::Settings);
-
-    let toggle_entity = state_entity.clone();
     let rail_entity = state_entity.clone();
-    let collapse_tip = collapse_label.clone();
-    let status_tip = status_text.clone();
-    let render_mode_btn = |id: &'static str,
-                           icon: &'static str,
-                           tip: String,
-                           active: bool,
-                           target_mode: TunnelMode| {
-        let mode_entity = state_entity.clone();
-        let hover_bg = p.muted;
-        let fg = if active { p.primary } else { p.muted_foreground };
-        div()
-            .id(id)
-            .when(busy, |b| b.opacity(0.5))
-            .flex()
-            .items_center()
-            .justify_center()
-            .w(px(32.0))
-            .h(px(28.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .tooltip(app_tooltip(tip))
-            .text_color(fg)
-            .when(!busy && !active, |m| m.hover(move |s| s.bg(hover_bg)))
-            .on_click(move |_, _, cx| {
-                mode_entity.update(cx, |s, cx| s.update_mode(target_mode, cx));
-            })
-            .child(lucide_icon(icon, px(16.0), fg))
-    };
 
     div()
         .id("app-sidebar")
@@ -352,60 +635,7 @@ pub fn render_sidebar(
         })
         // Collapse / Expand header (exact `.sidebar-header` height 44px, `panel-left` icon)
         .when(!is_horizontal, |el| {
-            let (progress, hover) = link_hover("toggle-hover", animate, window, cx);
-            let fg = mix_hsla(p.foreground, progress, p.sidebar_foreground);
-            el.child(
-                div()
-                    .h(px(44.0))
-                    .flex_shrink_0()
-                    .border_b_1()
-                    .border_color(p.border)
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .id("sidebar-toggle")
-                            .w_full()
-                            .h(px(36.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .pl(px(10.0 + 5.5 * (256.0 - width) / 192.0))
-                            .rounded(px(6.0))
-                            .text_xs()
-                            .text_color(fg)
-                            .bg(p.sidebar_accent.opacity(progress))
-                            .cursor_pointer()
-                            .when(!open, |b| b.tooltip(app_tooltip(collapse_tip)))
-                            .on_hover(move |hovered, window, cx| {
-                                hover.update(cx, |(value, _), _| *value = *hovered);
-                                window.refresh();
-                            })
-                            .on_click(move |_, _, cx| {
-                                toggle_entity.update(cx, |s, cx| s.toggle_sidebar(cx));
-                            })
-                            .child(lucide_icon(
-                                if position == SidebarPosition::Right {
-                                    "panel-right"
-                                } else {
-                                    "panel-left"
-                                },
-                                px(16.0),
-                                fg,
-                            ))
-                            .when(show_labels, |b| {
-                                b.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .opacity(label_alpha)
-                                        .child(collapse_label),
-                                )
-                            }),
-                    ),
-            )
+            el.child(render_sidebar_toggle(&frame, window, cx))
         })
         // Navigation groups (exact `.sidebar-nav` padding `8px 0 12px`, `.sidebar-group` padding `8px 0`)
         .child(
@@ -419,9 +649,7 @@ pub fn render_sidebar(
                 .child(tour_target_probe("navigation", tour_open))
                 .map(|nav| {
                     if is_horizontal {
-                        nav.flex_row()
-                            .items_center()
-                            .gap(px(8.0))
+                        nav.flex_row().items_center().gap(px(8.0))
                     } else {
                         nav.flex_col().pt(px(8.0)).pb(px(12.0))
                     }
@@ -452,197 +680,13 @@ pub fn render_sidebar(
                         })
                         // UpdateIndicator badge if a newer app version is available
                         .when_some(app_update_version, |g, ver| {
-                            let st = state_entity.clone();
-                            let hover_bg = p.primary.opacity(0.22);
-                            let tip = cx.t_args(
-                                "networksettings",
-                                "updateAvailable",
-                                &[("version", &ver)],
-                            );
-                            let dl_label = if app_downloading_update {
-                                match app_update_progress {
-                                    Some(pct) => format!("{} {}%", cx.t("networksettings", "updateDownloading"), pct),
-                                    None => cx.t("networksettings", "updateDownloading"),
-                                }
-                            } else {
-                                format!("v{}", ver)
-                            };
-                            g.child(
-                                div()
-                                    .id("sidebar-update-indicator")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.0))
-                                    .min_h(px(44.0))
-                                    .mb(px(8.0))
-                                    .when(!is_horizontal && !compact_vertical, |b| {
-                                        b.pl(px(10.0 + 5.5 * (256.0 - width) / 192.0)).pr(px(10.0))
-                                    })
-                                    .when(compact_vertical, |b| {
-                                        b.flex_col().justify_center().gap(px(3.0)).py(px(6.0)).px(px(0.0))
-                                    })
-                                    .when(is_horizontal, |b| {
-                                        b.size(px(36.0)).min_h(px(36.0)).mb(px(0.0)).gap(px(2.0)).justify_center()
-                                    })
-                                    .rounded(px(8.0))
-                                    .bg(p.primary.opacity(0.12))
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary)
-                                    .when(!app_downloading_update, |b| {
-                                        b.cursor_pointer()
-                                            .hover(move |s| s.bg(hover_bg))
-                                            .on_click(move |_, _, cx| {
-                                                st.update(cx, |s, cx| s.download_and_launch_app_update(cx));
-                                            })
-                                    })
-                                    .tooltip(app_tooltip(tip))
-                                    .child(if app_downloading_update {
-                                        super::rotating_icon(
-                                            "sidebar-upd-spin",
-                                            "loader-circle",
-                                            px(16.0),
-                                            p.primary,
-                                        )
-                                        .into_any_element()
-                                    } else {
-                                        lucide_icon("download", px(16.0), p.primary).into_any_element()
-                                    })
-                                    .when(show_labels && !compact_vertical, |b| {
-                                        b.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w(px(0.0))
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .opacity(label_alpha)
-                                                .child(dl_label),
-                                        )
-                                    })
-                                    .when(compact_vertical && app_downloading_update, |b| {
-                                        b.child(
-                                            div()
-                                                .text_size(px(10.0))
-                                                .line_height(px(12.0))
-                                                .child(format!("{}%", app_update_progress.unwrap_or(0))),
-                                        )
-                                    }),
-                            )
+                            g.child(render_update_indicator(&frame, ver, cx))
                         })
                         .child(settings_btn),
                 ),
         )
         // Footer: VPN status dot + Rule/Global routing mode switcher
-        .child(
-            div()
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .border_color(p.border)
-                .map(|f| {
-                    if is_horizontal {
-                        f.flex_row()
-                            .border_l_1()
-                            .pl(px(12.0))
-                            .gap(px(12.0))
-                    } else if !compact_vertical {
-                        f.flex_row()
-                            .border_t_1()
-                            .py(px(12.0))
-                    } else {
-                        f.flex_col()
-                            .border_t_1()
-                            .items_center()
-                            .py(px(12.0))
-                    }
-                })
-                // VPN status dot with isolated ripple halo (never forces root view 60-144 FPS repaints)
-                .child({
-                    let ripple_dot = window.use_state(cx, |_, _| VpnRippleDotView::default());
-                    let stopping = busy && !matches!(status_kind, VpnStatusKind::Starting);
-                    let ms = if busy { 1250 } else { 2800 };
-                    ripple_dot.update(cx, |v, _| {
-                        v.dot_color = dot_color;
-                        v.has_ripple = has_ripple;
-                        v.animate = animate;
-                        v.stopping = stopping;
-                        v.ms = ms;
-                    });
-                    div()
-                        .id("sidebar-vpn-status")
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .min_h(px(36.0))
-                        .px(px(8.0))
-                        .when(compact_vertical, |b| {
-                            b.w_full().justify_center().px(px(0.0))
-                        })
-                        .when(!open, |b| b.tooltip(app_tooltip(status_tip)))
-                        .child(ripple_dot)
-                        .when(show_labels && !compact_vertical, |b| {
-                            b.child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .line_height(px(14.0))
-                                    .text_color(p.muted_foreground)
-                                    .max_w(px(115.0))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .opacity(label_alpha)
-                                    .child(status_text),
-                            )
-                        })
-                })
-                // Routing mode toggle (Rule / Global)
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .gap(px(2.0))
-                        .p(px(3.0))
-                        .rounded(px(8.0))
-                        .border_1()
-                        .border_color(p.border)
-                        .bg(p.background)
-                        .when(compact_vertical, |r| r.flex_col())
-                        .relative()
-                        .child(tour_target_probe("routing", tour_open))
-                        .when(rule_active || global_active, |r| {
-                            let vertical = compact_vertical;
-                            r.child(
-                                div()
-                                    .absolute()
-                                    .left(px(
-                                        3.0 + if vertical { 0.0 } else { 34.0 * route_progress }
-                                    ))
-                                    .top(px(
-                                        3.0 + if vertical { 30.0 * route_progress } else { 0.0 }
-                                    ))
-                                    .w(px(32.0))
-                                    .h(px(28.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.sidebar_accent),
-                            )
-                        })
-                        .child(render_mode_btn(
-                            "mode-rule",
-                            "tabler/route",
-                            rules_mode_tip,
-                            rule_active,
-                            TunnelMode::Rule,
-                        ))
-                        .child(render_mode_btn(
-                            "mode-global",
-                            "tabler/world",
-                            global_mode_tip,
-                            global_active,
-                            TunnelMode::Global,
-                        )),
-                ),
-        )
+        .child(render_sidebar_footer(&frame, window, cx))
         // Clickable edge rail (vertical only)
         .when(!is_horizontal, |el| {
             let rail_hover = p.primary.opacity(0.2);

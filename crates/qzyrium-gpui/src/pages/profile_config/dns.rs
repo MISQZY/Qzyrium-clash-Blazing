@@ -146,385 +146,394 @@ impl ProfileConfigPageView {
         override_on: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        col.when(override_on, |col| {
+            col.child(self.render_doh_presets_card(p, cx))
+        })
+        .child(self.render_resilient_dns_card(p, cx))
+        .when(self.dns_override, |col| {
+            col.child(self.render_dns_override_card(p, cx))
+        })
+    }
+
+    fn render_doh_presets_card(&self, p: &QzyriumPalette, cx: &Context<Self>) -> Div {
         let p = p.clone();
         let doh_presets: &[(&str, &str, &str)] = &[
             ("Cloudflare", "https://dns.cloudflare.com/dns-query", "1.1.1.1"),
             ("Google", "https://dns.google/dns-query", "8.8.8.8"),
-            ("AdGuard", "https://dns.adguard-dns.com/dns-query", "94.140.14.14"),
+            (
+                "AdGuard",
+                "https://dns.adguard-dns.com/dns-query",
+                "94.140.14.14",
+            ),
             ("Quad9", "https://dns.quad9.net/dns-query", "9.9.9.9"),
         ];
-        let em = self.dns_enhanced_mode.clone();
-        let res_dns = self.resilient_dns;
 
-        col
-            // DoH Presets Card
-            .when(override_on, |col| {
-                col.child(
-                    surface_card(&p, 16.0, 10.0)
-                        .bg(p.card.opacity(0.88))
-                        .border_color(p.border.opacity(0.7))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(p.foreground)
-                                .child(cx.t("networksettings", "dohPresets")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(p.muted_foreground)
-                                .child(cx.t("networksettings", "dohPresetsHint")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .children(doh_presets.iter().map(|(name, url, boot)| {
-                                    let u = (*url).to_string();
-                                    let selected = parse_string_list(
-                                        &self.dns_nameserver_input.read(cx).value(),
-                                    )
-                                    .contains(&u);
-                                    let b = (*boot).to_string();
-                                    let p_h = p.clone();
-                                    div()
-                                        .id(SharedString::from(format!("doh-preset-{}", *name)))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .px(px(10.0))
-                                        .py(px(6.0))
-                                        .rounded(px(8.0))
-                                        .bg(p.background.opacity(0.6))
-                                        .border_1()
-                                        .border_color(p.border.opacity(0.7))
-                                        .text_xs()
-                                        .text_color(p.foreground)
-                                        .cursor_pointer()
-                                        .hover(move |st| st.border_color(p_h.border))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.dns_override = true;
-                                            this.dns_enable = true;
-                                            let mut cur_ns = parse_string_list(
-                                                &this.dns_nameserver_input.read(cx).value(),
-                                            );
-                                            if cur_ns.contains(&u) {
-                                                cur_ns.retain(|entry| entry != &u);
-                                            } else {
-                                                cur_ns.push(u.clone());
-                                            }
-                                            this.dns_nameserver_input.update(cx, |i, cx| {
-                                                i.set_value(cur_ns.join("\n"), window, cx);
-                                            });
-                                            let mut cur_boot = parse_string_list(
-                                                &this.dns_default_ns_input.read(cx).value(),
-                                            );
-                                            if cur_ns.contains(&u) && !cur_boot.contains(&b) {
-                                                cur_boot.push(b.clone());
-                                            }
-                                            this.dns_default_ns_input.update(cx, |i, cx| {
-                                                i.set_value(cur_boot.join("\n"), window, cx);
-                                            });
-                                            this.dirty = true;
-                                            cx.notify();
-                                        }))
-                                        .child(render_switch_visual(selected, &p))
-                                        .font_medium()
-                                        .child(*name)
-                                })),
-                        ),
-                )
-            })
-            // Resilient DNS Fallback Card
+        surface_card(&p, 16.0, 10.0)
+            .bg(p.card.opacity(0.88))
+            .border_color(p.border.opacity(0.7))
             .child(
-                surface_card(&p, 16.0, 10.0)
-                    .bg(p.card.opacity(0.88))
-                    .border_color(p.border.opacity(0.7))
-                    .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(p.foreground)
+                    .child(cx.t("networksettings", "dohPresets")),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(p.muted_foreground)
+                    .child(cx.t("networksettings", "dohPresetsHint")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .children(doh_presets.iter().map(|(name, url, boot)| {
+                        let u = (*url).to_string();
+                        let selected =
+                            parse_string_list(&self.dns_nameserver_input.read(cx).value())
+                                .contains(&u);
+                        let b = (*boot).to_string();
+                        let p_h = p.clone();
                         div()
+                            .id(SharedString::from(format!("doh-preset-{}", *name)))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(px(16.0))
+                            .gap(px(8.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(8.0))
+                            .bg(p.background.opacity(0.6))
+                            .border_1()
+                            .border_color(p.border.opacity(0.7))
+                            .text_xs()
+                            .text_color(p.foreground)
+                            .cursor_pointer()
+                            .hover(move |st| st.border_color(p_h.border))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.dns_override = true;
+                                this.dns_enable = true;
+                                let mut cur_ns = parse_string_list(
+                                    &this.dns_nameserver_input.read(cx).value(),
+                                );
+                                if cur_ns.contains(&u) {
+                                    cur_ns.retain(|entry| entry != &u);
+                                } else {
+                                    cur_ns.push(u.clone());
+                                }
+                                this.dns_nameserver_input.update(cx, |i, cx| {
+                                    i.set_value(cur_ns.join("\n"), window, cx);
+                                });
+                                let mut cur_boot = parse_string_list(
+                                    &this.dns_default_ns_input.read(cx).value(),
+                                );
+                                if cur_ns.contains(&u) && !cur_boot.contains(&b) {
+                                    cur_boot.push(b.clone());
+                                }
+                                this.dns_default_ns_input.update(cx, |i, cx| {
+                                    i.set_value(cur_boot.join("\n"), window, cx);
+                                });
+                                this.dirty = true;
+                                cx.notify();
+                            }))
+                            .child(render_switch_visual(selected, &p))
+                            .font_medium()
+                            .child(*name)
+                    })),
+            )
+    }
+
+    fn render_resilient_dns_card(&self, p: &QzyriumPalette, cx: &Context<Self>) -> Div {
+        let p = p.clone();
+        let res_dns = self.resilient_dns;
+
+        surface_card(&p, 16.0, 10.0)
+            .bg(p.card.opacity(0.88))
+            .border_color(p.border.opacity(0.7))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_semibold()
-                                            .text_color(p.foreground)
-                                            .child(cx.t("networksettings", "resilientDnsFallback")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(p.muted_foreground)
-                                            .child(cx.t(
-                                                "networksettings",
-                                                "resilientDnsFallbackDescription",
-                                            )),
-                                    ),
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(p.foreground)
+                                    .child(cx.t("networksettings", "resilientDnsFallback")),
                             )
                             .child(
                                 div()
-                                    .id("pc-resilient-dns")
-                                    .flex_shrink_0()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.resilient_dns = !this.resilient_dns;
-                                        this.dirty = true;
-                                        cx.notify();
-                                    }))
-                                    .child(render_switch_visual(res_dns, &p)),
+                                    .text_size(px(11.0))
+                                    .text_color(p.muted_foreground)
+                                    .child(cx.t(
+                                        "networksettings",
+                                        "resilientDnsFallbackDescription",
+                                    )),
                             ),
                     )
-                    .when(res_dns, |card| {
-                        card.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.0))
-                                .pt(px(4.0))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_medium()
-                                        .child(cx.t("networksettings", "fallbackDnsServers")),
-                                )
-                                .child(
-                                    div()
-                                        .font_family("Consolas")
-                                        .text_xs()
-                                        .child(Textarea::new(&self.fallback_dns_input).h(px(48.))),
-                                ),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .id("pc-resilient-dns")
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.resilient_dns = !this.resilient_dns;
+                                this.dirty = true;
+                                cx.notify();
+                            }))
+                            .child(render_switch_visual(res_dns, &p)),
+                    ),
             )
-            // DNS Override Fields
-            .when(self.dns_override, |col| {
-                let d_en = self.dns_enable;
-                let d_v6 = self.dns_ipv6;
-                let d_h3 = self.dns_prefer_h3;
-                let d_hosts = self.dns_use_hosts;
-                let d_syshosts = self.dns_use_system_hosts;
-                let d_rules = self.dns_respect_rules;
-
-                let view_em = cx.entity().clone();
-                let view_ffm = cx.entity().clone();
-                let view_ca = cx.entity().clone();
-                col.child(
-                    surface_card(&p, 16.0, 12.0)
+            .when(res_dns, |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .pt(px(4.0))
                         .child(
                             div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .child(accent_chip(
-                                    &p,
-                                    "dns-en",
-                                    cx.t("profileconfig", "dnsEnable"),
-                                    d_en,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.dns_enable = !this.dns_enable;
-                                        this.dirty = true;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(accent_chip(
-                                    &p,
-                                    "dns-v6",
-                                    cx.t("profileconfig", "dnsIpv6"),
-                                    d_v6,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.dns_ipv6 = !this.dns_ipv6;
-                                        this.dirty = true;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(accent_chip(
-                                    &p,
-                                    "dns-h3",
-                                    cx.t("profileconfig", "dnsPreferH3"),
-                                    d_h3,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.dns_prefer_h3 = !this.dns_prefer_h3;
-                                        this.dirty = true;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(accent_chip(
-                                    &p,
-                                    "dns-hosts",
-                                    cx.t("profileconfig", "dnsUseHosts"),
-                                    d_hosts,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.dns_use_hosts = !this.dns_use_hosts;
-                                        this.dirty = true;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(accent_chip(
-                                    &p,
-                                    "dns-syshosts",
-                                    cx.t("profileconfig", "dnsUseSystemHosts"),
-                                    d_syshosts,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.dns_use_system_hosts = !this.dns_use_system_hosts;
-                                        this.dirty = true;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(accent_chip(
-                                    &p,
-                                    "dns-rules",
-                                    cx.t("profileconfig", "dnsRespectRules"),
-                                    d_rules,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.dns_respect_rules = !this.dns_respect_rules;
-                                        this.dirty = true;
-                                        cx.notify();
-                                    }),
-                                )),
+                                .text_xs()
+                                .font_medium()
+                                .child(cx.t("networksettings", "fallbackDnsServers")),
                         )
-                        .child(pill_choice_row(
+                        .child(
+                            div()
+                                .font_family("Consolas")
+                                .text_xs()
+                                .child(Textarea::new(&self.fallback_dns_input).h(px(48.))),
+                        ),
+                )
+            })
+    }
+
+    fn render_dns_override_card(&self, p: &QzyriumPalette, cx: &Context<Self>) -> Div {
+        let p = p.clone();
+        let em = self.dns_enhanced_mode.clone();
+        let d_en = self.dns_enable;
+        let d_v6 = self.dns_ipv6;
+        let d_h3 = self.dns_prefer_h3;
+        let d_hosts = self.dns_use_hosts;
+        let d_syshosts = self.dns_use_system_hosts;
+        let d_rules = self.dns_respect_rules;
+
+        let view_em = cx.entity().clone();
+        let view_ffm = cx.entity().clone();
+        let view_ca = cx.entity().clone();
+
+        surface_card(&p, 16.0, 12.0)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(accent_chip(
+                        &p,
+                        "dns-en",
+                        cx.t("profileconfig", "dnsEnable"),
+                        d_en,
+                        cx.listener(|this, _, _, cx| {
+                            this.dns_enable = !this.dns_enable;
+                            this.dirty = true;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(accent_chip(
+                        &p,
+                        "dns-v6",
+                        cx.t("profileconfig", "dnsIpv6"),
+                        d_v6,
+                        cx.listener(|this, _, _, cx| {
+                            this.dns_ipv6 = !this.dns_ipv6;
+                            this.dirty = true;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(accent_chip(
+                        &p,
+                        "dns-h3",
+                        cx.t("profileconfig", "dnsPreferH3"),
+                        d_h3,
+                        cx.listener(|this, _, _, cx| {
+                            this.dns_prefer_h3 = !this.dns_prefer_h3;
+                            this.dirty = true;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(accent_chip(
+                        &p,
+                        "dns-hosts",
+                        cx.t("profileconfig", "dnsUseHosts"),
+                        d_hosts,
+                        cx.listener(|this, _, _, cx| {
+                            this.dns_use_hosts = !this.dns_use_hosts;
+                            this.dirty = true;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(accent_chip(
+                        &p,
+                        "dns-syshosts",
+                        cx.t("profileconfig", "dnsUseSystemHosts"),
+                        d_syshosts,
+                        cx.listener(|this, _, _, cx| {
+                            this.dns_use_system_hosts = !this.dns_use_system_hosts;
+                            this.dirty = true;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(accent_chip(
+                        &p,
+                        "dns-rules",
+                        cx.t("profileconfig", "dnsRespectRules"),
+                        d_rules,
+                        cx.listener(|this, _, _, cx| {
+                            this.dns_respect_rules = !this.dns_respect_rules;
+                            this.dirty = true;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(pill_choice_row(
+                &p,
+                "dns-em",
+                cx.t("profileconfig", "dnsEnhancedMode"),
+                &em,
+                vec![
+                    ("fake-ip", "fake-ip".to_string()),
+                    ("redir-host", "redir-host".to_string()),
+                ],
+                move |m, _, cx| {
+                    view_em.update(cx, |this, cx| {
+                        this.dns_enhanced_mode = m.to_string();
+                        this.dirty = true;
+                        cx.notify();
+                    });
+                },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(14.0))
+                    .child(
+                        pill_choice_row(
                             &p,
-                            "dns-em",
-                            cx.t("profileconfig", "dnsEnhancedMode"),
-                            &em,
+                            "dns-ffm",
+                            cx.t("profileconfig", "dnsFakeIpFilterMode"),
+                            &self.dns_fakeip_filter_mode,
                             vec![
-                                ("fake-ip", "fake-ip".to_string()),
-                                ("redir-host", "redir-host".to_string()),
+                                ("blacklist", cx.t("networksettings", "optionBlacklist")),
+                                ("whitelist", cx.t("networksettings", "optionWhitelist")),
                             ],
                             move |m, _, cx| {
-                                view_em.update(cx, |this, cx| {
-                                    this.dns_enhanced_mode = m.to_string();
+                                view_ffm.update(cx, |this, cx| {
+                                    this.dns_fakeip_filter_mode = m.to_string();
                                     this.dirty = true;
                                     cx.notify();
                                 });
                             },
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(14.0))
-                                .child(
-                                    pill_choice_row(
-                                        &p,
-                                        "dns-ffm",
-                                        cx.t("profileconfig", "dnsFakeIpFilterMode"),
-                                        &self.dns_fakeip_filter_mode,
-                                        vec![
-                                            ("blacklist", cx.t("networksettings", "optionBlacklist")),
-                                            ("whitelist", cx.t("networksettings", "optionWhitelist")),
-                                        ],
-                                        move |m, _, cx| {
-                                            view_ffm.update(cx, |this, cx| {
-                                                this.dns_fakeip_filter_mode = m.to_string();
-                                                this.dirty = true;
-                                                cx.notify();
-                                            });
-                                        },
-                                    )
-                                    .gap(px(6.0)),
-                                )
-                                .child(
-                                    pill_choice_row(
-                                        &p,
-                                        "dns-ca",
-                                        cx.t("profileconfig", "dnsCacheAlgorithm"),
-                                        &self.dns_cache_algorithm,
-                                        vec![("lru", "LRU".to_string()), ("arc", "ARC".to_string())],
-                                        move |a, _, cx| {
-                                            view_ca.update(cx, |this, cx| {
-                                                this.dns_cache_algorithm = a.to_string();
-                                                this.dirty = true;
-                                                cx.notify();
-                                            });
-                                        },
-                                    )
-                                    .gap(px(6.0)),
-                                ),
                         )
-                        .child(setting_input_row(
+                        .gap(px(6.0)),
+                    )
+                    .child(
+                        pill_choice_row(
                             &p,
-                            cx.t("profileconfig", "dnsListen"),
-                            String::new(),
-                            &self.dns_listen_input,
-                            240.0,
-                        ))
-                        .child(setting_input_row(
-                            &p,
-                            cx.t("profileconfig", "dnsIpv6Timeout"),
-                            String::new(),
-                            &self.dns_ipv6_timeout_input,
-                            220.0,
-                        ))
-                        .child(setting_input_row(
-                            &p,
-                            cx.t("profileconfig", "dnsFakeIpRange"),
-                            String::new(),
-                            &self.dns_fakeip_range_input,
-                            240.0,
-                        ))
-                        .child(setting_input_row(
-                            &p,
-                            cx.t("profileconfig", "dnsFakeIpRange6"),
-                            String::new(),
-                            &self.dns_fakeip_range6_input,
-                            240.0,
-                        ))
-                        .child(multiline_field(
-                            &p,
-                            cx.t("profileconfig", "dnsDefaultNameserver"),
-                            String::new(),
-                            &self.dns_default_ns_input,
-                            3,
-                        ))
-                        .child(multiline_field(
-                            &p,
-                            cx.t("profileconfig", "dnsNameserver"),
-                            String::new(),
-                            &self.dns_nameserver_input,
-                            3,
-                        ))
-                        .child(multiline_field(
-                            &p,
-                            cx.t("profileconfig", "dnsProxyServerNameserver"),
-                            String::new(),
-                            &self.dns_proxy_server_ns_input,
-                            2,
-                        ))
-                        .child(multiline_field(
-                            &p,
-                            cx.t("profileconfig", "dnsDirectNameserver"),
-                            String::new(),
-                            &self.dns_direct_ns_input,
-                            2,
-                        ))
-                        .child(multiline_field(
-                            &p,
-                            cx.t("profileconfig", "dnsFallback"),
-                            String::new(),
-                            &self.dns_fallback_input,
-                            3,
-                        ))
-                        .child(multiline_field(
-                            &p,
-                            cx.t("profileconfig", "dnsFakeIpFilter"),
-                            String::new(),
-                            &self.dns_fakeip_filter_input,
-                            3,
-                        )),
-                )
-            })
+                            "dns-ca",
+                            cx.t("profileconfig", "dnsCacheAlgorithm"),
+                            &self.dns_cache_algorithm,
+                            vec![("lru", "LRU".to_string()), ("arc", "ARC".to_string())],
+                            move |a, _, cx| {
+                                view_ca.update(cx, |this, cx| {
+                                    this.dns_cache_algorithm = a.to_string();
+                                    this.dirty = true;
+                                    cx.notify();
+                                });
+                            },
+                        )
+                        .gap(px(6.0)),
+                    ),
+            )
+            .child(setting_input_row(
+                &p,
+                cx.t("profileconfig", "dnsListen"),
+                String::new(),
+                &self.dns_listen_input,
+                240.0,
+            ))
+            .child(setting_input_row(
+                &p,
+                cx.t("profileconfig", "dnsIpv6Timeout"),
+                String::new(),
+                &self.dns_ipv6_timeout_input,
+                220.0,
+            ))
+            .child(setting_input_row(
+                &p,
+                cx.t("profileconfig", "dnsFakeIpRange"),
+                String::new(),
+                &self.dns_fakeip_range_input,
+                240.0,
+            ))
+            .child(setting_input_row(
+                &p,
+                cx.t("profileconfig", "dnsFakeIpRange6"),
+                String::new(),
+                &self.dns_fakeip_range6_input,
+                240.0,
+            ))
+            .child(multiline_field(
+                &p,
+                cx.t("profileconfig", "dnsDefaultNameserver"),
+                String::new(),
+                &self.dns_default_ns_input,
+                3,
+            ))
+            .child(multiline_field(
+                &p,
+                cx.t("profileconfig", "dnsNameserver"),
+                String::new(),
+                &self.dns_nameserver_input,
+                3,
+            ))
+            .child(multiline_field(
+                &p,
+                cx.t("profileconfig", "dnsProxyServerNameserver"),
+                String::new(),
+                &self.dns_proxy_server_ns_input,
+                2,
+            ))
+            .child(multiline_field(
+                &p,
+                cx.t("profileconfig", "dnsDirectNameserver"),
+                String::new(),
+                &self.dns_direct_ns_input,
+                2,
+            ))
+            .child(multiline_field(
+                &p,
+                cx.t("profileconfig", "dnsFallback"),
+                String::new(),
+                &self.dns_fallback_input,
+                3,
+            ))
+            .child(multiline_field(
+                &p,
+                cx.t("profileconfig", "dnsFakeIpFilter"),
+                String::new(),
+                &self.dns_fakeip_filter_input,
+                3,
+            ))
     }
 }

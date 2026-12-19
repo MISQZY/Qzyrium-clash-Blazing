@@ -1,0 +1,193 @@
+use super::DashboardLayout;
+use crate::components::globe::GlobeView;
+use crate::components::{app_tooltip, render_emoji_text};
+use crate::i18n::ActiveI18n;
+use crate::state::{AppState, CoreState};
+use crate::theme::{QzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla};
+use gpui::{
+    App, Div, Entity, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::scroll::ScrollableElement as _;
+
+fn render_globe_routes_footer(
+    p: &QzyriumPalette,
+    state_entity: &Entity<AppState>,
+    layout: &DashboardLayout,
+    cx: &App,
+) -> Div {
+    let is_dark = p.mode == ThemeModeKind::Dark;
+    let route_border_default = mix_hsla(p.foreground, 0.20, p.border);
+    let s = state_entity.read(cx);
+    let globe_routes = s.globe_locations.routes.clone();
+    let pending = s.globe_locations.pending_nodes.clone();
+    let route_count = globe_routes.len() + pending.len();
+    let pinned_route = s.globe_pinned_route.clone();
+    let hovered_route = s.globe_hovered_route.clone();
+    let emoji_paths = s.emoji_paths.clone();
+
+    // Bottom-center `.globe-footer` route list in left globe region
+    div()
+        .absolute()
+        .bottom(px(4.0))
+        .left(px(12.0))
+        .right(px(
+            crate::components::globe::reserved_width(layout.viewport_width) + 12.0,
+        ))
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .id("overview-routes")
+                .w(px(if layout.viewport_width >= px(1600.0) {
+                    420.0
+                } else {
+                    340.0
+                }))
+                .max_w_full()
+                .max_h(px(114.0))
+                .when(route_count > 3, |el| el.pr(px(8.0)))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .overflow_y_scrollbar()
+                .children(globe_routes.into_iter().map(|route| {
+                    let rcol = globe_route_color(route.color_index, is_dark);
+                    let is_pinned = pinned_route.as_deref() == Some(route.id.as_str());
+                    let is_hovered = hovered_route.as_deref() == Some(route.id.as_str());
+                    let rid_click = route.id.clone();
+                    let st_click = state_entity.clone();
+                    let st_hover = state_entity.clone();
+                    let rid_hover = route.id.clone();
+                    let delay_str = route
+                        .delay
+                        .filter(|&d| d > 0)
+                        .map(|d| cx.t_args("dashboard", "latency", &[("value", &d.to_string())]));
+                    let path = crate::components::globe::route_path(&route, cx.locale());
+                    let title = format!("{path}\n{}", route.name);
+                    let p_h = p.clone();
+                    let active_bg = mix_hsla(p.primary, 0.06, p.card);
+                    let active_border = mix_hsla(p.primary, 0.55, p.border);
+
+                    div()
+                        .id(gpui::SharedString::from(format!("globe-route-{}", route.id)))
+                        .tooltip(app_tooltip(title))
+                        .flex_shrink_0()
+                        .w_full()
+                        .min_h(px(32.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(4.0))
+                        .bg(if is_pinned || is_hovered {
+                            active_bg
+                        } else {
+                            p.card
+                        })
+                        .border_1()
+                        .border_color(if is_pinned || is_hovered {
+                            active_border
+                        } else {
+                            route_border_default
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .hover(move |st| {
+                            st.border_color(mix_hsla(p_h.primary, 0.55, p_h.border))
+                                .bg(mix_hsla(p_h.primary, 0.06, p_h.card))
+                        })
+                        .on_hover(move |hovered, _, cx| {
+                            st_hover.update(cx, |s, cx| {
+                                if *hovered {
+                                    s.globe_hovered_route = Some(rid_hover.clone());
+                                } else if s.globe_hovered_route.as_ref() == Some(&rid_hover) {
+                                    s.globe_hovered_route = None;
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .on_click(move |_, _, cx| {
+                            st_click.update(cx, |s, cx| {
+                                if s.globe_pinned_route.as_deref() == Some(&rid_click) {
+                                    s.globe_pinned_route = None;
+                                } else {
+                                    s.globe_pinned_route = Some(rid_click.clone());
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .size(px(5.0))
+                                        .rounded_full()
+                                        .flex_shrink_0()
+                                        .bg(rcol),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.0))
+                                        .text_color(p.foreground)
+                                        .overflow_hidden()
+                                        .child(render_emoji_text(&route.name, &emoji_paths, 12.0)),
+                                ),
+                        )
+                        .when_some(delay_str, |card, delay_str| {
+                            card.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.0))
+                                    .pl(px(8.0))
+                                    .text_color(p.muted_foreground)
+                                    .child(delay_str),
+                            )
+                        })
+                }))
+                .children(pending.into_iter().enumerate().map(|(i, name)| {
+                    div()
+                        .id(("globe-pending", i))
+                        .tooltip(app_tooltip(name.clone()))
+                        .flex_shrink_0()
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_size(px(11.0))
+                        .text_color(p.muted_foreground)
+                        .overflow_hidden()
+                        .child(render_emoji_text(&name, &emoji_paths, 12.0))
+                })),
+        )
+}
+
+pub(super) fn render_globe_panel(
+    p: &QzyriumPalette,
+    state_entity: &Entity<AppState>,
+    globe_entity: Entity<GlobeView>,
+    layout: &DashboardLayout,
+    cx: &App,
+) -> Div {
+    let s = state_entity.read(cx);
+    let running = s.core_status == CoreState::Running;
+    let route_count = s.globe_locations.routes.len() + s.globe_locations.pending_nodes.len();
+
+    div()
+        .when(layout.stacked, |globe| {
+            globe.relative().h(px(460.0)).w_full().flex_shrink_0()
+        })
+        .when(!layout.stacked, |globe| globe.absolute().inset_0())
+        // Full-bleed 3D Globe spanning `.overview-layout` (hidden in Lite mode)
+        .child(div().absolute().inset_0().child(globe_entity))
+        .when(running && route_count > 0, |el| {
+            el.child(render_globe_routes_footer(p, state_entity, layout, cx))
+        })
+}
