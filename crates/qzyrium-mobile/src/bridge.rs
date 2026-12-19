@@ -4,7 +4,9 @@
 //! delegate to these functions so all parsing, validation, config rendering,
 //! and JSON serialization logic is shared and unit-testable on host platforms.
 
-use qzyrium_core::converter::{parse_clash_deep_link, parse_offline_proxies};
+use qzyrium_core::converter::{
+    extract_yaml_comment_title, parse_clash_deep_link, parse_metadata, parse_offline_proxies,
+};
 use qzyrium_core::geo::{
     lookup_country_center, parse_profile_header_fast, resolve_globe_chains, LocalGeoIp,
 };
@@ -17,10 +19,12 @@ use qzyrium_core::rule_editor::{
     parse_yaml_to_visual_rules, resolve_effective_rules, serialize_rules_to_yaml, to_custom_rules,
     validate_rule_payload, VisualRuleItem,
 };
+use qzyrium_core::service_check::{default_service_check_targets, remnawave_geocheck_targets};
 use qzyrium_core::updater::{
     check_app_update_isolated_with_options, AppReleaseTarget, AppUpdateStatus,
 };
 use qzyrium_core::{convert_subscription, ActiveConfigBuilder, CustomRuleItem};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -148,6 +152,66 @@ pub fn bridge_parse_clash_deep_link(uri: &str) -> String {
         .unwrap_or_else(|_| r#"{"ok":false}"#.to_string()),
         None => r#"{"ok":false}"#.to_string(),
     }
+}
+
+pub fn bridge_parse_subscription_metadata(headers_json: &str, yaml_content: &str) -> String {
+    let mut headers = HeaderMap::new();
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(headers_json) {
+        for (k, v) in map {
+            let raw_val = match v {
+                Value::String(s) => Some(s),
+                Value::Array(arr) => arr.into_iter().find_map(|el| match el {
+                    Value::String(s) if !s.trim().is_empty() => Some(s),
+                    _ => None,
+                }),
+                _ => None,
+            };
+            let Some(val) = raw_val else { continue };
+            let trimmed_val = val.trim();
+            if trimmed_val.is_empty() {
+                continue;
+            }
+            let lower_name = k.trim().to_ascii_lowercase();
+            let Ok(name) = HeaderName::from_bytes(lower_name.as_bytes()) else {
+                continue;
+            };
+            let Ok(value) = HeaderValue::from_str(trimmed_val) else {
+                continue;
+            };
+            headers.insert(name, value);
+        }
+    }
+
+    let meta = parse_metadata(&headers);
+    let comment_title = extract_yaml_comment_title(yaml_content);
+    let title = meta.provider_name.or_else(|| comment_title.clone());
+    let user_info = meta.user_info.as_ref();
+
+    serde_json::to_string(&json!({
+        "title": title,
+        "commentTitle": comment_title,
+        "upload": user_info.and_then(|u| u.upload),
+        "download": user_info.and_then(|u| u.download),
+        "total": user_info.and_then(|u| u.total),
+        "expire": user_info.and_then(|u| u.expire),
+        "updateInterval": meta.server_interval,
+        "profileLogo": meta.profile_logo,
+        "profileBackground": meta.profile_background,
+        "announce": meta.announce,
+        "supportUrl": meta.support_url,
+        "displayMode": meta.display_mode,
+        "protocolsHidden": meta.protocols_hidden,
+        "deviceStatus": meta.device_status,
+    }))
+    .unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn bridge_service_check_presets() -> String {
+    serde_json::to_string(&json!({
+        "geocheck": remnawave_geocheck_targets(),
+        "default": default_service_check_targets(),
+    }))
+    .unwrap_or_else(|_| r#"{"geocheck":[],"default":[]}"#.to_string())
 }
 
 pub fn bridge_validate_rule(rule_type: &str, payload: &str) -> String {
@@ -671,5 +735,80 @@ mod tests {
             bridge_check_app_update("unsupported", "0.2.0"),
             ex_raw
         );
+    }
+
+    #[test]
+    fn parse_subscription_metadata_handles_headers_and_yaml_fallback() {
+        // Full header set: case-insensitive names, userinfo, base64 title & announce, logo, supportUrl, interval, flags.
+        let headers_json = serde_json::to_string(&json!({
+            "Subscription-Userinfo": "upload=1048576; download=2097152; total=10737418240; expire=1893456000",
+            "Profile-Title": "base64:UXp5cml1bSBWUE4=",
+            "Profile-Update-Interval": "12",
+            "Profile-Logo": "https://cdn.example.com/logo.png",
+            "Announce": "base64:SGVsbG8gVXNlcnMh",
+            "Support-Url": "https://t.me/qzyrium_support",
+            "Display-Mode": "single",
+            "Protocols-Hidden": "true",
+            "X-Hwid-Max-Devices-Reached": "1"
+        }))
+        .unwrap();
+        let yaml_with_comment = "#profile-title: FallbackName\nproxies: []\n";
+
+        let parsed: Value = serde_json::from_str(&bridge_parse_subscription_metadata(
+            &headers_json,
+            yaml_with_comment,
+        ))
+        .unwrap();
+        assert_eq!(parsed["title"], "Qzyrium VPN");
+        assert_eq!(parsed["commentTitle"], "FallbackName");
+        assert_eq!(parsed["upload"], 1_048_576);
+        assert_eq!(parsed["download"], 2_097_152);
+        assert_eq!(parsed["total"], 10_737_418_240u64);
+        assert_eq!(parsed["expire"], 1_893_456_000u64);
+        assert_eq!(parsed["updateInterval"], 720);
+        assert_eq!(parsed["profileLogo"], "https://cdn.example.com/logo.png");
+        assert_eq!(parsed["announce"], "Hello Users!");
+        assert_eq!(parsed["supportUrl"], "https://t.me/qzyrium_support");
+        assert_eq!(parsed["displayMode"], "single");
+        assert_eq!(parsed["protocolsHidden"], true);
+        assert_eq!(parsed["deviceStatus"], "limit");
+
+        // YAML comment fallback when headers are empty or invalid JSON.
+        let fallback: Value = serde_json::from_str(&bridge_parse_subscription_metadata(
+            "not-valid-json",
+            "# profile-title: base64:Q29tbWVudCBUaXRsZQ==\nproxies: []\n",
+        ))
+        .unwrap();
+        assert_eq!(fallback["title"], "Comment Title");
+        assert_eq!(fallback["commentTitle"], "Comment Title");
+        assert!(fallback["upload"].is_null());
+        assert!(fallback["profileLogo"].is_null());
+        assert!(fallback["announce"].is_null());
+
+        // Empty inputs stay valid JSON with null fields.
+        let empty: Value =
+            serde_json::from_str(&bridge_parse_subscription_metadata("", "")).unwrap();
+        assert!(empty["title"].is_null());
+        assert!(empty["commentTitle"].is_null());
+    }
+
+    #[test]
+    fn service_check_presets_returns_geocheck_and_default_targets() {
+        let raw = bridge_service_check_presets();
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+
+        let geocheck = parsed["geocheck"].as_array().expect("geocheck array");
+        assert_eq!(geocheck.len(), 10);
+        assert_eq!(geocheck[0]["id"], "netflix");
+        assert_eq!(geocheck[0]["kind"], "regional");
+        assert_eq!(geocheck[0]["preset"], "netflix");
+        assert!(geocheck.iter().any(|t| t["id"] == "chatgpt"));
+        assert!(geocheck.iter().any(|t| t["id"] == "telegram" && t["kind"] == "http"));
+
+        let default = parsed["default"].as_array().expect("default array");
+        assert_eq!(default.len(), 7);
+        assert_eq!(default[0]["id"], "cloudflare");
+        assert_eq!(default[0]["expected"], "204");
+        assert!(default.iter().any(|t| t["id"] == "github"));
     }
 }

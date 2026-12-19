@@ -5841,6 +5841,7 @@ dependencies = [
  "anyhow",
  "jni",
  "qzyrium-core",
+ "reqwest",
  "serde_json",
  "tokio",
  "tracing",

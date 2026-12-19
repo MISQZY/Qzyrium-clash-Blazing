@@ -141,6 +141,10 @@ mod jni_exports {
         ) => String bridge_parse_offline_proxies;
         Java_com_qzyrium_vpn_NativeCore_parseClashDeepLink(opt uri)
             => String bridge_parse_clash_deep_link;
+        Java_com_qzyrium_vpn_NativeCore_parseSubscriptionMetadata(
+            opt headers_json = "{}",
+            opt yaml_content,
+        ) => String bridge_parse_subscription_metadata;
         Java_com_qzyrium_vpn_NativeCore_validateRule(opt rule_type, opt payload)
             => String bridge_validate_rule;
         Java_com_qzyrium_vpn_NativeCore_resolveEffectiveRules(
@@ -205,6 +209,16 @@ mod jni_exports {
         _: JClass,
     ) -> jstring {
         jni_catch_string!(env, { Some(bridge_core_version().to_owned()) })
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_serviceCheckPresets(
+        mut env: JNIEnv,
+        _: JClass,
+    ) -> jstring {
+        jni_catch_string!(env, { Some(bridge_service_check_presets()) })
     }
 
     /// # Safety
