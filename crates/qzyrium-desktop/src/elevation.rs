@@ -3,30 +3,8 @@ use anyhow::{bail, Result};
 /// Returns true if the current process is running with Administrator / elevated privileges.
 pub fn is_elevated() -> bool {
     #[cfg(windows)]
-    unsafe {
-        use std::mem::size_of;
-        use windows::Win32::Foundation::{CloseHandle, HANDLE};
-        use windows::Win32::Security::{
-            GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-        };
-        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-        let mut token = HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
-            return false;
-        }
-        let mut elevation = TOKEN_ELEVATION::default();
-        let mut ret_len = 0u32;
-        let ok = GetTokenInformation(
-            token,
-            TokenElevation,
-            Some(&mut elevation as *mut _ as *mut _),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut ret_len,
-        )
-        .is_ok();
-        let _ = CloseHandle(token);
-        ok && elevation.TokenIsElevated != 0
+    {
+        qzyrium_service::security::is_elevated()
     }
     #[cfg(not(windows))]
     {
@@ -333,10 +311,6 @@ mod ipc {
 
     #[link(name = "advapi32")]
     extern "system" {
-        fn ConvertSidToStringSidW(
-            sid: *mut core::ffi::c_void,
-            string_sid: *mut *mut u16,
-        ) -> i32;
         fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
             string_sd: *const u16,
             string_sd_revision: u32,
@@ -354,49 +328,7 @@ mod ipc {
 
     /// Returns the current process token user SID string (e.g. `S-1-5-21-...`).
     fn current_user_sid_string() -> Option<String> {
-        use windows::Win32::Foundation::{CloseHandle as WinCloseHandle, HANDLE};
-        use windows::Win32::Security::{
-            GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER,
-        };
-        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-        unsafe {
-            let mut token = HANDLE::default();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
-                return None;
-            }
-            let mut len = 0u32;
-            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
-            if len == 0 {
-                let _ = WinCloseHandle(token);
-                return None;
-            }
-            let words = (len as usize).div_ceil(core::mem::size_of::<usize>());
-            let mut buf = vec![0usize; words];
-            let ok = GetTokenInformation(
-                token,
-                TokenUser,
-                Some(buf.as_mut_ptr() as *mut _),
-                (words * core::mem::size_of::<usize>()) as u32,
-                &mut len,
-            )
-            .is_ok();
-            let _ = WinCloseHandle(token);
-            if !ok {
-                return None;
-            }
-            let user = &*(buf.as_ptr() as *const TOKEN_USER);
-            let mut wide_ptr: *mut u16 = core::ptr::null_mut();
-            if ConvertSidToStringSidW(user.User.Sid.0, &mut wide_ptr) == 0 || wide_ptr.is_null() {
-                return None;
-            }
-            let mut n = 0usize;
-            while *wide_ptr.add(n) != 0 {
-                n += 1;
-            }
-            let sid = String::from_utf16_lossy(core::slice::from_raw_parts(wide_ptr, n));
-            LocalFree(wide_ptr as *mut core::ffi::c_void);
-            Some(sid)
-        }
+        qzyrium_service::security::current_user_sid_string().ok()
     }
 
     struct PipeSecurityDescriptor(*mut core::ffi::c_void);

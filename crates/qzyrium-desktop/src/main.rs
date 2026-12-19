@@ -410,15 +410,7 @@ fn run_app() -> Result<()> {
                             st_tray_ev.update(cx, |s, cx| s.select_proxy(group, node, cx));
                         }
                         TrayAction::Quit => {
-                            cx.update(|cx| {
-                                let windows = cx.windows();
-                                for handle in windows {
-                                    let _ = handle.update(cx, |_, window, _| {
-                                        window.remove_window();
-                                    });
-                                }
-                                cx.quit();
-                            });
+                            cx.update(|cx| window::quit_all_windows(None, cx));
                             return;
                         }
                     }
@@ -429,7 +421,8 @@ fn run_app() -> Result<()> {
             // State-diffed tray icon/radio/tooltip/submenus sync every 2s
             cx.spawn(async move |cx| {
                 let mut last_proxies_ver: u64 = u64::MAX;
-                let mut last_profile_sig: (usize, Option<String>) = (usize::MAX, None);
+                let mut last_profile_sig: (usize, Option<String>, TunnelMode) =
+                    (usize::MAX, None, TunnelMode::Rule);
                 loop {
                     cx.background_executor().timer(Duration::from_secs(2)).await;
                     st_tray_sync.update(cx, |s, cx| {
@@ -463,7 +456,11 @@ fn run_app() -> Result<()> {
                             &tooltip,
                         );
 
-                        let prof_sig = (s.profiles_ui.items.len(), s.profiles_ui.active_id.clone());
+                        let prof_sig = (
+                            s.profiles_ui.items.len(),
+                            s.profiles_ui.active_id.clone(),
+                            s.mode,
+                        );
                         if s.proxies_version != last_proxies_ver || prof_sig != last_profile_sig {
                             last_proxies_ver = s.proxies_version;
                             last_profile_sig = prof_sig;
@@ -479,16 +476,13 @@ fn run_app() -> Result<()> {
                                     )
                                 })
                                 .collect();
-                            let primary_group = s
-                                .proxies_ui
-                                .groups
-                                .iter()
-                                .find(|g| g.group_type.eq_ignore_ascii_case("Selector"))
-                                .map(|g| {
-                                    let nodes: Vec<(String, bool)> =
-                                        g.all.iter().map(|n| (n.clone(), n == &g.now)).collect();
-                                    (g.name.clone(), nodes)
-                                });
+                            let primary_group =
+                                tray_popup::primary_selector_group(&s.proxies_ui.groups, s.mode)
+                                    .map(|g| {
+                                        let nodes: Vec<(String, bool)> =
+                                            g.all.iter().map(|n| (n.clone(), n == &g.now)).collect();
+                                        (g.name.clone(), nodes)
+                                    });
                             let pg_ref = primary_group
                                 .as_ref()
                                 .map(|(name, nodes)| (name.as_str(), nodes.as_slice()));

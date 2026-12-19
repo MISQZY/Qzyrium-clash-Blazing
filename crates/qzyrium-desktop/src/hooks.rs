@@ -214,6 +214,62 @@ impl DesktopBridgeHooks {
         proxy_result
     }
 
+    async fn stage_and_validate_candidate(&self, rendered: String) -> Result<PathBuf> {
+        tokio::fs::create_dir_all(&self.run_dir).await?;
+        let candidate_path = self.run_dir.join("config.candidate.yaml");
+        let cand_clone = candidate_path.clone();
+        let bytes = rendered.into_bytes();
+        tokio::task::spawn_blocking(move || {
+            qzyrium_core::atomic::write_atomic(&cand_clone, &bytes, false)
+        })
+        .await??;
+
+        if let Err(e) = self
+            .supervisor
+            .validate_config(&self.run_dir, &candidate_path)
+            .await
+        {
+            let _ = tokio::fs::remove_file(&candidate_path).await;
+            return Err(e);
+        }
+        Ok(candidate_path)
+    }
+
+    async fn promote_candidate(&self, candidate_path: PathBuf) -> Result<Option<Vec<u8>>> {
+        let cfg_path = self.config_path.clone();
+        tokio::task::spawn_blocking(move || {
+            let prev = std::fs::read(&cfg_path).ok();
+            let content = std::fs::read(&candidate_path)?;
+            qzyrium_core::atomic::write_atomic(&cfg_path, &content, false)?;
+            let _ = std::fs::remove_file(&candidate_path);
+            Ok::<Option<Vec<u8>>, anyhow::Error>(prev)
+        })
+        .await?
+    }
+
+    async fn validate_rendered_temp(&self, prefix: &'static str, rendered: String) -> Result<()> {
+        if !self.supervisor.binary_path().await.exists() {
+            return Ok(());
+        }
+        tokio::fs::create_dir_all(&self.run_dir).await?;
+        let run_dir = self.run_dir.clone();
+        let bytes = rendered.into_bytes();
+        let temp_file = tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
+            use std::io::Write;
+            let mut f = tempfile::Builder::new()
+                .prefix(prefix)
+                .suffix(".yaml")
+                .tempfile_in(&run_dir)?;
+            f.write_all(&bytes)?;
+            f.flush()?;
+            Ok(f)
+        })
+        .await??;
+        self.supervisor
+            .validate_config(&self.run_dir, temp_file.path())
+            .await
+    }
+
     async fn start_core_impl(&self) -> Result<()> {
         let s = self.settings.get_value().await;
         let (profile, profile_yaml) = self.profiles.get_active_profile_with_content().await?;
@@ -258,33 +314,9 @@ impl DesktopBridgeHooks {
             let _ = self.clear_proxy().await;
         }
 
-        tokio::fs::create_dir_all(&self.run_dir).await?;
-        let candidate_path = self.run_dir.join("config.candidate.yaml");
-        let cand_clone = candidate_path.clone();
-        let bytes = rendered.into_bytes();
-        tokio::task::spawn_blocking(move || {
-            qzyrium_core::atomic::write_atomic(&cand_clone, &bytes, false)
-        })
-        .await??;
-
         // Validate candidate config via `mihomo -t` before replacing active config.yaml
-        let val_res = self
-            .supervisor
-            .validate_config(&self.run_dir, &candidate_path)
-            .await;
-        if let Err(e) = val_res {
-            let _ = tokio::fs::remove_file(&candidate_path).await;
-            return Err(e);
-        }
-        let cfg_path = self.config_path.clone();
-        let cand_move = candidate_path.clone();
-        tokio::task::spawn_blocking(move || {
-            let content = std::fs::read(&cand_move)?;
-            qzyrium_core::atomic::write_atomic(&cfg_path, &content, false)?;
-            let _ = std::fs::remove_file(&cand_move);
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
+        let candidate_path = self.stage_and_validate_candidate(rendered).await?;
+        let _ = self.promote_candidate(candidate_path).await?;
 
         self.supervisor
             .set_low_memory_mode(s["general"]["lowMemoryMode"].as_bool().unwrap_or(false));
@@ -327,26 +359,8 @@ impl DesktopBridgeHooks {
             // so switching SysProxy -> service TUN with a broken config leaves the session intact.
             let pre_rendered = ActiveConfigBuilder::from_settings(s.clone())
                 .render_with_rules(&profile_yaml, &custom_rules)?;
-            if self.supervisor.binary_path().await.exists() {
-                tokio::fs::create_dir_all(&self.run_dir).await?;
-                let run_dir = self.run_dir.clone();
-                let bytes = pre_rendered.into_bytes();
-                let temp_file =
-                    tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
-                        use std::io::Write;
-                        let mut f = tempfile::Builder::new()
-                            .prefix(".validate-svc-")
-                            .suffix(".yaml")
-                            .tempfile_in(&run_dir)?;
-                        f.write_all(&bytes)?;
-                        f.flush()?;
-                        Ok(f)
-                    })
-                    .await??;
-                self.supervisor
-                    .validate_config(&self.run_dir, temp_file.path())
-                    .await?;
-            }
+            self.validate_rendered_temp(".validate-svc-", pre_rendered)
+                .await?;
             self.ensure_tun_service_ready().await?;
             let _ = self.clear_proxy().await;
             self.supervisor.stop_graceful(&self.api_client).await?;
@@ -380,24 +394,8 @@ impl DesktopBridgeHooks {
         let mixed_port = effective.mixed_port;
         let controller_port = effective.controller_port;
 
-        tokio::fs::create_dir_all(&self.run_dir).await?;
-        let candidate_path = self.run_dir.join("config.candidate.yaml");
-        let cand_clone = candidate_path.clone();
-        let bytes = rendered.into_bytes();
-        tokio::task::spawn_blocking(move || {
-            qzyrium_core::atomic::write_atomic(&cand_clone, &bytes, false)
-        })
-        .await??;
-
         // Validate candidate BEFORE touching system proxy or the live `config.yaml`!
-        if let Err(e) = self
-            .supervisor
-            .validate_config(&self.run_dir, &candidate_path)
-            .await
-        {
-            let _ = tokio::fs::remove_file(&candidate_path).await;
-            return Err(e);
-        }
+        let candidate_path = self.stage_and_validate_candidate(rendered).await?;
 
         // Clear System Proxy BEFORE activating TUN to prevent transient routing loops
         if tun_enable {
@@ -415,16 +413,7 @@ impl DesktopBridgeHooks {
 
         // Write validated config to `config.yaml` (keeping in-memory backup for rollback)
         // so Mihomo's active config path always points to `config.yaml`, never a deleted temp file.
-        let cfg_path = self.config_path.clone();
-        let cand_move = candidate_path.clone();
-        let prev_config = tokio::task::spawn_blocking(move || {
-            let prev = std::fs::read(&cfg_path).ok();
-            let content = std::fs::read(&cand_move)?;
-            qzyrium_core::atomic::write_atomic(&cfg_path, &content, false)?;
-            let _ = std::fs::remove_file(&cand_move);
-            Ok::<Option<Vec<u8>>, anyhow::Error>(prev)
-        })
-        .await??;
+        let prev_config = self.promote_candidate(candidate_path).await?;
 
         let cfg_str = self.config_path.to_string_lossy().to_string();
         if let Err(reload_err) = self.api_client.reload_config(&cfg_str).await {
@@ -568,11 +557,6 @@ impl DesktopHooks for DesktopBridgeHooks {
             let name = core_binary_name();
             let candidate = staging.path().join(name);
             download_and_install_core(&download_url, &candidate).await?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o755))?;
-            }
             let check = MihomoSupervisor::with_binary(candidate.clone());
             let version = check.get_binary_version().await;
             anyhow::ensure!(
@@ -747,28 +731,8 @@ impl DesktopHooks for DesktopBridgeHooks {
             let s = this.settings.get_value().await;
             let builder = ActiveConfigBuilder::from_settings(s);
             let rendered = builder.render_with_rules(&profile_yaml, &custom_rules)?;
-            let binary = this.supervisor.binary_path().await;
-            if binary.exists() {
-                tokio::fs::create_dir_all(&this.run_dir).await?;
-                let run_dir = this.run_dir.clone();
-                let bytes = rendered.into_bytes();
-                let temp_file =
-                    tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
-                        use std::io::Write;
-                        let mut f = tempfile::Builder::new()
-                            .prefix(".validate-yaml-")
-                            .suffix(".yaml")
-                            .tempfile_in(&run_dir)?;
-                        f.write_all(&bytes)?;
-                        f.flush()?;
-                        Ok(f)
-                    })
-                    .await??;
-                this.supervisor
-                    .validate_config(&this.run_dir, temp_file.path())
-                    .await?;
-            }
-            Ok(())
+            this.validate_rendered_temp(".validate-yaml-", rendered)
+                .await
         })
     }
 

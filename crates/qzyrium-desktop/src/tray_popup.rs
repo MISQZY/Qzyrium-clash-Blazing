@@ -187,6 +187,24 @@ pub mod win_hover {
     }
 }
 
+/// Resolve the primary selectable proxy group (respecting the `GLOBAL` filter when not in Global mode).
+pub(crate) fn primary_selector_group<'a>(
+    groups: &'a [qzyrium_core::ProxyGroup],
+    mode: TunnelMode,
+) -> Option<&'a qzyrium_core::ProxyGroup> {
+    groups
+        .iter()
+        .find(|g| {
+            g.group_type.eq_ignore_ascii_case("Selector")
+                && (mode == TunnelMode::Global || g.name != "GLOBAL")
+        })
+        .or_else(|| {
+            groups
+                .iter()
+                .find(|g| g.group_type.eq_ignore_ascii_case("Selector"))
+        })
+}
+
 /// Compact floating tray hover window matching Electron `TrayPopup.tsx` 1-to-1.
 pub struct TrayPopupView {
     state: Entity<AppState>,
@@ -253,20 +271,7 @@ impl Render for TrayPopupView {
         };
 
         // Primary selectable proxy group (matching Electron getSelectableProxyGroups)
-        let primary_group = s
-            .proxies_ui
-            .groups
-            .iter()
-            .find(|g| {
-                g.group_type.eq_ignore_ascii_case("Selector")
-                    && (mode == TunnelMode::Global || g.name != "GLOBAL")
-            })
-            .or_else(|| {
-                s.proxies_ui
-                    .groups
-                    .iter()
-                    .find(|g| g.group_type.eq_ignore_ascii_case("Selector"))
-            })
+        let primary_group = primary_selector_group(&s.proxies_ui.groups, mode)
             .map(|g| (g.name.clone(), g.now.clone(), g.all.clone()));
 
         let emoji_paths = s.emoji_paths.clone();
@@ -375,82 +380,20 @@ impl Render for TrayPopupView {
                             .items_center()
                             .text_size(px(11.0))
                             .line_height(px(16.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .px(px(6.0))
-                                    .py(px(3.0))
-                                    .border_r_1()
-                                    .border_color(p.border.opacity(0.7))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.0))
-                                            .min_w(px(0.0))
-                                            .text_color(p.muted_foreground)
-                                            .child(lucide_icon(
-                                                "arrow-down",
-                                                px(11.0),
-                                                p.muted_foreground,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .child(cx.t("dashboard", "download")),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(p.foreground)
-                                            .child(down_rate),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .px(px(6.0))
-                                    .py(px(3.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.0))
-                                            .min_w(px(0.0))
-                                            .text_color(p.muted_foreground)
-                                            .child(lucide_icon(
-                                                "arrow-up",
-                                                px(11.0),
-                                                p.muted_foreground,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .child(cx.t("dashboard", "upload")),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(p.foreground)
-                                            .child(up_rate),
-                                    ),
-                            ),
+                            .child(traffic_stat_cell(
+                                &p,
+                                "arrow-down",
+                                cx.t("dashboard", "download"),
+                                down_rate,
+                                true,
+                            ))
+                            .child(traffic_stat_cell(
+                                &p,
+                                "arrow-up",
+                                cx.t("dashboard", "upload"),
+                                up_rate,
+                                false,
+                            )),
                     ),
             )
             // 2. Controls: Routing Type, Routing Mode, Proxy Group Selector
@@ -641,18 +584,50 @@ impl Render for TrayPopupView {
                             .cursor_pointer()
                             .hover(move |st| st.bg(p_quit_h.destructive.opacity(0.14)))
                             .on_click(move |_, window, cx| {
-                                window.remove_window();
-                                for handle in cx.windows() {
-                                    let _ = handle.update(cx, |_, win, _| {
-                                        win.remove_window();
-                                    });
-                                }
-                                cx.quit();
+                                crate::window::quit_all_windows(Some(window), cx);
                             })
                             .child(lucide_icon("log-out", px(14.0), p.destructive)),
                     ),
             )
     }
+}
+
+fn traffic_stat_cell(
+    p: &QzyriumPalette,
+    icon_name: &'static str,
+    label: String,
+    rate: String,
+    right_border: bool,
+) -> impl IntoElement {
+    div()
+        .flex_1()
+        .min_w(px(0.0))
+        .px(px(6.0))
+        .py(px(3.0))
+        .when(right_border, |el| {
+            el.border_r_1().border_color(p.border.opacity(0.7))
+        })
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .min_w(px(0.0))
+                .text_color(p.muted_foreground)
+                .child(lucide_icon(icon_name, px(11.0), p.muted_foreground))
+                .child(div().overflow_hidden().whitespace_nowrap().child(label)),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(p.foreground)
+                .child(rate),
+        )
 }
 
 fn tray_switch(

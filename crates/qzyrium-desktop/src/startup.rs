@@ -1,15 +1,22 @@
 #[cfg(windows)]
 use anyhow::bail;
 use anyhow::Result;
+#[cfg(windows)]
+use qzyrium_core::process::{hidden_std_command, system32_binary};
 use tracing::info;
 
 #[cfg(windows)]
-fn system32_binary(name: &str) -> std::path::PathBuf {
-    let root = std::env::var_os("SystemRoot")
-        .or_else(|| std::env::var_os("WINDIR"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-    root.join("System32").join(name)
+fn decode_utf16le_with_bom(bytes: &[u8]) -> Option<String> {
+    if !bytes.starts_with(&[0xFF, 0xFE]) {
+        return None;
+    }
+    let units: Vec<u16> = bytes[2..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .collect();
+    Some(String::from_utf16_lossy(&units))
 }
 
 #[cfg(windows)]
@@ -47,14 +54,8 @@ fn decode_windows_console_output(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
     }
-    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
-        let units: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
-        return String::from_utf16_lossy(&units);
+    if let Some(decoded) = decode_utf16le_with_bom(bytes) {
+        return decoded;
     }
     if bytes.is_ascii() {
         return String::from_utf8_lossy(bytes).into_owned();
@@ -98,12 +99,9 @@ fn xml_escape(input: &str) -> String {
 pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
         use winreg::enums::*;
         use winreg::RegKey;
 
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let exe = std::env::current_exe()?;
         let exe_str = exe.to_string_lossy().to_string();
         let args = if silent { "--silent" } else { "" };
@@ -121,13 +119,11 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
         )?;
 
         // Clean existing scheduled task first; fail cleanly if an elevated task exists and we lack privileges to remove it
-        let del_out = Command::new(&schtasks)
+        let del_out = hidden_std_command(&schtasks)
             .args(["/Delete", "/TN", crate::PRODUCT_NAME, "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
             .output();
-        let task_still_exists = Command::new(&schtasks)
+        let task_still_exists = hidden_std_command(&schtasks)
             .args(["/Query", "/TN", crate::PRODUCT_NAME])
-            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .is_ok_and(|o| o.status.success());
         if task_still_exists && !del_out.is_ok_and(|o| o.status.success()) {
@@ -202,14 +198,13 @@ pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()>
                 args_xml
             );
             let tmp_path = write_task_xml_temp(&task_xml)?;
-            let out = Command::new(&schtasks)
+            let out = hidden_std_command(&schtasks)
                 .arg("/Create")
                 .arg("/TN")
                 .arg(crate::PRODUCT_NAME)
                 .arg("/XML")
                 .arg(&*tmp_path)
                 .arg("/F")
-                .creation_flags(CREATE_NO_WINDOW)
                 .output()?;
             if out.status.success() {
                 info!("Windows elevated autostart task registered (XML)");
@@ -326,17 +321,7 @@ fn xml_unescape(input: &str) -> String {
 
 #[cfg(windows)]
 fn decode_schtasks_xml(bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() >= 2 {
-        let units: Vec<u16> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| u16::from_le_bytes(*c))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
-    }
+    decode_utf16le_with_bom(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
 #[cfg(windows)]
@@ -369,8 +354,6 @@ pub fn refresh_auto_start_exe_path() {
         {
             return;
         }
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
         use winreg::enums::*;
         use winreg::RegKey;
 
@@ -409,11 +392,9 @@ pub fn refresh_auto_start_exe_path() {
 
         // 2. Migrate elevated Scheduled Task autostart entry when running as Administrator.
         if crate::elevation::is_elevated() {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
             let schtasks = system32_binary("schtasks.exe");
-            if let Ok(out) = Command::new(&schtasks)
+            if let Ok(out) = hidden_std_command(&schtasks)
                 .args(["/Query", "/TN", crate::PRODUCT_NAME, "/XML"])
-                .creation_flags(CREATE_NO_WINDOW)
                 .output()
             {
                 if out.status.success() {
@@ -480,10 +461,7 @@ mod tests {
     #[test]
     fn schtasks_xml_tempfile_closed_before_import() {
         use std::io::Write;
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
 
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let schtasks = system32_binary("schtasks.exe");
         let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
             (Ok(d), Ok(u)) if !d.is_empty() && !u.is_empty() => format!(r"{d}\{u}"),
@@ -531,14 +509,13 @@ mod tests {
         }
         open_tmp.write_all(&utf16).unwrap();
         open_tmp.flush().unwrap();
-        let open_out = Command::new(&schtasks)
+        let open_out = hidden_std_command(&schtasks)
             .arg("/Create")
             .arg("/TN")
             .arg(&task_name)
             .arg("/XML")
             .arg(open_tmp.path())
             .arg("/F")
-            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .unwrap();
         assert!(
@@ -554,20 +531,18 @@ mod tests {
 
         // 2. Verify the fix: write_task_xml_temp closes the handle via into_temp_path()
         let closed_path = write_task_xml_temp(&task_xml).unwrap();
-        let closed_out = Command::new(&schtasks)
+        let closed_out = hidden_std_command(&schtasks)
             .arg("/Create")
             .arg("/TN")
             .arg(&task_name)
             .arg("/XML")
             .arg(&*closed_path)
             .arg("/F")
-            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .unwrap();
         // Clean up the sandbox task regardless of assertion outcome
-        let _ = Command::new(&schtasks)
+        let _ = hidden_std_command(&schtasks)
             .args(["/Delete", "/TN", &task_name, "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
             .output();
         assert!(
             closed_out.status.success(),

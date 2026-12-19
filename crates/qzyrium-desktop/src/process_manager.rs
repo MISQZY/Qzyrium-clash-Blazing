@@ -1,11 +1,12 @@
 use anyhow::{bail, Context, Result};
+use qzyrium_core::process::{hidden_tokio_command, run_mihomo_config_test};
 use qzyrium_core::{KernelFailure, KernelFailureKind, LogMessage, LogSource, MihomoApiClient};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::process::Child;
 use tokio::sync::{broadcast, watch, Mutex};
 use tracing::{info, warn};
 
@@ -215,14 +216,11 @@ impl MihomoSupervisor {
         if !bin.exists() {
             return "not installed".to_string();
         }
-        let mut cmd = Command::new(&bin);
-        cmd.kill_on_drop(true);
-        cmd.arg("-v").stdout(Stdio::piped()).stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        let mut cmd = hidden_tokio_command(&bin);
+        cmd.kill_on_drop(true)
+            .arg("-v")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         let Ok(child) = cmd.spawn() else {
             return "unknown".to_string();
         };
@@ -245,27 +243,8 @@ impl MihomoSupervisor {
         }
         let wd = work_dir.to_path_buf();
         let _ = tokio::task::spawn_blocking(move || install_geo_resources(&wd)).await;
-        let mut cmd = Command::new(&bin);
-        cmd.kill_on_drop(true);
-        cmd.arg("-t")
-            .arg("-d")
-            .arg(work_dir)
-            .arg("-f")
-            .arg(config_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let child = cmd.spawn().context("Failed to spawn mihomo -t")?;
-        #[cfg(windows)]
-        let _ = crate::process_job::protect_core(&child);
-        let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
-            .await
-            .context("Timed out validating config")?
-            .context("Failed to run mihomo -t")?;
+        let out = run_mihomo_config_test(&bin, work_dir, config_path, Duration::from_secs(20))
+            .await?;
         if !out.status.success() {
             let combined = format!(
                 "{}\n{}",
@@ -312,7 +291,7 @@ impl MihomoSupervisor {
             "Starting Mihomo core: {:?} with config {:?}",
             bin, config_path
         );
-        let mut cmd = Command::new(&bin);
+        let mut cmd = hidden_tokio_command(&bin);
         cmd.kill_on_drop(true);
         cmd.arg("-d").arg(work_dir).arg("-f").arg(config_path);
         if let Some(cp) = controller_port {
@@ -332,12 +311,6 @@ impl MihomoSupervisor {
         cmd.env("GOMEMLIMIT", mem_limit);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
         let mut child = cmd
             .spawn()
             .with_context(|| format!("Failed to spawn {:?}", bin))?;
@@ -353,75 +326,20 @@ impl MihomoSupervisor {
         // Drain stdout & stderr asynchronously so OS pipe buffers NEVER fill and deadlock Mihomo!
         // Tag Mihomo stdout/stderr as LogSource::Mihomo (not LogSource::App).
         if let Some(stdout) = child.stdout.take() {
-            let tx = self.log_tx.clone();
-            let err_buf = self.recent_stderr.clone();
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let (parsed_level, payload) =
-                        qzyrium_core::log_format::parse_mihomo_log_line(trimmed);
-                    if payload.is_empty() {
-                        continue;
-                    }
-                    let level = parsed_level
-                        .map(str::to_string)
-                        .unwrap_or_else(|| detect_log_level(trimmed));
-                    if level == "error" {
-                        if let Ok(mut buf) = err_buf.lock() {
-                            if buf.len() >= 16 {
-                                buf.remove(0);
-                            }
-                            buf.push(payload.clone());
-                        }
-                    }
-                    let _ = tx.send(LogMessage {
-                        log_type: level,
-                        payload,
-                        time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                        source: LogSource::Mihomo,
-                        timestamp_ms: chrono::Utc::now().timestamp_millis(),
-                    });
-                }
-            });
+            spawn_mihomo_pipe_reader(
+                stdout,
+                self.log_tx.clone(),
+                self.recent_stderr.clone(),
+                false,
+            );
         }
-
         if let Some(stderr) = child.stderr.take() {
-            let tx = self.log_tx.clone();
-            let err_buf = self.recent_stderr.clone();
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let (parsed_level, payload) =
-                        qzyrium_core::log_format::parse_mihomo_log_line(trimmed);
-                    if payload.is_empty() {
-                        continue;
-                    }
-                    if let Ok(mut buf) = err_buf.lock() {
-                        if buf.len() >= 16 {
-                            buf.remove(0);
-                        }
-                        buf.push(payload.clone());
-                    }
-                    let level = parsed_level
-                        .map(str::to_string)
-                        .unwrap_or_else(|| detect_log_level(trimmed));
-                    let _ = tx.send(LogMessage {
-                        log_type: level,
-                        payload,
-                        time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                        source: LogSource::Mihomo,
-                        timestamp_ms: chrono::Utc::now().timestamp_millis(),
-                    });
-                }
-            });
+            spawn_mihomo_pipe_reader(
+                stderr,
+                self.log_tx.clone(),
+                self.recent_stderr.clone(),
+                true,
+            );
         }
 
         *self.child.lock().await = Some(child);
@@ -435,27 +353,30 @@ impl MihomoSupervisor {
         api: &MihomoApiClient,
         timeout: Duration,
     ) -> Result<String> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if !self.is_running().await {
-                // Allow async stdout/stderr reader tasks a brief moment to flush final lines
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                let stderr = self.recent_stderr_summary();
-                if stderr.is_empty() {
-                    bail!("Mihomo process exited unexpectedly during startup");
+        let res = api
+            .wait_ready(timeout, || match self.child.try_lock() {
+                Ok(mut lock) => match lock.as_mut() {
+                    Some(child) => matches!(child.try_wait(), Ok(None)),
+                    None => false,
+                },
+                Err(_) => true,
+            })
+            .await;
+        match res {
+            Ok(ver) => Ok(ver),
+            Err(err) => {
+                if !self.is_running().await {
+                    // Allow async stdout/stderr reader tasks a brief moment to flush final lines
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    let stderr = self.recent_stderr_summary();
+                    if stderr.is_empty() {
+                        bail!("Mihomo process exited unexpectedly during startup");
+                    }
+                    let fail = classify_kernel_failure(&stderr);
+                    bail!("{}: {}", fail.message, fail.details.unwrap_or_default());
                 }
-                let fail = classify_kernel_failure(&stderr);
-                bail!("{}: {}", fail.message, fail.details.unwrap_or_default());
+                Err(err)
             }
-            if let Ok(ver) = api.get_version().await {
-                if api.get_proxies().await.is_ok() {
-                    return Ok(ver);
-                }
-            }
-            if tokio::time::Instant::now() >= deadline {
-                bail!("Timed out waiting for Mihomo controller API");
-            }
-            tokio::time::sleep(Duration::from_millis(120)).await;
         }
     }
 
@@ -494,25 +415,7 @@ impl MihomoSupervisor {
         // Give Windows enough time to tear down Wintun, restore IP routes, and release DNS settings
         // so hard termination never leaves stale routes or adapters behind.
         if let Some(client) = api {
-            let tun_disabled = matches!(
-                tokio::time::timeout(
-                    Duration::from_millis(2000),
-                    client.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
-                )
-                .await,
-                Ok(Ok(()))
-            );
-            let _ = tokio::time::timeout(
-                Duration::from_millis(600),
-                client.close_all_connections(),
-            )
-            .await;
-            #[cfg(windows)]
-            if tun_disabled {
-                tokio::time::sleep(Duration::from_millis(350)).await;
-            }
-            #[cfg(not(windows))]
-            let _ = tun_disabled;
+            client.graceful_teardown_tun().await;
         }
 
         let mut lock = self.child.lock().await;
@@ -548,6 +451,46 @@ impl MihomoSupervisor {
         }
         running
     }
+}
+
+fn spawn_mihomo_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    tx: broadcast::Sender<LogMessage>,
+    err_buf: Arc<std::sync::Mutex<Vec<String>>>,
+    always_record_stderr: bool,
+) {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (parsed_level, payload) =
+                qzyrium_core::log_format::parse_mihomo_log_line(trimmed);
+            if payload.is_empty() {
+                continue;
+            }
+            let level = parsed_level
+                .map(str::to_string)
+                .unwrap_or_else(|| detect_log_level(trimmed));
+            if always_record_stderr || level == "error" {
+                if let Ok(mut buf) = err_buf.lock() {
+                    if buf.len() >= 16 {
+                        buf.remove(0);
+                    }
+                    buf.push(payload.clone());
+                }
+            }
+            let _ = tx.send(LogMessage {
+                log_type: level,
+                payload,
+                time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                source: LogSource::Mihomo,
+                timestamp_ms: chrono::Utc::now().timestamp_millis(),
+            });
+        }
+    });
 }
 
 fn detect_log_level(line: &str) -> String {

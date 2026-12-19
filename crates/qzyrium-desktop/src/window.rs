@@ -56,6 +56,81 @@ fn schedule_memory_trim_guarded(
     let _ = (cx, delay_ms, gen_watch, expected_gen);
 }
 
+pub(crate) fn quit_all_windows(current_window: Option<&mut gpui::Window>, cx: &mut gpui::App) {
+    if let Some(win) = current_window {
+        win.remove_window();
+    }
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, win, _| {
+            win.remove_window();
+        });
+    }
+    cx.quit();
+}
+
+fn build_root_view(
+    state: gpui::Entity<qzyrium_gpui::AppState>,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> gpui::Entity<QzyriumRootView> {
+    cx.new(|cx| {
+        cx.observe_window_activation(window, |this: &mut QzyriumRootView, window, cx| {
+            if window.is_window_active() {
+                this.state.update(cx, |s, cx| s.check_clipboard(cx));
+            }
+        })
+        .detach();
+        QzyriumRootView::from_state(state, window, cx)
+    })
+}
+
+fn close_window(handle: gpui::WindowHandle<Root>, cx: &mut gpui::AsyncApp) {
+    let _ = handle.update(cx, |_, window, cx| {
+        window.replace_root(cx, |_, _| gpui::EmptyView);
+        window.remove_window();
+    });
+}
+
+async fn ensure_windowed(cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
+    if cx.update(|cx| cx.graphical_environment()).is_none() {
+        cx.update(|cx| {
+            cx.request_windowing(WindowingRequest::Windowed(GraphicalEnvironment::detect()))
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+async fn detach_gpu_if_empty_and_trim(
+    cx: &mut gpui::AsyncApp,
+    wait_for_destroy: bool,
+    allow_detach: bool,
+    trim: Option<(Arc<std::sync::atomic::AtomicU64>, u64)>,
+) {
+    if wait_for_destroy {
+        // Allow WindowsWindow::drop's async DestroyWindow task to release
+        // DXGI swapchains & backbuffers before detaching the GPU device.
+        cx.background_executor()
+            .timer(Duration::from_millis(60))
+            .await;
+    }
+    if allow_detach
+        && cx.update(|cx| cx.windows().is_empty())
+        && cx.update(|cx| cx.graphical_environment()).is_some()
+    {
+        if let Err(e) = cx
+            .update(|cx| cx.request_windowing(WindowingRequest::Headless))
+            .await
+        {
+            warn!("Failed to detach GPU to headless mode: {e}");
+        }
+    }
+    if let Some((gen_watch, expected_gen)) = trim {
+        schedule_memory_trim_guarded(cx, 180, gen_watch.clone(), expected_gen);
+        schedule_memory_trim_guarded(cx, 800, gen_watch, expected_gen);
+    }
+}
+
 pub(crate) fn open_main_window(
     state: &gpui::Entity<qzyrium_gpui::AppState>,
     has_tray: bool,
@@ -81,15 +156,7 @@ pub(crate) fn open_main_window(
     let shutdown_flag = shutting_down.clone();
     cx.open_window(options, move |window, cx| {
         window.set_window_title(qzyrium_desktop::PRODUCT_NAME);
-        let root_view = cx.new(|cx| {
-            cx.observe_window_activation(window, |this: &mut QzyriumRootView, window, cx| {
-                if window.is_window_active() {
-                    this.state.update(cx, |s, cx| s.check_clipboard(cx));
-                }
-            })
-            .detach();
-            QzyriumRootView::from_state(state_clone.clone(), window, cx)
-        });
+        let root_view = build_root_view(state_clone.clone(), window, cx);
 
         // Respect user's `closeAction` setting ("tray" | "quit" | "core-only")
         {
@@ -149,15 +216,7 @@ pub(crate) fn restore_window(
     state.update(cx, |s, cx| s.set_view_suspended(false, cx));
     if window.root::<gpui::EmptyView>().flatten().is_some() {
         window.replace_root(cx, |window, cx| {
-            let root = cx.new(|cx| {
-                cx.observe_window_activation(window, |this: &mut QzyriumRootView, window, cx| {
-                    if window.is_window_active() {
-                        this.state.update(cx, |s, cx| s.check_clipboard(cx));
-                    }
-                })
-                .detach();
-                QzyriumRootView::from_state(state.clone(), window, cx)
-            });
+            let root = build_root_view(state.clone(), window, cx);
             Root::new(root, window, cx)
         });
     }
@@ -186,23 +245,11 @@ pub(crate) fn spawn_window_coordinator(
                 UiWindowCmd::OpenMain(maybe_url) => {
                     hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if let Some(pop) = popup_win.take() {
-                        let _ = pop.update(cx, |_, window, cx| {
-                            window.replace_root(cx, |_, _| gpui::EmptyView);
-                            window.remove_window();
-                        });
+                        close_window(pop, cx);
                     }
-                    if cx.update(|cx| cx.graphical_environment()).is_none() {
-                        if let Err(e) = cx
-                            .update(|cx| {
-                                cx.request_windowing(WindowingRequest::Windowed(
-                                    GraphicalEnvironment::detect(),
-                                ))
-                            })
-                            .await
-                        {
-                            error!("Failed to re-attach GPU windowing: {e}");
-                            continue;
-                        }
+                    if let Err(e) = ensure_windowed(cx).await {
+                        error!("Failed to re-attach GPU windowing: {e}");
+                        continue;
                     }
                     let restored = if let Some(ref handle) = main_win {
                         handle
@@ -235,66 +282,33 @@ pub(crate) fn spawn_window_coordinator(
                         hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     let had_any = popup_win.is_some() || main_win.is_some();
                     if let Some(pop) = popup_win.take() {
-                        let _ = pop.update(cx, |_, window, cx| {
-                            window.replace_root(cx, |_, _| gpui::EmptyView);
-                            window.remove_window();
-                        });
+                        close_window(pop, cx);
                     }
                     if let Some(win) = main_win.take() {
-                        let _ = win.update(cx, |_, window, cx| {
-                            window.replace_root(cx, |_, _| gpui::EmptyView);
-                            window.remove_window();
-                        });
+                        close_window(win, cx);
                     }
                     main_window_alive.store(false, std::sync::atomic::Ordering::SeqCst);
                     state_entity.update(cx, |s, cx| s.set_view_suspended(true, cx));
-                    if had_any {
-                        // Allow WindowsWindow::drop's async DestroyWindow task to release
-                        // DXGI swapchains & backbuffers before detaching the GPU device.
-                        cx.background_executor()
-                            .timer(Duration::from_millis(60))
-                            .await;
-                    }
-                    if cx.update(|cx| cx.windows().is_empty())
-                        && cx.update(|cx| cx.graphical_environment()).is_some()
-                    {
-                        if let Err(e) = cx
-                            .update(|cx| cx.request_windowing(WindowingRequest::Headless))
-                            .await
-                        {
-                            warn!("Failed to detach GPU to headless mode: {e}");
-                        }
-                    }
-                    schedule_memory_trim_guarded(cx, 180, hover_gen.clone(), gen_at_cmd);
-                    schedule_memory_trim_guarded(cx, 800, hover_gen.clone(), gen_at_cmd);
+                    detach_gpu_if_empty_and_trim(
+                        cx,
+                        had_any,
+                        true,
+                        Some((hover_gen.clone(), gen_at_cmd)),
+                    )
+                    .await;
                 }
                 UiWindowCmd::HidePopup => {
                     let gen_at_hide =
                         hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    let had_popup = popup_win.is_some();
                     if let Some(pop) = popup_win.take() {
-                        let _ = pop.update(cx, |_, window, cx| {
-                            window.replace_root(cx, |_, _| gpui::EmptyView);
-                            window.remove_window();
-                        });
-                    }
-                    if had_popup {
-                        // Give WindowsWindow::drop's spawned DestroyWindow task a turn to
-                        // release the tray popup's swapchain/surfaces before detaching GPU
-                        // or trimming the process working set.
-                        cx.background_executor()
-                            .timer(Duration::from_millis(60))
-                            .await;
-                        if main_win.is_none()
-                            && cx.update(|cx| cx.windows().is_empty())
-                            && cx.update(|cx| cx.graphical_environment()).is_some()
-                        {
-                            let _ = cx
-                                .update(|cx| cx.request_windowing(WindowingRequest::Headless))
-                                .await;
-                        }
-                        schedule_memory_trim_guarded(cx, 180, hover_gen.clone(), gen_at_hide);
-                        schedule_memory_trim_guarded(cx, 800, hover_gen.clone(), gen_at_hide);
+                        close_window(pop, cx);
+                        detach_gpu_if_empty_and_trim(
+                            cx,
+                            true,
+                            main_win.is_none(),
+                            Some((hover_gen.clone(), gen_at_hide)),
+                        )
+                        .await;
                     }
                 }
                 UiWindowCmd::HoverEnter {
@@ -310,18 +324,9 @@ pub(crate) fn spawn_window_coordinator(
                         continue;
                     }
                     popup_win = None;
-                    if cx.update(|cx| cx.graphical_environment()).is_none() {
-                        if let Err(e) = cx
-                            .update(|cx| {
-                                cx.request_windowing(WindowingRequest::Windowed(
-                                    GraphicalEnvironment::detect(),
-                                ))
-                            })
-                            .await
-                        {
-                            warn!("Failed to attach GPU for tray popup: {e}");
-                            continue;
-                        }
+                    if let Err(e) = ensure_windowed(cx).await {
+                        warn!("Failed to attach GPU for tray popup: {e}");
+                        continue;
                     }
                     let scale = main_win
                         .as_ref()
@@ -502,13 +507,8 @@ pub(crate) fn spawn_window_coordinator(
                             }
                         })
                         .detach();
-                    } else if main_win.is_none()
-                        && cx.update(|cx| cx.windows().is_empty())
-                        && cx.update(|cx| cx.graphical_environment()).is_some()
-                    {
-                        let _ = cx
-                            .update(|cx| cx.request_windowing(WindowingRequest::Headless))
-                            .await;
+                    } else {
+                        detach_gpu_if_empty_and_trim(cx, false, main_win.is_none(), None).await;
                     }
                 }
             }

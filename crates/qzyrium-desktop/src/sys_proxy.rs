@@ -234,37 +234,19 @@ impl DesktopSysProxy {
         #[cfg(windows)]
         {
             let _ipc_lock = SysProxyMutexGuard::acquire();
-            let default_dir;
-            let dir = match recovery_dir {
-                Some(dir) => dir,
-                None => {
-                    default_dir =
-                        PathBuf::from(std::env::var("APPDATA")?).join(crate::PRODUCT_NAME);
-                    &default_dir
-                }
-            };
-            if !journal_path(dir).try_exists()? {
+            let dir = Self::resolve_recovery_dir(recovery_dir)?;
+            if !journal_path(&dir).try_exists()? {
                 return Ok(false);
             }
-            let settings = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
-                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-                KEY_READ | KEY_SET_VALUE,
-            )?;
+            let settings = Self::open_internet_settings()?;
             let current = ProxyRecoverySnapshot::read(&settings)?;
-            let restored = restore(dir, &current, Some(owner_pid), |original| {
-                if let Err(e) = original.write(&settings) {
-                    current.write(&settings)?;
-                    return Err(e);
-                }
-                Ok(())
-            })?;
+            let restored =
+                Self::restore_windows_proxy(&dir, &settings, &current, Some(owner_pid))?;
             if restored {
                 info!(
                     "Restored previous Windows system proxy settings (watchdog for PID {})",
                     owner_pid
                 );
-                Self::flush_dns_async();
-                Self::notify_wininet();
             }
             Ok(restored)
         }
@@ -421,30 +403,59 @@ impl DesktopSysProxy {
     }
 
     #[cfg(windows)]
+    fn resolve_recovery_dir(recovery_dir: Option<&Path>) -> Result<std::borrow::Cow<'_, Path>> {
+        match recovery_dir {
+            Some(dir) => Ok(std::borrow::Cow::Borrowed(dir)),
+            None => Ok(std::borrow::Cow::Owned(
+                PathBuf::from(std::env::var("APPDATA")?).join(crate::PRODUCT_NAME),
+            )),
+        }
+    }
+
+    #[cfg(windows)]
+    fn open_internet_settings() -> Result<RegKey> {
+        Ok(RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            KEY_READ | KEY_SET_VALUE,
+        )?)
+    }
+
+    #[cfg(windows)]
+    fn restore_windows_proxy(
+        dir: &Path,
+        settings: &RegKey,
+        current: &ProxyRecoverySnapshot,
+        expected_owner_pid: Option<u32>,
+    ) -> Result<bool> {
+        let restored = restore(dir, current, expected_owner_pid, |original| {
+            if let Err(e) = original.write(settings) {
+                current.write(settings)?;
+                return Err(e);
+            }
+            Ok(())
+        })?;
+        if restored {
+            Self::flush_dns_async();
+            Self::notify_wininet();
+        }
+        Ok(restored)
+    }
+
+    #[cfg(windows)]
     fn apply(
         enable: bool,
         recovery_dir: Option<&Path>,
         configure: impl FnOnce(&mut ProxyRecoverySnapshot),
     ) -> Result<()> {
         let _ipc_lock = SysProxyMutexGuard::acquire();
-        let default_dir;
-        let dir = match recovery_dir {
-            Some(dir) => dir,
-            None => {
-                default_dir = PathBuf::from(std::env::var("APPDATA")?).join(crate::PRODUCT_NAME);
-                &default_dir
-            }
-        };
-        if !enable && !journal_path(dir).try_exists()? {
+        let dir = Self::resolve_recovery_dir(recovery_dir)?;
+        if !enable && !journal_path(&dir).try_exists()? {
             return Ok(());
         }
-        let settings = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
-            r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
-            KEY_READ | KEY_SET_VALUE,
-        )?;
+        let settings = Self::open_internet_settings()?;
         let current = ProxyRecoverySnapshot::read(&settings)?;
         if enable {
-            let previous = read_journal(dir)?;
+            let previous = read_journal(&dir)?;
             let original = previous
                 .as_ref()
                 .filter(|r| is_owned_by_journal(&r.applied, &current))
@@ -457,30 +468,20 @@ impl DesktopSysProxy {
                 applied,
                 owner_pid: Some(std::process::id()),
             };
-            save_journal(dir, &record)?;
+            save_journal(&dir, &record)?;
             if let Err(e) = record.applied.write(&settings) {
                 let _ = current.write(&settings);
                 if let Some(old) = previous {
-                    let _ = save_journal(dir, &old);
+                    let _ = save_journal(&dir, &old);
                 } else {
-                    let _ = std::fs::remove_file(journal_path(dir));
+                    let _ = std::fs::remove_file(journal_path(&dir));
                 }
                 return Err(e);
             }
-        } else {
-            if !restore(dir, &current, None, |original| {
-                if let Err(e) = original.write(&settings) {
-                    current.write(&settings)?;
-                    return Err(e);
-                }
-                Ok(())
-            })? {
-                return Ok(());
-            }
+            Self::notify_wininet();
+        } else if Self::restore_windows_proxy(&dir, &settings, &current, None)? {
             info!("Restored previous Windows system proxy settings");
-            Self::flush_dns_async();
         }
-        Self::notify_wininet();
         Ok(())
     }
 
@@ -498,18 +499,9 @@ impl DesktopSysProxy {
     #[cfg(windows)]
     fn flush_dns_async() {
         std::thread::spawn(|| {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            let root = std::env::var_os("SystemRoot")
-                .or_else(|| std::env::var_os("WINDIR"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-            let ipconfig = root.join("System32").join("ipconfig.exe");
-            if let Err(e) = std::process::Command::new(&ipconfig)
-                .arg("/flushdns")
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-            {
+            use qzyrium_core::process::{hidden_std_command, system32_binary};
+            let ipconfig = system32_binary("ipconfig.exe");
+            if let Err(e) = hidden_std_command(&ipconfig).arg("/flushdns").output() {
                 warn!("DNS flush skipped: {}", e);
             }
         });

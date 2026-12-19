@@ -13,19 +13,26 @@ pub(crate) fn detect_startup_deep_link() -> Option<String> {
     })
 }
 
+fn open_prefilled_profile(
+    s: &mut qzyrium_gpui::AppState,
+    url: String,
+    name: Option<String>,
+    cx: &mut gpui::Context<qzyrium_gpui::AppState>,
+) {
+    s.profiles_ui.add_prefill_url = Some(url);
+    s.profiles_ui.add_prefill_name = name;
+    s.profiles_ui.add_dialog_open = true;
+    s.set_tab(qzyrium_gpui::NavTab::Profiles, cx);
+    cx.notify();
+}
+
 pub(crate) fn apply_deep_link(
     state: &gpui::Entity<qzyrium_gpui::AppState>,
     deep: &str,
     cx: &mut gpui::App,
 ) {
     if let Some((url, name)) = qzyrium_core::parse_clash_deep_link(deep) {
-        state.update(cx, |s, cx| {
-            s.profiles_ui.add_prefill_url = Some(url);
-            s.profiles_ui.add_prefill_name = name;
-            s.profiles_ui.add_dialog_open = true;
-            s.set_tab(qzyrium_gpui::NavTab::Profiles, cx);
-            cx.notify();
-        });
+        state.update(cx, |s, cx| open_prefilled_profile(s, url, name, cx));
     }
 }
 
@@ -35,13 +42,7 @@ pub(crate) fn apply_deep_link_async(
     cx: &mut gpui::AsyncApp,
 ) {
     if let Some((url, name)) = qzyrium_core::parse_clash_deep_link(deep) {
-        state.update(cx, |s, cx| {
-            s.profiles_ui.add_prefill_url = Some(url);
-            s.profiles_ui.add_prefill_name = name;
-            s.profiles_ui.add_dialog_open = true;
-            s.set_tab(qzyrium_gpui::NavTab::Profiles, cx);
-            cx.notify();
-        });
+        state.update(cx, |s, cx| open_prefilled_profile(s, url, name, cx));
     }
 }
 

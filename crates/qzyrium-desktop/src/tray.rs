@@ -47,19 +47,77 @@ impl TrayVisualState {
     }
 }
 
+struct TrayLabels {
+    open: &'static str,
+    connect: &'static str,
+    disconnect: &'static str,
+    restart: &'static str,
+    core_only: &'static str,
+    routing_type: &'static str,
+    route_off: &'static str,
+    route_proxy: &'static str,
+    routing_mode: &'static str,
+    mode_rule: &'static str,
+    mode_global: &'static str,
+    mode_direct: &'static str,
+    profiles: &'static str,
+    proxies: &'static str,
+    quit: &'static str,
+}
+
+impl TrayLabels {
+    fn for_locale(is_ru: bool) -> Self {
+        if is_ru {
+            Self {
+                open: "Открыть Qzyrium",
+                connect: "Подключить VPN",
+                disconnect: "Отключить VPN",
+                restart: "Перезапустить ядро",
+                core_only: "Только ядро (скрыть окно)",
+                routing_type: "Тип маршрутизации",
+                route_off: "Выкл",
+                route_proxy: "Системный прокси",
+                routing_mode: "Режим маршрутизации",
+                mode_rule: "Правила",
+                mode_global: "Глобальный",
+                mode_direct: "Напрямую",
+                profiles: "Профили",
+                proxies: "Прокси",
+                quit: "Выход",
+            }
+        } else {
+            Self {
+                open: "Open Qzyrium",
+                connect: "Connect VPN",
+                disconnect: "Disconnect VPN",
+                restart: "Restart Core",
+                core_only: "Core-only mode",
+                routing_type: "Routing Type",
+                route_off: "Off",
+                route_proxy: "System Proxy",
+                routing_mode: "Routing Mode",
+                mode_rule: "Rule",
+                mode_global: "Global",
+                mode_direct: "Direct",
+                profiles: "Profiles",
+                proxies: "Proxies",
+                quit: "Quit",
+            }
+        }
+    }
+
+    fn proxies_header(&self, group: &str) -> String {
+        if group.is_empty() {
+            self.proxies.to_string()
+        } else {
+            format!("{}: {}", self.proxies, group)
+        }
+    }
+}
+
 pub struct TrayController {
     tray: TrayIcon,
-    open_id: String,
-    toggle_id: String,
-    restart_id: String,
-    core_only_id: String,
-    route_off_id: String,
-    route_proxy_id: String,
-    route_tun_id: String,
-    mode_rule_id: String,
-    mode_global_id: String,
-    mode_direct_id: String,
-    quit_id: String,
+    static_actions: HashMap<String, TrayAction>,
     open_item: MenuItem,
     toggle_item: MenuItem,
     restart_item: MenuItem,
@@ -93,80 +151,57 @@ pub struct TrayController {
 impl TrayController {
     pub fn new(locale: &str) -> Result<Self> {
         let is_ru = locale.starts_with("ru");
+        let labels = TrayLabels::for_locale(is_ru);
         let menu = Menu::new();
 
-        let open_item = MenuItem::new(
-            if is_ru { "Открыть Qzyrium" } else { "Open Qzyrium" },
-            true,
-            None,
-        );
-        let toggle_item = MenuItem::new(
-            if is_ru { "Подключить VPN" } else { "Connect VPN" },
-            true,
-            None,
-        );
-        let restart_item = MenuItem::new(
-            if is_ru { "Перезапустить ядро" } else { "Restart Core" },
-            true,
-            None,
-        );
-        let core_only_item = MenuItem::new(
-            if is_ru { "Только ядро (скрыть окно)" } else { "Core-only mode" },
-            true,
-            None,
-        );
+        let open_item = MenuItem::new(labels.open, true, None);
+        let toggle_item = MenuItem::new(labels.connect, true, None);
+        let restart_item = MenuItem::new(labels.restart, true, None);
+        let core_only_item = MenuItem::new(labels.core_only, true, None);
 
-        let routing_sub = Submenu::new(
-            if is_ru { "Тип маршрутизации" } else { "Routing Type" },
-            true,
-        );
-        let route_off_item =
-            CheckMenuItem::new(if is_ru { "Выкл" } else { "Off" }, true, true, None);
-        let route_proxy_item = CheckMenuItem::new(
-            if is_ru { "Системный прокси" } else { "System Proxy" },
-            true,
-            false,
-            None,
-        );
+        let routing_sub = Submenu::new(labels.routing_type, true);
+        let route_off_item = CheckMenuItem::new(labels.route_off, true, true, None);
+        let route_proxy_item = CheckMenuItem::new(labels.route_proxy, true, false, None);
         let route_tun_item = CheckMenuItem::new("TUN", true, false, None);
         routing_sub.append(&route_off_item)?;
         routing_sub.append(&route_proxy_item)?;
         routing_sub.append(&route_tun_item)?;
 
-        let mode_sub = Submenu::new(
-            if is_ru { "Режим маршрутизации" } else { "Routing Mode" },
-            true,
-        );
-        let mode_rule_item =
-            CheckMenuItem::new(if is_ru { "Правила" } else { "Rule" }, true, true, None);
-        let mode_global_item = CheckMenuItem::new(
-            if is_ru { "Глобальный" } else { "Global" },
-            true,
-            false,
-            None,
-        );
-        let mode_direct_item =
-            CheckMenuItem::new(if is_ru { "Напрямую" } else { "Direct" }, true, false, None);
+        let mode_sub = Submenu::new(labels.routing_mode, true);
+        let mode_rule_item = CheckMenuItem::new(labels.mode_rule, true, true, None);
+        let mode_global_item = CheckMenuItem::new(labels.mode_global, true, false, None);
+        let mode_direct_item = CheckMenuItem::new(labels.mode_direct, true, false, None);
         mode_sub.append(&mode_rule_item)?;
         mode_sub.append(&mode_global_item)?;
         mode_sub.append(&mode_direct_item)?;
 
-        let profiles_sub = Submenu::new(if is_ru { "Профили" } else { "Profiles" }, true);
-        let proxies_sub = Submenu::new(if is_ru { "Прокси" } else { "Proxies" }, true);
+        let profiles_sub = Submenu::new(labels.profiles, true);
+        let proxies_sub = Submenu::new(labels.proxies, true);
 
-        let quit_item = MenuItem::new(if is_ru { "Выход" } else { "Quit" }, true, None);
+        let quit_item = MenuItem::new(labels.quit, true, None);
 
-        let open_id = open_item.id().0.clone();
-        let toggle_id = toggle_item.id().0.clone();
-        let restart_id = restart_item.id().0.clone();
-        let core_only_id = core_only_item.id().0.clone();
-        let route_off_id = route_off_item.id().0.clone();
-        let route_proxy_id = route_proxy_item.id().0.clone();
-        let route_tun_id = route_tun_item.id().0.clone();
-        let mode_rule_id = mode_rule_item.id().0.clone();
-        let mode_global_id = mode_global_item.id().0.clone();
-        let mode_direct_id = mode_direct_item.id().0.clone();
-        let quit_id = quit_item.id().0.clone();
+        let static_actions = HashMap::from([
+            (open_item.id().0.clone(), TrayAction::Open),
+            (toggle_item.id().0.clone(), TrayAction::ToggleVpn),
+            (restart_item.id().0.clone(), TrayAction::RestartCore),
+            (core_only_item.id().0.clone(), TrayAction::EnterCoreOnly),
+            (route_off_item.id().0.clone(), TrayAction::SetRoutingOff),
+            (route_proxy_item.id().0.clone(), TrayAction::SetRoutingProxy),
+            (route_tun_item.id().0.clone(), TrayAction::SetRoutingTun),
+            (
+                mode_rule_item.id().0.clone(),
+                TrayAction::SetMode(VpnMode::Rule),
+            ),
+            (
+                mode_global_item.id().0.clone(),
+                TrayAction::SetMode(VpnMode::Global),
+            ),
+            (
+                mode_direct_item.id().0.clone(),
+                TrayAction::SetMode(VpnMode::Direct),
+            ),
+            (quit_item.id().0.clone(), TrayAction::Quit),
+        ]);
 
         menu.append(&open_item)?;
         menu.append(&core_only_item)?;
@@ -193,17 +228,7 @@ impl TrayController {
 
         Ok(Self {
             tray,
-            open_id,
-            toggle_id,
-            restart_id,
-            core_only_id,
-            route_off_id,
-            route_proxy_id,
-            route_tun_id,
-            mode_rule_id,
-            mode_global_id,
-            mode_direct_id,
-            quit_id,
+            static_actions,
             open_item,
             toggle_item,
             restart_item,
@@ -297,51 +322,19 @@ impl TrayController {
         });
 
         // Thread 2: Context menu events
-        let open_id = self.open_id.clone();
-        let toggle_id = self.toggle_id.clone();
-        let restart_id = self.restart_id.clone();
-        let core_only_id = self.core_only_id.clone();
-        let route_off_id = self.route_off_id.clone();
-        let route_proxy_id = self.route_proxy_id.clone();
-        let route_tun_id = self.route_tun_id.clone();
-        let mode_rule_id = self.mode_rule_id.clone();
-        let mode_global_id = self.mode_global_id.clone();
-        let mode_direct_id = self.mode_direct_id.clone();
-        let quit_id = self.quit_id.clone();
+        let static_actions = self.static_actions.clone();
         let dynamic_actions = self.dynamic_actions.clone();
 
         std::thread::spawn(move || {
             let receiver = MenuEvent::receiver();
             while let Ok(event) = receiver.recv() {
                 let id = &event.id.0;
-                let action = if id == &open_id {
-                    Some(TrayAction::Open)
-                } else if id == &toggle_id {
-                    Some(TrayAction::ToggleVpn)
-                } else if id == &restart_id {
-                    Some(TrayAction::RestartCore)
-                } else if id == &core_only_id {
-                    Some(TrayAction::EnterCoreOnly)
-                } else if id == &route_off_id {
-                    Some(TrayAction::SetRoutingOff)
-                } else if id == &route_proxy_id {
-                    Some(TrayAction::SetRoutingProxy)
-                } else if id == &route_tun_id {
-                    Some(TrayAction::SetRoutingTun)
-                } else if id == &mode_rule_id {
-                    Some(TrayAction::SetMode(VpnMode::Rule))
-                } else if id == &mode_global_id {
-                    Some(TrayAction::SetMode(VpnMode::Global))
-                } else if id == &mode_direct_id {
-                    Some(TrayAction::SetMode(VpnMode::Direct))
-                } else if id == &quit_id {
-                    Some(TrayAction::Quit)
-                } else {
+                let action = static_actions.get(id).cloned().or_else(|| {
                     dynamic_actions
                         .read()
                         .ok()
                         .and_then(|map| map.get(id).cloned())
-                };
+                });
                 if let Some(a) = action {
                     if tx.send(a).is_err() {
                         break;
@@ -396,12 +389,9 @@ impl TrayController {
             if let Ok(mut map) = self.dynamic_actions.write() {
                 map.retain(|_, v| !matches!(v, TrayAction::SelectProxy(_, _)));
                 let (ref group, ref nodes) = new_proxies_sig;
+                let labels = TrayLabels::for_locale(self.last_is_ru);
+                self.proxies_sub.set_text(labels.proxies_header(group));
                 if !group.is_empty() {
-                    self.proxies_sub.set_text(format!(
-                        "{}: {}",
-                        if self.last_is_ru { "Прокси" } else { "Proxies" },
-                        group
-                    ));
                     for (node, active) in nodes.iter().take(28) {
                         let item = CheckMenuItem::new(node, true, *active, None);
                         map.insert(
@@ -411,9 +401,6 @@ impl TrayController {
                         let _ = self.proxies_sub.append(&item);
                         self.proxy_items.push(item);
                     }
-                } else {
-                    self.proxies_sub
-                        .set_text(if self.last_is_ru { "Прокси" } else { "Proxies" });
                 }
             }
             self.last_proxies_sig = new_proxies_sig;
@@ -436,55 +423,31 @@ impl TrayController {
             VpnStatusKind::Tun | VpnStatusKind::SysProxy | VpnStatusKind::CoreOnly
         );
 
+        let labels = TrayLabels::for_locale(is_ru);
         if self.last_is_ru != is_ru {
-            self.open_item
-                .set_text(if is_ru { "Открыть Qzyrium" } else { "Open Qzyrium" });
-            self.core_only_item.set_text(if is_ru {
-                "Только ядро (скрыть окно)"
-            } else {
-                "Core-only mode"
-            });
-            self.restart_item
-                .set_text(if is_ru { "Перезапустить ядро" } else { "Restart Core" });
-            self.routing_sub
-                .set_text(if is_ru { "Тип маршрутизации" } else { "Routing Type" });
-            self.route_off_item
-                .set_text(if is_ru { "Выкл" } else { "Off" });
-            self.route_proxy_item
-                .set_text(if is_ru { "Системный прокси" } else { "System Proxy" });
-            self.mode_sub
-                .set_text(if is_ru { "Режим маршрутизации" } else { "Routing Mode" });
-            self.mode_rule_item
-                .set_text(if is_ru { "Правила" } else { "Rule" });
-            self.mode_global_item
-                .set_text(if is_ru { "Глобальный" } else { "Global" });
-            self.mode_direct_item
-                .set_text(if is_ru { "Напрямую" } else { "Direct" });
-            self.profiles_sub
-                .set_text(if is_ru { "Профили" } else { "Profiles" });
-            if self.last_proxies_sig.0.is_empty() {
-                self.proxies_sub
-                    .set_text(if is_ru { "Прокси" } else { "Proxies" });
-            } else {
-                self.proxies_sub.set_text(format!(
-                    "{}: {}",
-                    if is_ru { "Прокси" } else { "Proxies" },
-                    self.last_proxies_sig.0
-                ));
-            }
-            self.quit_item
-                .set_text(if is_ru { "Выход" } else { "Quit" });
+            self.open_item.set_text(labels.open);
+            self.core_only_item.set_text(labels.core_only);
+            self.restart_item.set_text(labels.restart);
+            self.routing_sub.set_text(labels.routing_type);
+            self.route_off_item.set_text(labels.route_off);
+            self.route_proxy_item.set_text(labels.route_proxy);
+            self.mode_sub.set_text(labels.routing_mode);
+            self.mode_rule_item.set_text(labels.mode_rule);
+            self.mode_global_item.set_text(labels.mode_global);
+            self.mode_direct_item.set_text(labels.mode_direct);
+            self.profiles_sub.set_text(labels.profiles);
+            self.proxies_sub
+                .set_text(labels.proxies_header(&self.last_proxies_sig.0));
+            self.quit_item.set_text(labels.quit);
             self.last_is_ru = is_ru;
             self.last_running = None;
         }
 
         if self.last_running != Some(is_running) {
             self.toggle_item.set_text(if is_running {
-                if is_ru { "Отключить VPN" } else { "Disconnect VPN" }
-            } else if is_ru {
-                "Подключить VPN"
+                labels.disconnect
             } else {
-                "Connect VPN"
+                labels.connect
             });
             self.last_running = Some(is_running);
         }
