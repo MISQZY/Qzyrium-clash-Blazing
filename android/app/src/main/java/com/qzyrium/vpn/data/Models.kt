@@ -91,6 +91,7 @@ data class ProfileItem(
     val sendHwid: Boolean = false,
     val announcement: String? = null,
     val logo: String? = null,
+    val background: String? = null,
 )
 
 @Serializable
@@ -119,6 +120,9 @@ data class AppSettings(
     val dashboardSheetCollapsed: Boolean = false,
     val selectedGroupProxies: Map<String, String> = emptyMap(),
     val appIcon: String = "default",
+    val customBackgroundPath: String? = null,
+    val backgroundEnabled: Boolean = true,
+    val backgroundBlur: Int = 0,
 )
 
 @Serializable

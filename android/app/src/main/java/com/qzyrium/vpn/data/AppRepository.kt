@@ -447,6 +447,7 @@ class AppRepository(private val context: Context) {
                 val headerLogo = meta.profileLogo?.trim()?.takeIf { it.isValidLogoUrl() }
                     ?: (headersMap["profile-icon"] ?: headersMap["x-profile-icon"])?.takeIf { it.isValidLogoUrl() }
                     ?: extractYamlCommentLogo(raw)
+                val headerBackground = meta.profileBackground?.trim()?.takeIf { it.isValidLogoUrl() }
 
                 // Pre-fetch and cache the provider logo on disk (non-fatal if unavailable).
                 if (headerLogo != null) {
@@ -475,6 +476,7 @@ class AppRepository(private val context: Context) {
                         sendHwid = sendHwid,
                         announcement = announcement,
                         logo = headerLogo ?: existing?.logo,
+                        background = headerBackground ?: existing?.background,
                     )
 
                     val updatedList = if (existing != null) {
@@ -560,6 +562,7 @@ class AppRepository(private val context: Context) {
             total = total,
             expire = expire,
             profileLogo = plainHeader("profile-logo", "x-profile-logo")?.takeIf { it.isValidLogoUrl() },
+            profileBackground = plainHeader("profile-background", "x-profile-background")?.takeIf { it.isValidLogoUrl() },
             announce = plainHeader("announce", "profile-announce", "x-announce"),
         )
     }

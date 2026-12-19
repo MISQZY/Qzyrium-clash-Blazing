@@ -1,8 +1,11 @@
 package com.qzyrium.vpn.ui
 
+import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.core.AppIconManager
 import com.qzyrium.vpn.core.AppIconStyle
+import com.qzyrium.vpn.core.BackgroundImageManager
+import com.qzyrium.vpn.core.NormalizedCropRect
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.isActive
@@ -42,6 +45,68 @@ internal fun QzyriumViewModel.performSelectAppIcon(iconId: String) {
     } else {
         showToast(msg("Не удалось сменить иконку приложения", "Failed to change app icon"))
     }
+}
+
+internal fun QzyriumViewModel.performPrepareCustomBackground(uri: Uri) {
+    if (_uiState.value.backgroundLoading) return
+    _uiState.update { it.copy(backgroundLoading = true) }
+    viewModelScope.launch {
+        val result = BackgroundImageManager.prepareCropFromUri(getApplication(), uri)
+        result.onSuccess { prepared ->
+            _uiState.update {
+                it.copy(
+                    backgroundLoading = false,
+                    pendingBackgroundCrop = prepared,
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update { it.copy(backgroundLoading = false) }
+            showToast(
+                err.message ?: msg(
+                    "Не удалось загрузить выбранное изображение",
+                    "Failed to load selected image",
+                ),
+            )
+        }
+    }
+}
+
+internal fun QzyriumViewModel.performApplyCustomBackgroundCrop(crop: NormalizedCropRect) {
+    val pending = _uiState.value.pendingBackgroundCrop ?: return
+    _uiState.update { it.copy(backgroundLoading = true, pendingBackgroundCrop = null) }
+    viewModelScope.launch {
+        val result = BackgroundImageManager.applyCropAndSave(
+            context = getApplication(),
+            sourceUri = pending.sourceUri,
+            crop = crop,
+        )
+        result.onSuccess { savedPath ->
+            updateSettings {
+                it.copy(
+                    customBackgroundPath = savedPath,
+                    backgroundEnabled = true,
+                )
+            }
+            _uiState.update { it.copy(backgroundLoading = false) }
+            showToast(msg("Фон обновлён", "Background updated"))
+        }.onFailure { err ->
+            _uiState.update { it.copy(backgroundLoading = false) }
+            showToast(
+                err.message ?: msg(
+                    "Не удалось сохранить фон",
+                    "Failed to save background",
+                ),
+            )
+        }
+    }
+}
+
+internal fun QzyriumViewModel.performClearCustomBackground() {
+    viewModelScope.launch(Dispatchers.IO) {
+        BackgroundImageManager.deleteCustomBackgroundFiles(getApplication())
+    }
+    updateSettings { it.copy(customBackgroundPath = null) }
+    showToast(msg("Пользовательский фон удалён", "Custom background cleared"))
 }
 
 internal fun QzyriumViewModel.performImportCustomThemeJson(rawJson: String) {

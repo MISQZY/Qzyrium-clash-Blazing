@@ -8,6 +8,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.AppIconManager
+import com.qzyrium.vpn.core.BackgroundImageManager
+import com.qzyrium.vpn.core.NormalizedCropRect
+import com.qzyrium.vpn.core.PreparedBackgroundCrop
+import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.NetworkClients
@@ -92,6 +96,8 @@ data class QzyriumUiState(
     val appUpdateUrl: String? = null,
     val appUpdateSha256: String? = null,
     val appUpdateNotes: String? = null,
+    val pendingBackgroundCrop: PreparedBackgroundCrop? = null,
+    val backgroundLoading: Boolean = false,
 ) {
     val downloadingGeo: Boolean get() = downloadingGeoTarget != null
 
@@ -368,6 +374,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             }
             viewModelScope.launch(Dispatchers.IO) {
                 NetworkClients.evictSharedPool()
+                BackgroundImageManager.clearMemory()
             }
         }
     }
@@ -384,6 +391,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             }
             viewModelScope.launch(Dispatchers.IO) {
                 NetworkClients.evictSharedPool()
+                BackgroundImageManager.clearMemory()
             }
         }
     }
@@ -610,6 +618,16 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     }
     fun selectThemeId(themeId: String) = performSelectThemeId(themeId)
     fun selectAppIcon(iconId: String) = performSelectAppIcon(iconId)
+    fun prepareCustomBackgroundFromUri(uri: android.net.Uri) = performPrepareCustomBackground(uri)
+    fun applyCustomBackgroundCrop(crop: NormalizedCropRect) = performApplyCustomBackgroundCrop(crop)
+    fun cancelCustomBackgroundCrop() {
+        _uiState.update { it.copy(pendingBackgroundCrop = null) }
+    }
+    fun clearCustomBackground() = performClearCustomBackground()
+    fun setBackgroundEnabled(enabled: Boolean) = updateSettings { it.copy(backgroundEnabled = enabled) }
+    fun setBackgroundBlur(blurPx: Int) = updateSettings {
+        it.copy(backgroundBlur = blurPx.coerceIn(0, MAX_BACKGROUND_BLUR))
+    }
     fun importCustomThemeJson(rawJson: String) = performImportCustomThemeJson(rawJson)
     fun deleteCustomTheme(id: String) = performDeleteCustomTheme(id)
     fun sampleThemeTemplateJson(): String = repository.sampleThemeTemplateJson()
