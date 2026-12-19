@@ -344,3 +344,32 @@ where
     }
     Err(direct_err)
 }
+
+/// Format `host` and `port` as `host:port`, bracketing bare IPv6 literals (e.g. `"::1"` ->
+/// `"[::1]:7890"`) while preserving already-bracketed IPv6 literals, IPv4 addresses, and hostnames.
+pub fn format_host_port(host: &str, port: u16) -> String {
+    let h = host.trim();
+    if h.starts_with('[') && h.ends_with(']') {
+        format!("{h}:{port}")
+    } else if h.contains(':') {
+        format!("[{h}]:{port}")
+    } else {
+        format!("{h}:{port}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_host_port_handles_ipv4_hostname_and_ipv6() {
+        assert_eq!(format_host_port("127.0.0.1", 7890), "127.0.0.1:7890");
+        assert_eq!(format_host_port("localhost", 9095), "localhost:9095");
+        assert_eq!(format_host_port("proxy.example.com", 443), "proxy.example.com:443");
+        assert_eq!(format_host_port("::1", 7890), "[::1]:7890");
+        assert_eq!(format_host_port("[::1]", 7890), "[::1]:7890");
+        assert_eq!(format_host_port(" 2001:db8::1 ", 8080), "[2001:db8::1]:8080");
+        assert_eq!(format_host_port(" [2001:db8::1] ", 8080), "[2001:db8::1]:8080");
+    }
+}

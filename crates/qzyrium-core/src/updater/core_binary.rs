@@ -455,26 +455,6 @@ pub async fn check_core_release_for_source_with_proxy(
     })
 }
 
-/// Check latest release for an explicit [`CoreSourceSpec`] (`MetaCubeX/mihomo`, `legiz-ru/Prizrak-Core`,
-/// or a user-configured Mihomo-compatible GitHub repository).
-pub async fn check_core_release_for_source(
-    installed_version: &str,
-    source: &CoreSourceSpec,
-    mirror: &str,
-) -> Result<CoreVersionInfo> {
-    check_core_release_for_source_with_proxy(installed_version, source, mirror, None).await
-}
-
-/// Check latest core release for a channel (`stable`, `alpha`, `prizrak`) with default settings.
-pub async fn check_core_release(
-    installed_version: &str,
-    channel: &str,
-    mirror: &str,
-) -> Result<CoreVersionInfo> {
-    let source = resolve_core_source(channel, None, None, None)?;
-    check_core_release_for_source(installed_version, &source, mirror).await
-}
-
 async fn fetch_official_core_sha256(
     client: &Client,
     source: &CoreSourceSpec,
@@ -679,23 +659,6 @@ pub async fn download_and_install_core_for_source_with_proxy(
     tokio::task::spawn_blocking(move || unpack_core_archive(bytes, is_zip, &pref_lower, &dest))
         .await
         .context("Core unpack task panicked")?
-}
-
-/// Download a core release archive for `source`, verify its official SHA-256 digest from GitHub,
-/// and extract the executable atomically to `dest_binary`.
-pub async fn download_and_install_core_for_source(
-    download_url: &str,
-    source: &CoreSourceSpec,
-    dest_binary: &Path,
-) -> Result<()> {
-    download_and_install_core_for_source_with_proxy(download_url, source, dest_binary, None).await
-}
-
-/// Download a default Mihomo release archive, verify its official SHA-256 digest from GitHub,
-/// and extract the binary atomically to `dest_binary`.
-pub async fn download_and_install_core(download_url: &str, dest_binary: &Path) -> Result<()> {
-    download_and_install_core_for_source(download_url, &CoreSourceSpec::mihomo_stable(), dest_binary)
-        .await
 }
 
 #[cfg(test)]

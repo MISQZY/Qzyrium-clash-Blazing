@@ -1,11 +1,24 @@
 //! Shared subprocess helpers (hidden Windows console window flags, System32 binary resolution,
 //! Mihomo runtime command builder, and Mihomo `-t` config validation runner).
 
-use anyhow::{Context, Result};
+use crate::atomic::write_atomic;
+use anyhow::{bail, Context, Result};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+
+/// Platform-specific Mihomo core executable filename.
+#[cfg(windows)]
+pub const CORE_BINARY_NAME: &str = "mihomo.exe";
+#[cfg(not(windows))]
+pub const CORE_BINARY_NAME: &str = "mihomo";
+
+/// Relative path to the bundled Mihomo sidecar executable inside resources.
+#[cfg(windows)]
+pub const SIDECAR_REL_PATH: &str = "resources/sidecar/mihomo.exe";
+#[cfg(not(windows))]
+pub const SIDECAR_REL_PATH: &str = "resources/sidecar/mihomo";
 
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -121,9 +134,198 @@ pub async fn run_mihomo_config_test(
         .context("Failed to wait for Mihomo validation process")
 }
 
+/// Validate a staged Mihomo config file via `mihomo -t` with a 15-second timeout.
+pub async fn validate_staged_config(
+    mihomo_bin: &Path,
+    run_dir: &Path,
+    staged_path: &Path,
+) -> Result<()> {
+    let out =
+        run_mihomo_config_test(mihomo_bin, run_dir, staged_path, Duration::from_secs(15)).await?;
+    if !out.status.success() {
+        bail!(
+            "Mihomo configuration validation failed: {}",
+            format_mihomo_test_error(&out)
+        );
+    }
+    Ok(())
+}
+
+/// Back up an existing `active` config into `backup` (when `active` exists), atomically promote
+/// `staged` into `active`, and remove `staged`. Returns `Ok(true)` if a previous `active` config
+/// was backed up, or `Ok(false)` if no prior `active` config existed.
+pub fn backup_and_promote_config(staged: &Path, active: &Path, backup: &Path) -> Result<bool> {
+    let staged_bytes = std::fs::read(staged)
+        .with_context(|| format!("Failed to read staged config {}", staged.display()))?;
+    let had_backup = if active.try_exists()? {
+        let prev = std::fs::read(active)
+            .with_context(|| format!("Failed to read active config {}", active.display()))?;
+        write_atomic(backup, &prev, false)
+            .with_context(|| format!("Failed to write config backup {}", backup.display()))?;
+        true
+    } else {
+        let _ = std::fs::remove_file(backup);
+        false
+    };
+    write_atomic(active, &staged_bytes, false)
+        .with_context(|| format!("Failed to promote config to {}", active.display()))?;
+    let _ = std::fs::remove_file(staged);
+    Ok(had_backup)
+}
+
+/// Restore `active` from `backup` atomically and remove the `backup` file.
+pub fn rollback_promoted_config(active: &Path, backup: &Path) -> Result<()> {
+    let prev = std::fs::read(backup)
+        .with_context(|| format!("Failed to read config backup {}", backup.display()))?;
+    write_atomic(active, &prev, false)
+        .with_context(|| format!("Failed to restore config backup to {}", active.display()))?;
+    let _ = std::fs::remove_file(backup);
+    Ok(())
+}
+
+/// Reusable stage -> `mihomo -t` validate -> backup/promote -> rollback coordinator for
+/// active Mihomo configuration files.
+#[derive(Debug, Clone)]
+pub struct ConfigStager {
+    run_dir: PathBuf,
+    active_path: PathBuf,
+    staged_path: PathBuf,
+    backup_path: PathBuf,
+}
+
+impl ConfigStager {
+    pub fn new(run_dir: impl Into<PathBuf>, active_path: impl Into<PathBuf>) -> Self {
+        let run_dir = run_dir.into();
+        let active_path = active_path.into();
+        let staged_path = run_dir.join("config.candidate.yaml");
+        let mut backup_os = active_path.as_os_str().to_owned();
+        backup_os.push(".prev");
+        let backup_path = PathBuf::from(backup_os);
+        Self {
+            run_dir,
+            active_path,
+            staged_path,
+            backup_path,
+        }
+    }
+
+    pub fn run_dir(&self) -> &Path {
+        &self.run_dir
+    }
+
+    pub fn active_path(&self) -> &Path {
+        &self.active_path
+    }
+
+    pub fn staged_path(&self) -> &Path {
+        &self.staged_path
+    }
+
+    pub fn backup_path(&self) -> &Path {
+        &self.backup_path
+    }
+
+    pub fn stage(&self, content: &[u8]) -> Result<&Path> {
+        std::fs::create_dir_all(&self.run_dir)?;
+        write_atomic(&self.staged_path, content, false)?;
+        Ok(&self.staged_path)
+    }
+
+    pub async fn validate(&self, mihomo_bin: &Path) -> Result<()> {
+        validate_staged_config(mihomo_bin, &self.run_dir, &self.staged_path).await
+    }
+
+    pub async fn stage_and_validate(&self, mihomo_bin: &Path, content: &[u8]) -> Result<()> {
+        self.stage(content)?;
+        if let Err(err) = self.validate(mihomo_bin).await {
+            self.cleanup_staged();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn promote(&self) -> Result<bool> {
+        backup_and_promote_config(&self.staged_path, &self.active_path, &self.backup_path)
+    }
+
+    pub fn rollback(&self) -> Result<()> {
+        rollback_promoted_config(&self.active_path, &self.backup_path)
+    }
+
+    pub fn cleanup_staged(&self) {
+        let _ = std::fs::remove_file(&self.staged_path);
+    }
+
+    pub fn cleanup_backup(&self) {
+        let _ = std::fs::remove_file(&self.backup_path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_binary_and_sidecar_constants_match_platform() {
+        #[cfg(windows)]
+        {
+            assert_eq!(CORE_BINARY_NAME, "mihomo.exe");
+            assert_eq!(SIDECAR_REL_PATH, "resources/sidecar/mihomo.exe");
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(CORE_BINARY_NAME, "mihomo");
+            assert_eq!(SIDECAR_REL_PATH, "resources/sidecar/mihomo");
+        }
+    }
+
+    #[test]
+    fn backup_promote_and_rollback_config_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let active = dir.path().join("config.yaml");
+        let staged = dir.path().join("config.candidate.yaml");
+        let backup = dir.path().join("config.yaml.prev");
+
+        // First promotion with no existing active config
+        std::fs::write(&staged, b"mode: rule\n").unwrap();
+        assert!(!backup_and_promote_config(&staged, &active, &backup).unwrap());
+        assert!(!staged.exists());
+        assert!(!backup.exists());
+        assert_eq!(std::fs::read(&active).unwrap(), b"mode: rule\n");
+
+        // Second promotion backs up previous active config
+        std::fs::write(&staged, b"mode: global\n").unwrap();
+        assert!(backup_and_promote_config(&staged, &active, &backup).unwrap());
+        assert!(!staged.exists());
+        assert_eq!(std::fs::read(&active).unwrap(), b"mode: global\n");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"mode: rule\n");
+
+        // Rollback restores previous active config and removes backup
+        rollback_promoted_config(&active, &backup).unwrap();
+        assert!(!backup.exists());
+        assert_eq!(std::fs::read(&active).unwrap(), b"mode: rule\n");
+    }
+
+    #[test]
+    fn config_stager_stages_promotes_and_rolls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("run");
+        let active = run_dir.join("config.yaml");
+        let stager = ConfigStager::new(&run_dir, &active);
+
+        stager.stage(b"v1").unwrap();
+        assert!(stager.staged_path().is_file());
+        assert!(!stager.promote().unwrap());
+        assert_eq!(std::fs::read(&active).unwrap(), b"v1");
+
+        stager.stage(b"v2").unwrap();
+        assert!(stager.promote().unwrap());
+        assert_eq!(std::fs::read(&active).unwrap(), b"v2");
+
+        stager.rollback().unwrap();
+        assert_eq!(std::fs::read(&active).unwrap(), b"v1");
+        assert!(!stager.backup_path().exists());
+    }
 
     #[test]
     fn format_mihomo_test_error_prefers_fatal_or_error_line() {

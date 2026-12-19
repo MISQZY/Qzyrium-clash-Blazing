@@ -10,16 +10,15 @@ pub use merge::{
     resolve_effective_rules, resolve_effective_rules_with_ids, to_custom_rules,
 };
 pub use parser::{
-    canonical_rule_string, convert_custom_rule_to_string, convert_visual_rule_to_string,
-    get_logical_rule_clauses, is_fully_wrapped_by_parens, parse_rule_string, split_rule_fields,
-    unwrap_parens,
+    canonical_rule_string, convert_visual_rule_to_string, get_logical_rule_clauses,
+    is_fully_wrapped_by_parens, parse_rule_string, split_rule_fields, unwrap_parens,
 };
 pub use quarantine::{
     parse_mihomo_rule_error, quarantine_invalid_rules_local, validate_rules_with_mihomo,
 };
 pub use types::{
-    get_rule_def, is_logical_rule_type, supports_no_resolve, supports_src, RuleTypeDef,
-    VisualRuleItem, BUILTIN_PROXY_TARGETS, RULE_DEFINITIONS,
+    get_rule_def, supports_no_resolve, supports_src, RuleTypeDef, VisualRuleItem,
+    BUILTIN_PROXY_TARGETS, RULE_DEFINITIONS,
 };
 pub use validator::{
     validate_additional_params, validate_rule_payload, validate_rule_proxy, validate_visual_rule,

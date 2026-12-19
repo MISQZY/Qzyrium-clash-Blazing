@@ -75,10 +75,6 @@ pub fn supports_src(rule_type: &str) -> bool {
     get_rule_def(rule_type).map(|d| d.src).unwrap_or(false)
 }
 
-pub fn is_logical_rule_type(rule_type: &str) -> bool {
-    get_rule_def(rule_type).map(|d| d.logical).unwrap_or(false)
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualRuleItem {

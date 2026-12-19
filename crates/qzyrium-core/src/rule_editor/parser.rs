@@ -1,5 +1,4 @@
 use super::types::VisualRuleItem;
-use crate::models::CustomRuleItem;
 
 /// Split rule string by top-level commas (ignoring commas inside parentheses).
 pub fn split_rule_fields(input: &str) -> Vec<String> {
@@ -213,15 +212,6 @@ fn format_rule_fields(
 }
 
 pub fn convert_visual_rule_to_string(rule: &VisualRuleItem) -> String {
-    format_rule_fields(
-        &rule.rule_type,
-        &rule.payload,
-        &rule.proxy,
-        &rule.additional_params,
-    )
-}
-
-pub fn convert_custom_rule_to_string(rule: &CustomRuleItem) -> String {
     format_rule_fields(
         &rule.rule_type,
         &rule.payload,

@@ -261,14 +261,6 @@ async fn check_app_update_inner(
     .await
 }
 
-/// Check latest GitHub release for a specific platform target against `current_version`.
-pub async fn check_app_update(
-    target: AppReleaseTarget,
-    current_version: &str,
-) -> Result<AppUpdateStatus> {
-    check_app_update_with_options(target, current_version, &[], None).await
-}
-
 /// Check latest GitHub release using a non-pooled ephemeral HTTP client with preferred ABIs
 /// and optional proxy fallback (designed for mobile FFI callers).
 pub async fn check_app_update_isolated_with_options(
@@ -300,17 +292,6 @@ pub async fn check_app_update_with_options(
     check_app_update_inner(target, current_version, preferred_abis, fallback_proxy, true).await
 }
 
-/// Download the platform installer from an official HTTPS GitHub release URL,
-/// verify its SHA-256 digest when available, and return the saved local path.
-pub async fn download_app_installer(
-    target: AppReleaseTarget,
-    download_url: &str,
-    expected_sha256: Option<&str>,
-    dest_dir: &Path,
-) -> Result<std::path::PathBuf> {
-    download_app_installer_with_proxy(target, download_url, expected_sha256, dest_dir, None).await
-}
-
 fn is_trusted_app_release_host(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
     matches!(
@@ -320,25 +301,6 @@ fn is_trusted_app_release_host(host: &str) -> bool {
             | "release-assets.githubusercontent.com"
             | "github-releases.githubusercontent.com"
     )
-}
-
-/// Download the platform installer, retrying through `fallback_proxy` if direct access fails.
-pub async fn download_app_installer_with_proxy(
-    target: AppReleaseTarget,
-    download_url: &str,
-    expected_sha256: Option<&str>,
-    dest_dir: &Path,
-    fallback_proxy: Option<&str>,
-) -> Result<std::path::PathBuf> {
-    download_app_installer_with_progress(
-        target,
-        download_url,
-        expected_sha256,
-        dest_dir,
-        fallback_proxy,
-        None,
-    )
-    .await
 }
 
 /// Download the platform installer with optional 0..=100 progress callback,
