@@ -5,10 +5,10 @@ use crate::paths::locate_sidecar_for_channel;
 #[cfg(windows)]
 use crate::win_sys;
 use anyhow::Result;
+use qzyrium_core::process::ConfigStager;
 use qzyrium_core::ActiveConfigBuilder;
 #[cfg(windows)]
 use qzyrium_desktop::is_elevated;
-use std::path::PathBuf;
 use std::time::Duration;
 #[cfg(windows)]
 use tracing::info;
@@ -141,37 +141,34 @@ impl DesktopBridgeHooks {
         proxy_result
     }
 
-    async fn stage_and_validate_candidate(&self, rendered: String) -> Result<PathBuf> {
-        tokio::fs::create_dir_all(&self.run_dir).await?;
-        let candidate_path = self.run_dir.join("config.candidate.yaml");
-        let cand_clone = candidate_path.clone();
+    fn config_stager(&self) -> ConfigStager {
+        ConfigStager::new(&self.run_dir, &self.config_path)
+    }
+
+    async fn stage_and_validate_candidate(&self, rendered: String) -> Result<ConfigStager> {
+        let stager = self.config_stager();
+        let stager_stage = stager.clone();
         let bytes = rendered.into_bytes();
         tokio::task::spawn_blocking(move || {
-            qzyrium_core::atomic::write_atomic(&cand_clone, &bytes, false)
+            stager_stage.stage(&bytes)?;
+            Ok::<(), anyhow::Error>(())
         })
         .await??;
 
         if let Err(e) = self
             .supervisor
-            .validate_config(&self.run_dir, &candidate_path)
+            .validate_config(stager.run_dir(), stager.staged_path())
             .await
         {
-            let _ = tokio::fs::remove_file(&candidate_path).await;
+            stager.cleanup_staged();
             return Err(e);
         }
-        Ok(candidate_path)
+        Ok(stager)
     }
 
-    async fn promote_candidate(&self, candidate_path: PathBuf) -> Result<Option<Vec<u8>>> {
-        let cfg_path = self.config_path.clone();
-        tokio::task::spawn_blocking(move || {
-            let prev = std::fs::read(&cfg_path).ok();
-            let content = std::fs::read(&candidate_path)?;
-            qzyrium_core::atomic::write_atomic(&cfg_path, &content, false)?;
-            let _ = std::fs::remove_file(&candidate_path);
-            Ok::<Option<Vec<u8>>, anyhow::Error>(prev)
-        })
-        .await?
+    async fn promote_staged(&self, stager: &ConfigStager) -> Result<bool> {
+        let stager_promote = stager.clone();
+        tokio::task::spawn_blocking(move || stager_promote.promote()).await?
     }
 
     pub(super) async fn validate_rendered_temp(
@@ -298,8 +295,9 @@ impl DesktopBridgeHooks {
         }
 
         // Validate candidate config via `mihomo -t` before replacing active config.yaml
-        let candidate_path = self.stage_and_validate_candidate(rendered).await?;
-        let _ = self.promote_candidate(candidate_path).await?;
+        let stager = self.stage_and_validate_candidate(rendered).await?;
+        let _ = self.promote_staged(&stager).await?;
+        stager.cleanup_backup();
 
         self.supervisor
             .set_low_memory_mode(s["general"]["lowMemoryMode"].as_bool().unwrap_or(false));
@@ -359,7 +357,7 @@ impl DesktopBridgeHooks {
         let controller_port = effective.controller_port;
 
         // Validate candidate BEFORE touching system proxy or the live `config.yaml`!
-        let candidate_path = self.stage_and_validate_candidate(rendered).await?;
+        let stager = self.stage_and_validate_candidate(rendered).await?;
 
         // Clear System Proxy BEFORE activating TUN to prevent transient routing loops
         if tun_enable {
@@ -372,23 +370,20 @@ impl DesktopBridgeHooks {
             != format!("ws://127.0.0.1:{controller_port}")
             || self.api_client.secret() != secret;
         if endpoint_changed || low_mem_changed || !self.supervisor.is_running().await {
-            let _ = tokio::fs::remove_file(&candidate_path).await;
+            stager.cleanup_staged();
             self.stop_core_impl().await?;
             return self.start_core_impl().await;
         }
 
-        // Write validated config to `config.yaml` (keeping in-memory backup for rollback)
+        // Write validated config to `config.yaml` (keeping backup for rollback)
         // so Mihomo's active config path always points to `config.yaml`, never a deleted temp file.
-        let prev_config = self.promote_candidate(candidate_path).await?;
+        let had_backup = self.promote_staged(&stager).await?;
 
-        let cfg_str = self.config_path.to_string_lossy().to_string();
+        let cfg_str = stager.active_path().to_string_lossy().to_string();
         if let Err(reload_err) = self.api_client.reload_config(&cfg_str).await {
-            if let Some(prev) = prev_config {
-                let cfg_rollback = self.config_path.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    qzyrium_core::atomic::write_atomic(&cfg_rollback, &prev, false)
-                })
-                .await;
+            if had_backup {
+                let stager_rb = stager.clone();
+                let _ = tokio::task::spawn_blocking(move || stager_rb.rollback()).await;
             }
             // If core is still alive and rejected hot-reload, keep the healthy core running!
             if self.supervisor.is_running().await {
@@ -397,6 +392,7 @@ impl DesktopBridgeHooks {
             self.stop_core_impl().await?;
             return self.start_core_impl().await;
         }
+        stager.cleanup_backup();
 
         if s["general"]["autoCloseConnection"]
             .as_bool()

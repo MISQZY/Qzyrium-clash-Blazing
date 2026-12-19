@@ -61,20 +61,18 @@ fn main() {
     // Packaging smoke test. Never touch the live profile, proxy or single-instance lock.
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-bundle")) {
         let exe = std::env::current_exe().expect("executable path");
-        let resources = exe.parent().unwrap().join("resources");
-        let core = if cfg!(windows) {
-            "sidecar/mihomo.exe"
-        } else {
-            "sidecar/mihomo"
-        };
-        for file in [
-            core,
-            "files/country.mmdb",
-            "files/geoip.dat",
-            "files/geosite.dat",
-        ] {
-            if !resources
-                .join(file)
+        let exe_dir = exe.parent().unwrap();
+        let required: Vec<String> =
+            std::iter::once(qzyrium_core::process::SIDECAR_REL_PATH.to_string())
+                .chain(
+                    qzyrium_core::geo::GEO_FILES
+                        .iter()
+                        .map(|f| format!("resources/files/{f}")),
+                )
+                .collect();
+        for file in required {
+            if !exe_dir
+                .join(&file)
                 .metadata()
                 .is_ok_and(|m| m.is_file() && m.len() > 0)
             {

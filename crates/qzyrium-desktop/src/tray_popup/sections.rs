@@ -1,223 +1,18 @@
-//! Exact 1-to-1 port of Electron `TrayPopup.tsx` + `tray-popup-position.ts` (304×256, 10px radius).
-
+use super::TrayPopupView;
 use gpui::prelude::*;
-use gpui::{div, px, Context, Entity, Render, SharedString, Window};
+use gpui::{div, px, Context, SharedString};
 use gpui_component::button::Button;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::{Disableable, Sizable};
-use qzyrium_core::{is_vpn_actively_routed, VpnStatusKind};
 use qzyrium_gpui::components::power_button::{neumorphic_power_button, PowerButtonVisual};
-use qzyrium_gpui::components::{lucide_icon, reduced_motion, render_emoji_text};
-use qzyrium_gpui::format::format_speed_locale;
+use qzyrium_gpui::components::{lucide_icon, reduced_motion};
 use qzyrium_gpui::i18n::ActiveI18n;
-use qzyrium_gpui::theme::{ActiveQzyriumPalette, QzyriumPalette};
-use qzyrium_gpui::{AppState, CoreState, TunnelMode};
-use std::sync::Arc;
-
-pub const TRAY_POPUP_WIDTH: f32 = 304.0;
-pub const TRAY_POPUP_HEIGHT: f32 = 262.0;
-pub const TRAY_POPUP_RADIUS: f32 = 10.0;
-const POPUP_MARGIN: f32 = 8.0;
-
-pub type OpenMainCallback = Arc<dyn Fn(&mut gpui::App) + Send + Sync>;
-pub type ClosePopupCallback = Arc<dyn Fn(&mut Window, &mut gpui::App) + Send + Sync>;
-
-#[derive(Debug, Clone, Copy)]
-pub struct LogicalRect {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
-
-/// Ported 1-to-1 from `QzyriumVPN/src/main/utils/tray-popup-position.ts`.
-pub fn compute_tray_popup_position(
-    tray: LogicalRect,
-    work_area: LogicalRect,
-    popup_w: f32,
-    popup_h: f32,
-) -> (f32, f32) {
-    let margin = POPUP_MARGIN;
-    let clamp = |v: f32, lo: f32, hi: f32| if hi < lo { lo } else { v.clamp(lo, hi) };
-
-    if tray.width <= 0.0 || tray.height <= 0.0 {
-        return (
-            work_area.x + work_area.width - popup_w - margin,
-            work_area.y + work_area.height - popup_h - margin,
-        );
-    }
-
-    let centered_x = (tray.x + tray.width / 2.0 - popup_w / 2.0).round();
-    let centered_y = (tray.y + tray.height / 2.0 - popup_h / 2.0).round();
-    let min_x = work_area.x + margin;
-    let max_x = work_area.x + work_area.width - popup_w - margin;
-    let min_y = work_area.y + margin;
-    let max_y = work_area.y + work_area.height - popup_h - margin;
-
-    // Taskbar at bottom
-    if tray.y >= work_area.y + work_area.height {
-        return (clamp(centered_x, min_x, max_x), max_y);
-    }
-    // Taskbar at top
-    if tray.y + tray.height <= work_area.y {
-        return (clamp(centered_x, min_x, max_x), min_y);
-    }
-    // Taskbar at left
-    if tray.x + tray.width <= work_area.x {
-        return (min_x, clamp(centered_y, min_y, max_y));
-    }
-    // Taskbar at right
-    if tray.x >= work_area.x + work_area.width {
-        return (max_x, clamp(centered_y, min_y, max_y));
-    }
-
-    // Icon inside overflow flyout — keep popup clear of icon so it doesn't intercept pointer
-    let above = tray.y - popup_h - margin;
-    let below = tray.y + tray.height + margin;
-    let left = tray.x - popup_w - margin;
-    let right = tray.x + tray.width + margin;
-    if above >= min_y {
-        return (clamp(centered_x, min_x, max_x), above);
-    }
-    if below <= max_y {
-        return (clamp(centered_x, min_x, max_x), below);
-    }
-    if left >= min_x {
-        return (left, clamp(centered_y, min_y, max_y));
-    }
-    if right <= max_x {
-        return (right, clamp(centered_y, min_y, max_y));
-    }
-    (clamp(centered_x, min_x, max_x), clamp(above, min_y, max_y))
-}
-
-#[cfg(windows)]
-pub mod win_hover {
-    use super::LogicalRect;
-    use windows::Win32::Foundation::{HWND, POINT, RECT};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetWindowRect, SystemParametersInfoW, SPI_GETWORKAREA,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    };
-
-    // `Win32_UI_HiDpi` is not enabled in `crates/qzyrium-desktop/Cargo.toml` (`--locked`).
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetDpiForSystem() -> u32;
-    }
-
-    pub fn system_scale_factor() -> f32 {
-        let dpi = unsafe { GetDpiForSystem() };
-        if dpi >= 96 {
-            (dpi as f32 / 96.0).max(1.0)
-        } else {
-            1.0
-        }
-    }
-
-    pub fn cursor_pos_physical() -> Option<(f64, f64)> {
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-            Some((pt.x as f64, pt.y as f64))
-        } else {
-            None
-        }
-    }
-
-    pub fn primary_work_area_physical() -> Option<LogicalRect> {
-        let mut r = RECT::default();
-        if unsafe {
-            SystemParametersInfoW(
-                SPI_GETWORKAREA,
-                0,
-                Some(&mut r as *mut _ as *mut _),
-                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-            )
-        }
-        .is_ok()
-        {
-            Some(LogicalRect {
-                x: r.left as f32,
-                y: r.top as f32,
-                width: (r.right - r.left).max(1) as f32,
-                height: (r.bottom - r.top).max(1) as f32,
-            })
-        } else {
-            None
-        }
-    }
-
-    pub fn window_rect_physical(window: &gpui::Window) -> Option<(f64, f64, f64, f64)> {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::Win32(raw) = handle.as_raw() else {
-            return None;
-        };
-        let mut r = RECT::default();
-        if unsafe { GetWindowRect(HWND(raw.hwnd.get() as *mut _), &mut r) }.is_ok() {
-            Some((
-                r.left as f64,
-                r.top as f64,
-                (r.right - r.left) as f64,
-                (r.bottom - r.top) as f64,
-            ))
-        } else {
-            None
-        }
-    }
-
-    pub fn point_in_rect(px: f64, py: f64, rx: f64, ry: f64, rw: f64, rh: f64, pad: f64) -> bool {
-        rw > 0.0
-            && rh > 0.0
-            && px >= rx - pad
-            && px <= rx + rw + pad
-            && py >= ry - pad
-            && py <= ry + rh + pad
-    }
-}
-
-/// Resolve the primary selectable proxy group (respecting the `GLOBAL` filter when not in Global mode).
-pub(crate) fn primary_selector_group(
-    groups: &[qzyrium_core::ProxyGroup],
-    mode: TunnelMode,
-) -> Option<&qzyrium_core::ProxyGroup> {
-    groups
-        .iter()
-        .find(|g| {
-            g.group_type.eq_ignore_ascii_case("Selector")
-                && (mode == TunnelMode::Global || g.name != "GLOBAL")
-        })
-        .or_else(|| {
-            groups
-                .iter()
-                .find(|g| g.group_type.eq_ignore_ascii_case("Selector"))
-        })
-}
-
-/// Compact floating tray hover window matching Electron `TrayPopup.tsx` 1-to-1.
-pub struct TrayPopupView {
-    state: Entity<AppState>,
-    on_open_main: OpenMainCallback,
-    on_close_popup: ClosePopupCallback,
-}
+use qzyrium_gpui::theme::QzyriumPalette;
+use qzyrium_gpui::TunnelMode;
 
 impl TrayPopupView {
-    pub fn new(
-        state: Entity<AppState>,
-        on_open_main: OpenMainCallback,
-        on_close_popup: ClosePopupCallback,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        Self {
-            state,
-            on_open_main,
-            on_close_popup,
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn render_header(
+    pub(super) fn render_header(
         &self,
         p: &QzyriumPalette,
         profile_title_el: gpui::AnyElement,
@@ -309,7 +104,7 @@ impl TrayPopupView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_controls(
+    pub(super) fn render_controls(
         &self,
         p: &QzyriumPalette,
         busy: bool,
@@ -450,7 +245,7 @@ impl TrayPopupView {
             )
     }
 
-    fn render_footer(
+    pub(super) fn render_footer(
         &self,
         p: &QzyriumPalette,
         busy: bool,
@@ -524,102 +319,6 @@ impl TrayPopupView {
                     })
                     .child(lucide_icon("log-out", px(14.0), p.destructive)),
             )
-    }
-}
-
-impl Render for TrayPopupView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = cx.palette().clone();
-        let locale = cx.locale().to_string();
-        let s = self.state.read(cx);
-
-        let running = s.core_status == CoreState::Running;
-        let starting = s.core_status == CoreState::Starting;
-        let busy = s.busy || starting;
-        let status = s.vpn_status_kind();
-        let tun = s.tun_enabled;
-        let sys_proxy = s.sys_proxy_enabled;
-        let mode = s.mode;
-        let actively_routed = is_vpn_actively_routed(status, mode.to_vpn_mode());
-
-        let down_rate = format_speed_locale(if running { s.traffic.down } else { 0 }, &locale);
-        let up_rate = format_speed_locale(if running { s.traffic.up } else { 0 }, &locale);
-
-        let profile_label = s
-            .active_profile()
-            .map(|pr| pr.name.clone())
-            .unwrap_or_else(|| cx.t("dashboard", "noProfileSelected"));
-
-        let (dot_color, status_text) = match status {
-            VpnStatusKind::Starting => (p.warning, cx.t("common", "vpnStarting")),
-            VpnStatusKind::Error => (p.destructive, cx.t("common", "vpnError")),
-            _ if actively_routed => (p.success, cx.t("common", "vpnOn")),
-            _ => (p.muted_foreground.opacity(0.65), cx.t("common", "vpnOff")),
-        };
-
-        let power_visual = if busy {
-            PowerButtonVisual::Switching {
-                was_running: running,
-            }
-        } else if s.core_status == CoreState::Error {
-            PowerButtonVisual::Error
-        } else if running {
-            PowerButtonVisual::Running
-        } else {
-            PowerButtonVisual::Stopped
-        };
-
-        // Primary selectable proxy group (matching Electron getSelectableProxyGroups)
-        let primary_group = primary_selector_group(&s.proxies_ui.groups, mode)
-            .map(|g| (g.name.clone(), g.now.clone(), g.all.clone()));
-        let group_label = primary_group
-            .as_ref()
-            .map(|(n, _, _)| n.clone())
-            .unwrap_or_else(|| cx.t("dashboard", "proxyGroup"));
-        // Render emoji spans directly while borrowing `&s.emoji_paths` (zero HashMap clones per frame!)
-        let profile_title_el = render_emoji_text(&profile_label, &s.emoji_paths, 13.0).into_any_element();
-        let group_label_el = render_emoji_text(&group_label, &s.emoji_paths, 11.0).into_any_element();
-
-        let routing_val = if tun {
-            "tun"
-        } else if sys_proxy {
-            "sysproxy"
-        } else {
-            "off"
-        };
-
-        div()
-            .size_full()
-            .bg(p.background)
-            .text_color(p.foreground)
-            .border_1()
-            .border_color(p.border)
-            .rounded(px(TRAY_POPUP_RADIUS))
-            .px(px(8.0))
-            .py(px(6.0))
-            .flex()
-            .flex_col()
-            .gap(px(5.0))
-            .child(self.render_header(
-                &p,
-                profile_title_el,
-                dot_color,
-                status_text,
-                power_visual,
-                down_rate,
-                up_rate,
-                cx,
-            ))
-            .child(self.render_controls(
-                &p,
-                busy,
-                routing_val,
-                mode,
-                group_label_el,
-                primary_group,
-                cx,
-            ))
-            .child(self.render_footer(&p, busy, cx))
     }
 }
 

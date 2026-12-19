@@ -1,3 +1,4 @@
+use qzyrium_core::process::{CORE_BINARY_NAME, SIDECAR_REL_PATH};
 use qzyrium_desktop::{is_elevated, resolve_resource_file};
 use std::path::{Path, PathBuf};
 
@@ -37,11 +38,7 @@ pub(crate) fn get_app_data_dir() -> PathBuf {
 }
 
 pub(crate) fn core_binary_name() -> &'static str {
-    if cfg!(windows) {
-        "mihomo.exe"
-    } else {
-        "mihomo"
-    }
+    CORE_BINARY_NAME
 }
 
 pub(crate) fn channel_dir(data_dir: &Path, channel: &str) -> PathBuf {
@@ -73,7 +70,10 @@ pub(crate) fn locate_sidecar_for_channel(data_dir: &Path, channel: &str) -> Path
     if user_core.exists() {
         return user_core;
     }
-    if let Some(bundled) = resolve_resource_file(&format!("sidecar/{}", bin)) {
+    let sidecar_subpath = SIDECAR_REL_PATH
+        .strip_prefix("resources/")
+        .unwrap_or(SIDECAR_REL_PATH);
+    if let Some(bundled) = resolve_resource_file(sidecar_subpath) {
         return bundled;
     }
     ch_core

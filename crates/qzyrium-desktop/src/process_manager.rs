@@ -1,8 +1,10 @@
 use anyhow::{bail, Context, Result};
+use qzyrium_core::geo::{sync_geo_file, GEO_FILES};
 pub use qzyrium_core::log_format::detect_log_level;
 use qzyrium_core::log_format::parse_mihomo_log_message;
 use qzyrium_core::process::{
     build_mihomo_command, format_mihomo_test_error, hidden_tokio_command, run_mihomo_config_test,
+    SIDECAR_REL_PATH,
 };
 use qzyrium_core::{KernelFailure, KernelFailureKind, LogMessage, MihomoApiClient};
 use std::path::{Path, PathBuf};
@@ -43,48 +45,25 @@ pub fn resolve_resource_file(subpath: &str) -> Option<PathBuf> {
 /// refreshing existing copies when bundled resources are newer (e.g., after an app upgrade).
 pub fn install_geo_resources(run_dir: &Path) {
     let _ = std::fs::create_dir_all(run_dir);
-    let pairs: &[(&str, &str)] = if cfg!(windows) {
-        &[
-            ("files/country.mmdb", "Country.mmdb"),
-            ("files/geoip.dat", "geoip.dat"),
-            ("files/geosite.dat", "geosite.dat"),
-        ]
-    } else {
-        &[
-            ("files/country.mmdb", "Country.mmdb"),
-            ("files/country.mmdb", "country.mmdb"),
-            ("files/geoip.dat", "geoip.dat"),
-            ("files/geosite.dat", "geosite.dat"),
-        ]
-    };
-    for (src_name, dst_name) in pairs {
-        let dst = run_dir.join(dst_name);
-        let Some(src) = resolve_resource_file(src_name) else {
+    for &file in GEO_FILES {
+        let Some(src) = resolve_resource_file(&format!("files/{file}")) else {
             continue;
         };
-        let needs_copy = match (std::fs::metadata(&src), std::fs::metadata(&dst)) {
-            (_, Err(_)) => true,
-            (Ok(sm), Ok(dm)) => {
-                dm.len() == 0
-                    || sm
-                        .modified()
-                        .ok()
-                        .zip(dm.modified().ok())
-                        .is_some_and(|(s_mt, d_mt)| s_mt > d_mt)
-            }
-            _ => false,
-        };
-        if needs_copy {
-            if dst_name.eq_ignore_ascii_case("Country.mmdb") {
-                qzyrium_core::geo::LocalGeoIp::clear_cache();
-            }
-            let copy_res = std::fs::read(&src)
-                .map_err(anyhow::Error::from)
-                .and_then(|bytes| qzyrium_core::atomic::write_atomic(&dst, &bytes, false));
-            if let Err(e) = copy_res {
-                warn!("Failed to install {:?} -> {:?}: {}", src, dst, e);
+        let dst_names: &[&str] = if file == "country.mmdb" {
+            if cfg!(windows) {
+                &["Country.mmdb"]
             } else {
-                info!("Installed/refreshed geo resource {:?}", dst_name);
+                &["Country.mmdb", "country.mmdb"]
+            }
+        } else {
+            &[file]
+        };
+        for &dst_name in dst_names {
+            let dst = run_dir.join(dst_name);
+            match sync_geo_file(&src, &dst) {
+                Ok(true) => info!("Installed/refreshed geo resource {:?}", dst_name),
+                Ok(false) => {}
+                Err(e) => warn!("Failed to install {:?} -> {:?}: {}", src, dst, e),
             }
         }
     }
@@ -162,13 +141,11 @@ impl Default for MihomoSupervisor {
 
 impl MihomoSupervisor {
     pub fn new() -> Self {
-        let bin = if cfg!(windows) {
-            "sidecar/mihomo.exe"
-        } else {
-            "sidecar/mihomo"
-        };
+        let subpath = SIDECAR_REL_PATH
+            .strip_prefix("resources/")
+            .unwrap_or(SIDECAR_REL_PATH);
         let binary_path =
-            resolve_resource_file(bin).unwrap_or_else(|| PathBuf::from("resources").join(bin));
+            resolve_resource_file(subpath).unwrap_or_else(|| PathBuf::from(SIDECAR_REL_PATH));
         Self::with_binary(binary_path)
     }
 

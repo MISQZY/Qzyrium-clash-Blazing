@@ -1,18 +1,10 @@
 use anyhow::{bail, Result};
+use qzyrium_core::net::format_host_port;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
-
-fn format_host_port(host: &str, port: u16) -> String {
-    let trimmed = host.trim();
-    if trimmed.contains(':') && !trimmed.starts_with('[') {
-        format!("[{}]:{}", trimmed, port)
-    } else {
-        format!("{}:{}", trimmed, port)
-    }
-}
 
 pub fn generate_default_pac_script(host: &str, port: u16, bypass: &[String]) -> String {
     let safe_host = host

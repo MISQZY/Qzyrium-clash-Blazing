@@ -1,11 +1,10 @@
-#[cfg(windows)]
-use anyhow::bail;
-use anyhow::Result;
-#[cfg(windows)]
+use super::xml_escape;
+use anyhow::{bail, Result};
 use qzyrium_core::process::{hidden_std_command, system32_binary};
 use tracing::info;
+use winreg::enums::*;
+use winreg::RegKey;
 
-#[cfg(windows)]
 fn decode_utf16le_with_bom(bytes: &[u8]) -> Option<String> {
     if !bytes.starts_with(&[0xFF, 0xFE]) {
         return None;
@@ -19,7 +18,6 @@ fn decode_utf16le_with_bom(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
-#[cfg(windows)]
 fn decode_windows_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
     use windows::Win32::Globalization::{
         MultiByteToWideChar, MB_ERR_INVALID_CHARS, MULTI_BYTE_TO_WIDE_CHAR_FLAGS,
@@ -47,7 +45,6 @@ fn decode_windows_codepage(bytes: &[u8], codepage: u32) -> Option<String> {
 
 /// Decode console output from Windows utilities like `schtasks.exe`, which write localized
 /// messages in the active OEM code page (e.g. CP866 on Russian Windows) rather than UTF-8.
-#[cfg(windows)]
 fn decode_windows_console_output(bytes: &[u8]) -> String {
     use windows::Win32::Globalization::{CP_ACP, CP_OEMCP};
 
@@ -69,7 +66,6 @@ fn decode_windows_console_output(bytes: &[u8]) -> String {
 /// Write Task Scheduler XML as UTF-16LE with BOM to a temporary file and close the write handle
 /// before returning `TempPath`. `schtasks.exe /Create /XML` opens the XML with `FILE_SHARE_READ`
 /// only, so keeping `NamedTempFile` open causes `ERROR_SHARING_VIOLATION` on Windows.
-#[cfg(windows)]
 fn write_task_xml_temp(task_xml: &str) -> Result<tempfile::TempPath> {
     use std::io::Write;
 
@@ -84,21 +80,7 @@ fn write_task_xml_temp(task_xml: &str) -> Result<tempfile::TempPath> {
     Ok(tmp.into_temp_path())
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-fn xml_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-#[cfg(windows)]
-fn set_auto_start_windows(enabled: bool, as_admin: bool, silent: bool) -> Result<()> {
-    use winreg::enums::*;
-    use winreg::RegKey;
-
+pub(super) fn set_auto_start_windows(enabled: bool, as_admin: bool, silent: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let exe_str = exe.to_string_lossy().to_string();
     let args = if silent { "--silent" } else { "" };
@@ -222,110 +204,6 @@ fn set_auto_start_windows(enabled: bool, as_admin: bool, silent: bool) -> Result
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn set_auto_start_macos(enabled: bool, silent: bool) -> Result<()> {
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| anyhow::anyhow!("HOME environment variable not set"))?;
-    let agents_dir = home.join("Library").join("LaunchAgents");
-    let plist_path = agents_dir.join("com.misqzy.qzyrium.clash.blaze.plist");
-    if !enabled {
-        let _ = std::fs::remove_file(&plist_path);
-        info!("macOS LaunchAgent autostart disabled");
-        return Ok(());
-    }
-    std::fs::create_dir_all(&agents_dir)?;
-    let exe = std::env::current_exe()?;
-    let exe_str = exe.to_string_lossy();
-    let silent_arg = if silent {
-        "\n    <string>--silent</string>"
-    } else {
-        ""
-    };
-    let exe_escaped = xml_escape(&exe_str);
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.misqzy.qzyrium.clash.blaze</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>{exe_escaped}</string>{silent_arg}
-  </array>
-  <key>RunAtLoad</key>
-  <true/>
-</dict>
-</plist>
-"#
-    );
-    std::fs::write(&plist_path, plist)?;
-    info!("macOS LaunchAgent autostart enabled");
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn set_auto_start_linux(enabled: bool, silent: bool) -> Result<()> {
-    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
-        .ok_or_else(|| anyhow::anyhow!("HOME environment variable not set"))?;
-    let autostart_dir = config_dir.join("autostart");
-    let desktop_path = autostart_dir.join("qzyrium-clash-blaze.desktop");
-    if !enabled {
-        let _ = std::fs::remove_file(&desktop_path);
-        info!("Linux XDG autostart disabled");
-        return Ok(());
-    }
-    std::fs::create_dir_all(&autostart_dir)?;
-    let exe = std::env::current_exe()?;
-    let escaped_exe = exe
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%");
-    let exec_line = if silent {
-        format!("\"{}\" --silent", escaped_exe)
-    } else {
-        format!("\"{}\"", escaped_exe)
-    };
-    let entry = format!(
-        "[Desktop Entry]\nType=Application\nName={}\nExec={}\nX-GNOME-Autostart-enabled=true\n",
-        crate::PRODUCT_NAME,
-        exec_line
-    );
-    std::fs::write(&desktop_path, entry)?;
-    info!("Linux XDG autostart enabled");
-    Ok(())
-}
-
-/// Configure OS autostart (Windows HKCU Run / elevated Scheduled Task XML, macOS LaunchAgent,
-/// or Linux XDG `.desktop` entry).
-pub fn set_auto_start(enabled: bool, as_admin: bool, silent: bool) -> Result<()> {
-    #[cfg(windows)]
-    {
-        set_auto_start_windows(enabled, as_admin, silent)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = as_admin;
-        set_auto_start_macos(enabled, silent)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = as_admin;
-        set_auto_start_linux(enabled, silent)
-    }
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (enabled, as_admin, silent);
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
 fn xml_unescape(input: &str) -> String {
     input
         .replace("&quot;", "\"")
@@ -335,12 +213,10 @@ fn xml_unescape(input: &str) -> String {
         .replace("&amp;", "&")
 }
 
-#[cfg(windows)]
 fn decode_schtasks_xml(bytes: &[u8]) -> String {
     decode_utf16le_with_bom(bytes).unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
-#[cfg(windows)]
 fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -350,7 +226,6 @@ fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
     Some(xml_unescape(rest[..end].trim()))
 }
 
-#[cfg(windows)]
 fn normalized_win_path(path: &str) -> String {
     path.trim()
         .trim_matches('"')
@@ -359,72 +234,64 @@ fn normalized_win_path(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// If an existing Windows autostart entry (HKCU `Run` or elevated Scheduled Task) still points
-/// to the legacy `qzyrium-vpn.exe` in the same installation directory, seamlessly update it to
-/// the current executable path (`Qzyrium - Clash (Blaze).exe`) while preserving `--silent`.
-pub fn refresh_auto_start_exe_path() {
-    #[cfg(windows)]
+pub(super) fn refresh_auto_start_exe_path() {
+    if std::env::args_os().skip(1).any(|a| a == "--portable")
+        || std::env::var_os("QZYRIUM_USER_DATA").is_some_and(|v| !v.is_empty())
     {
-        if std::env::args_os().skip(1).any(|a| a == "--portable")
-            || std::env::var_os("QZYRIUM_USER_DATA").is_some_and(|v| !v.is_empty())
-        {
-            return;
-        }
-        use winreg::enums::*;
-        use winreg::RegKey;
+        return;
+    }
 
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let Some(install_dir) = exe.parent() else {
-            return;
-        };
-        let legacy_norm = normalized_win_path(&install_dir.join("qzyrium-vpn.exe").to_string_lossy());
-        let current_norm = normalized_win_path(&exe.to_string_lossy());
-        if legacy_norm == current_norm {
-            return;
-        }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(install_dir) = exe.parent() else {
+        return;
+    };
+    let legacy_norm = normalized_win_path(&install_dir.join("qzyrium-vpn.exe").to_string_lossy());
+    let current_norm = normalized_win_path(&exe.to_string_lossy());
+    if legacy_norm == current_norm {
+        return;
+    }
 
-        // 1. Migrate HKCU Run autostart entry if present.
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        if let Ok(run_key) = hkcu.open_subkey_with_flags(
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            KEY_READ | KEY_SET_VALUE,
-        ) {
-            if let Ok(existing) = run_key.get_value::<String, _>(crate::PRODUCT_NAME) {
-                if existing.to_ascii_lowercase().contains(&legacy_norm) {
-                    let silent = existing.contains("--silent");
-                    let exe_str = exe.to_string_lossy();
-                    let updated = if silent {
-                        format!("\"{exe_str}\" --silent")
-                    } else {
-                        format!("\"{exe_str}\"")
-                    };
-                    let _ = run_key.set_value(crate::PRODUCT_NAME, &updated);
-                    info!("Migrated Windows HKCU Run autostart entry to {}", exe_str);
-                }
+    // 1. Migrate HKCU Run autostart entry if present.
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(run_key) = hkcu.open_subkey_with_flags(
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        KEY_READ | KEY_SET_VALUE,
+    ) {
+        if let Ok(existing) = run_key.get_value::<String, _>(crate::PRODUCT_NAME) {
+            if existing.to_ascii_lowercase().contains(&legacy_norm) {
+                let silent = existing.contains("--silent");
+                let exe_str = exe.to_string_lossy();
+                let updated = if silent {
+                    format!("\"{exe_str}\" --silent")
+                } else {
+                    format!("\"{exe_str}\"")
+                };
+                let _ = run_key.set_value(crate::PRODUCT_NAME, &updated);
+                info!("Migrated Windows HKCU Run autostart entry to {}", exe_str);
             }
         }
+    }
 
-        // 2. Migrate elevated Scheduled Task autostart entry when running as Administrator.
-        if crate::elevation::is_elevated() {
-            let schtasks = system32_binary("schtasks.exe");
-            if let Ok(out) = hidden_std_command(&schtasks)
-                .args(["/Query", "/TN", crate::PRODUCT_NAME, "/XML"])
-                .output()
-            {
-                if out.status.success() {
-                    let xml = decode_schtasks_xml(&out.stdout);
-                    if let Some(cmd) = extract_xml_tag(&xml, "Command") {
-                        if normalized_win_path(&cmd) == legacy_norm {
-                            let silent = extract_xml_tag(&xml, "Arguments")
-                                .is_some_and(|a| a.contains("--silent"));
-                            if set_auto_start(true, true, silent).is_ok() {
-                                info!(
-                                    "Migrated Windows elevated autostart task to {}",
-                                    exe.display()
-                                );
-                            }
+    // 2. Migrate elevated Scheduled Task autostart entry when running as Administrator.
+    if crate::elevation::is_elevated() {
+        let schtasks = system32_binary("schtasks.exe");
+        if let Ok(out) = hidden_std_command(&schtasks)
+            .args(["/Query", "/TN", crate::PRODUCT_NAME, "/XML"])
+            .output()
+        {
+            if out.status.success() {
+                let xml = decode_schtasks_xml(&out.stdout);
+                if let Some(cmd) = extract_xml_tag(&xml, "Command") {
+                    if normalized_win_path(&cmd) == legacy_norm {
+                        let silent = extract_xml_tag(&xml, "Arguments")
+                            .is_some_and(|a| a.contains("--silent"));
+                        if super::set_auto_start(true, true, silent).is_ok() {
+                            info!(
+                                "Migrated Windows elevated autostart task to {}",
+                                exe.display()
+                            );
                         }
                     }
                 }
@@ -433,7 +300,7 @@ pub fn refresh_auto_start_exe_path() {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

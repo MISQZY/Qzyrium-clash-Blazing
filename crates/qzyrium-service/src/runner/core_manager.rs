@@ -1,16 +1,13 @@
 use crate::protocol::{CoreHandleInfo, ServiceStatus, PROTOCOL_VERSION};
 use crate::security::{verify_manifest_and_mihomo, KillOnCloseJob};
 use anyhow::{bail, Context, Result};
-use qzyrium_core::atomic::write_atomic;
 use qzyrium_core::config_builder::ActiveConfigBuilder;
 use qzyrium_core::models::{CustomRuleItem, EffectiveCoreSummary};
-use qzyrium_core::process::{
-    build_mihomo_command, format_mihomo_test_error, run_mihomo_config_test,
-};
+use qzyrium_core::process::{build_mihomo_command, ConfigStager};
 use qzyrium_core::settings::{generate_controller_secret, validate_settings_value};
 use qzyrium_core::MihomoApiClient;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -33,10 +30,7 @@ fn spawn_log_drain<R: AsyncRead + Unpin + Send + 'static>(
 
 struct PreparedConfig {
     mihomo_bin: PathBuf,
-    run_dir: PathBuf,
-    candidate_path: PathBuf,
-    config_path: PathBuf,
-    rendered: String,
+    stager: ConfigStager,
     effective: EffectiveCoreSummary,
 }
 
@@ -136,19 +130,6 @@ impl CoreManager {
         self.publish_snapshot();
     }
 
-    async fn validate_config(mihomo_bin: &Path, run_dir: &Path, config_path: &Path) -> Result<()> {
-        let out =
-            run_mihomo_config_test(mihomo_bin, run_dir, config_path, Duration::from_secs(15))
-                .await?;
-        if !out.status.success() {
-            bail!(
-                "Mihomo configuration validation failed: {}",
-                format_mihomo_test_error(&out)
-            );
-        }
-        Ok(())
-    }
-
     async fn prepare_and_validate_config(
         &mut self,
         profile_yaml: &str,
@@ -192,22 +173,15 @@ impl CoreManager {
         }
 
         let run_dir = self.root_dir.join("run");
-        std::fs::create_dir_all(&run_dir)?;
-        let candidate_path = run_dir.join("config.candidate.yaml");
         let config_path = run_dir.join("config.yaml");
-        write_atomic(&candidate_path, rendered.as_bytes(), false)?;
-
-        if let Err(err) = Self::validate_config(&mihomo_bin, &run_dir, &candidate_path).await {
-            let _ = std::fs::remove_file(&candidate_path);
-            return Err(err);
-        }
+        let stager = ConfigStager::new(run_dir, config_path);
+        stager
+            .stage_and_validate(&mihomo_bin, rendered.as_bytes())
+            .await?;
 
         Ok(Some(PreparedConfig {
             mihomo_bin,
-            run_dir,
-            candidate_path,
-            config_path,
-            rendered,
+            stager,
             effective,
         }))
     }
@@ -217,10 +191,13 @@ impl CoreManager {
         prepared: PreparedConfig,
         runtime_secret: String,
         low_mem: bool,
+        already_promoted: bool,
     ) -> Result<CoreHandleInfo> {
         self.stop_core().await;
-        write_atomic(&prepared.config_path, prepared.rendered.as_bytes(), false)?;
-        let _ = std::fs::remove_file(&prepared.candidate_path);
+        if !already_promoted {
+            prepared.stager.promote()?;
+        }
+        prepared.stager.cleanup_backup();
 
         {
             let mut logs = self.logs.lock().await;
@@ -229,8 +206,8 @@ impl CoreManager {
 
         let mut cmd = build_mihomo_command(
             &prepared.mihomo_bin,
-            &prepared.run_dir,
-            &prepared.config_path,
+            prepared.stager.run_dir(),
+            prepared.stager.active_path(),
             Some(prepared.effective.controller_port),
             low_mem,
         );
@@ -327,7 +304,7 @@ impl CoreManager {
             .await?
             .expect("prepare_and_validate_config with no required port always returns Some");
 
-        self.start_with_prepared(prepared, runtime_secret, low_mem)
+        self.start_with_prepared(prepared, runtime_secret, low_mem, false)
             .await
     }
 
@@ -371,16 +348,15 @@ impl CoreManager {
                 .await;
         };
 
-        let prev_config = std::fs::read(&prepared.config_path).ok();
-        write_atomic(&prepared.config_path, prepared.rendered.as_bytes(), false)?;
-        let _ = std::fs::remove_file(&prepared.candidate_path);
+        let had_backup = prepared.stager.promote()?;
 
         let api = MihomoApiClient::new(current_ctrl_port, Some(runtime_secret.clone()));
         match api
-            .reload_config(&prepared.config_path.to_string_lossy())
+            .reload_config(&prepared.stager.active_path().to_string_lossy())
             .await
         {
             Ok(()) => {
+                prepared.stager.cleanup_backup();
                 if let Some(ref mut c) = self.running {
                     c.mixed_port = prepared.effective.mixed_port;
                     let info = CoreHandleInfo {
@@ -394,17 +370,17 @@ impl CoreManager {
                 }
             }
             Err(reload_err) => {
-                if let Some(prev) = prev_config {
-                    let _ = write_atomic(&prepared.config_path, &prev, false);
-                }
                 self.check_alive();
                 if self.running.is_some() {
+                    if had_backup {
+                        let _ = prepared.stager.rollback();
+                    }
                     return Err(reload_err);
                 }
             }
         }
-        // Core exited during reload; reuse the already-validated PreparedConfig without running mihomo -t twice
-        self.start_with_prepared(prepared, runtime_secret, low_mem)
+        // Core exited during reload; reuse the already-validated & promoted config without running mihomo -t twice
+        self.start_with_prepared(prepared, runtime_secret, low_mem, true)
             .await
     }
 }

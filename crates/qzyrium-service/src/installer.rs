@@ -10,6 +10,7 @@ mod imp {
     };
     use anyhow::{bail, Context, Result};
     use qzyrium_core::atomic::{is_transient_windows_lock, sha256_file, write_atomic};
+    use qzyrium_core::geo::{sync_geo_file, GEO_FILES};
     use qzyrium_core::process::{hidden_std_command, system32_binary};
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
@@ -160,17 +161,20 @@ mod imp {
         let Some(src_dir) = geo_dir else {
             return;
         };
-        for (src_name, dst_name) in [
-            ("country.mmdb", "Country.mmdb"),
-            ("Country.mmdb", "Country.mmdb"),
-            ("geoip.dat", "geoip.dat"),
-            ("geosite.dat", "geosite.dat"),
-        ] {
-            let src = src_dir.join(src_name);
+        for &file in GEO_FILES {
+            let (src, dst_name) = if file == "country.mmdb" {
+                let cap = src_dir.join("Country.mmdb");
+                let src = if cap.is_file() {
+                    cap
+                } else {
+                    src_dir.join(file)
+                };
+                (src, "Country.mmdb")
+            } else {
+                (src_dir.join(file), file)
+            };
             if src.is_file() {
-                if let Ok(bytes) = std::fs::read(&src) {
-                    let _ = write_atomic(&run_dir.join(dst_name), &bytes, false);
-                }
+                let _ = sync_geo_file(&src, &run_dir.join(dst_name));
             }
         }
     }
