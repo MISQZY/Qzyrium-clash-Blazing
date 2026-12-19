@@ -294,6 +294,10 @@ class NativeCore {
                     "Ожидается «tcp» или «udp»"
                 trimmed.startsWith("Expected country code") ->
                     "Ожидается код страны (например, RU, US, CN)"
+                trimmed == "Logical rule nesting is too deep" ->
+                    "Слишком глубокая вложенность логического правила"
+                trimmed == "Logical rule clause must be formatted as (TYPE,PAYLOAD)" ->
+                    "Условие логического правила должно быть в формате (TYPE,PAYLOAD)"
                 trimmed.startsWith("Logical rules must be wrapped in parentheses") ->
                     "Логические правила должны быть заключены в скобки, например ((DOMAIN,example.com),(NETWORK,UDP))"
                 trimmed == "Logical rule must contain at least one clause" ->
@@ -334,18 +338,46 @@ class NativeCore {
                     "Некорректное число: ${trimmed.substringAfter(':').trim()}"
                 trimmed.startsWith("Value must be within") ->
                     "Значение должно быть в пределах ${trimmed.substringAfter("within").trim()}"
+                trimmed.startsWith("Invalid YAML: '") &&
+                    trimmed.endsWith("' object entries must contain a string 'rule' field") -> {
+                    val field = trimmed
+                        .removePrefix("Invalid YAML: '")
+                        .removeSuffix("' object entries must contain a string 'rule' field")
+                    "Некорректный YAML: объекты в '$field' должны содержать строковое поле 'rule'"
+                }
+                trimmed.startsWith("Invalid YAML: '") &&
+                    trimmed.endsWith("' entries must be strings or rule objects") -> {
+                    val field = trimmed
+                        .removePrefix("Invalid YAML: '")
+                        .removeSuffix("' entries must be strings or rule objects")
+                    "Некорректный YAML: элементы '$field' должны быть строками или объектами правил"
+                }
+                trimmed.startsWith("Invalid YAML: '") && trimmed.endsWith("' must be a sequence") -> {
+                    val field = trimmed
+                        .removePrefix("Invalid YAML: '")
+                        .removeSuffix("' must be a sequence")
+                    "Некорректный YAML: '$field' должен быть списком"
+                }
                 trimmed.startsWith("Invalid YAML:") ->
                     "Некорректный YAML: ${trimmed.substringAfter(':').trim()}"
                 trimmed == "YAML must contain a 'rules:' sequence" ->
                     "YAML должен содержать список 'rules:'"
                 trimmed == "Invalid port range" ->
                     "Некорректный диапазон портов"
+                trimmed.startsWith("Invalid mixed-port or controller-port") ->
+                    "Некорректный mixed-port или controller-port (допустимо 1–65535)"
                 trimmed.startsWith("Invalid settings JSON:") ->
                     "Некорректный JSON настроек: ${trimmed.substringAfter(':').trim()}"
                 trimmed.startsWith("Invalid settings:") ->
                     "Некорректные настройки: ${trimmed.substringAfter(':').trim()}"
                 trimmed.startsWith("Invalid customRules JSON:") ->
                     "Некорректный JSON пользовательских правил: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Invalid baseRules JSON:") ->
+                    "Некорректный JSON базовых правил: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Invalid visualRules JSON:") ->
+                    "Некорректный JSON визуальных правил: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Unsupported rule type:") ->
+                    "Неподдерживаемый тип правила: ${trimmed.substringAfter(':').trim()}"
                 trimmed.startsWith("Unknown rule type:") ->
                     "Неизвестный тип правила: ${trimmed.substringAfter(':').trim()}"
                 trimmed == "Rule type is required" ->
@@ -354,6 +386,22 @@ class NativeCore {
                     "Укажите целевой прокси или группу"
                 trimmed == "Proxy target cannot contain commas or control characters" ->
                     "Целевой прокси не может содержать запятые или управляющие символы"
+                trimmed == "Additional rule parameter contains invalid characters" ->
+                    "Дополнительный параметр правила содержит недопустимые символы"
+                trimmed.startsWith("Rule type ") && trimmed.endsWith(" does not support no-resolve") -> {
+                    val rt = trimmed
+                        .removePrefix("Rule type ")
+                        .removeSuffix(" does not support no-resolve")
+                        .trim()
+                    "Тип правила $rt не поддерживает параметр no-resolve"
+                }
+                trimmed.startsWith("Rule type ") && trimmed.endsWith(" does not support src") -> {
+                    val rt = trimmed
+                        .removePrefix("Rule type ")
+                        .removeSuffix(" does not support src")
+                        .trim()
+                    "Тип правила $rt не поддерживает параметр src"
+                }
                 trimmed.startsWith("Unsupported rule parameter:") ->
                     "Неподдерживаемый параметр правила: ${trimmed.substringAfter(':').trim()}"
                 trimmed.startsWith("SUB-RULE payload must be wrapped") ->
@@ -364,10 +412,26 @@ class NativeCore {
                     "Некорректное условие в логическом правиле: ${trimmed.substringAfter(':').trim()}"
                 trimmed == "Profile YAML is empty" ->
                     "YAML профиля пуст"
+                trimmed == "Invalid profile YAML" ->
+                    "Некорректный YAML профиля"
+                trimmed.startsWith("Invalid profile YAML:") ->
+                    "Некорректный YAML профиля: ${trimmed.substringAfter(':').trim()}"
                 trimmed == "Profile YAML must be a mapping" ->
                     "YAML профиля должен быть словарём"
+                trimmed.startsWith("Port collision: mixed-port and controller-port cannot both be ") -> {
+                    val port = trimmed.substringAfter("cannot both be ").trim()
+                    "Конфликт портов: mixed-port и controller-port не могут оба использовать порт $port"
+                }
                 trimmed.startsWith("Port collision:") ->
                     "Конфликт портов: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "Serialization failed" ->
+                    "Ошибка сериализации"
+                trimmed.startsWith("Update check timed out") ->
+                    "Превышено время ожидания проверки обновлений"
+                trimmed == "Update check thread panicked" ->
+                    "Внутренняя ошибка при проверке обновлений"
+                trimmed.startsWith("Unsupported update target:") ->
+                    "Неподдерживаемая платформа обновления: ${trimmed.substringAfter(':').trim()}"
                 trimmed == "Validation failed" ->
                     "Ошибка проверки правила"
                 else -> raw

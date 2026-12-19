@@ -947,13 +947,15 @@ private fun ServiceCheckModal(
                 }
                 val badgeColor = when (res.statusKind) {
                     "available" -> c.primary
-                    "restricted", "challenged" -> c.warning
+                    "restricted", "challenged", "unknown" -> c.warning
                     else -> c.destructive
                 }
                 val badgeText = when (res.statusKind) {
                     "available" -> tr("Доступно", "Available")
                     "restricted" -> tr("Ограничено", "Restricted")
                     "challenged" -> tr("Капча", "CAPTCHA")
+                    "rejected" -> tr("Отклонено", "Rejected")
+                    "unknown" -> tr("Неизвестно", "Unknown")
                     "unreachable" -> tr("Недоступно", "Unreachable")
                     else -> tr("Заблокировано", "Blocked")
                 }

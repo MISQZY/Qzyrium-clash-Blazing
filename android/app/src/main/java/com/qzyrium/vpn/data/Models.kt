@@ -182,7 +182,7 @@ data class ServiceCheckResultItem(
     val id: String,
     val name: String,
     val available: Boolean,
-    val statusKind: String = if (available) "available" else "blocked", // "available" | "restricted" | "challenged" | "blocked" | "unreachable"
+    val statusKind: String = if (available) "available" else "blocked", // "available" | "restricted" | "challenged" | "blocked" | "rejected" | "unreachable" | "unknown"
     val statusText: String,
     val region: String = "",
     val latencyMs: Long,

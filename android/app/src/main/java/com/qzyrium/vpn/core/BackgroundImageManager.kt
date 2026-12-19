@@ -2,11 +2,9 @@ package com.qzyrium.vpn.core
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
-import android.util.Base64
 import android.util.LruCache
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
@@ -14,15 +12,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.Dns
-import okhttp3.Request
 import java.io.File
-import java.net.Inet4Address
-import java.net.Inet6Address
-import java.net.InetAddress
-import java.net.URI
-import java.net.UnknownHostException
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
@@ -60,27 +50,12 @@ object BackgroundImageManager {
     private const val MAX_OUTPUT_EDGE_PX = 1280
     private const val PREVIEW_MAX_EDGE_PX = 960
     private const val SOFTWARE_BLUR_EDGE_PX = 320
-    private const val MAX_REDIRECTS = 3
 
     private val rawMemoryCache = object : LruCache<String, ImageBitmap>(4) {}
     private val blurredMemoryCache = object : LruCache<String, ImageBitmap>(6) {}
     private val failedRemoteKeys = mutableSetOf<String>()
     private val inFlight = mutableMapOf<String, CompletableDeferred<ImageBitmap?>>()
     private val cacheLock = Any()
-
-    private val safeDns = object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> {
-            val lower = hostname.lowercase()
-            if (lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) {
-                throw UnknownHostException("Blocked host: $hostname")
-            }
-            val addrs = InetAddress.getAllByName(hostname).toList()
-            if (addrs.isEmpty() || addrs.any { isBlockedAddress(it) }) {
-                throw UnknownHostException("Blocked resolved address for $hostname")
-            }
-            return addrs
-        }
-    }
 
     private val baseClient by lazy {
         NetworkClients.sharedHttpClient.newBuilder()
@@ -93,7 +68,7 @@ object BackgroundImageManager {
     }
 
     private val directClient by lazy {
-        baseClient.newBuilder().dns(safeDns).build()
+        baseClient.newBuilder().dns(SafeImageLoader.safeDns).build()
     }
 
     fun peekRaw(source: String?): ImageBitmap? {
@@ -360,13 +335,8 @@ object BackgroundImageManager {
     private fun backgroundsDir(appContext: Context): File =
         File(File(appContext.filesDir, "qzyrium"), "backgrounds")
 
-    private fun remoteCacheFileFor(appContext: Context, src: String): File {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(src.toByteArray(Charsets.UTF_8))
-            .take(16)
-            .joinToString("") { "%02x".format(it) }
-        return File(backgroundsDir(appContext), "remote_$digest.png")
-    }
+    private fun remoteCacheFileFor(appContext: Context, src: String): File =
+        File(backgroundsDir(appContext), "remote_${SafeImageLoader.sha256CacheKey(src)}.png")
 
     private fun readBoundedUriBytes(appContext: Context, uri: Uri): ByteArray {
         val stream = appContext.contentResolver.openInputStream(uri)
@@ -440,98 +410,39 @@ object BackgroundImageManager {
         return decodeBitmapBytesBounded(rawBytes, maxEdge)
     }
 
-    private fun decodeBitmapBytesBounded(bytes: ByteArray, maxEdge: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        val w = bounds.outWidth
-        val h = bounds.outHeight
-        if (w <= 0 || h <= 0 || w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX) return null
-
-        var sample = 1
-        while (max(w / sample, h / sample) > maxEdge * 2) {
-            sample *= 2
-        }
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
-        val longest = max(raw.width, raw.height)
-        if (longest <= maxEdge) return raw
-        val scale = maxEdge.toFloat() / longest.toFloat()
-        val scaled = Bitmap.createScaledBitmap(
-            raw,
-            max(1, (raw.width * scale).roundToInt()),
-            max(1, (raw.height * scale).roundToInt()),
-            true,
+    private fun decodeBitmapBytesBounded(bytes: ByteArray, maxEdge: Int): Bitmap? =
+        SafeImageLoader.decodeBoundedBitmap(
+            bytes = bytes,
+            maxEdgePx = maxEdge,
+            maxSourceDimPx = MAX_IMAGE_DIM_PX,
         )
-        if (scaled !== raw) raw.recycle()
-        return scaled
-    }
 
     private fun fetchRemoteBytes(src: String, proxyPort: Int?): ByteArray? {
         if (src.startsWith("data:image/", ignoreCase = true)) {
-            val comma = src.indexOf("base64,", ignoreCase = true)
-            if (comma < 0) return null
-            val b64 = src.substring(comma + "base64,".length).filterNot { it.isWhitespace() }
-            if (b64.length > MAX_REMOTE_BYTES * 2) return null
-            return runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+            return SafeImageLoader.decodeBase64DataImage(src, MAX_REMOTE_BYTES)
         }
         if (!src.startsWith("https://", ignoreCase = true)) return null
-        val direct = runCatching { fetchHttpsSafe(directClient, src) }.getOrNull()
+        val direct = runCatching {
+            SafeImageLoader.fetchHttpsBytes(
+                client = directClient,
+                initialUrl = src,
+                maxBytes = MAX_REMOTE_BYTES,
+                checkDnsLocally = true,
+            )
+        }.getOrNull()
         if (direct != null) return direct
         if (proxyPort != null) {
             val proxied = NetworkClients.withLocalProxy(baseClient, proxyPort)
-            return runCatching { fetchHttpsSafe(proxied, src) }.getOrNull()
+            return runCatching {
+                SafeImageLoader.fetchHttpsBytes(
+                    client = proxied,
+                    initialUrl = src,
+                    maxBytes = MAX_REMOTE_BYTES,
+                    checkDnsLocally = false,
+                )
+            }.getOrNull()
         }
         return null
-    }
-
-    private fun fetchHttpsSafe(client: okhttp3.OkHttpClient, initialUrl: String): ByteArray? {
-        var current = initialUrl
-        for (hop in 0..MAX_REDIRECTS) {
-            val uri = runCatching { URI(current) }.getOrNull() ?: return null
-            if (!uri.scheme.equals("https", ignoreCase = true)) return null
-            val host = uri.host?.lowercase() ?: return null
-            if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return null
-
-            val req = Request.Builder()
-                .url(current)
-                .header("User-Agent", "QzyriumClash/Android")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.code in 300..399) {
-                    val loc = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-                    if (hop == MAX_REDIRECTS) return null
-                    current = runCatching { uri.resolve(loc).toString() }.getOrNull() ?: return null
-                    return@use
-                }
-                if (!resp.isSuccessful) return null
-                val body = resp.body ?: return null
-                if (body.contentLength() > MAX_REMOTE_BYTES) return null
-                return FileIoUtils.readBytesBounded(body.byteStream(), MAX_REMOTE_BYTES.toLong())
-            }
-        }
-        return null
-    }
-
-    private fun isBlockedAddress(addr: InetAddress): Boolean {
-        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
-            addr.isSiteLocalAddress || addr.isMulticastAddress
-        ) {
-            return true
-        }
-        if (addr is Inet4Address) {
-            val b = addr.address
-            val a = b[0].toInt() and 0xFF
-            val c = b[1].toInt() and 0xFF
-            if (a == 100 && c in 64..127) return true // CGNAT
-            if (a == 192 && c == 0) return true
-        } else if (addr is Inet6Address) {
-            val first = addr.address[0].toInt() and 0xFF
-            if ((first and 0xFE) == 0xFC) return true // ULA fc00::/7
-        }
-        return false
     }
 
     /**

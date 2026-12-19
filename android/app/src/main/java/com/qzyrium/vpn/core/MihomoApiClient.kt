@@ -20,6 +20,7 @@ import kotlinx.serialization.json.put
 import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -74,245 +75,222 @@ class MihomoApiClient(
     private fun requestBuilder(url: HttpUrl): Request.Builder =
         Request.Builder().url(url).withAuth()
 
-    suspend fun getVersion(): String? = withContext(Dispatchers.IO) {
+    private fun delayUrl(prefix: String, target: String, testUrl: String, timeoutMs: Int): HttpUrl =
+        HttpUrl.Builder()
+            .scheme("http")
+            .host("127.0.0.1")
+            .port(port)
+            .addPathSegment(prefix)
+            .addPathSegment(target)
+            .addPathSegment("delay")
+            .addQueryParameter("url", testUrl)
+            .addQueryParameter("timeout", timeoutMs.toString())
+            .build()
+
+    private suspend fun <T> executeRequest(
+        request: Request,
+        default: T,
+        httpClient: OkHttpClient = client,
+        handle: (Response) -> T,
+    ): T = withContext(Dispatchers.IO) {
         runCatching {
-            client.newCall(requestBuilder("/version").get().build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string() ?: return@use null
-                val obj = json.decodeFromString<JsonObject>(body)
-                (obj["version"] as? JsonPrimitive)?.contentOrNull
-            }
-        }.getOrNull()
+            httpClient.newCall(request).execute().use(handle)
+        }.getOrElse { default }
     }
 
-    suspend fun setMode(mode: RoutingMode): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val payload = buildJsonObject { put("mode", mode.wireValue) }
-                .toString()
-                .toRequestBody(mediaTypeJson)
-            client.newCall(requestBuilder("/configs").patch(payload).build()).execute().use {
-                it.isSuccessful
-            }
-        }.getOrDefault(false)
+    private suspend fun <T> executeJson(
+        request: Request,
+        default: T,
+        httpClient: OkHttpClient = client,
+        parse: (JsonObject) -> T,
+    ): T = executeRequest(request, default, httpClient) { resp ->
+        if (!resp.isSuccessful) return@executeRequest default
+        val body = resp.body?.string() ?: return@executeRequest default
+        parse(json.decodeFromString<JsonObject>(body))
     }
 
-    suspend fun getProxies(): Pair<List<ProxyGroup>, Map<String, ProxyNodeInfo>> =
-        withContext(Dispatchers.IO) {
-            runCatching<Pair<List<ProxyGroup>, Map<String, ProxyNodeInfo>>> {
-                client.newCall(requestBuilder("/proxies").get().build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>()
-                    val body = resp.body?.string() ?: return@use emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>()
-                    val root = json.decodeFromString<JsonObject>(body)
-                    val proxiesObj = root["proxies"] as? JsonObject
-                        ?: return@use emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>()
+    private suspend fun executeSuccess(
+        request: Request,
+        httpClient: OkHttpClient = client,
+    ): Boolean = executeRequest(request, false, httpClient) { it.isSuccessful }
 
-                    val groupMap = LinkedHashMap<String, ProxyGroup>()
-                    val nodes = mutableMapOf<String, ProxyNodeInfo>()
-                    val groupTypes = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
+    suspend fun getVersion(): String? = executeJson(
+        request = requestBuilder("/version").get().build(),
+        default = null,
+    ) { obj ->
+        (obj["version"] as? JsonPrimitive)?.contentOrNull
+    }
 
-                    for ((name, el) in proxiesObj) {
-                        val obj = el as? JsonObject ?: continue
-                        val type = (obj["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val all = (obj["all"] as? JsonArray)
-                            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                            ?.distinct()
-                            ?: emptyList()
-                        val now = (obj["now"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val udp = (obj["udp"] as? JsonPrimitive)?.booleanOrNull ?: false
-                        val hidden = (obj["hidden"] as? JsonPrimitive)?.booleanOrNull ?: false
-                        val icon = (obj["icon"] as? JsonPrimitive)?.contentOrNull
-                            ?.trim()
-                            ?.takeIf { it.isNotEmpty() }
-                        val history = obj["history"] as? JsonArray
-                        val delay = ((history?.lastOrNull() as? JsonObject)?.get("delay") as? JsonPrimitive)?.intOrNull
+    suspend fun setMode(mode: RoutingMode): Boolean {
+        val payload = buildJsonObject { put("mode", mode.wireValue) }
+            .toString()
+            .toRequestBody(mediaTypeJson)
+        return executeSuccess(requestBuilder("/configs").patch(payload).build())
+    }
 
-                        if (type in groupTypes || all.isNotEmpty()) {
-                            groupMap[name] = ProxyGroup(
-                                name = name,
-                                type = type,
-                                now = now,
-                                all = all,
-                                icon = icon,
-                                hidden = hidden,
-                            )
-                        }
-                        nodes[name] = ProxyNodeInfo(
-                            name = name,
-                            type = type,
-                            udp = udp,
-                            delay = delay,
-                            icon = icon,
-                        )
-                    }
+    suspend fun getProxies(): Pair<List<ProxyGroup>, Map<String, ProxyNodeInfo>> = executeJson(
+        request = requestBuilder("/proxies").get().build(),
+        default = emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>(),
+    ) { root ->
+        val proxiesObj = root["proxies"] as? JsonObject
+            ?: return@executeJson emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>()
 
-                    // Match Desktop `crates/qzyrium-core/src/api_client.rs`:
-                    // Borrow `GLOBAL.all` order so proxy groups appear in exact profile config order.
-                    val orderedGroups = mutableListOf<ProxyGroup>()
-                    val globalGroup = groupMap.remove("GLOBAL")
-                    if (globalGroup != null) {
-                        for (name in globalGroup.all) {
-                            groupMap.remove(name)?.let { orderedGroups.add(it) }
-                        }
-                    }
-                    for (remaining in groupMap.values) {
-                        orderedGroups.add(remaining)
-                    }
-                    if (globalGroup != null) {
-                        orderedGroups.add(globalGroup)
-                    }
-                    orderedGroups.toList() to nodes.toMap()
-                }
-            }.getOrElse { emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>() }
+        val groupMap = LinkedHashMap<String, ProxyGroup>()
+        val nodes = mutableMapOf<String, ProxyNodeInfo>()
+        val groupTypes = setOf("Selector", "URLTest", "Fallback", "LoadBalance", "Relay")
+
+        for ((name, el) in proxiesObj) {
+            val obj = el as? JsonObject ?: continue
+            val type = (obj["type"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val all = (obj["all"] as? JsonArray)
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                ?.distinct()
+                ?: emptyList()
+            val now = (obj["now"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val udp = (obj["udp"] as? JsonPrimitive)?.booleanOrNull ?: false
+            val hidden = (obj["hidden"] as? JsonPrimitive)?.booleanOrNull ?: false
+            val icon = (obj["icon"] as? JsonPrimitive)?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val history = obj["history"] as? JsonArray
+            val delay = ((history?.lastOrNull() as? JsonObject)?.get("delay") as? JsonPrimitive)?.intOrNull
+
+            if (type in groupTypes || all.isNotEmpty()) {
+                groupMap[name] = ProxyGroup(
+                    name = name,
+                    type = type,
+                    now = now,
+                    all = all,
+                    icon = icon,
+                    hidden = hidden,
+                )
+            }
+            nodes[name] = ProxyNodeInfo(
+                name = name,
+                type = type,
+                udp = udp,
+                delay = delay,
+                icon = icon,
+            )
         }
 
-    suspend fun selectProxy(group: String, node: String): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val encGroup = encodePathSegment(group)
-            val payload = buildJsonObject { put("name", node) }
-                .toString()
-                .toRequestBody(mediaTypeJson)
-            client.newCall(requestBuilder("/proxies/$encGroup").put(payload).build()).execute().use {
-                it.isSuccessful
+        // Match Desktop `crates/qzyrium-core/src/api_client.rs`:
+        // Borrow `GLOBAL.all` order so proxy groups appear in exact profile config order.
+        val orderedGroups = mutableListOf<ProxyGroup>()
+        val globalGroup = groupMap.remove("GLOBAL")
+        if (globalGroup != null) {
+            for (name in globalGroup.all) {
+                groupMap.remove(name)?.let { orderedGroups.add(it) }
             }
-        }.getOrDefault(false)
+        }
+        for (remaining in groupMap.values) {
+            orderedGroups.add(remaining)
+        }
+        if (globalGroup != null) {
+            orderedGroups.add(globalGroup)
+        }
+        orderedGroups.toList() to nodes.toMap()
+    }
+
+    suspend fun selectProxy(group: String, node: String): Boolean {
+        val encGroup = encodePathSegment(group)
+        val payload = buildJsonObject { put("name", node) }
+            .toString()
+            .toRequestBody(mediaTypeJson)
+        return executeSuccess(requestBuilder("/proxies/$encGroup").put(payload).build())
     }
 
     suspend fun testNodeDelay(
         node: String,
         testUrl: String,
         timeoutMs: Int,
-    ): Int? = withContext(Dispatchers.IO) {
-        runCatching {
-            val url = HttpUrl.Builder()
-                .scheme("http")
-                .host("127.0.0.1")
-                .port(port)
-                .addPathSegment("proxies")
-                .addPathSegment(node)
-                .addPathSegment("delay")
-                .addQueryParameter("url", testUrl)
-                .addQueryParameter("timeout", timeoutMs.toString())
-                .build()
-            client.newCall(requestBuilder(url).get().build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string() ?: return@use null
-                val obj = json.decodeFromString<JsonObject>(body)
-                (obj["delay"] as? JsonPrimitive)?.intOrNull
-            }
-        }.getOrNull()
+    ): Int? = executeJson(
+        request = requestBuilder(delayUrl("proxies", node, testUrl, timeoutMs)).get().build(),
+        default = null,
+    ) { obj ->
+        (obj["delay"] as? JsonPrimitive)?.intOrNull
     }
 
     suspend fun testGroupDelay(
         group: String,
         testUrl: String,
         timeoutMs: Int,
-    ): Map<String, Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            val url = HttpUrl.Builder()
-                .scheme("http")
-                .host("127.0.0.1")
-                .port(port)
-                .addPathSegment("group")
-                .addPathSegment(group)
-                .addPathSegment("delay")
-                .addQueryParameter("url", testUrl)
-                .addQueryParameter("timeout", timeoutMs.toString())
-                .build()
-            groupDelayClient.newCall(requestBuilder(url).get().build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyMap()
-                val body = resp.body?.string() ?: return@use emptyMap()
-                val obj = json.decodeFromString<JsonObject>(body)
-                obj.mapNotNull { (k, v) ->
-                    (v as? JsonPrimitive)?.intOrNull?.let { k to it }
-                }.toMap()
-            }
-        }.getOrElse { emptyMap() }
+    ): Map<String, Int> = executeJson(
+        request = requestBuilder(delayUrl("group", group, testUrl, timeoutMs)).get().build(),
+        default = emptyMap(),
+        httpClient = groupDelayClient,
+    ) { obj ->
+        obj.mapNotNull { (k, v) ->
+            (v as? JsonPrimitive)?.intOrNull?.let { k to it }
+        }.toMap()
     }
 
-    suspend fun getRules(): List<RuleEntry> = withContext(Dispatchers.IO) {
-        runCatching {
-            client.newCall(requestBuilder("/rules").get().build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val body = resp.body?.string() ?: return@use emptyList()
-                val root = json.decodeFromString<JsonObject>(body)
-                val arr = root["rules"] as? JsonArray ?: return@use emptyList()
-                arr.mapNotNull { el ->
-                    val o = el as? JsonObject ?: return@mapNotNull null
-                    RuleEntry(
-                        type = (o["type"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-                        payload = (o["payload"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-                        proxy = (o["proxy"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-                    )
-                }
-            }
-        }.getOrElse { emptyList() }
-    }
-
-    suspend fun getTrafficTotals(): Pair<Long, Long>? =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                client.newCall(requestBuilder("/connections").get().build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string() ?: return@use null
-                    val root = json.decodeFromString<JsonObject>(body)
-                    val dlTotal = (root["downloadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
-                    val ulTotal = (root["uploadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
-                    dlTotal to ulTotal
-                }
-            }.getOrNull()
-        }
-
-    suspend fun getConnections(): Triple<Long, Long, List<ConnectionEntry>> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                client.newCall(requestBuilder("/connections").get().build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use Triple(0L, 0L, emptyList())
-                    val body = resp.body?.string() ?: return@use Triple(0L, 0L, emptyList())
-                    val root = json.decodeFromString<JsonObject>(body)
-                    val dlTotal = (root["downloadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
-                    val ulTotal = (root["uploadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
-                    val arr = root["connections"] as? JsonArray ?: return@use Triple(dlTotal, ulTotal, emptyList())
-                    val items = arr.mapNotNull { el ->
-                        val o = el as? JsonObject ?: return@mapNotNull null
-                        val meta = o["metadata"] as? JsonObject
-                        val host = (meta?.get("host") as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val destIp = (meta?.get("destinationIP") as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val destPort = (meta?.get("destinationPort") as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val network = (meta?.get("network") as? JsonPrimitive)?.contentOrNull ?: "tcp"
-                        val ruleType = (o["rule"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val rulePayload = (o["rulePayload"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-                        val rule = if (rulePayload.isNotBlank()) "$ruleType($rulePayload)" else ruleType
-                        val chains = (o["chains"] as? JsonArray)?.mapNotNull { c ->
-                            (c as? JsonPrimitive)?.contentOrNull
-                        } ?: emptyList()
-                        ConnectionEntry(
-                            id = (o["id"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-                            host = host.ifBlank { destIp },
-                            destinationIp = destIp,
-                            destinationPort = destPort,
-                            network = network,
-                            rule = rule,
-                            chains = chains,
-                            download = (o["download"] as? JsonPrimitive)?.longOrNull ?: 0L,
-                            upload = (o["upload"] as? JsonPrimitive)?.longOrNull ?: 0L,
-                        )
-                    }
-                    Triple(dlTotal, ulTotal, items)
-                }
-            }.getOrElse { Triple(0L, 0L, emptyList()) }
-        }
-
-    suspend fun closeConnection(id: String) = withContext(Dispatchers.IO) {
-        runCatching {
-            val enc = encodePathSegment(id)
-            client.newCall(requestBuilder("/connections/$enc").delete().build()).execute().close()
+    suspend fun getRules(): List<RuleEntry> = executeJson(
+        request = requestBuilder("/rules").get().build(),
+        default = emptyList(),
+    ) { root ->
+        val arr = root["rules"] as? JsonArray ?: return@executeJson emptyList()
+        arr.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            RuleEntry(
+                type = (o["type"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                payload = (o["payload"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                proxy = (o["proxy"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+            )
         }
     }
 
-    suspend fun closeAllConnections() = withContext(Dispatchers.IO) {
-        runCatching {
-            client.newCall(requestBuilder("/connections").delete().build()).execute().close()
+    suspend fun getTrafficTotals(): Pair<Long, Long>? = executeJson(
+        request = requestBuilder("/connections").get().build(),
+        default = null,
+    ) { root ->
+        val dlTotal = (root["downloadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val ulTotal = (root["uploadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
+        dlTotal to ulTotal
+    }
+
+    suspend fun getConnections(): Triple<Long, Long, List<ConnectionEntry>> = executeJson(
+        request = requestBuilder("/connections").get().build(),
+        default = Triple(0L, 0L, emptyList()),
+    ) { root ->
+        val dlTotal = (root["downloadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val ulTotal = (root["uploadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val arr = root["connections"] as? JsonArray ?: return@executeJson Triple(dlTotal, ulTotal, emptyList())
+        val items = arr.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val meta = o["metadata"] as? JsonObject
+            val host = (meta?.get("host") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val destIp = (meta?.get("destinationIP") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val destPort = (meta?.get("destinationPort") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val network = (meta?.get("network") as? JsonPrimitive)?.contentOrNull ?: "tcp"
+            val ruleType = (o["rule"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val rulePayload = (o["rulePayload"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val rule = if (rulePayload.isNotBlank()) "$ruleType($rulePayload)" else ruleType
+            val chains = (o["chains"] as? JsonArray)?.mapNotNull { c ->
+                (c as? JsonPrimitive)?.contentOrNull
+            } ?: emptyList()
+            ConnectionEntry(
+                id = (o["id"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                host = host.ifBlank { destIp },
+                destinationIp = destIp,
+                destinationPort = destPort,
+                network = network,
+                rule = rule,
+                chains = chains,
+                download = (o["download"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                upload = (o["upload"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            )
         }
+        Triple(dlTotal, ulTotal, items)
+    }
+
+    suspend fun closeConnection(id: String) {
+        val enc = encodePathSegment(id)
+        executeRequest(requestBuilder("/connections/$enc").delete().build(), default = Unit) {}
+    }
+
+    suspend fun closeAllConnections() {
+        executeRequest(requestBuilder("/connections").delete().build(), default = Unit) {}
     }
 
     fun openTrafficStream(
