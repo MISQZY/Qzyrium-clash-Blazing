@@ -54,7 +54,6 @@ class AppRepository(private val context: Context) {
     companion object {
         private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
         private const val MAX_SUBSCRIPTION_BYTES = 15L * 1024L * 1024L
-        private const val MAX_GEODATA_BYTES = 60L * 1024L * 1024L
         private const val MAX_BACKUP_BYTES = 20 * 1024 * 1024
         private val storageLock = Any()
         private var storageLockDepth = 0
@@ -331,39 +330,6 @@ class AppRepository(private val context: Context) {
             saveIndexLocked(validActive, safeProfiles)
         }
         safeProfiles.size
-    }
-
-    suspend fun downloadGeodataFile(target: String, proxyPort: Int? = null): Result<Long> = withContext(Dispatchers.IO) {
-        runCatching {
-            val (fileName, url) = when (target) {
-                "geoip" -> "country.mmdb" to "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
-                "geoip-dat" -> "geoip.dat" to "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
-                else -> "geosite.dat" to "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
-            }
-            val req = Request.Builder().url(url).header("User-Agent", "QzyriumClash/Android").build()
-            NetworkClients.executeWithOptionalProxy(httpClient, req, proxyPort).use { resp ->
-                require(resp.isSuccessful) { "HTTP ${resp.code} downloading $fileName" }
-                val body = resp.body ?: error("Empty response")
-                val declaredLen = body.contentLength()
-                if (declaredLen > MAX_GEODATA_BYTES) {
-                    error("File exceeds 60 MiB limit")
-                }
-                val dest = File(runDir, fileName)
-                var written = 0L
-                FileIoUtils.writeAtomic(dest, allowCopyFallback = true) { out ->
-                    written = FileIoUtils.copyBounded(body.byteStream(), out, MAX_GEODATA_BYTES)
-                    require(written >= 1024L) { "Downloaded file is unexpectedly small ($written bytes)" }
-                }
-                if (target == "geoip") {
-                    // Mirror to `Country.mmdb` (capital C) because Mihomo opens `Country.mmdb` on Android.
-                    val mmdbCapital = File(runDir, "Country.mmdb")
-                    FileIoUtils.writeAtomic(mmdbCapital, allowCopyFallback = true) { out ->
-                        dest.inputStream().use { input -> input.copyTo(out) }
-                    }
-                }
-                written
-            }
-        }
     }
 
     suspend fun importLocalYaml(

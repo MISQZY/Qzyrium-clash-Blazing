@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.qzyrium.vpn.BuildConfig
+import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.CustomThemePack
 import com.qzyrium.vpn.data.ProfileItem
@@ -37,7 +38,8 @@ private data class SettingsUiSlice(
     val settings: AppSettings,
     val customThemes: List<CustomThemePack>,
     val activeProfile: ProfileItem?,
-    val downloadingGeoTarget: String?,
+    val geoFileSizes: Map<GeoDatabaseKind, Long>,
+    val geoUpdatingKinds: Set<GeoDatabaseKind>,
     val coreVersion: String,
     val mihomoVersion: String?,
     val checkingAppUpdate: Boolean,
@@ -49,9 +51,7 @@ private data class SettingsUiSlice(
     val proxyGroups: List<ProxyGroup>,
     val hasInstalledApps: Boolean,
     val backgroundLoading: Boolean,
-) {
-    val downloadingGeo: Boolean get() = downloadingGeoTarget != null
-}
+)
 
 /**
  * Settings Hub ported 1-to-1 from Desktop `crates/qzyrium-gpui/src/pages/settings.rs`:
@@ -89,7 +89,7 @@ fun SettingsScreen(
     onSetLogLevel: (String) -> Unit,
     onBuildActiveConfigPreview: suspend () -> Result<String>,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
-    onDownloadGeo: (String) -> Unit,
+    onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onCheckAppUpdate: () -> Unit,
@@ -106,7 +106,8 @@ fun SettingsScreen(
         state.settings,
         state.customThemes,
         activeProfile,
-        state.downloadingGeoTarget,
+        state.geoFileSizes,
+        state.geoUpdatingKinds,
         state.coreVersion,
         state.mihomoVersion,
         state.checkingAppUpdate,
@@ -125,7 +126,8 @@ fun SettingsScreen(
             settings = state.settings,
             customThemes = state.customThemes,
             activeProfile = activeProfile,
-            downloadingGeoTarget = state.downloadingGeoTarget,
+            geoFileSizes = state.geoFileSizes,
+            geoUpdatingKinds = state.geoUpdatingKinds,
             coreVersion = state.coreVersion,
             mihomoVersion = state.mihomoVersion,
             checkingAppUpdate = state.checkingAppUpdate,
@@ -167,7 +169,7 @@ fun SettingsScreen(
         onSetLogLevel = onSetLogLevel,
         onBuildActiveConfigPreview = onBuildActiveConfigPreview,
         onSaveNetworkPorts = onSaveNetworkPorts,
-        onDownloadGeo = onDownloadGeo,
+        onUpdateGeoDatabase = onUpdateGeoDatabase,
         onExportBackup = onExportBackup,
         onImportBackup = onImportBackup,
         onCheckAppUpdate = onCheckAppUpdate,
@@ -213,7 +215,7 @@ private fun SettingsScreenContent(
     onSetLogLevel: (String) -> Unit,
     onBuildActiveConfigPreview: suspend () -> Result<String>,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
-    onDownloadGeo: (String) -> Unit,
+    onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onCheckAppUpdate: () -> Unit,
@@ -415,18 +417,20 @@ private fun SettingsScreenContent(
                     showTvPortsDialog = true
                 },
                 onSaveNetworkPorts = onSaveNetworkPorts,
+                geoFileSizes = slice.geoFileSizes,
+                geoUpdatingKinds = slice.geoUpdatingKinds,
+                onUpdateGeoDatabase = onUpdateGeoDatabase,
             )
         }
 
         // 7. Collapsible: Resources (GeoIP / GeoSite) & Backup
         item(key = "settings-resources", contentType = "settings-resources") {
             SettingsResourcesBackupCard(
-                downloadingGeo = slice.downloadingGeo,
-                downloadingGeoTarget = slice.downloadingGeoTarget,
+                geoUpdatingKinds = slice.geoUpdatingKinds,
                 isTv = isTv,
                 expanded = resourcesExpanded,
                 onToggleExpanded = { resourcesExpanded = !resourcesExpanded },
-                onDownloadGeo = onDownloadGeo,
+                onUpdateGeoDatabase = onUpdateGeoDatabase,
                 onExportBackup = onExportBackup,
                 onImportBackup = onImportBackup,
             )

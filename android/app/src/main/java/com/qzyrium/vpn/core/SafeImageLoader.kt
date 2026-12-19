@@ -137,6 +137,20 @@ object SafeImageLoader {
         return addrs.isEmpty() || addrs.any { isBlockedAddress(it) }
     }
 
+    /**
+     * Syntactic + SSRF host-policy check for external `https://` URLs (e.g. GeoIP/GeoSite mirrors).
+     * Rejects `http://`, malformed URIs, embedded credentials, loopback, link-local, and private/LAN literals.
+     */
+    fun isValidHttpsExternalUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (uri.rawUserInfo != null) return false
+        val host = uri.host ?: return false
+        return !isBlockedHostSyntax(host)
+    }
+
     fun isBlockedAddress(addr: InetAddress): Boolean {
         if (addr.isLoopbackAddress ||
             addr.isAnyLocalAddress ||

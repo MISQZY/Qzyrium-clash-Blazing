@@ -9,6 +9,8 @@ import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.AppIconManager
 import com.qzyrium.vpn.core.BackgroundImageManager
+import com.qzyrium.vpn.core.GeoDatabaseKind
+import com.qzyrium.vpn.core.GeoDatabaseUpdater
 import com.qzyrium.vpn.core.NormalizedCropRect
 import com.qzyrium.vpn.core.PreparedBackgroundCrop
 import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
@@ -81,7 +83,8 @@ data class QzyriumUiState(
     val serviceCheckTab: String = "geocheck", // "geocheck" | "default"
     val serviceCheckIp: ExitIpInfo? = null,
     val serviceCheckResults: List<ServiceCheckResultItem> = emptyList(),
-    val downloadingGeoTarget: String? = null,
+    val geoFileSizes: Map<GeoDatabaseKind, Long> = emptyMap(),
+    val geoUpdatingKinds: Set<GeoDatabaseKind> = emptySet(),
     val liveRules: List<RuleEntry> = emptyList(),
     val logs: List<LogEntry> = emptyList(),
     val logsPaused: Boolean = false,
@@ -104,8 +107,6 @@ data class QzyriumUiState(
     val pendingBackgroundCrop: PreparedBackgroundCrop? = null,
     val backgroundLoading: Boolean = false,
 ) {
-    val downloadingGeo: Boolean get() = downloadingGeoTarget != null
-
     val activeProfile: ProfileItem?
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
 
@@ -240,6 +241,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 val customThemes = repository.loadCustomThemes()
                 val (activeId, profiles) = repository.loadProfiles()
                 val coreVer = NativeCore.safeCoreVersion()
+                val geoSizes = GeoDatabaseUpdater.inspectGeoFileSizes(repository.runDir)
                 if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
                     apiClient.port = settings.controllerPort
                 }
@@ -252,6 +254,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                         profiles = profiles,
                         activeProfileId = activeId,
                         coreVersion = coreVer,
+                        geoFileSizes = geoSizes,
                     )
                 }
                 if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
@@ -294,6 +297,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                     ProfileLogoCache.clearFailed()
                     refreshLiveProxiesWithRetry()
                     refreshMihomoVersion()
+                    refreshGeoFileSizes()
                     if (!initialUpdateCheckSucceeded) {
                         viewModelScope.launch(Dispatchers.IO) {
                             delay(3000L)
@@ -700,7 +704,8 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         performUpdateNetworkPorts(mixedPort, controllerPort, delayUrl, userAgent)
     suspend fun exportBackupJsonAsync(): String = performExportBackupJsonAsync()
     fun importBackupJson(raw: String) = performImportBackupJson(raw)
-    fun downloadGeodata(target: String) = performDownloadGeodata(target)
+    fun updateGeoDatabase(kind: GeoDatabaseKind) = performUpdateGeoDatabase(kind)
+    fun refreshGeoFileSizes() = performRefreshGeoFileSizes()
     fun toggleSplitTunnelPackage(pkg: String) = performToggleSplitTunnelPackage(pkg)
     fun loadInstalledApps() = performLoadInstalledApps()
 

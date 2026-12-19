@@ -238,22 +238,6 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String) {
     }
 }
 
-internal fun QzyriumViewModel.performDownloadGeodata(target: String) {
-    if (_uiState.value.downloadingGeo) return
-    viewModelScope.launch {
-        _uiState.update { it.copy(downloadingGeoTarget = target) }
-        try {
-            repository.downloadGeodataFile(target, proxyPort = activeVpnMixedPort()).onSuccess { bytes ->
-                showToast(msg("Обновлено $target (${bytes / 1024} КБ)", "Updated $target (${bytes / 1024} KB)"))
-            }.onFailure { err ->
-                showToast(err.message ?: msg("Ошибка загрузки", "Download failed"))
-            }
-        } finally {
-            _uiState.update { it.copy(downloadingGeoTarget = null) }
-        }
-    }
-}
-
 internal fun QzyriumViewModel.performToggleSplitTunnelPackage(pkg: String) {
     updateSettings(reloadVpn = true) { cur ->
         val next = if (pkg in cur.splitTunnelPackages) {

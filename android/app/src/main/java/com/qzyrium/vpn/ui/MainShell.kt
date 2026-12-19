@@ -431,7 +431,7 @@ internal fun QzyriumDestinationContent(
             onSetLogLevel = viewModel::setLogLevel,
             onBuildActiveConfigPreview = viewModel::buildActiveConfigPreviewAsync,
             onSaveNetworkPorts = viewModel::updateNetworkPorts,
-            onDownloadGeo = viewModel::downloadGeodata,
+            onUpdateGeoDatabase = viewModel::updateGeoDatabase,
             onExportBackup = onExportBackup,
             onImportBackup = onImportBackup,
             onCheckAppUpdate = viewModel::checkAppUpdate,

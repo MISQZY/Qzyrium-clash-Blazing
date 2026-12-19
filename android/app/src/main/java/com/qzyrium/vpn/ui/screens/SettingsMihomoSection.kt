@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +19,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,19 +36,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
+import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.sanitizeLogLevel
 import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
+import com.qzyrium.vpn.ui.components.dpadClickable
+import com.qzyrium.vpn.ui.components.dpadFocusableSurface
+import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 
 @Composable
@@ -67,6 +79,9 @@ internal fun SettingsMihomoCoreCard(
     onOpenConfigPreview: () -> Unit,
     onOpenTvPortsDialog: () -> Unit,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
+    geoFileSizes: Map<GeoDatabaseKind, Long>,
+    geoUpdatingKinds: Set<GeoDatabaseKind>,
+    onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     val s = settings
@@ -195,6 +210,143 @@ internal fun SettingsMihomoCoreCard(
                 }
             }
         }
+
+        Spacer(Modifier.height(14.dp))
+        HorizontalDivider(color = c.border.copy(alpha = 0.45f))
+        Spacer(Modifier.height(12.dp))
+
+        GeoDatabasesSection(
+            geoFileSizes = geoFileSizes,
+            geoUpdatingKinds = geoUpdatingKinds,
+            onUpdateGeoDatabase = onUpdateGeoDatabase,
+        )
+    }
+}
+
+@Composable
+private fun GeoDatabasesSection(
+    geoFileSizes: Map<GeoDatabaseKind, Long>,
+    geoUpdatingKinds: Set<GeoDatabaseKind>,
+    onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = tr("Базы GeoIP / GeoSite", "GeoIP / GeoSite Databases"),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.mutedForeground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        for (kind in GeoDatabaseKind.entries) {
+            val sizeBytes = geoFileSizes[kind] ?: 0L
+            val updating = kind in geoUpdatingKinds
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.muted.copy(alpha = 0.36f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = kind.displayName,
+                        fontSize = 14.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (sizeBytes > 0L) formatBytes(sizeBytes) else "—",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                GeoUpdateActionChip(
+                    updating = updating,
+                    onClick = { onUpdateGeoDatabase(kind) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeoUpdateActionChip(
+    updating: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalQzyriumColors.current
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
+    var focused by remember { mutableStateOf(false) }
+
+    val bgColor = when {
+        updating -> c.primarySoft
+        focused -> c.primary.copy(alpha = 0.18f)
+        else -> c.secondary.copy(alpha = 0.65f)
+    }
+    val fgColor = if (updating) c.primary else c.foreground
+
+    Row(
+        modifier = modifier
+            .dpadFocusableSurface(
+                focused = focused && !updating,
+                shape = RoundedCornerShape(10.dp),
+                backgroundColor = bgColor,
+                focusedBackgroundColor = bgColor,
+                focusedBorderColor = c.primary,
+                focusedBorderWidth = 1.8.dp,
+            )
+            .dpadClickable(
+                enabled = !updating,
+                onFocusChange = { focused = it },
+                onClick = onClick,
+            )
+            .padding(
+                horizontal = if (isTv) 12.dp else 10.dp,
+                vertical = if (isTv) 8.dp else 6.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
+        if (updating) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = c.primary,
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+        Text(
+            text = if (updating) tr("Обновление…", "Updating…") else tr("Обновить", "Update"),
+            fontSize = if (isTv) 14.sp else 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = fgColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -417,12 +569,11 @@ internal fun TvPortsEditDialog(
 
 @Composable
 internal fun SettingsResourcesBackupCard(
-    downloadingGeo: Boolean,
-    downloadingGeoTarget: String?,
+    geoUpdatingKinds: Set<GeoDatabaseKind>,
     isTv: Boolean,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
-    onDownloadGeo: (String) -> Unit,
+    onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
 ) {
@@ -434,26 +585,15 @@ internal fun SettingsResourcesBackupCard(
         onToggle = onToggleExpanded,
     ) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            item(key = "geo-mmdb") {
-                QzyriumFocusableChip(
-                    label = if (downloadingGeoTarget == "geoip") "Country.mmdb…" else "Country.mmdb",
-                    active = downloadingGeoTarget == "geoip",
-                    onClick = { if (!downloadingGeo) onDownloadGeo("geoip") },
-                )
-            }
-            item(key = "geo-ip") {
-                QzyriumFocusableChip(
-                    label = if (downloadingGeoTarget == "geoip-dat") "geoip.dat…" else "geoip.dat",
-                    active = downloadingGeoTarget == "geoip-dat",
-                    onClick = { if (!downloadingGeo) onDownloadGeo("geoip-dat") },
-                )
-            }
-            item(key = "geo-site") {
-                QzyriumFocusableChip(
-                    label = if (downloadingGeoTarget == "geosite") "geosite.dat…" else "geosite.dat",
-                    active = downloadingGeoTarget == "geosite",
-                    onClick = { if (!downloadingGeo) onDownloadGeo("geosite") },
-                )
+            for (kind in GeoDatabaseKind.entries) {
+                val updating = kind in geoUpdatingKinds
+                item(key = "geo-${kind.name}") {
+                    QzyriumFocusableChip(
+                        label = if (updating) "${kind.displayName}…" else kind.displayName,
+                        active = updating,
+                        onClick = { if (!updating) onUpdateGeoDatabase(kind) },
+                    )
+                }
             }
         }
         if (!isTv) {
