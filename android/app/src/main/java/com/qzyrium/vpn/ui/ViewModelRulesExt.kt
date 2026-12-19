@@ -132,6 +132,22 @@ internal fun QzyriumViewModel.performUpdateCustomRule(
     }
 }
 
+private fun buildRuleLine(
+    type: String,
+    payload: String,
+    proxy: String,
+    additionalParams: List<String>,
+): String {
+    val parts = mutableListOf(type.trim().uppercase())
+    if (payload.isNotBlank()) parts += payload.trim()
+    parts += proxy.trim()
+    additionalParams.map { it.trim() }.filter { it.isNotEmpty() }.forEach { parts += it }
+    return parts.joinToString(",")
+}
+
+private fun canonicalRuleLine(raw: String): String =
+    raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(",")
+
 internal fun QzyriumViewModel.performToggleBaseRule(rule: VisualRuleItem) {
     val srcRule = rule.sourceRule?.takeIf { it.isNotBlank() } ?: return
     val srcOcc = rule.sourceOccurrence ?: 0
@@ -142,13 +158,11 @@ internal fun QzyriumViewModel.performToggleBaseRule(rule: VisualRuleItem) {
         }
         if (existingIdx >= 0) {
             val existing = current[existingIdx]
-            // If restoring an unmodified base rule back to active, drop the override cleanly.
-            val restoredToOriginal = !nextDeleted &&
-                existing.replacementRule == null &&
-                existing.proxy == rule.proxy &&
-                existing.type.equals(rule.ruleType, ignoreCase = true) &&
-                existing.payload == rule.payload
-            if (restoredToOriginal) {
+            val existingRendered = existing.replacementRule
+                ?: buildRuleLine(existing.type, existing.payload, existing.proxy, existing.additionalParams)
+            val matchesSource = canonicalRuleLine(existingRendered) == canonicalRuleLine(srcRule)
+            // Only drop the override when restoring an unmodified base rule back to active.
+            if (!nextDeleted && matchesSource) {
                 current.filterIndexed { i, _ -> i != existingIdx }
             } else {
                 current.mapIndexed { i, item ->
@@ -181,26 +195,33 @@ internal fun QzyriumViewModel.performOverrideBaseRule(
     val srcRule = rule.sourceRule?.takeIf { it.isNotBlank() } ?: return
     val srcOcc = rule.sourceOccurrence ?: 0
     val cleanTarget = newTarget.trim().ifBlank { rule.proxy }
+    val rendered = buildRuleLine(rule.ruleType, rule.payload, cleanTarget, rule.additionalParams)
+    val replacementRule = rendered.takeIf { canonicalRuleLine(it) != canonicalRuleLine(srcRule) }
     mutateActiveProfileRules { current ->
         val existingIdx = current.indexOfFirst {
             it.sourceRule == srcRule && (it.sourceOccurrence ?: 0) == srcOcc
         }
-        val updatedOverride = CustomRuleItem(
-            id = current.getOrNull(existingIdx)?.id ?: UUID.randomUUID().toString(),
-            type = rule.ruleType,
-            payload = rule.payload,
-            proxy = cleanTarget,
-            position = rule.position ?: "top",
-            sourceRule = srcRule,
-            sourceOccurrence = srcOcc,
-            isDeleted = !enabled,
-            enabled = enabled,
-            additionalParams = rule.additionalParams,
-        )
-        if (existingIdx >= 0) {
-            current.mapIndexed { i, item -> if (i == existingIdx) updatedOverride else item }
+        if (enabled && replacementRule == null) {
+            if (existingIdx >= 0) current.filterIndexed { i, _ -> i != existingIdx } else current
         } else {
-            current + updatedOverride
+            val updatedOverride = CustomRuleItem(
+                id = current.getOrNull(existingIdx)?.id ?: UUID.randomUUID().toString(),
+                type = rule.ruleType,
+                payload = rule.payload,
+                proxy = cleanTarget,
+                position = rule.position ?: "top",
+                sourceRule = srcRule,
+                sourceOccurrence = srcOcc,
+                replacementRule = replacementRule,
+                isDeleted = !enabled,
+                enabled = enabled,
+                additionalParams = rule.additionalParams,
+            )
+            if (existingIdx >= 0) {
+                current.mapIndexed { i, item -> if (i == existingIdx) updatedOverride else item }
+            } else {
+                current + updatedOverride
+            }
         }
     }
 }

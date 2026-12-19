@@ -187,6 +187,7 @@ internal fun PhoneDashboardSheetLayout(
             }
             animateSheetTo(nextExpanded, velProgress)
         }
+        val currentSettleSheet by rememberUpdatedState(settleSheet)
 
         // NestedScrollConnection lets the user pull the expanded sheet down from ANYWHERE inside
         // the card (as long as the inner body is at the top of scroll) — updates progress synchronously.
@@ -238,7 +239,7 @@ internal fun PhoneDashboardSheetLayout(
                         cur in 0.001f..0.999f ||
                         (cur >= 0.999f && bodyScrollState.value == 0 && available.y > 220f)
                     if (!draggingSheet) return Velocity.Zero
-                    settleSheet(available.y)
+                    currentSettleSheet(available.y)
                     return Velocity(0f, available.y)
                 }
             }

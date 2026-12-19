@@ -90,8 +90,8 @@ internal fun RuleActionPicker(
 internal fun SplitTunnelModeSelector(
     mode: SplitTunnelMode,
     onSelect: (SplitTunnelMode) -> Unit,
-    segmented: Boolean = true,
     modifier: Modifier = Modifier,
+    segmented: Boolean = true,
 ) {
     val orderedModes = remember {
         listOf(

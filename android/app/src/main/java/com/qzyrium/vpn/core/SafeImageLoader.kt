@@ -7,6 +7,7 @@ import kotlinx.coroutines.CancellationException
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okio.ByteString.Companion.decodeBase64
 import java.net.InetAddress
 import java.net.URI
 import java.net.UnknownHostException
@@ -198,9 +199,7 @@ object SafeImageLoader {
             @Suppress("USELESS_CAST")
             Base64.decode(b64, Base64.DEFAULT) as ByteArray?
         }.getOrNull()
-        val decoded = androidDecoded ?: runCatching {
-            java.util.Base64.getDecoder().decode(b64)
-        }.getOrNull() ?: return null
+        val decoded = androidDecoded ?: b64.decodeBase64()?.toByteArray() ?: return null
         return decoded.takeIf { it.isNotEmpty() && it.size <= maxBytes }
     }
 
