@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -382,11 +383,13 @@ private fun ProfilesScreenContent(
                     contentType = { "profile-card" },
                 ) { profile ->
                     val isActive = profile.id == activeProfileId
+                    val proxyPort = if (slice.isConnected) slice.mixedPort else null
                     CleanProfileCard(
                         profile = profile,
                         isActive = isActive,
                         isTv = isTv,
                         isBusy = slice.importingProfile,
+                        proxyPort = proxyPort,
                         onSelect = { onSelectProfile(profile.id) },
                         onRefresh = { onRefreshProfile(profile) },
                         onEditYaml = {
@@ -681,6 +684,7 @@ private fun CleanProfileCard(
     isActive: Boolean,
     isTv: Boolean,
     isBusy: Boolean,
+    proxyPort: Int?,
     onSelect: () -> Unit,
     onRefresh: () -> Unit,
     onEditYaml: () -> Unit,
@@ -714,6 +718,7 @@ private fun CleanProfileCard(
                     isRemote = isRemote,
                     size = 38.dp,
                     showBadgeBackground = true,
+                    proxyPort = proxyPort,
                 )
 
                 Column(
@@ -805,6 +810,35 @@ private fun CleanProfileCard(
                             }
                         }
                     }
+                }
+            }
+
+            // Optional provider announcement banner (`announce` / `profile-announce` header)
+            val announcementText = profile.announcement?.trim()?.takeIf { it.isNotEmpty() }
+            if (announcementText != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                        .background(c.primary.copy(alpha = 0.10f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Campaign,
+                        contentDescription = tr("Объявление", "Announcement"),
+                        tint = c.primary,
+                        modifier = Modifier.padding(top = 1.dp).size(16.dp),
+                    )
+                    Text(
+                        text = announcementText,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = c.foreground,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
 

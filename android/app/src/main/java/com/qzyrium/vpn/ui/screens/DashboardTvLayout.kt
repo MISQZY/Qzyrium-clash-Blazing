@@ -37,7 +37,6 @@ import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatSpeed
-import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DelayBadge
 import com.qzyrium.vpn.ui.components.DesktopPowerButton
 import com.qzyrium.vpn.ui.components.ProfileAvatar
@@ -57,10 +56,7 @@ import com.qzyrium.vpn.vpn.VpnIpcClient
  */
 @Composable
 internal fun TvDashboardLayout(
-    state: QzyriumUiState,
-    connected: Boolean,
-    selectedNodeName: String?,
-    selectedNodeDelay: Int?,
+    slice: DashboardUiSlice,
     powerFocusRequester: FocusRequester,
     onToggleVpn: () -> Unit,
     onSelectMode: (RoutingMode) -> Unit,
@@ -68,14 +64,15 @@ internal fun TvDashboardLayout(
     onOpenTvImport: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val connected = slice.connected
     val status = vpnStatusPresentation(
-        state = state.vpn.state,
+        state = slice.vpnState,
         style = VpnStatusStyle.TV_HERO,
-        errorMessage = state.vpn.errorMessage,
+        errorMessage = slice.vpnErrorMessage,
     )
     val statusLabel = status.label
     val statusColor = status.color
-    val mode = state.settings.mode
+    val mode = slice.routingMode
     val isGlobal = mode == RoutingMode.GLOBAL
     val modeSubtitle = when (mode) {
         RoutingMode.GLOBAL -> tr("Глобальный", "Global")
@@ -105,12 +102,13 @@ internal fun TvDashboardLayout(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val activeProfile = state.activeProfile
+                val activeProfile = slice.activeProfile
                 if (activeProfile != null) {
                     ProfileAvatar(
                         logo = activeProfile.logo,
                         isRemote = !activeProfile.url.isNullOrBlank(),
                         size = 16.dp,
+                        proxyPort = slice.proxyPort,
                     )
                 } else {
                     Icon(
@@ -147,7 +145,7 @@ internal fun TvDashboardLayout(
             ) {
                 QzyriumGlobe(
                     connected = connected,
-                    globeLocations = state.globeLocations,
+                    globeLocations = slice.globeLocations,
                     interactive = false,
                     autoRotate = true,
                     modifier = Modifier.fillMaxSize(),
@@ -177,7 +175,7 @@ internal fun TvDashboardLayout(
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         DesktopPowerButton(
-                            state = state.vpn.state,
+                            state = slice.vpnState,
                             onClick = onToggleVpn,
                             size = 112.dp,
                             modifier = Modifier.focusRequester(powerFocusRequester),
@@ -197,7 +195,7 @@ internal fun TvDashboardLayout(
                             )
                             SessionDurationText(
                                 connected = connected,
-                                connectedSinceMs = state.vpn.connectedSinceMs,
+                                connectedSinceMs = slice.vpnConnectedSinceMs,
                                 fontSize = 26.sp,
                                 inactiveAlpha = 0.25f,
                             )
@@ -206,7 +204,7 @@ internal fun TvDashboardLayout(
                         }
                     }
 
-                    state.activeProfile?.usage?.let { usage ->
+                    slice.activeProfile?.usage?.let { usage ->
                         Spacer(Modifier.height(4.dp))
                         SubscriptionUsageBar(usage = usage)
                     }
@@ -219,23 +217,23 @@ internal fun TvDashboardLayout(
                 ) {
                     TvQuickActionTile(
                         iconRes = R.drawable.ic_tabler_files,
-                        title = if (state.activeProfile == null) {
+                        title = if (slice.activeProfile == null) {
                             tr("Импорт QR", "QR Import")
                         } else {
                             tr("Профили", "Profiles")
                         },
-                        subtitle = state.activeProfile?.name ?: tr("С телефона по Wi-Fi", "From Phone Wi-Fi"),
-                        highlight = state.activeProfile == null,
+                        subtitle = slice.activeProfile?.name ?: tr("С телефона по Wi-Fi", "From Phone Wi-Fi"),
+                        highlight = slice.activeProfile == null,
                         onClick = {
-                            if (state.activeProfile == null) onOpenTvImport() else onNavigate(NavDestination.PROFILES)
+                            if (slice.activeProfile == null) onOpenTvImport() else onNavigate(NavDestination.PROFILES)
                         },
                         modifier = Modifier.weight(1f),
                     )
                     TvQuickActionTile(
                         iconRes = R.drawable.ic_tabler_server_2,
                         title = tr("Серверы", "Proxies"),
-                        subtitle = selectedNodeName ?: tr("Выбрать узел", "Choose server"),
-                        badgeDelayMs = selectedNodeDelay,
+                        subtitle = slice.selectedNodeName ?: tr("Выбрать узел", "Choose server"),
+                        badgeDelayMs = slice.selectedNodeDelay,
                         highlight = false,
                         onClick = { onNavigate(NavDestination.PROXIES) },
                         modifier = Modifier.weight(1f),
@@ -264,7 +262,7 @@ internal fun TvDashboardLayout(
                     TvQuickActionTile(
                         iconRes = R.drawable.ic_tabler_settings,
                         title = tr("Туннель", "Tunnel"),
-                        subtitle = if (state.settings.enableTun) "TUN · VPN" else "Proxy :${state.settings.mixedPort}",
+                        subtitle = if (slice.enableTun) "TUN · VPN" else "Proxy :${slice.mixedPort}",
                         highlight = false,
                         onClick = { onNavigate(NavDestination.SETTINGS) },
                         modifier = Modifier.weight(1f),

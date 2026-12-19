@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.RoutingMode
@@ -55,6 +56,7 @@ import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.components.DesktopRoutingToggle
 import com.qzyrium.vpn.ui.components.BackgroundCropDialog
 import com.qzyrium.vpn.ui.components.PageBackgroundLayer
+import kotlinx.coroutines.flow.StateFlow
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.VpnStatusDot
 import com.qzyrium.vpn.ui.screens.ConnectionsScreen
@@ -175,10 +177,11 @@ internal fun AdaptiveQzyriumShell(
         }
         val contentBody: @Composable (Modifier) -> Unit = { contentMod ->
             Box(modifier = contentMod) {
-                PageBackgroundLayer(
+                IsolatedLivePageBackgroundLayer(
                     source = bgSource,
                     enabled = state.settings.backgroundEnabled,
-                    blurPx = state.liveBackgroundBlur ?: state.settings.backgroundBlur,
+                    persistedBlurPx = state.settings.backgroundBlur,
+                    liveBlurFlow = viewModel.liveBackgroundBlur,
                     proxyPort = bgProxyPort,
                 )
                 val isPhoneNetworkGroup = !isWide && (
@@ -355,8 +358,10 @@ internal fun QzyriumDestinationContent(
             onSelectNode = viewModel::selectProxyNode,
             onTestGroupDelays = viewModel::testGroupDelays,
             onTestAllDelays = viewModel::testAllGroupsDelays,
-            onOpenServiceCheck = viewModel::openAndRunServiceCheck,
+            onOpenServiceCheck = { viewModel.openAndRunServiceCheck() },
+            onSelectServiceCheckTab = viewModel::selectServiceCheckTab,
             onCloseServiceCheck = viewModel::closeServiceCheck,
+            onNotifyCopied = { viewModel.showToast(it) },
         )
         NavDestination.PROFILES -> ProfilesScreen(
             state = state,
@@ -386,8 +391,12 @@ internal fun QzyriumDestinationContent(
             onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
             onLoadInstalledApps = viewModel::loadInstalledApps,
             onAddRule = viewModel::addCustomRule,
+            onUpdateRule = viewModel::updateCustomRule,
             onToggleRule = viewModel::toggleCustomRule,
             onRemoveRule = viewModel::removeCustomRule,
+            onToggleBaseRule = viewModel::toggleBaseRule,
+            onOverrideBaseRule = viewModel::overrideBaseRule,
+            onLoadMergedRules = viewModel::loadMergedProfileRulesAsync,
         )
         NavDestination.LOGS -> LogsScreen(
             state = state,
@@ -419,6 +428,8 @@ internal fun QzyriumDestinationContent(
             onSetDnsFakeIp = viewModel::setDnsFakeIp,
             onSetSnifferOverride = viewModel::setSnifferOverride,
             onSetSnifferEnabled = viewModel::setSnifferEnabled,
+            onSetLogLevel = viewModel::setLogLevel,
+            onBuildActiveConfigPreview = viewModel::buildActiveConfigPreviewAsync,
             onSaveNetworkPorts = viewModel::updateNetworkPorts,
             onDownloadGeo = viewModel::downloadGeodata,
             onExportBackup = onExportBackup,
@@ -427,6 +438,23 @@ internal fun QzyriumDestinationContent(
             onDownloadAppUpdate = onDownloadAppUpdate,
         )
     }
+}
+
+@Composable
+private fun IsolatedLivePageBackgroundLayer(
+    source: String?,
+    enabled: Boolean,
+    persistedBlurPx: Int,
+    liveBlurFlow: StateFlow<Int?>,
+    proxyPort: Int?,
+) {
+    val liveBlur by liveBlurFlow.collectAsStateWithLifecycle()
+    PageBackgroundLayer(
+        source = source,
+        enabled = enabled,
+        blurPx = liveBlur ?: persistedBlurPx,
+        proxyPort = proxyPort,
+    )
 }
 
 @Composable

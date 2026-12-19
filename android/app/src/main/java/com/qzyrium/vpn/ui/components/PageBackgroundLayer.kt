@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -77,13 +78,15 @@ fun PageBackgroundLayer(
     val currentBitmap = bitmap ?: return
     val imageAlpha = if (c.isDark) 0.24f else 0.20f
     val blurModifier = if (useGpuBlur && clampedBlur > 0) {
-        // Scale 0..40px proportionally to crisp Compose dp blur radius without edge clipping.
-        Modifier.blur((clampedBlur * 0.65f).dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
+        // Scale 0..40px proportionally to crisp Compose dp blur radius while clipping to container bounds.
+        Modifier
+            .clipToBounds()
+            .blur((clampedBlur * 0.65f).dp, edgeTreatment = BlurredEdgeTreatment.Unbounded)
     } else {
         Modifier
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize().clipToBounds()) {
         Image(
             bitmap = currentBitmap,
             contentDescription = null,

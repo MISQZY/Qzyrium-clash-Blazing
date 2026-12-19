@@ -101,6 +101,10 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     packaging {
         // Required on Android 10+ so libmihomo.so is extracted with exec bit into nativeLibraryDir.
         jniLibs {
@@ -140,6 +144,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }
 
 tasks.configureEach {

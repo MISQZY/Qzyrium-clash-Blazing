@@ -3,13 +3,16 @@ package com.qzyrium.vpn.ui
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.CustomRuleItem
+import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 internal fun QzyriumViewModel.mutateActiveProfileRules(
     transform: (List<CustomRuleItem>) -> List<CustomRuleItem>,
@@ -77,16 +80,157 @@ internal fun QzyriumViewModel.performAddCustomRule(
         showToast(err ?: msg("Некорректное правило", "Invalid rule"))
         return false
     }
+    val pos = if (action.equals("append", ignoreCase = true) || action.equals("bottom", ignoreCase = true)) {
+        "bottom"
+    } else {
+        "top"
+    }
     val item = CustomRuleItem(
         id = UUID.randomUUID().toString(),
-        type = ruleType,
+        type = ruleType.trim().uppercase(),
         payload = if (ruleType.equals("MATCH", ignoreCase = true)) "" else payload.trim(),
-        proxy = target,
-        position = if (action == "append") "bottom" else "top",
+        proxy = target.trim(),
+        position = pos,
         enabled = true,
     )
     return mutateActiveProfileRules { it + item }
 }
+
+internal fun QzyriumViewModel.performUpdateCustomRule(
+    ruleId: String,
+    ruleType: String,
+    payload: String,
+    target: String,
+    position: String,
+): Boolean {
+    if (_uiState.value.activeProfile == null) {
+        showToast(msg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
+        return false
+    }
+    val (valid, err) = NativeCore.safeValidateRule(ruleType, payload)
+    if (!valid) {
+        showToast(err ?: msg("Некорректное правило", "Invalid rule"))
+        return false
+    }
+    val normalizedType = ruleType.trim().uppercase()
+    val normalizedPayload = if (normalizedType == "MATCH") "" else payload.trim()
+    val normalizedPos = if (position.equals("bottom", ignoreCase = true)) "bottom" else "top"
+    return mutateActiveProfileRules { current ->
+        current.map { item ->
+            if (item.id == ruleId) {
+                item.copy(
+                    type = normalizedType,
+                    payload = normalizedPayload,
+                    proxy = target.trim(),
+                    position = normalizedPos,
+                    validationError = null,
+                )
+            } else {
+                item
+            }
+        }
+    }
+}
+
+internal fun QzyriumViewModel.performToggleBaseRule(rule: VisualRuleItem) {
+    val srcRule = rule.sourceRule?.takeIf { it.isNotBlank() } ?: return
+    val srcOcc = rule.sourceOccurrence ?: 0
+    val nextDeleted = !rule.isDeleted
+    mutateActiveProfileRules { current ->
+        val existingIdx = current.indexOfFirst {
+            it.sourceRule == srcRule && (it.sourceOccurrence ?: 0) == srcOcc
+        }
+        if (existingIdx >= 0) {
+            val existing = current[existingIdx]
+            // If restoring an unmodified base rule back to active, drop the override cleanly.
+            val restoredToOriginal = !nextDeleted &&
+                existing.replacementRule == null &&
+                existing.proxy == rule.proxy &&
+                existing.type.equals(rule.ruleType, ignoreCase = true) &&
+                existing.payload == rule.payload
+            if (restoredToOriginal) {
+                current.filterIndexed { i, _ -> i != existingIdx }
+            } else {
+                current.mapIndexed { i, item ->
+                    if (i == existingIdx) item.copy(isDeleted = nextDeleted, enabled = !nextDeleted) else item
+                }
+            }
+        } else {
+            val overrideItem = CustomRuleItem(
+                id = UUID.randomUUID().toString(),
+                type = rule.ruleType,
+                payload = rule.payload,
+                proxy = rule.proxy,
+                position = rule.position ?: "top",
+                sourceRule = srcRule,
+                sourceOccurrence = srcOcc,
+                isDeleted = nextDeleted,
+                enabled = !nextDeleted,
+                additionalParams = rule.additionalParams,
+            )
+            current + overrideItem
+        }
+    }
+}
+
+internal fun QzyriumViewModel.performOverrideBaseRule(
+    rule: VisualRuleItem,
+    newTarget: String,
+    enabled: Boolean,
+) {
+    val srcRule = rule.sourceRule?.takeIf { it.isNotBlank() } ?: return
+    val srcOcc = rule.sourceOccurrence ?: 0
+    val cleanTarget = newTarget.trim().ifBlank { rule.proxy }
+    mutateActiveProfileRules { current ->
+        val existingIdx = current.indexOfFirst {
+            it.sourceRule == srcRule && (it.sourceOccurrence ?: 0) == srcOcc
+        }
+        val updatedOverride = CustomRuleItem(
+            id = current.getOrNull(existingIdx)?.id ?: UUID.randomUUID().toString(),
+            type = rule.ruleType,
+            payload = rule.payload,
+            proxy = cleanTarget,
+            position = rule.position ?: "top",
+            sourceRule = srcRule,
+            sourceOccurrence = srcOcc,
+            isDeleted = !enabled,
+            enabled = enabled,
+            additionalParams = rule.additionalParams,
+        )
+        if (existingIdx >= 0) {
+            current.mapIndexed { i, item -> if (i == existingIdx) updatedOverride else item }
+        } else {
+            current + updatedOverride
+        }
+    }
+}
+
+internal suspend fun QzyriumViewModel.performLoadMergedProfileRulesAsync(profileId: String): List<VisualRuleItem> =
+    withContext(Dispatchers.IO) {
+        val yaml = repository.readProfileYaml(profileId).orEmpty()
+        if (yaml.isBlank()) return@withContext emptyList()
+        val baseRules = NativeCore.safeParseBaseRulesFromYaml(yaml)
+        val overrides = _uiState.value.profiles.firstOrNull { it.id == profileId }?.customRules.orEmpty()
+        NativeCore.safeMergeRuleOverrides(baseRules, overrides) ?: run {
+            // Kotlin fallback merge when libqzyrium_mobile.so predates mergeRuleOverrides
+            val overrideBySource = overrides
+                .filter { !it.sourceRule.isNullOrBlank() }
+                .associateBy { it.sourceRule!! to (it.sourceOccurrence ?: 0) }
+            baseRules.map { base ->
+                val ov = overrideBySource[base.sourceRule to (base.sourceOccurrence ?: 0)]
+                if (ov != null) {
+                    base.copy(
+                        id = ov.id,
+                        proxy = ov.proxy,
+                        isDeleted = ov.isDeleted,
+                        enabled = ov.enabled,
+                    )
+                } else {
+                    base
+                }
+            }
+        }
+    }
 
 internal fun QzyriumViewModel.performToggleCustomRule(ruleId: String) {
     mutateActiveProfileRules { current ->
@@ -101,18 +245,29 @@ internal fun QzyriumViewModel.performRemoveCustomRule(ruleId: String) {
 }
 
 internal fun QzyriumViewModel.saveRulesAsync(profileId: String, updated: List<CustomRuleItem>) {
-    val version = rulesSaveVersion.incrementAndGet()
+    val counter = rulesSaveVersions.computeIfAbsent(profileId) { AtomicLong(0L) }
+    val version = counter.incrementAndGet()
     viewModelScope.launch(Dispatchers.IO) {
         rulesPersistMutex.withLock {
-            if (version != rulesSaveVersion.get()) return@withLock
+            if (version != counter.get()) return@withLock
             val latestRules = _uiState.value.profiles
                 .firstOrNull { it.id == profileId }
                 ?.customRules
                 ?: updated
             val (activeId, profiles) = repository.saveCustomRules(profileId, latestRules)
-            if (version == rulesSaveVersion.get()) {
-                _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
-                if (_uiState.value.vpn.state.isActive) {
+            if (version == counter.get()) {
+                _uiState.update { cur ->
+                    // Merge persisted rules for this profile without overwriting concurrent edits on other profiles.
+                    val mergedProfiles = cur.profiles.map { p ->
+                        if (p.id == profileId) {
+                            profiles.firstOrNull { it.id == profileId } ?: p.copy(customRules = latestRules)
+                        } else {
+                            p
+                        }
+                    }
+                    cur.copy(activeProfileId = activeId, profiles = mergedProfiles)
+                }
+                if (_uiState.value.vpn.state.isActive && _uiState.value.activeProfileId == profileId) {
                     QzyriumVpnService.reloadVpn(getApplication())
                 }
             }

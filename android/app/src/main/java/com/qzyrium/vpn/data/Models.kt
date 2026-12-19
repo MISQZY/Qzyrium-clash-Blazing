@@ -64,6 +64,11 @@ data class CustomRuleItem(
     val payload: String = "",
     val proxy: String = "DIRECT",
     val position: String = "top", // "top" | "bottom"
+    val offset: Int? = null,
+    val sourceRule: String? = null,
+    val sourceOccurrence: Int? = null,
+    val replacementRule: String? = null,
+    val isDeleted: Boolean = false,
     val enabled: Boolean = true,
     val additionalParams: List<String> = emptyList(),
     val validationError: String? = null,
@@ -80,6 +85,25 @@ data class CustomRuleItem(
         }
 }
 
+@Immutable
+@Serializable
+data class VisualRuleItem(
+    val id: String = "",
+    val ruleType: String = "",
+    val payload: String = "",
+    val proxy: String = "DIRECT",
+    val additionalParams: List<String> = emptyList(),
+    val position: String? = "top",
+    val isCustom: Boolean = false,
+    val isDeleted: Boolean = false,
+    val offset: Int? = null,
+    val sourceRule: String? = null,
+    val sourceOccurrence: Int? = null,
+    val isMoved: Boolean = false,
+    val enabled: Boolean = true,
+    val validationError: String? = null,
+)
+
 @Serializable
 data class ProfileItem(
     val id: String,
@@ -94,6 +118,11 @@ data class ProfileItem(
     val background: String? = null,
 )
 
+val VALID_LOG_LEVELS: Set<String> = setOf("silent", "error", "warning", "info", "debug")
+
+fun sanitizeLogLevel(raw: String?): String =
+    raw?.trim()?.lowercase(Locale.US)?.takeIf { it in VALID_LOG_LEVELS } ?: "info"
+
 @Serializable
 data class AppSettings(
     val language: String = "ru", // "ru" | "en"
@@ -104,6 +133,7 @@ data class AppSettings(
     val controllerPort: Int = 9095,
     val allowLan: Boolean = false,
     val ipv6: Boolean = false,
+    val logLevel: String = "info", // "silent" | "error" | "warning" | "info" | "debug"
     val enableTun: Boolean = true,
     val autoConnectOnBoot: Boolean = false,
     val autoUpdateProfiles: Boolean = true,
@@ -176,6 +206,8 @@ data class ExitIpInfo(
     val countryCode: String,
     val city: String = "",
     val isp: String = "",
+    val asn: String = "",
+    val ipType: String = "",
 )
 
 data class ServiceCheckResultItem(

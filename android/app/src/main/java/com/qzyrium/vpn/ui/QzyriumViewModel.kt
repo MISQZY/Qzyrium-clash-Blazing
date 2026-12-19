@@ -35,9 +35,11 @@ import com.qzyrium.vpn.data.RuleEntry
 import com.qzyrium.vpn.data.ServiceCheckResultItem
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.ThemePreference
+import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.isActive
+import com.qzyrium.vpn.data.sanitizeLogLevel
 import com.qzyrium.vpn.tv.TvWebImportServer
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import com.qzyrium.vpn.vpn.VpnIpcClient
@@ -51,7 +53,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -74,6 +78,7 @@ data class QzyriumUiState(
     val globeLocations: GlobeLocations = GlobeLocations(),
     val serviceCheckOpen: Boolean = false,
     val serviceCheckRunning: Boolean = false,
+    val serviceCheckTab: String = "geocheck", // "geocheck" | "default"
     val serviceCheckIp: ExitIpInfo? = null,
     val serviceCheckResults: List<ServiceCheckResultItem> = emptyList(),
     val downloadingGeoTarget: String? = null,
@@ -98,7 +103,6 @@ data class QzyriumUiState(
     val appUpdateNotes: String? = null,
     val pendingBackgroundCrop: PreparedBackgroundCrop? = null,
     val backgroundLoading: Boolean = false,
-    val liveBackgroundBlur: Int? = null,
 ) {
     val downloadingGeo: Boolean get() = downloadingGeoTarget != null
 
@@ -146,6 +150,9 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal val _uiState = MutableStateFlow(QzyriumUiState())
     val uiState: StateFlow<QzyriumUiState> = _uiState.asStateFlow()
 
+    private val _liveBackgroundBlur = MutableStateFlow<Int?>(null)
+    val liveBackgroundBlur: StateFlow<Int?> = _liveBackgroundBlur.asStateFlow()
+
     @Volatile
     internal var appInForeground: Boolean = true
 
@@ -154,7 +161,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal val rulesPersistMutex = Mutex()
     internal val settingsVersion = AtomicLong(0L)
     internal var lastPersistedSettingsVersion = 0L
-    internal val rulesSaveVersion = AtomicLong(0L)
+    internal val rulesSaveVersions = ConcurrentHashMap<String, AtomicLong>()
 
     @Volatile
     internal var tvServer: TvWebImportServer? = null
@@ -483,17 +490,17 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun openAndRunServiceCheck() {
+    fun openAndRunServiceCheck(presetGroup: String = _uiState.value.serviceCheckTab) {
         if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
             showToast(msg("Сначала подключите VPN для проверки сервисов", "Connect VPN first to run Service Check"))
             return
         }
-        if (_uiState.value.serviceCheckRunning) return
+        val normalizedTab = if (presetGroup.equals("default", ignoreCase = true)) "default" else "geocheck"
         _uiState.update {
             it.copy(
                 serviceCheckOpen = true,
                 serviceCheckRunning = true,
-                serviceCheckIp = null,
+                serviceCheckTab = normalizedTab,
                 serviceCheckResults = emptyList(),
             )
         }
@@ -501,19 +508,29 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         serviceCheckJob?.cancel()
         serviceCheckJob = viewModelScope.launch {
             try {
-                val (ip, results) = ServiceCheckRunner.runChecks(port)
-                if (isActive && _uiState.value.serviceCheckOpen) {
+                val (ip, results) = ServiceCheckRunner.runChecks(port, normalizedTab)
+                if (isActive && _uiState.value.serviceCheckOpen && _uiState.value.serviceCheckTab == normalizedTab) {
                     _uiState.update {
                         it.copy(
-                            serviceCheckIp = ip,
+                            serviceCheckIp = ip ?: it.serviceCheckIp,
                             serviceCheckResults = results,
                         )
                     }
                 }
             } finally {
-                _uiState.update { it.copy(serviceCheckRunning = false) }
+                if (_uiState.value.serviceCheckTab == normalizedTab) {
+                    _uiState.update { it.copy(serviceCheckRunning = false) }
+                }
             }
         }
+    }
+
+    fun selectServiceCheckTab(tab: String) {
+        val normalized = if (tab.equals("default", ignoreCase = true)) "default" else "geocheck"
+        if (_uiState.value.serviceCheckTab == normalized && !_uiState.value.serviceCheckRunning && _uiState.value.serviceCheckResults.isNotEmpty()) {
+            return
+        }
+        openAndRunServiceCheck(normalized)
     }
 
     fun closeServiceCheck() {
@@ -603,8 +620,15 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun toggleRulePreset(presetId: String, specs: List<Triple<String, String, String>>) = performToggleRulePreset(presetId, specs)
     fun addCustomRule(action: String, ruleType: String, payload: String, target: String): Boolean =
         performAddCustomRule(action, ruleType, payload, target)
+    fun updateCustomRule(ruleId: String, ruleType: String, payload: String, target: String, position: String): Boolean =
+        performUpdateCustomRule(ruleId, ruleType, payload, target, position)
     fun toggleCustomRule(ruleId: String) = performToggleCustomRule(ruleId)
     fun removeCustomRule(ruleId: String) = performRemoveCustomRule(ruleId)
+    fun toggleBaseRule(rule: VisualRuleItem) = performToggleBaseRule(rule)
+    fun overrideBaseRule(rule: VisualRuleItem, newTarget: String, enabled: Boolean) =
+        performOverrideBaseRule(rule, newTarget, enabled)
+    suspend fun loadMergedProfileRulesAsync(profileId: String): List<VisualRuleItem> =
+        performLoadMergedProfileRulesAsync(profileId)
     fun refreshLiveRules() = performRefreshLiveRules()
 
     // --- Settings, Themes, Backup & Apps (ViewModelSettingsExt.kt) ---
@@ -629,14 +653,34 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun setBackgroundBlur(blurPx: Int, persist: Boolean = true) {
         val clamped = blurPx.coerceIn(0, MAX_BACKGROUND_BLUR)
         if (persist) {
-            _uiState.update { it.copy(liveBackgroundBlur = null) }
+            _liveBackgroundBlur.value = null
             if (_uiState.value.settings.backgroundBlur != clamped) {
                 updateSettings { it.copy(backgroundBlur = clamped) }
             }
-        } else if (_uiState.value.liveBackgroundBlur != clamped) {
-            // Live preview during slider drag: zero disk I/O and zero SettingsScreen recomposition.
-            _uiState.update { it.copy(liveBackgroundBlur = clamped) }
+        } else if (_liveBackgroundBlur.value != clamped) {
+            // Live preview during slider drag via isolated StateFlow: zero disk I/O and zero MainActivity/Scaffold recomposition.
+            _liveBackgroundBlur.value = clamped
         }
+    }
+    fun setLogLevel(level: String) {
+        val normalized = sanitizeLogLevel(level)
+        if (_uiState.value.settings.logLevel != normalized) {
+            updateSettings(reloadVpn = true) { it.copy(logLevel = normalized) }
+        }
+    }
+    suspend fun buildActiveConfigPreviewAsync(): Result<String> = withContext(Dispatchers.IO) {
+        val st = _uiState.value
+        val active = st.activeProfile ?: return@withContext Result.failure(
+            IllegalStateException(msg("Нет активного профиля", "No active profile selected")),
+        )
+        val yaml = repository.readProfileYaml(active.id) ?: return@withContext Result.failure(
+            IllegalStateException(msg("Не удалось прочитать YAML профиля", "Could not read profile YAML")),
+        )
+        NativeCore.safeBuildActiveConfig(
+            profileYaml = yaml,
+            settings = st.settings,
+            customRules = active.customRules,
+        )
     }
     fun importCustomThemeJson(rawJson: String) = performImportCustomThemeJson(rawJson)
     fun deleteCustomTheme(id: String) = performDeleteCustomTheme(id)

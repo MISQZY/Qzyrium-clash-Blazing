@@ -329,9 +329,10 @@ fun ProfileAvatar(
     size: Dp,
     modifier: Modifier = Modifier,
     showBadgeBackground: Boolean = false,
+    proxyPort: Int? = null,
 ) {
     val c = LocalQzyriumColors.current
-    val loaded = rememberCachedLogoBitmap(source = logo)
+    val loaded = rememberCachedLogoBitmap(source = logo, proxyPort = proxyPort)
     if (loaded != null) {
         Image(
             bitmap = loaded,

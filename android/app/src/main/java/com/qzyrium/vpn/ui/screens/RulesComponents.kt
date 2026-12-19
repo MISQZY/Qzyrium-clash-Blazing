@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Language
@@ -32,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,6 +41,7 @@ import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.RuleEntry
 import com.qzyrium.vpn.data.SplitTunnelMode
+import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.data.isHttpUrl
 import com.qzyrium.vpn.ui.components.DesktopSwitch
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
@@ -287,12 +290,149 @@ internal fun classifyHostToRule(
 
 @Composable
 internal fun LiveRulesInspectorTab(
+    mergedRules: List<VisualRuleItem>,
     liveRules: List<RuleEntry>,
     liveSearch: String,
     onLiveSearchChange: (String) -> Unit,
+    onToggleBaseRule: (VisualRuleItem) -> Unit,
+    onEditBaseRule: (VisualRuleItem) -> Unit,
     isTv: Boolean,
 ) {
     val c = LocalQzyriumColors.current
+    val baseEditableRules = remember(mergedRules) {
+        mergedRules.filter { !it.isCustom && !it.sourceRule.isNullOrBlank() }
+    }
+    val useBaseRules = baseEditableRules.isNotEmpty()
+
+    if (useBaseRules) {
+        val (filteredBase, totalMatching) = remember(baseEditableRules, liveSearch) {
+            val q = liveSearch.trim().lowercase()
+            if (q.isEmpty()) {
+                baseEditableRules.take(250) to baseEditableRules.size
+            } else {
+                val matched = ArrayList<VisualRuleItem>(minOf(baseEditableRules.size, 250))
+                var count = 0
+                for (r in baseEditableRules) {
+                    if (
+                        r.payload.lowercase().contains(q) ||
+                        r.proxy.lowercase().contains(q) ||
+                        r.ruleType.lowercase().contains(q)
+                    ) {
+                        if (matched.size < 250) matched.add(r)
+                        count++
+                    }
+                }
+                matched to count
+            }
+        }
+
+        if (!isTv) {
+            QzyriumSearchBar(
+                value = liveSearch,
+                onValueChange = onLiveSearchChange,
+                placeholder = tr("Поиск и переопределение правил профиля…", "Search & override profile rules…"),
+            )
+        }
+        if (filteredBase.isEmpty()) {
+            QzyriumEmptyState(
+                icon = Icons.Rounded.Route,
+                title = tr("Совпадений не найдено", "No matches"),
+                subtitle = null,
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(LiveRulesListShape)
+                    .background(c.card),
+                contentPadding = PaddingValues(vertical = 4.dp),
+            ) {
+                itemsIndexed(
+                    items = filteredBase,
+                    key = { idx, r -> "${r.sourceRule}:${r.sourceOccurrence ?: idx}" },
+                    contentType = { _, _ -> "base-rule-row" },
+                ) { _, r ->
+                    val active = !r.isDeleted && r.enabled
+                    val proxyColor = when (r.proxy.uppercase()) {
+                        "DIRECT" -> c.success
+                        "REJECT", "REJECT-DROP" -> c.destructive
+                        else -> c.primary
+                    }
+                    Row(
+                        modifier = Modifier
+                            .tvFocusableListRow(
+                                onClick = { onEditBaseRule(r) },
+                                cornerRadius = 8.dp,
+                                focusedBorderWidth = 1.5.dp,
+                            )
+                            .padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "${r.ruleType}${if (r.payload.isNotBlank()) ", ${r.payload}" else ""}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 14.sp,
+                                color = if (active) c.foreground else c.mutedForeground,
+                                textDecoration = if (active) null else TextDecoration.LineThrough,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = r.proxy,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) proxyColor else c.mutedForeground,
+                                    maxLines = 1,
+                                )
+                                if (r.isMoved || r.isDeleted) {
+                                    Text(
+                                        text = if (r.isDeleted) {
+                                            "· ${tr("Отключено", "Disabled")}"
+                                        } else {
+                                            "· ${tr("Изменено", "Overridden")}"
+                                        },
+                                        fontSize = 11.sp,
+                                        color = if (r.isDeleted) c.destructive else c.warning,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        DesktopSwitch(
+                            checked = active,
+                            onCheckedChange = { onToggleBaseRule(r) },
+                            focusable = !isTv,
+                        )
+                    }
+                }
+                if (totalMatching > filteredBase.size) {
+                    item(key = "base-rules-truncated", contentType = "live-rules-truncated") {
+                        Text(
+                            text = tr(
+                                "Показаны первые ${filteredBase.size} из $totalMatching правил",
+                                "Showing first ${filteredBase.size} of $totalMatching rules",
+                            ),
+                            fontSize = 13.sp,
+                            color = c.mutedForeground,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
     val (filteredLiveRules, totalMatching) = remember(liveRules, liveSearch) {
         val q = liveSearch.trim().lowercase()
         if (q.isEmpty()) {
@@ -467,6 +607,7 @@ internal fun CustomSiteListRow(
     item: CustomRuleItem,
     isRu: Boolean,
     onToggle: () -> Unit,
+    onEdit: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
@@ -481,7 +622,12 @@ internal fun CustomSiteListRow(
     val (actionLabel, actionColor) = when (item.proxy.uppercase()) {
         "DIRECT" -> tr("Напрямую", "Direct") to c.success
         "REJECT", "REJECT-DROP" -> tr("Блок", "Block") to c.destructive
-        else -> tr("Через VPN", "VPN") to c.primary
+        else -> item.proxy to c.primary
+    }
+    val posLabel = if (item.position.equals("bottom", ignoreCase = true)) {
+        tr("Снизу", "Bottom")
+    } else {
+        tr("Сверху", "Top")
     }
 
     Row(
@@ -489,7 +635,7 @@ internal fun CustomSiteListRow(
             .tvFocusableListRow(onClick = onToggle)
             .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
             imageVector = if (hasError) Icons.Rounded.ErrorOutline else Icons.Rounded.Language,
@@ -516,16 +662,18 @@ internal fun CustomSiteListRow(
             )
             Text(
                 text = if (hasError) {
-                    "$actionLabel · ${tr("Ошибка · Откл", "Error · Disabled")}"
+                    "${item.type} · $actionLabel · ${tr("Ошибка · Откл", "Error · Disabled")}"
                 } else {
-                    "$actionLabel · ${if (item.enabled) tr("Вкл", "On") else tr("Выкл", "Off")}"
+                    "${item.type} · $actionLabel · $posLabel · ${if (item.enabled) tr("Вкл", "On") else tr("Выкл", "Off")}"
                 },
-                fontSize = 13.sp,
+                fontSize = 12.sp,
                 color = when {
                     hasError -> c.destructive
                     item.enabled -> actionColor
                     else -> c.mutedForeground
                 },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             localizedError?.let { errText ->
                 Text(
@@ -538,11 +686,19 @@ internal fun CustomSiteListRow(
             }
         }
         QzyriumIconButton(
+            icon = Icons.Rounded.Edit,
+            contentDescription = tr("Редактировать", "Edit"),
+            tint = c.mutedForeground,
+            onClick = onEdit,
+            size = 36.dp,
+            iconSize = 17.dp,
+        )
+        QzyriumIconButton(
             icon = Icons.Rounded.DeleteOutline,
             contentDescription = tr("Удалить", "Remove"),
             tint = c.destructive,
             onClick = onRemove,
-            size = 40.dp,
+            size = 36.dp,
             iconSize = 17.dp,
         )
     }

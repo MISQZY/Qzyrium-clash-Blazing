@@ -7,6 +7,7 @@ import android.util.Log
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.CustomRuleItem
+import com.qzyrium.vpn.data.sanitizeLogLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -31,6 +32,85 @@ class MihomoProcessManager(private val context: Context) {
         private const val TAG = "MihomoProcessManager"
         private const val PID_FILE_NAME = "mihomo.pid"
         private val PID_TO_STRING_REGEX = Regex("""pid=(\d+)""")
+
+        internal fun buildCoreSettingsJson(settings: AppSettings): String {
+            val resolvedLogLevel = sanitizeLogLevel(settings.logLevel)
+            val obj = buildJsonObject {
+                putJsonObject("general") {
+                    put("language", settings.language)
+                    put("userAgent", settings.userAgent)
+                }
+                putJsonObject("kernel") {
+                    put("mode", settings.mode.wireValue)
+                    put("mixedPort", settings.mixedPort)
+                    put("controllerPort", settings.controllerPort)
+                    put("controllerSecret", NetworkClients.sessionControllerSecret)
+                    put("allowLan", settings.allowLan)
+                    put("ipv6", settings.ipv6)
+                    put("logLevel", resolvedLogLevel)
+                    put("mobilePowerSave", true)
+                    // On non-root Android, VpnService + HevTunBridge owns the TUN interface and forwards
+                    // all TCP/UDP/DNS traffic into Mihomo's local mixed-port.
+                    putJsonObject("tun") {
+                        put("enable", false)
+                        put("stack", "gvisor")
+                        put("autoRoute", false)
+                        put("strictRoute", false)
+                        put("mtu", 8500)
+                        put("ipv6", settings.ipv6)
+                    }
+                    if (settings.dnsOverrideEnabled) {
+                        putJsonObject("dns") {
+                            put("enable", true)
+                            put("listen", "127.0.0.1:1053")
+                            put("enhanced-mode", if (settings.dnsFakeIp) "fake-ip" else "redir-host")
+                            put("ipv6", settings.ipv6)
+                            putJsonArray("default-nameserver") {
+                                add("1.1.1.1")
+                                add("8.8.8.8")
+                            }
+                            putJsonArray("nameserver") {
+                                add("https://cloudflare-dns.com/dns-query")
+                                add("https://dns.google/dns-query")
+                            }
+                            putJsonArray("proxy-server-nameserver") {
+                                add("1.1.1.1")
+                                add("8.8.8.8")
+                            }
+                        }
+                    }
+                    if (settings.snifferOverrideEnabled) {
+                        putJsonObject("sniffer") {
+                            put("enable", settings.snifferEnabled)
+                            put("parse-pure-ip", true)
+                            put("override-destination", true)
+                            putJsonObject("sniff") {
+                                putJsonObject("HTTP") {
+                                    putJsonArray("ports") {
+                                        add(80)
+                                        add("8080-8880")
+                                    }
+                                    put("override-destination", true)
+                                }
+                                putJsonObject("TLS") {
+                                    putJsonArray("ports") {
+                                        add(443)
+                                        add(8443)
+                                    }
+                                }
+                                putJsonObject("QUIC") {
+                                    putJsonArray("ports") {
+                                        add(443)
+                                        add(8443)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return obj.toString()
+        }
     }
 
     private val lock = Any()
@@ -89,6 +169,7 @@ class MihomoProcessManager(private val context: Context) {
                 controllerPort = settings.controllerPort,
                 settingsJson = settingsJson,
                 customRulesJson = rulesJson,
+                logLevel = sanitizeLogLevel(settings.logLevel),
             )
 
             val configFile = File(runDir, "config.yaml")
@@ -307,83 +388,5 @@ class MihomoProcessManager(private val context: Context) {
                 Log.w(TAG, "Could not unpack bundled geo asset $assetName: ${it.message}")
             }
         }
-    }
-
-    private fun buildCoreSettingsJson(settings: AppSettings): String {
-        val obj = buildJsonObject {
-            putJsonObject("general") {
-                put("language", settings.language)
-                put("userAgent", settings.userAgent)
-            }
-            putJsonObject("kernel") {
-                put("mode", settings.mode.wireValue)
-                put("mixedPort", settings.mixedPort)
-                put("controllerPort", settings.controllerPort)
-                put("controllerSecret", NetworkClients.sessionControllerSecret)
-                put("allowLan", settings.allowLan)
-                put("ipv6", settings.ipv6)
-                put("logLevel", "warning")
-                put("mobilePowerSave", true)
-                // On non-root Android, VpnService + HevTunBridge owns the TUN interface and forwards
-                // all TCP/UDP/DNS traffic into Mihomo's local mixed-port.
-                putJsonObject("tun") {
-                    put("enable", false)
-                    put("stack", "gvisor")
-                    put("autoRoute", false)
-                    put("strictRoute", false)
-                    put("mtu", 8500)
-                    put("ipv6", settings.ipv6)
-                }
-                if (settings.dnsOverrideEnabled) {
-                    putJsonObject("dns") {
-                        put("enable", true)
-                        put("listen", "127.0.0.1:1053")
-                        put("enhanced-mode", if (settings.dnsFakeIp) "fake-ip" else "redir-host")
-                        put("ipv6", settings.ipv6)
-                        putJsonArray("default-nameserver") {
-                            add("1.1.1.1")
-                            add("8.8.8.8")
-                        }
-                        putJsonArray("nameserver") {
-                            add("https://cloudflare-dns.com/dns-query")
-                            add("https://dns.google/dns-query")
-                        }
-                        putJsonArray("proxy-server-nameserver") {
-                            add("1.1.1.1")
-                            add("8.8.8.8")
-                        }
-                    }
-                }
-                if (settings.snifferOverrideEnabled) {
-                    putJsonObject("sniffer") {
-                        put("enable", settings.snifferEnabled)
-                        put("parse-pure-ip", true)
-                        put("override-destination", true)
-                        putJsonObject("sniff") {
-                            putJsonObject("HTTP") {
-                                putJsonArray("ports") {
-                                    add(80)
-                                    add("8080-8880")
-                                }
-                                put("override-destination", true)
-                            }
-                            putJsonObject("TLS") {
-                                putJsonArray("ports") {
-                                    add(443)
-                                    add(8443)
-                                }
-                            }
-                            putJsonObject("QUIC") {
-                                putJsonArray("ports") {
-                                    add(443)
-                                    add(8443)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return obj.toString()
     }
 }

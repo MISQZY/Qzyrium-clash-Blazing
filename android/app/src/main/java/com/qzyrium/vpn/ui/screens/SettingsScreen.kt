@@ -4,6 +4,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -82,6 +86,8 @@ fun SettingsScreen(
     onSetDnsFakeIp: (Boolean) -> Unit,
     onSetSnifferOverride: (Boolean) -> Unit,
     onSetSnifferEnabled: (Boolean) -> Unit,
+    onSetLogLevel: (String) -> Unit,
+    onBuildActiveConfigPreview: suspend () -> Result<String>,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
     onDownloadGeo: (String) -> Unit,
     onExportBackup: () -> Unit,
@@ -158,6 +164,8 @@ fun SettingsScreen(
         onSetDnsFakeIp = onSetDnsFakeIp,
         onSetSnifferOverride = onSetSnifferOverride,
         onSetSnifferEnabled = onSetSnifferEnabled,
+        onSetLogLevel = onSetLogLevel,
+        onBuildActiveConfigPreview = onBuildActiveConfigPreview,
         onSaveNetworkPorts = onSaveNetworkPorts,
         onDownloadGeo = onDownloadGeo,
         onExportBackup = onExportBackup,
@@ -202,6 +210,8 @@ private fun SettingsScreenContent(
     onSetDnsFakeIp: (Boolean) -> Unit,
     onSetSnifferOverride: (Boolean) -> Unit,
     onSetSnifferEnabled: (Boolean) -> Unit,
+    onSetLogLevel: (String) -> Unit,
+    onBuildActiveConfigPreview: suspend () -> Result<String>,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
     onDownloadGeo: (String) -> Unit,
     onExportBackup: () -> Unit,
@@ -223,19 +233,12 @@ private fun SettingsScreenContent(
     var showPasteThemeDialog by remember { mutableStateOf(false) }
     var showTvPortsDialog by remember { mutableStateOf(false) }
     var showWhatsNewDialog by remember { mutableStateOf(false) }
+    var showConfigPreviewDialog by remember { mutableStateOf(false) }
     var pasteThemeJson by remember { mutableStateOf("") }
     var mixedPortText by remember(s.mixedPort) { mutableStateOf(s.mixedPort.toString()) }
     var ctrlPortText by remember(s.controllerPort) { mutableStateOf(s.controllerPort.toString()) }
     var delayUrlText by remember(s.delayTestUrl) { mutableStateOf(s.delayTestUrl) }
     var uaText by remember(s.userAgent) { mutableStateOf(s.userAgent) }
-
-    val mihomoCardState = remember(s, slice.coreVersion, slice.mihomoVersion) {
-        QzyriumUiState(
-            settings = s,
-            coreVersion = slice.coreVersion,
-            mihomoVersion = slice.mihomoVersion,
-        )
-    }
 
     val languageOptions = remember {
         listOf("ru" to "Русский", "en" to "English")
@@ -244,13 +247,40 @@ private fun SettingsScreenContent(
     val darkLbl = tr("Тёмная", "Dark")
     val lightLbl = tr("Светлая", "Light")
     val systemLbl = tr("Системная", "System")
-    val themeOptions = remember(slice.customThemes, darkLbl, lightLbl, systemLbl) {
+    val builtInGroupLbl = tr("Встроенные", "Built-in")
+    val darkGroupLbl = tr("Тёмные", "Dark")
+    val lightGroupLbl = tr("Светлые", "Light")
+    val themeOptionGroups = remember(
+        slice.customThemes,
+        darkLbl,
+        lightLbl,
+        systemLbl,
+        builtInGroupLbl,
+        darkGroupLbl,
+        lightGroupLbl,
+    ) {
         buildList {
-            add("dark" to darkLbl)
-            add("light" to lightLbl)
-            add("system" to systemLbl)
-            for (pack in slice.customThemes) {
-                add(pack.id to pack.name)
+            add(
+                SelectOptionGroup(
+                    header = builtInGroupLbl,
+                    options = listOf(
+                        SelectOptionItem("dark", darkLbl, Icons.Rounded.DarkMode),
+                        SelectOptionItem("light", lightLbl, Icons.Rounded.LightMode),
+                        SelectOptionItem("system", systemLbl, Icons.Rounded.Devices),
+                    ),
+                ),
+            )
+            val customDark = slice.customThemes
+                .filter { !it.mode.equals("light", ignoreCase = true) }
+                .map { SelectOptionItem(it.id, it.name, Icons.Rounded.DarkMode) }
+            if (customDark.isNotEmpty()) {
+                add(SelectOptionGroup(header = darkGroupLbl, options = customDark))
+            }
+            val customLight = slice.customThemes
+                .filter { it.mode.equals("light", ignoreCase = true) }
+                .map { SelectOptionItem(it.id, it.name, Icons.Rounded.LightMode) }
+            if (customLight.isNotEmpty()) {
+                add(SelectOptionGroup(header = lightGroupLbl, options = customLight))
             }
         }
     }
@@ -289,7 +319,7 @@ private fun SettingsScreenContent(
                 customThemesExpanded = customThemesExpanded,
                 onToggleCustomThemesExpanded = { customThemesExpanded = !customThemesExpanded },
                 languageOptions = languageOptions,
-                themeOptions = themeOptions,
+                themeOptionGroups = themeOptionGroups,
                 onSetLanguage = onSetLanguage,
                 onSelectThemeId = onSelectThemeId,
                 onSelectAppIcon = onSelectAppIcon,
@@ -360,7 +390,9 @@ private fun SettingsScreenContent(
         // 6. Collapsible: Mihomo Core Info, Ports & Latency Test
         item(key = "settings-ports", contentType = "settings-ports") {
             SettingsMihomoCoreCard(
-                state = mihomoCardState,
+                settings = s,
+                coreVersion = slice.coreVersion,
+                mihomoVersion = slice.mihomoVersion,
                 hevAvailable = hevAvailable,
                 isTv = isTv,
                 expanded = corePortsExpanded,
@@ -373,6 +405,8 @@ private fun SettingsScreenContent(
                 onCtrlPortTextChange = { ctrlPortText = it },
                 onDelayUrlTextChange = { delayUrlText = it },
                 onUaTextChange = { uaText = it },
+                onSetLogLevel = onSetLogLevel,
+                onOpenConfigPreview = { showConfigPreviewDialog = true },
                 onOpenTvPortsDialog = {
                     mixedPortText = s.mixedPort.toString()
                     ctrlPortText = s.controllerPort.toString()
@@ -429,6 +463,13 @@ private fun SettingsScreenContent(
             updateVersion = slice.appUpdateVersion,
             updateNotes = slice.appUpdateNotes,
             onDismiss = { showWhatsNewDialog = false },
+        )
+    }
+
+    if (showConfigPreviewDialog) {
+        RenderedConfigPreviewDialog(
+            onLoadConfig = onBuildActiveConfigPreview,
+            onDismiss = { showConfigPreviewDialog = false },
         )
     }
 }

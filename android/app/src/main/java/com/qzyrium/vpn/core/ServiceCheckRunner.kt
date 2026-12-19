@@ -5,6 +5,7 @@ import com.qzyrium.vpn.ServiceCheckContentMatcherDto
 import com.qzyrium.vpn.ServiceCheckTargetDto
 import com.qzyrium.vpn.data.ExitIpInfo
 import com.qzyrium.vpn.data.ServiceCheckResultItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.Locale
@@ -141,19 +143,48 @@ object ServiceCheckRunner {
         )
     }
 
-    private fun loadGeocheckTargets(): List<ServiceCheckTarget> {
-        val nativeTargets = NativeCore.safeServiceCheckPresets()?.geocheck
+    /** Fallback connectivity endpoints used only when `libqzyrium_mobile.so` is unavailable. */
+    private val FALLBACK_DEFAULT_TARGETS: List<ServiceCheckTarget> = listOf(
+        httpTarget("cloudflare", "Cloudflare", "https://cp.cloudflare.com/generate_204", "204"),
+        httpTarget("google", "Google", "https://www.gstatic.com/generate_204", "204"),
+        httpTarget("github", "GitHub", "https://github.com/robots.txt", "200-399"),
+        httpTarget("youtube", "YouTube", "https://www.youtube.com/generate_204", "204"),
+        httpTarget("telegram-default", "Telegram", "https://web.telegram.org/", "200-399"),
+        httpTarget("discord", "Discord", "https://discord.com/api/v10/gateway", "200-399"),
+        httpTarget("openai", "OpenAI", "https://api.openai.com/v1/models", "200-499"),
+    )
+
+    private val DATACENTER_KEYWORDS = listOf(
+        "amazon", "aws", "google cloud", "microsoft", "azure", "digitalocean",
+        "hetzner", "ovh", "vultr", "linode", "akamai", "cloudflare", "oracle",
+        "choopa", "m247", "datacamp", "hosting", "server", "cloud", "vps",
+    )
+
+    private fun loadTargets(presetGroup: String): List<ServiceCheckTarget> {
+        val presets = NativeCore.safeServiceCheckPresets()
+        val nativeTargets = if (presetGroup.equals("default", ignoreCase = true)) {
+            presets?.default
+        } else {
+            presets?.geocheck
+        }
         if (!nativeTargets.isNullOrEmpty()) {
             return nativeTargets.map { it.toTarget() }
         }
-        return FALLBACK_GEOCHECK_TARGETS
+        return if (presetGroup.equals("default", ignoreCase = true)) {
+            FALLBACK_DEFAULT_TARGETS
+        } else {
+            FALLBACK_GEOCHECK_TARGETS
+        }
     }
 
-    suspend fun runChecks(mixedPort: Int): Pair<ExitIpInfo?, List<ServiceCheckResultItem>> =
+    suspend fun runChecks(
+        mixedPort: Int,
+        presetGroup: String = "geocheck",
+    ): Pair<ExitIpInfo?, List<ServiceCheckResultItem>> =
         withContext(Dispatchers.IO) {
             val followClient = NetworkClients.withLocalProxy(checkBaseClient, mixedPort)
             val noRedirectClient = NetworkClients.withLocalProxy(checkNoRedirectClient, mixedPort)
-            val targets = loadGeocheckTargets()
+            val targets = loadTargets(presetGroup)
 
             coroutineScope {
                 val ipDeferred = async { fetchExitIp(followClient) }
@@ -174,12 +205,12 @@ object ServiceCheckRunner {
             }
         }
 
-    private fun fetchExitIp(client: OkHttpClient): ExitIpInfo? = runCatching {
+    private suspend fun fetchExitIp(client: OkHttpClient): ExitIpInfo? = try {
         val req = Request.Builder()
             .url("https://ipwho.is/")
             .header("User-Agent", UA)
             .build()
-        client.newCall(req).execute().use { resp ->
+        client.newCall(req).awaitResponse().use { resp ->
             if (!resp.isSuccessful) return@use null
             val body = resp.peekBody(MAX_SNIPPET_BYTES).string()
             val obj = JsonFormats.Default.decodeFromString<JsonObject>(body)
@@ -192,10 +223,32 @@ object ServiceCheckRunner {
                 ?.uppercase(Locale.US)
                 .orEmpty()
             val city = (obj["city"] as? JsonPrimitive)?.contentOrNull.orEmpty()
-            val isp = ((obj["connection"] as? JsonObject)?.get("isp") as? JsonPrimitive)?.contentOrNull.orEmpty()
-            ExitIpInfo(ip = ip, country = country, countryCode = code, city = city, isp = isp)
+            val connObj = obj["connection"] as? JsonObject
+            val isp = (connObj?.get("isp") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val org = (connObj?.get("org") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val asnNum = (connObj?.get("asn") as? JsonPrimitive)?.longOrNull
+            val asn = asnNum?.takeIf { it > 0L }?.let { "AS$it" }.orEmpty()
+            val combined = "${org.lowercase(Locale.US)} ${isp.lowercase(Locale.US)}".trim()
+            val ipType = when {
+                combined.isEmpty() -> ""
+                DATACENTER_KEYWORDS.any { combined.contains(it) } -> "datacenter"
+                else -> "residential"
+            }
+            ExitIpInfo(
+                ip = ip,
+                country = country,
+                countryCode = code,
+                city = city,
+                isp = isp,
+                asn = asn,
+                ipType = ipType,
+            )
         }
-    }.getOrNull()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        null
+    }
 
     private fun detectRegionFromResponse(target: ServiceCheckTarget, snippet: String, finalUrl: String): String {
         if (target.preset == ServiceCheckPreset.CHATGPT) {
@@ -227,15 +280,19 @@ object ServiceCheckRunner {
             }
         }
 
-    private fun probeNetflixOriginals(followClient: OkHttpClient): Boolean = runCatching {
+    private suspend fun probeNetflixOriginals(followClient: OkHttpClient): Boolean = try {
         val origReq = Request.Builder()
             .url(NETFLIX_ORIGINALS_PROBE_URL)
             .header("User-Agent", UA)
             .build()
-        followClient.newCall(origReq).execute().use { it.code == 200 }
-    }.getOrDefault(false)
+        followClient.newCall(origReq).awaitResponse().use { it.code == 200 }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        false
+    }
 
-    private fun classifyResponse(
+    private suspend fun classifyResponse(
         followClient: OkHttpClient,
         target: ServiceCheckTarget,
         code: Int,
@@ -283,22 +340,28 @@ object ServiceCheckRunner {
         return fallback to detectedRegion
     }
 
-    private fun checkTarget(
+    private suspend fun checkTarget(
         client: OkHttpClient,
         followClient: OkHttpClient,
         target: ServiceCheckTarget,
     ): ServiceCheckResultItem {
         val start = System.currentTimeMillis()
-        return runCatching {
+        return try {
             val req = Request.Builder()
                 .url(target.url)
                 .header("User-Agent", UA)
                 .build()
-            client.newCall(req).execute().use { resp ->
+            client.newCall(req).awaitResponse().use { resp ->
                 val elapsed = System.currentTimeMillis() - start
                 val code = resp.code
                 val finalUrl = resp.request.url.toString()
-                val snippet = runCatching { resp.peekBody(MAX_SNIPPET_BYTES).string() }.getOrDefault("")
+                val snippet = try {
+                    resp.peekBody(MAX_SNIPPET_BYTES).string()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    ""
+                }
                 val detectedRegion = detectRegionFromResponse(target, snippet, finalUrl)
                 val (classified, region) = classifyResponse(
                     followClient = followClient,
@@ -319,7 +382,9 @@ object ServiceCheckRunner {
                     latencyMs = elapsed,
                 )
             }
-        }.getOrElse { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
             ServiceCheckResultItem(
                 id = target.id,
                 name = target.name,

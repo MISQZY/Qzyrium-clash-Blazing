@@ -1,0 +1,256 @@
+package com.qzyrium.vpn.core
+
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.Base64
+
+class SafeImageLoaderTest {
+
+    private val dummyClient = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    @Test
+    fun blocksLocalhostAndTrailingDotsAndIp6Aliases() {
+        val blocked = listOf(
+            "",
+            "   ",
+            "localhost",
+            "LOCALHOST",
+            "localhost.",
+            "localhost..",
+            "sub.localhost",
+            "sub.localhost.",
+            "printer.local",
+            "printer.local.",
+            "my.printer.local..",
+            "ip6-localhost",
+            "ip6-localhost.",
+            "ip6-loopback",
+            "ip6-loopback.",
+            "host.ip6-localhost",
+        )
+        for (host in blocked) {
+            assertTrue("Expected blocked host: '$host'", SafeImageLoader.isBlockedHostSyntax(host))
+        }
+    }
+
+    @Test
+    fun blocksPrivateLoopbackCgnatLinkLocalIpv4Literals() {
+        val blockedIps = listOf(
+            "0.0.0.0",
+            "0.1.2.3",
+            "10.0.0.1",
+            "10.255.255.255",
+            "100.64.0.1",
+            "100.127.255.254",
+            "127.0.0.1",
+            "127.0.0.1.",
+            "127.255.255.254",
+            "169.254.169.254",
+            "172.16.0.1",
+            "172.31.255.254",
+            "192.0.0.1",
+            "192.0.2.1",
+            "192.168.0.1",
+            "192.168.1.254",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+        )
+        for (ip in blockedIps) {
+            assertTrue("Expected blocked IPv4: $ip", SafeImageLoader.isBlockedHostSyntax(ip))
+        }
+    }
+
+    @Test
+    fun blocksNonCanonicalHexOctalIntegerIpv4Literals() {
+        val nonCanonical = listOf(
+            "0x7f000001",
+            "0X7F000001",
+            "0x7f.0.0.1",
+            "0x7f.0x0.0x0.0x1",
+            "0177.0.0.1",
+            "0177.00.00.01",
+            "017700000001",
+            "2130706433",
+            "167772161",
+            "127.1",
+            "127.0.1",
+            "10.1",
+            "192.168.1",
+            "012.0.0.1",
+            "300.1.1.1",
+        )
+        for (host in nonCanonical) {
+            assertTrue(
+                "Expected non-canonical IPv4 literal to be blocked: $host",
+                SafeImageLoader.isBlockedHostSyntax(host),
+            )
+        }
+    }
+
+    @Test
+    fun blocksIpv6LoopbackUlaLinkLocalAndIpv4Mapped() {
+        val blockedIpv6 = listOf(
+            "::1",
+            "[::1]",
+            "::",
+            "[::]",
+            "fc00::1",
+            "[fd12:3456:789a::1]",
+            "fe80::1",
+            "[fe80::1%eth0]",
+            "ff02::1",
+            "::ffff:127.0.0.1",
+            "[::ffff:127.0.0.1]",
+            "::ffff:10.0.0.1",
+            "::ffff:192.168.1.1",
+            "::ffff:100.64.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:7f00:1",
+        )
+        for (ip in blockedIpv6) {
+            assertTrue("Expected blocked IPv6: $ip", SafeImageLoader.isBlockedHostSyntax(ip))
+        }
+    }
+
+    @Test
+    fun allowsValidPublicHostsAndPublicIps() {
+        val allowed = listOf(
+            "example.com",
+            "cdn.example.com.",
+            "123.example.com",
+            "0x12.example.org",
+            "1.1.1.1",
+            "8.8.8.8",
+            "100.63.255.254",
+            "100.128.0.1",
+            "172.15.255.255",
+            "172.32.0.1",
+            "2606:4700:4700::1111",
+            "[2606:4700:4700::1111]",
+            "::ffff:8.8.8.8",
+        )
+        for (host in allowed) {
+            assertFalse("Expected valid public host to be allowed: $host", SafeImageLoader.isBlockedHostSyntax(host))
+        }
+    }
+
+    @Test
+    fun base64DataImageDecodingRespectsBoundsAndPrefix() {
+        val payload = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val b64 = Base64.getEncoder().encodeToString(payload)
+        val dataUri = "data:image/png;base64,$b64"
+
+        val decoded = SafeImageLoader.decodeBase64DataImage(dataUri, maxBytes = 64)
+        assertNotNull(decoded)
+        assertArrayEquals(payload, decoded)
+
+        // Exceeding maxBytes is rejected
+        assertNull(SafeImageLoader.decodeBase64DataImage(dataUri, maxBytes = payload.size - 1))
+        // Non-image data URI is rejected
+        assertNull(SafeImageLoader.decodeBase64DataImage("data:text/html;base64,$b64", maxBytes = 64))
+        // Missing base64 marker is rejected
+        assertNull(SafeImageLoader.decodeBase64DataImage("data:image/png,$b64", maxBytes = 64))
+        // Oversized base64 string rejected before decode
+        val huge = "data:image/png;base64," + "A".repeat(400)
+        assertNull(SafeImageLoader.decodeBase64DataImage(huge, maxBytes = 100))
+    }
+
+    @Test
+    fun fetchHttpsResultDistinguishesPolicyBlockFromNetworkError() {
+        // 1. Plain HTTP -> BlockedByPolicy
+        val httpRes = SafeImageLoader.fetchHttpsResult(
+            client = dummyClient,
+            initialUrl = "http://example.com/logo.png",
+            maxBytes = 1024,
+            checkDnsLocally = true,
+        )
+        assertTrue("Expected BlockedByPolicy for http://", httpRes is SafeFetchResult.BlockedByPolicy)
+
+        // 2. Blocked host syntax (trailing dot localhost) -> BlockedByPolicy
+        val localhostRes = SafeImageLoader.fetchHttpsResult(
+            client = dummyClient,
+            initialUrl = "https://localhost./logo.png",
+            maxBytes = 1024,
+            checkDnsLocally = true,
+        )
+        assertTrue("Expected BlockedByPolicy for localhost.", localhostRes is SafeFetchResult.BlockedByPolicy)
+
+        // 3. Hex IP literal -> BlockedByPolicy
+        val hexRes = SafeImageLoader.fetchHttpsResult(
+            client = dummyClient,
+            initialUrl = "https://0x7f000001/logo.png",
+            maxBytes = 1024,
+            checkDnsLocally = false,
+        )
+        assertTrue("Expected BlockedByPolicy for hex IP", hexRes is SafeFetchResult.BlockedByPolicy)
+
+        // 4. Public-looking hostname resolving to private/loopback IP (DNS rebinding / nip.io) -> BlockedByPolicy
+        val dnsPrivateRes = SafeImageLoader.fetchHttpsResult(
+            client = dummyClient,
+            initialUrl = "https://127.0.0.1.nip.io/logo.png",
+            maxBytes = 1024,
+            checkDnsLocally = true,
+            resolver = { arrayOf(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))) },
+        )
+        assertTrue(
+            "Expected BlockedByPolicy when DNS resolves to 127.0.0.1, got $dnsPrivateRes",
+            dnsPrivateRes is SafeFetchResult.BlockedByPolicy,
+        )
+
+        // 5. Mixed public + private DNS answer -> BlockedByPolicy
+        val dnsMixedRes = SafeImageLoader.fetchHttpsResult(
+            client = dummyClient,
+            initialUrl = "https://dual.example.com/logo.png",
+            maxBytes = 1024,
+            checkDnsLocally = true,
+            resolver = {
+                arrayOf(
+                    InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)),
+                    InetAddress.getByAddress(byteArrayOf(10, 0, 0, 5)),
+                )
+            },
+        )
+        assertTrue(
+            "Expected BlockedByPolicy when any resolved IP is private",
+            dnsMixedRes is SafeFetchResult.BlockedByPolicy,
+        )
+
+        // 6. Transient DNS failure (UnknownHostException) -> NetworkError (eligible for proxy fallback)
+        val dnsOfflineRes = SafeImageLoader.fetchHttpsResult(
+            client = dummyClient,
+            initialUrl = "https://cdn.example.com/logo.png",
+            maxBytes = 1024,
+            checkDnsLocally = true,
+            resolver = { throw UnknownHostException("Unable to resolve host") },
+        )
+        assertTrue(
+            "Expected NetworkError on transient DNS failure, got $dnsOfflineRes",
+            dnsOfflineRes is SafeFetchResult.NetworkError,
+        )
+    }
+
+    @Test
+    fun isBlockedAddressCoversIpv4MappedIpv6() {
+        val mappedPrivate = InetAddress.getByAddress(
+            byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 100, 64, 1, 2),
+        )
+        val mappedPublic = InetAddress.getByAddress(
+            byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 1, 1, 1, 1),
+        )
+        assertTrue(SafeImageLoader.isBlockedAddress(mappedPrivate))
+        assertFalse(SafeImageLoader.isBlockedAddress(mappedPublic))
+        assertEquals(32, SafeImageLoader.sha256CacheKey("https://example.com/a.png").length)
+    }
+}

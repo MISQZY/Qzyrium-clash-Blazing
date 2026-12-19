@@ -7,12 +7,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -28,7 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.data.AppSettings
-import com.qzyrium.vpn.ui.QzyriumUiState
+import com.qzyrium.vpn.data.sanitizeLogLevel
 import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
@@ -38,7 +48,9 @@ import com.qzyrium.vpn.ui.theme.tr
 
 @Composable
 internal fun SettingsMihomoCoreCard(
-    state: QzyriumUiState,
+    settings: AppSettings,
+    coreVersion: String,
+    mihomoVersion: String?,
     hevAvailable: Boolean,
     isTv: Boolean,
     expanded: Boolean,
@@ -51,16 +63,29 @@ internal fun SettingsMihomoCoreCard(
     onCtrlPortTextChange: (String) -> Unit,
     onDelayUrlTextChange: (String) -> Unit,
     onUaTextChange: (String) -> Unit,
+    onSetLogLevel: (String) -> Unit,
+    onOpenConfigPreview: () -> Unit,
     onOpenTvPortsDialog: () -> Unit,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
 ) {
     val c = LocalQzyriumColors.current
-    val s = state.settings
-    val coreLabel = state.mihomoVersion ?: "Mihomo · ${if (hevAvailable) "hev-socks5" else "TUN"}"
+    val s = settings
+    val coreLabel = mihomoVersion ?: "Mihomo · ${if (hevAvailable) "hev-socks5" else "TUN"}"
+    val currentLogLevel = sanitizeLogLevel(s.logLevel)
+    val logLevelOptions = remember {
+        listOf(
+            "silent" to "Silent",
+            "error" to "Error",
+            "warning" to "Warning",
+            "info" to "Info",
+            "debug" to "Debug",
+        )
+    }
+
     CollapsibleSettingsGroupCard(
         iconRes = R.drawable.ic_tabler_cpu,
         title = tr("Ядро Mihomo и порты", "Mihomo Core & Ports"),
-        summary = "Mixed :${s.mixedPort} · API :${s.controllerPort}",
+        summary = "Mixed :${s.mixedPort} · API :${s.controllerPort} · $currentLogLevel",
         expanded = expanded,
         onToggle = onToggleExpanded,
     ) {
@@ -87,7 +112,7 @@ internal fun SettingsMihomoCoreCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${tr("ядро", "core")} ${state.coreVersion.ifBlank { "…" }} · ${s.userAgent}",
+                    text = "${tr("ядро", "core")} ${coreVersion.ifBlank { "…" }} · ${s.userAgent}",
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                     color = c.mutedForeground,
@@ -102,6 +127,19 @@ internal fun SettingsMihomoCoreCard(
             )
         }
 
+        Spacer(Modifier.height(12.dp))
+
+        DesktopSelectSettingRow(
+            title = tr("Уровень логов", "Log Level"),
+            hint = tr(
+                "Детализация логов ядра (info показывает маршрутизацию соединений)",
+                "Core log verbosity (info includes connection routing logs)",
+            ),
+            selectedId = currentLogLevel,
+            options = logLevelOptions,
+            onSelect = onSetLogLevel,
+        )
+
         Spacer(Modifier.height(10.dp))
 
         if (isTv) {
@@ -109,6 +147,14 @@ internal fun SettingsMihomoCoreCard(
                 label = tr("Изменить порты и параметры", "Edit Ports & Parameters"),
                 active = false,
                 onClick = onOpenTvPortsDialog,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            QzyriumFocusableChip(
+                label = tr("Просмотр итоговой конфигурации", "Rendered Config Preview"),
+                icon = Icons.Rounded.Code,
+                active = false,
+                onClick = onOpenConfigPreview,
                 modifier = Modifier.fillMaxWidth(),
             )
         } else {
@@ -124,18 +170,124 @@ internal fun SettingsMihomoCoreCard(
                 fieldSpacing = 8.dp,
             )
             Spacer(Modifier.height(10.dp))
-            QzyriumFocusableChip(
-                label = tr("Сохранить параметры", "Save Network Settings"),
-                active = true,
-                onClick = {
-                    onSaveNetworkPorts(
-                        mixedPortText.toIntOrNull() ?: -1,
-                        ctrlPortText.toIntOrNull() ?: -1,
-                        delayUrlText,
-                        uaText,
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item(key = "save-ports") {
+                    QzyriumFocusableChip(
+                        label = tr("Сохранить параметры", "Save Network Settings"),
+                        active = true,
+                        onClick = {
+                            onSaveNetworkPorts(
+                                mixedPortText.toIntOrNull() ?: -1,
+                                ctrlPortText.toIntOrNull() ?: -1,
+                                delayUrlText,
+                                uaText,
+                            )
+                        },
                     )
-                },
-            )
+                }
+                item(key = "preview-config") {
+                    QzyriumFocusableChip(
+                        label = tr("Итоговый конфиг", "Config Preview"),
+                        icon = Icons.Rounded.Code,
+                        active = false,
+                        onClick = onOpenConfigPreview,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RenderedConfigPreviewDialog(
+    onLoadConfig: suspend () -> Result<String>,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    val clipboard = LocalClipboardManager.current
+    var loading by remember { mutableStateOf(true) }
+    var yamlText by remember { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        onLoadConfig()
+            .onSuccess { yaml ->
+                yamlText = yaml
+                errorText = null
+            }
+            .onFailure { err ->
+                yamlText = null
+                errorText = err.message ?: "Failed to render configuration"
+            }
+        loading = false
+    }
+
+    QzyriumModalDialog(
+        title = tr("Итоговая конфигурация", "Rendered Config Preview"),
+        onDismiss = onDismiss,
+        maxWidth = 580.dp,
+        scrollable = false,
+    ) {
+        when {
+            loading -> {
+                Text(
+                    text = tr("Генерация конфигурации…", "Rendering active configuration…"),
+                    fontSize = 14.sp,
+                    color = c.mutedForeground,
+                )
+            }
+            errorText != null -> {
+                Text(
+                    text = errorText!!,
+                    fontSize = 14.sp,
+                    color = c.destructive,
+                )
+            }
+            else -> {
+                val rendered = yamlText.orEmpty()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = tr(
+                            "${rendered.lineSequence().count()} строк",
+                            "${rendered.lineSequence().count()} lines",
+                        ),
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.mutedForeground,
+                    )
+                    QzyriumFocusableChip(
+                        label = if (copied) tr("Скопировано", "Copied") else tr("Копировать YAML", "Copy YAML"),
+                        icon = Icons.Rounded.ContentCopy,
+                        active = copied,
+                        onClick = {
+                            clipboard.setText(AnnotatedString(rendered))
+                            copied = true
+                        },
+                    )
+                }
+                SelectionContainer {
+                    Text(
+                        text = rendered,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.foreground,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 160.dp, max = 380.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.muted.copy(alpha = 0.45f))
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    )
+                }
+            }
         }
     }
 }

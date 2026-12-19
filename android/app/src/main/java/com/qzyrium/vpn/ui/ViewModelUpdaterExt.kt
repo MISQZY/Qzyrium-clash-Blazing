@@ -8,7 +8,11 @@ import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.FileIoUtils
 import com.qzyrium.vpn.core.NetworkClients
+import com.qzyrium.vpn.core.awaitResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -184,6 +188,8 @@ internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate(
             withContext(Dispatchers.Main) {
                 onReadyToInstall(apkFile)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (err: Throwable) {
             Log.w(TAG, "APK download failed: ${err.message}", err)
             showToast(
@@ -209,7 +215,7 @@ private fun isAllowedUpdateUrl(url: String): Boolean {
         parsed.host.trimEnd('.').lowercase(Locale.US) in ALLOWED_UPDATE_HOSTS
 }
 
-private fun QzyriumViewModel.downloadVerifiedApk(downloadUrl: String, expectedSha256: String): File {
+private suspend fun QzyriumViewModel.downloadVerifiedApk(downloadUrl: String, expectedSha256: String): File {
     require(SHA256_HEX_REGEX.matches(expectedSha256)) { "Missing or invalid SHA-256 checksum" }
     require(isAllowedUpdateUrl(downloadUrl)) { "Untrusted installer download host" }
     val rawName = downloadUrl.substringAfterLast('/').substringBefore('?').ifBlank { "qzyrium-update.apk" }
@@ -253,7 +259,7 @@ private fun QzyriumViewModel.downloadVerifiedApk(downloadUrl: String, expectedSh
     val maxBytes = 250L * 1024L * 1024L
     val digest = MessageDigest.getInstance("SHA-256")
     try {
-        dlClient.newCall(req).execute().use { resp ->
+        dlClient.newCall(req).awaitResponse().use { resp ->
             require(resp.isSuccessful) { "HTTP ${resp.code}" }
             val body = resp.body ?: error("Empty installer body")
             val total = body.contentLength()
@@ -264,6 +270,7 @@ private fun QzyriumViewModel.downloadVerifiedApk(downloadUrl: String, expectedSh
                 FileOutputStream(partFile).use { output ->
                     val buf = ByteArray(32 * 1024)
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val n = input.read(buf)
                         if (n < 0) break
                         downloaded += n

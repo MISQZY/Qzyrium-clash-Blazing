@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -28,12 +29,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.InstalledAppItem
 import com.qzyrium.vpn.data.SplitTunnelMode
+import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DesktopTextField
+import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
+import com.qzyrium.vpn.ui.components.QzyriumSectionLabel
+import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
@@ -41,72 +47,278 @@ import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 
+private val RULE_TYPE_CHOICES = listOf(
+    "AUTO",
+    "DOMAIN-SUFFIX",
+    "DOMAIN",
+    "DOMAIN-KEYWORD",
+    "DOMAIN-REGEX",
+    "IP-CIDR",
+    "IP-CIDR6",
+    "GEOIP",
+    "GEOSITE",
+    "DST-PORT",
+    "PROCESS-NAME",
+    "RULE-SET",
+    "MATCH",
+)
+
+private fun buildRuleTargets(
+    primaryProxyTarget: String,
+    groupNames: List<String>,
+    currentTarget: String? = null,
+): List<String> = buildList {
+    add("DIRECT")
+    add("REJECT")
+    add("REJECT-DROP")
+    if (primaryProxyTarget.isNotBlank() && primaryProxyTarget !in this) {
+        add(primaryProxyTarget)
+    }
+    for (g in groupNames) {
+        val name = g.trim()
+        if (name.isNotEmpty() && name !in this) add(name)
+    }
+    val cur = currentTarget?.trim().orEmpty()
+    if (cur.isNotEmpty() && cur !in this) add(cur)
+}
+
 @Composable
 internal fun AddSiteRuleDialog(
-    state: QzyriumUiState,
+    hasActiveProfile: Boolean,
+    isRu: Boolean,
     primaryProxyTarget: String,
-    siteInput: String,
-    siteError: String?,
-    siteAction: RuleActionChoice,
-    onSiteInputChange: (String) -> Unit,
-    onSiteErrorChange: (String?) -> Unit,
-    onSiteActionChange: (RuleActionChoice) -> Unit,
+    proxyGroupNames: List<String>,
+    editingRule: CustomRuleItem? = null,
     onAddRule: (action: String, ruleType: String, payload: String, target: String) -> Boolean,
+    onUpdateRule: (ruleId: String, ruleType: String, payload: String, target: String, position: String) -> Boolean,
     onDismiss: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    val emptyMsg = tr("Введите домен или IP/подсеть", "Enter a domain or IP/CIDR")
-    val invalidMsg = tr("Некорректное значение правила", "Invalid domain or IP/CIDR")
+    val isEditing = editingRule != null
+    val initialType = editingRule?.type?.uppercase()?.takeIf { it.isNotBlank() } ?: "AUTO"
+    val initialTarget = editingRule?.proxy?.takeIf { it.isNotBlank() } ?: "DIRECT"
+    val initialPosition = if (editingRule?.position.equals("bottom", ignoreCase = true)) "bottom" else "top"
+
+    var selectedType by remember(editingRule?.id) { mutableStateOf(initialType) }
+    var payloadInput by remember(editingRule?.id) { mutableStateOf(editingRule?.payload.orEmpty()) }
+    var selectedTarget by remember(editingRule?.id) { mutableStateOf(initialTarget) }
+    var selectedPosition by remember(editingRule?.id) { mutableStateOf(initialPosition) }
+    var siteError by remember(editingRule?.id) { mutableStateOf<String?>(null) }
+
+    val availableTypes = remember(isEditing, initialType) {
+        val base = if (isEditing) RULE_TYPE_CHOICES.filterNot { it == "AUTO" } else RULE_TYPE_CHOICES
+        if (initialType !in base && initialType != "AUTO") listOf(initialType) + base else base
+    }
+    val targetOptions = remember(primaryProxyTarget, proxyGroupNames, initialTarget) {
+        buildRuleTargets(primaryProxyTarget, proxyGroupNames, initialTarget)
+    }
+
+    val emptyMsg = tr("Введите значение правила", "Enter a rule value")
+    val invalidMsg = tr("Некорректное значение правила", "Invalid rule value")
     val noProfileMsg = tr("Сначала добавьте профиль подписки", "Add a subscription profile first")
+    val isMatch = selectedType == "MATCH"
+
+    val placeholderText = when (selectedType) {
+        "DOMAIN" -> "www.example.com"
+        "DOMAIN-SUFFIX" -> "example.com"
+        "DOMAIN-KEYWORD" -> "google"
+        "DOMAIN-REGEX" -> "^.*\\.example\\.com$"
+        "IP-CIDR" -> "192.168.1.0/24"
+        "IP-CIDR6" -> "2001:db8::/32"
+        "GEOIP" -> "RU / LAN / US"
+        "GEOSITE" -> "youtube / openai"
+        "DST-PORT" -> "443 / 8000-9000"
+        "PROCESS-NAME" -> "com.example.app"
+        "RULE-SET" -> "provider-name"
+        "MATCH" -> ""
+        else -> "example.com / 192.168.1.0/24"
+    }
 
     QzyriumModalDialog(
-        title = tr("Добавить сайт", "Add Site Rule"),
+        title = if (isEditing) {
+            tr("Редактировать правило", "Edit Rule")
+        } else {
+            tr("Добавить правило", "Add Rule")
+        },
         onDismiss = onDismiss,
         primaryActionLabel = tr("Сохранить", "Save"),
         onPrimaryAction = {
-            val (ruleType, cleanedPayload) = classifyHostToRule(siteInput)
-            if (cleanedPayload.isBlank()) {
-                onSiteErrorChange(emptyMsg)
-            } else if (state.activeProfile == null) {
-                onSiteErrorChange(noProfileMsg)
+            if (!hasActiveProfile) {
+                siteError = noProfileMsg
+                return@QzyriumModalDialog
+            }
+            val (resolvedType, resolvedPayload) = if (selectedType == "AUTO") {
+                classifyHostToRule(payloadInput)
+            } else if (selectedType == "MATCH") {
+                "MATCH" to ""
             } else {
-                val target = siteAction.resolveTarget(primaryProxyTarget)
-                if (onAddRule("prepend", ruleType, cleanedPayload, target)) {
-                    onDismiss()
-                } else {
-                    val (_, nativeErr) = NativeCore.safeValidateRule(ruleType, cleanedPayload)
-                    val isRu = state.settings.language.equals("ru", ignoreCase = true)
-                    onSiteErrorChange(nativeErr?.let { NativeCore.localizeCoreError(it, isRu) } ?: invalidMsg)
-                }
+                selectedType to payloadInput.trim()
+            }
+            if (resolvedType != "MATCH" && resolvedPayload.isBlank()) {
+                siteError = emptyMsg
+                return@QzyriumModalDialog
+            }
+            val (valid, nativeErr) = NativeCore.safeValidateRule(resolvedType, resolvedPayload)
+            if (!valid) {
+                siteError = nativeErr?.let { NativeCore.localizeCoreError(it, isRu) } ?: invalidMsg
+                return@QzyriumModalDialog
+            }
+            val ok = if (editingRule != null) {
+                onUpdateRule(editingRule.id, resolvedType, resolvedPayload, selectedTarget, selectedPosition)
+            } else {
+                val action = if (selectedPosition == "bottom") "append" else "prepend"
+                onAddRule(action, resolvedType, resolvedPayload, selectedTarget)
+            }
+            if (ok) {
+                onDismiss()
+            } else {
+                siteError = invalidMsg
             }
         },
+        maxWidth = 520.dp,
     ) {
-        DesktopTextField(
-            value = siteInput,
-            onValueChange = {
-                onSiteInputChange(it)
-                onSiteErrorChange(null)
-            },
-            label = tr("Домен или IP-адрес", "Domain or IP address"),
-            placeholder = "example.com / 192.168.1.0/24",
-            monospace = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        QzyriumSectionLabel(title = tr("ТИП ПРАВИЛА", "RULE TYPE"))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(availableTypes, key = { it }) { rt ->
+                QzyriumFocusableChip(
+                    label = if (rt == "AUTO") tr("Авто", "Auto") else rt,
+                    active = selectedType == rt,
+                    onClick = {
+                        selectedType = rt
+                        siteError = null
+                    },
+                )
+            }
+        }
+
+        if (!isMatch) {
+            DesktopTextField(
+                value = payloadInput,
+                onValueChange = {
+                    payloadInput = it
+                    siteError = null
+                },
+                label = tr("Значение правила", "Rule payload"),
+                placeholder = placeholderText,
+                monospace = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         siteError?.let { err ->
             Text(text = err, fontSize = 14.sp, color = c.destructive)
         }
-        RuleActionPicker(
-            selected = siteAction,
-            onSelect = onSiteActionChange,
-        )
-        Text(
-            text = tr(
-                "Поддомены учитываются автоматически (например, google.com включает *.google.com).",
-                "Subdomains are matched automatically (e.g. google.com includes *.google.com).",
+
+        QzyriumSectionLabel(title = tr("ЦЕЛЕВАЯ ГРУППА / ДЕЙСТВИЕ", "TARGET GROUP / ACTION"))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(targetOptions, key = { it }) { target ->
+                val accent = when (target.uppercase()) {
+                    "DIRECT" -> c.success
+                    "REJECT", "REJECT-DROP" -> c.destructive
+                    else -> c.primary
+                }
+                val label = when (target.uppercase()) {
+                    "DIRECT" -> tr("DIRECT (Напрямую)", "DIRECT")
+                    "REJECT" -> tr("REJECT (Блок)", "REJECT")
+                    else -> target
+                }
+                QzyriumFocusableChip(
+                    label = label,
+                    active = selectedTarget.equals(target, ignoreCase = true),
+                    accentColor = accent,
+                    onClick = { selectedTarget = target },
+                )
+            }
+        }
+
+        QzyriumSectionLabel(title = tr("ПОЗИЦИЯ", "POSITION"))
+        QzyriumSegmentedControl(
+            options = listOf(
+                tr("Сверху (приоритет)", "Top (priority)"),
+                tr("Снизу (перед MATCH)", "Bottom (before MATCH)"),
             ),
-            fontSize = 13.sp,
-            color = c.mutedForeground,
+            selectedIndex = if (selectedPosition == "bottom") 1 else 0,
+            onSelect = { idx -> selectedPosition = if (idx == 1) "bottom" else "top" },
+            accentSelected = true,
         )
+
+        if (selectedType == "AUTO" || selectedType == "DOMAIN-SUFFIX") {
+            Text(
+                text = tr(
+                    "Поддомены учитываются автоматически (например, google.com включает *.google.com).",
+                    "Subdomains are matched automatically (e.g. google.com includes *.google.com).",
+                ),
+                fontSize = 13.sp,
+                color = c.mutedForeground,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun BaseRuleOverrideDialog(
+    rule: VisualRuleItem,
+    primaryProxyTarget: String,
+    proxyGroupNames: List<String>,
+    onSave: (newTarget: String, enabled: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalQzyriumColors.current
+    var selectedTarget by remember(rule.id, rule.sourceRule) { mutableStateOf(rule.proxy.ifBlank { primaryProxyTarget }) }
+    var enabled by remember(rule.id, rule.sourceRule) { mutableStateOf(!rule.isDeleted && rule.enabled) }
+    val targetOptions = remember(primaryProxyTarget, proxyGroupNames, rule.proxy) {
+        buildRuleTargets(primaryProxyTarget, proxyGroupNames, rule.proxy)
+    }
+
+    QzyriumModalDialog(
+        title = tr("Переопределить правило профиля", "Override Base Rule"),
+        onDismiss = onDismiss,
+        primaryActionLabel = tr("Применить", "Apply"),
+        onPrimaryAction = {
+            onSave(selectedTarget, enabled)
+            onDismiss()
+        },
+        maxWidth = 500.dp,
+    ) {
+        Text(
+            text = buildString {
+                append(rule.ruleType)
+                if (rule.payload.isNotBlank()) append(", ${rule.payload}")
+            },
+            fontFamily = FontFamily.Monospace,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = c.primary,
+        )
+
+        QzyriumToggleRow(
+            title = tr("Правило активно", "Rule enabled"),
+            description = tr(
+                "Отключённые правила пропускаются при сборке конфига",
+                "Disabled rules are excluded when building the active config",
+            ),
+            checked = enabled,
+            onToggle = { enabled = !enabled },
+            horizontalPadding = 4.dp,
+            verticalPadding = 4.dp,
+        )
+
+        QzyriumSectionLabel(title = tr("ЦЕЛЕВАЯ ГРУППА", "TARGET GROUP"))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(targetOptions, key = { it }) { target ->
+                val accent = when (target.uppercase()) {
+                    "DIRECT" -> c.success
+                    "REJECT", "REJECT-DROP" -> c.destructive
+                    else -> c.primary
+                }
+                QzyriumFocusableChip(
+                    label = target,
+                    active = selectedTarget.equals(target, ignoreCase = true),
+                    accentColor = accent,
+                    onClick = { selectedTarget = target },
+                )
+            }
+        }
     }
 }
 

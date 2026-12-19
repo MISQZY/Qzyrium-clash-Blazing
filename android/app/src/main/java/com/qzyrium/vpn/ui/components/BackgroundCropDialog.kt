@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,14 +61,6 @@ private data class AspectPreset(
     val ratio: Float?, // width / height, or null for free
 )
 
-private val ASPECT_PRESETS = listOf(
-    AspectPreset("free", "Свободно", "Free", null),
-    AspectPreset("9:16", "9:16", "9:16", 9f / 16f),
-    AspectPreset("16:9", "16:9", "16:9", 16f / 9f),
-    AspectPreset("4:3", "4:3", "4:3", 4f / 3f),
-    AspectPreset("1:1", "1:1", "1:1", 1f),
-)
-
 private const val MIN_CROP_SIZE = 0.14f
 
 /**
@@ -81,31 +74,47 @@ fun BackgroundCropDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val config = LocalConfiguration.current
+    val screenAspect = remember(config.screenWidthDp, config.screenHeightDp) {
+        (config.screenWidthDp.toFloat().coerceAtLeast(1f) /
+            config.screenHeightDp.toFloat().coerceAtLeast(1f))
+            .coerceIn(0.25f, 4.0f)
+    }
+    val aspectPresets = remember(screenAspect) {
+        listOf(
+            AspectPreset("free", "Свободно", "Free", null),
+            AspectPreset("screen", "Экран", "Screen", screenAspect),
+            AspectPreset("9:16", "9:16", "9:16", 9f / 16f),
+            AspectPreset("16:9", "16:9", "16:9", 16f / 9f),
+            AspectPreset("4:3", "4:3", "4:3", 4f / 3f),
+            AspectPreset("1:1", "1:1", "1:1", 1f),
+        )
+    }
+
     val cropState = remember(prepared.sourceUri) { mutableStateOf(NormalizedCropRect(0f, 0f, 1f, 1f)) }
+    var activePresetId by remember(prepared.sourceUri) { mutableStateOf("free") }
     var activeAspect by remember(prepared.sourceUri) { mutableStateOf<Float?>(null) }
 
-    val imageAspect = (prepared.sourceWidth.toFloat() / max(1, prepared.sourceHeight).toFloat())
-        .coerceIn(0.35f, 3.0f)
+    val naturalAspect = prepared.sourceWidth.toFloat().coerceAtLeast(1f) /
+        prepared.sourceHeight.toFloat().coerceAtLeast(1f)
 
-    fun applyAspectPreset(ratio: Float?) {
-        activeAspect = ratio
-        if (ratio == null) return
-        val imgW = prepared.sourceWidth.toFloat().coerceAtLeast(1f)
-        val imgH = prepared.sourceHeight.toFloat().coerceAtLeast(1f)
-        val normalizedTargetRatio = ratio / (imgW / imgH)
+    fun applyAspectPreset(preset: AspectPreset) {
+        activePresetId = preset.id
+        activeAspect = preset.ratio
+        val ratio = preset.ratio ?: return
+        val normalizedTargetRatio = (ratio / naturalAspect).coerceAtLeast(0.01f)
         var newW = 1f
         var newH = newW / normalizedTargetRatio
         if (newH > 1f) {
             newH = 1f
             newW = newH * normalizedTargetRatio
         }
-        newW = newW.coerceIn(MIN_CROP_SIZE, 1f)
-        newH = newH.coerceIn(MIN_CROP_SIZE, 1f)
+        val (clampedW, clampedH) = clampProportionalSize(newW, newH, normalizedTargetRatio, 1f, 1f)
         cropState.value = NormalizedCropRect(
-            x = (1f - newW) * 0.5f,
-            y = (1f - newH) * 0.5f,
-            width = newW,
-            height = newH,
+            x = (1f - clampedW) * 0.5f,
+            y = (1f - clampedH) * 0.5f,
+            width = clampedW,
+            height = clampedH,
         )
     }
 
@@ -127,12 +136,12 @@ fun BackgroundCropDialog(
         )
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(ASPECT_PRESETS, key = { it.id }) { preset ->
-                val selected = activeAspect == preset.ratio
+            items(aspectPresets, key = { it.id }) { preset ->
+                val selected = activePresetId == preset.id
                 QzyriumFocusableChip(
                     label = tr(preset.labelRu, preset.labelEn),
                     active = selected,
-                    onClick = { applyAspectPreset(preset.ratio) },
+                    onClick = { applyAspectPreset(preset) },
                 )
             }
         }
@@ -147,13 +156,14 @@ fun BackgroundCropDialog(
                 .background(Color(0xFF0A0D12)),
             contentAlignment = Alignment.Center,
         ) {
-            val availW = (maxWidth - stagePadding * 2).coerceAtLeast(80.dp)
-            val availH = (maxHeight - stagePadding * 2).coerceAtLeast(80.dp)
+            val availW = (maxWidth - stagePadding * 2).coerceAtLeast(48.dp)
+            val availH = (maxHeight - stagePadding * 2).coerceAtLeast(48.dp)
             val containerAspect = availW / availH
-            val (stageW, stageH) = if (imageAspect >= containerAspect) {
-                availW to (availW / imageAspect)
+            // Preserve the image's exact natural aspect ratio without artificial distortion.
+            val (stageW, stageH) = if (naturalAspect >= containerAspect) {
+                availW to (availW / naturalAspect).coerceAtLeast(24.dp)
             } else {
-                (availH * imageAspect) to availH
+                (availH * naturalAspect).coerceAtLeast(24.dp) to availH
             }
 
             var dragMode by remember { mutableStateOf(CropDragMode.NONE) }
@@ -162,7 +172,7 @@ fun BackgroundCropDialog(
             Box(
                 modifier = Modifier
                     .size(width = stageW + stagePadding * 2, height = stageH + stagePadding * 2)
-                    .pointerInput(prepared.sourceUri, activeAspect) {
+                    .pointerInput(prepared.sourceUri, activeAspect, naturalAspect) {
                         detectDragGestures(
                             onDragStart = { offset ->
                                 val padPx = stagePadding.toPx()
@@ -201,7 +211,7 @@ fun BackgroundCropDialog(
                                     dx = dx,
                                     dy = dy,
                                     aspectRatio = activeAspect,
-                                    imgAspect = prepared.sourceWidth.toFloat() / max(1, prepared.sourceHeight).toFloat(),
+                                    imgAspect = naturalAspect,
                                 )
                             },
                         )
@@ -211,7 +221,7 @@ fun BackgroundCropDialog(
                 Image(
                     bitmap = prepared.previewBitmap,
                     contentDescription = null,
-                    contentScale = ContentScale.FillBounds,
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize(),
                 )
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -283,6 +293,7 @@ fun BackgroundCropDialog(
                 active = false,
                 ghost = true,
                 onClick = {
+                    activePresetId = "free"
                     activeAspect = null
                     cropState.value = NormalizedCropRect(0f, 0f, 1f, 1f)
                 },
@@ -309,6 +320,26 @@ private fun CropDimensionsLabel(
     )
 }
 
+/**
+ * Clamps `(desiredW, desiredH)` into `[min..maxW] x [min..maxH]` while preserving `w / h == normRatio`.
+ */
+private fun clampProportionalSize(
+    desiredW: Float,
+    desiredH: Float,
+    normRatio: Float,
+    maxW: Float,
+    maxH: Float,
+): Pair<Float, Float> {
+    val safeRatio = normRatio.coerceAtLeast(0.01f)
+    val boundW = maxW.coerceIn(0.01f, 1f)
+    val boundH = maxH.coerceIn(0.01f, 1f)
+    val minW = max(MIN_CROP_SIZE, MIN_CROP_SIZE * safeRatio).coerceAtMost(boundW)
+    val maxAllowedW = min(boundW, boundH * safeRatio).coerceAtLeast(minW)
+    val w = desiredW.coerceIn(minW, maxAllowedW)
+    val h = (w / safeRatio).coerceIn(0.01f, boundH)
+    return (h * safeRatio).coerceAtMost(boundW) to h
+}
+
 private fun updateCropRect(
     rect: NormalizedCropRect,
     mode: CropDragMode,
@@ -323,68 +354,63 @@ private fun updateCropRect(
         return rect.copy(x = nx, y = ny)
     }
 
-    var left = rect.x
-    var top = rect.y
-    var right = rect.x + rect.width
-    var bottom = rect.y + rect.height
+    val oldLeft = rect.x
+    val oldTop = rect.y
+    val oldRight = rect.x + rect.width
+    val oldBottom = rect.y + rect.height
 
-    when (mode) {
-        CropDragMode.TOP_LEFT -> {
-            left = (left + dx).coerceIn(0f, right - MIN_CROP_SIZE)
-            top = (top + dy).coerceIn(0f, bottom - MIN_CROP_SIZE)
+    if (aspectRatio == null) {
+        var left = oldLeft
+        var top = oldTop
+        var right = oldRight
+        var bottom = oldBottom
+        when (mode) {
+            CropDragMode.TOP_LEFT -> {
+                left = (left + dx).coerceIn(0f, right - MIN_CROP_SIZE)
+                top = (top + dy).coerceIn(0f, bottom - MIN_CROP_SIZE)
+            }
+            CropDragMode.TOP_RIGHT -> {
+                right = (right + dx).coerceIn(left + MIN_CROP_SIZE, 1f)
+                top = (top + dy).coerceIn(0f, bottom - MIN_CROP_SIZE)
+            }
+            CropDragMode.BOTTOM_LEFT -> {
+                left = (left + dx).coerceIn(0f, right - MIN_CROP_SIZE)
+                bottom = (bottom + dy).coerceIn(top + MIN_CROP_SIZE, 1f)
+            }
+            CropDragMode.BOTTOM_RIGHT -> {
+                right = (right + dx).coerceIn(left + MIN_CROP_SIZE, 1f)
+                bottom = (bottom + dy).coerceIn(top + MIN_CROP_SIZE, 1f)
+            }
+            else -> return rect
         }
-        CropDragMode.TOP_RIGHT -> {
-            right = (right + dx).coerceIn(left + MIN_CROP_SIZE, 1f)
-            top = (top + dy).coerceIn(0f, bottom - MIN_CROP_SIZE)
-        }
-        CropDragMode.BOTTOM_LEFT -> {
-            left = (left + dx).coerceIn(0f, right - MIN_CROP_SIZE)
-            bottom = (bottom + dy).coerceIn(top + MIN_CROP_SIZE, 1f)
-        }
-        CropDragMode.BOTTOM_RIGHT -> {
-            right = (right + dx).coerceIn(left + MIN_CROP_SIZE, 1f)
-            bottom = (bottom + dy).coerceIn(top + MIN_CROP_SIZE, 1f)
-        }
-        else -> return rect
+        val finalW = (right - left).coerceIn(MIN_CROP_SIZE, 1f)
+        val finalH = (bottom - top).coerceIn(MIN_CROP_SIZE, 1f)
+        return NormalizedCropRect(
+            x = left.coerceIn(0f, 1f - finalW),
+            y = top.coerceIn(0f, 1f - finalH),
+            width = finalW,
+            height = finalH,
+        )
     }
 
-    if (aspectRatio != null) {
-        val normRatio = aspectRatio / imgAspect.coerceAtLeast(0.1f)
-        var w = right - left
-        var h = w / normRatio
-        if (mode == CropDragMode.TOP_LEFT || mode == CropDragMode.TOP_RIGHT) {
-            if (bottom - h < 0f) {
-                h = bottom
-                w = h * normRatio
-            }
-            top = bottom - h
-        } else {
-            if (top + h > 1f) {
-                h = 1f - top
-                w = h * normRatio
-            }
-            bottom = top + h
-        }
-        if (mode == CropDragMode.TOP_LEFT || mode == CropDragMode.BOTTOM_LEFT) {
-            if (right - w < 0f) {
-                w = right
-                h = w / normRatio
-                if (mode == CropDragMode.TOP_LEFT) top = bottom - h else bottom = top + h
-            }
-            left = right - w
-        } else {
-            if (left + w > 1f) {
-                w = 1f - left
-                h = w / normRatio
-                if (mode == CropDragMode.TOP_RIGHT) top = bottom - h else bottom = top + h
-            }
-            right = left + w
-        }
-    }
+    // Aspect-locked corner resize: anchor the opposite corner and honor both dx and dy by using
+    // whichever axis had the larger proportional change so vertical-only drags work smoothly too.
+    val normRatio = (aspectRatio / imgAspect.coerceAtLeast(0.01f)).coerceAtLeast(0.01f)
+    val anchorRight = mode == CropDragMode.TOP_LEFT || mode == CropDragMode.BOTTOM_LEFT
+    val anchorBottom = mode == CropDragMode.TOP_LEFT || mode == CropDragMode.TOP_RIGHT
 
-    val finalW = (right - left).coerceIn(MIN_CROP_SIZE, 1f)
-    val finalH = (bottom - top).coerceIn(MIN_CROP_SIZE, 1f)
-    val finalX = left.coerceIn(0f, 1f - finalW)
-    val finalY = top.coerceIn(0f, 1f - finalH)
+    val candW = if (anchorRight) rect.width - dx else rect.width + dx
+    val candH = if (anchorBottom) rect.height - dy else rect.height + dy
+    val dwFromX = abs(candW - rect.width)
+    val dwFromY = abs(candH * normRatio - rect.width)
+    val desiredW = if (dwFromY > dwFromX) candH * normRatio else candW
+    val desiredH = desiredW / normRatio
+
+    val maxAvailW = if (anchorRight) oldRight else (1f - oldLeft)
+    val maxAvailH = if (anchorBottom) oldBottom else (1f - oldTop)
+    val (finalW, finalH) = clampProportionalSize(desiredW, desiredH, normRatio, maxAvailW, maxAvailH)
+
+    val finalX = (if (anchorRight) oldRight - finalW else oldLeft).coerceIn(0f, 1f - finalW)
+    val finalY = (if (anchorBottom) oldBottom - finalH else oldTop).coerceIn(0f, 1f - finalH)
     return NormalizedCropRect(finalX, finalY, finalW, finalH)
 }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
@@ -160,18 +161,25 @@ object BackgroundImageManager {
 
             val dir = backgroundsDir(appCtx)
             dir.mkdirs()
-            // Remove older custom wallpaper files to prevent storage bloat.
-            dir.listFiles()?.forEach { f ->
-                if (f.name.startsWith("custom_bg")) runCatching { f.delete() }
-            }
             val keepAlpha = cropped.hasAlpha()
             val ext = if (keepAlpha) "png" else "jpg"
-            val dest = File(dir, "custom_bg_${System.currentTimeMillis()}.$ext")
+            val dest = File(
+                dir,
+                "custom_bg_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext",
+            )
+            // Write the new wallpaper atomically FIRST so an I/O error never leaves the user with no wallpaper.
             FileIoUtils.writeAtomic(dest, allowCopyFallback = true) { out ->
-                if (keepAlpha) {
+                val ok = if (keepAlpha) {
                     cropped.compress(Bitmap.CompressFormat.PNG, 92, out)
                 } else {
                     cropped.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                if (!ok) error("Failed to encode background image")
+            }
+            // Only remove older custom wallpaper files after the new file is safely persisted.
+            dir.listFiles()?.forEach { f ->
+                if (f.name.startsWith("custom_bg") && f.name != dest.name) {
+                    runCatching { f.delete() }
                 }
             }
             val savedPath = dest.absolutePath
@@ -342,8 +350,11 @@ object BackgroundImageManager {
         val stream = appContext.contentResolver.openInputStream(uri)
             ?: error("Unable to open selected image")
         return stream.use { input ->
-            FileIoUtils.readBytesBounded(input, MAX_INPUT_BYTES.toLong())
-                ?: error("Image exceeds 15 MiB size limit")
+            FileIoUtils.readBytesBounded(
+                input = input,
+                maxBytes = MAX_INPUT_BYTES.toLong(),
+                limitErrorMessage = { "Image exceeds 15 MiB size limit" },
+            )
         }
     }
 
@@ -384,6 +395,7 @@ object BackgroundImageManager {
         rejectMarkupPayload(head)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && declaredLen >= 0L) {
+            var dimensionsExceeded = false
             val decoded = runCatching {
                 val source = ImageDecoder.createSource(appContext.contentResolver, uri)
                 ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
@@ -391,6 +403,7 @@ object BackgroundImageManager {
                     val w = info.size.width
                     val h = info.size.height
                     if (w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX) {
+                        dimensionsExceeded = true
                         error("Image dimensions exceed limit")
                     }
                     val longest = max(w, h)
@@ -403,6 +416,9 @@ object BackgroundImageManager {
                     }
                 }
             }.getOrNull()
+            if (dimensionsExceeded) {
+                error("Image dimensions exceed limit")
+            }
             if (decoded != null) return decoded
         }
 
@@ -422,27 +438,32 @@ object BackgroundImageManager {
             return SafeImageLoader.decodeBase64DataImage(src, MAX_REMOTE_BYTES)
         }
         if (!src.startsWith("https://", ignoreCase = true)) return null
-        val direct = runCatching {
-            SafeImageLoader.fetchHttpsBytes(
+        return when (
+            val direct = SafeImageLoader.fetchHttpsResult(
                 client = directClient,
                 initialUrl = src,
                 maxBytes = MAX_REMOTE_BYTES,
                 checkDnsLocally = true,
             )
-        }.getOrNull()
-        if (direct != null) return direct
-        if (proxyPort != null) {
-            val proxied = NetworkClients.withLocalProxy(baseClient, proxyPort)
-            return runCatching {
-                SafeImageLoader.fetchHttpsBytes(
-                    client = proxied,
-                    initialUrl = src,
-                    maxBytes = MAX_REMOTE_BYTES,
-                    checkDnsLocally = false,
-                )
-            }.getOrNull()
+        ) {
+            is SafeFetchResult.Ok -> direct.bytes
+            is SafeFetchResult.BlockedByPolicy -> null // NEVER fall back to VPN proxy on SSRF/policy rejection
+            is SafeFetchResult.NetworkError -> {
+                if (proxyPort == null) return null
+                val proxied = NetworkClients.withLocalProxy(baseClient, proxyPort)
+                when (
+                    val viaProxy = SafeImageLoader.fetchHttpsResult(
+                        client = proxied,
+                        initialUrl = src,
+                        maxBytes = MAX_REMOTE_BYTES,
+                        checkDnsLocally = false,
+                    )
+                ) {
+                    is SafeFetchResult.Ok -> viaProxy.bytes
+                    is SafeFetchResult.BlockedByPolicy, is SafeFetchResult.NetworkError -> null
+                }
+            }
         }
-        return null
     }
 
     /**
@@ -470,15 +491,16 @@ object BackgroundImageManager {
         val invDiv = ((1 shl 16) + div / 2) / div
         for (y in 0 until h) {
             val row = y * w
-            var sr = 0; var sg = 0; var sb = 0
+            var sa = 0; var sr = 0; var sg = 0; var sb = 0
             for (i in -r..r) {
                 val p = src[row + i.coerceIn(0, w - 1)]
+                sa += (p ushr 24) and 0xFF
                 sr += (p ushr 16) and 0xFF
                 sg += (p ushr 8) and 0xFF
                 sb += p and 0xFF
             }
             for (x in 0 until w) {
-                dst[row + x] = (0xFF shl 24) or
+                dst[row + x] = (((sa * invDiv) ushr 16) shl 24) or
                     (((sr * invDiv) ushr 16) shl 16) or
                     (((sg * invDiv) ushr 16) shl 8) or
                     ((sb * invDiv) ushr 16)
@@ -486,6 +508,7 @@ object BackgroundImageManager {
                 val inIdx = (x + r + 1).coerceIn(0, w - 1)
                 val pOut = src[row + outIdx]
                 val pIn = src[row + inIdx]
+                sa += ((pIn ushr 24) and 0xFF) - ((pOut ushr 24) and 0xFF)
                 sr += ((pIn ushr 16) and 0xFF) - ((pOut ushr 16) and 0xFF)
                 sg += ((pIn ushr 8) and 0xFF) - ((pOut ushr 8) and 0xFF)
                 sb += (pIn and 0xFF) - (pOut and 0xFF)
@@ -497,15 +520,16 @@ object BackgroundImageManager {
         val div = r * 2 + 1
         val invDiv = ((1 shl 16) + div / 2) / div
         for (x in 0 until w) {
-            var sr = 0; var sg = 0; var sb = 0
+            var sa = 0; var sr = 0; var sg = 0; var sb = 0
             for (i in -r..r) {
                 val p = src[i.coerceIn(0, h - 1) * w + x]
+                sa += (p ushr 24) and 0xFF
                 sr += (p ushr 16) and 0xFF
                 sg += (p ushr 8) and 0xFF
                 sb += p and 0xFF
             }
             for (y in 0 until h) {
-                dst[y * w + x] = (0xFF shl 24) or
+                dst[y * w + x] = (((sa * invDiv) ushr 16) shl 24) or
                     (((sr * invDiv) ushr 16) shl 16) or
                     (((sg * invDiv) ushr 16) shl 8) or
                     ((sb * invDiv) ushr 16)
@@ -513,6 +537,7 @@ object BackgroundImageManager {
                 val inY = (y + r + 1).coerceIn(0, h - 1)
                 val pOut = src[outY * w + x]
                 val pIn = src[inY * w + x]
+                sa += ((pIn ushr 24) and 0xFF) - ((pOut ushr 24) and 0xFF)
                 sr += ((pIn ushr 16) and 0xFF) - ((pOut ushr 16) and 0xFF)
                 sg += ((pIn ushr 8) and 0xFF) - ((pOut ushr 8) and 0xFF)
                 sb += (pIn and 0xFF) - (pOut and 0xFF)

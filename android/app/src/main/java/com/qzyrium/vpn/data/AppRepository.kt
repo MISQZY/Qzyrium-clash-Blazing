@@ -204,6 +204,7 @@ class AppRepository(private val context: Context) {
         return settings.copy(
             mixedPort = mixed,
             controllerPort = ctrl,
+            logLevel = sanitizeLogLevel(settings.logLevel),
             delayTestTimeoutMs = settings.delayTestTimeoutMs.coerceIn(500, 30_000),
         )
     }
@@ -304,7 +305,15 @@ class AppRepository(private val context: Context) {
         val validIds = safeProfiles.map { it.id }.toSet()
 
         withStorageLock {
-            saveSettings(bundle.settings)
+            val cleanedSettings = bundle.settings.let { s ->
+                val bgPath = s.customBackgroundPath?.trim()?.takeIf { it.isNotEmpty() }
+                if (bgPath != null && !File(bgPath).isFile) {
+                    s.copy(customBackgroundPath = null)
+                } else {
+                    s
+                }
+            }
+            saveSettings(cleanedSettings)
             for ((id, yaml) in bundle.profileContents) {
                 if (id in validIds && yaml.isNotBlank()) {
                     writeAtomic(profileYamlFile(id), yaml)
@@ -437,7 +446,14 @@ class AppRepository(private val context: Context) {
 
                 // Pre-fetch and cache the provider logo on disk (non-fatal if unavailable).
                 if (headerLogo != null) {
-                    runCatching { ProfileLogoCache.loadOrFetch(context, headerLogo, forceRefresh = existingId != null) }
+                    runCatching {
+                        ProfileLogoCache.loadOrFetch(
+                            context = context,
+                            logoSource = headerLogo,
+                            forceRefresh = existingId != null,
+                            proxyPort = proxyPort,
+                        )
+                    }
                 }
 
                 withStorageLock {

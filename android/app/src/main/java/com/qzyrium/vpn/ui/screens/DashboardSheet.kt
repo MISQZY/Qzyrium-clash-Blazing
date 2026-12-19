@@ -1,7 +1,7 @@
 package com.qzyrium.vpn.ui.screens
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,9 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.qzyrium.vpn.data.NavDestination
-import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatSpeed
-import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DesktopPowerButton
 import com.qzyrium.vpn.ui.components.ProfileAvatar
 import com.qzyrium.vpn.ui.components.QzyriumGlobe
@@ -64,23 +63,19 @@ import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Phone Dashboard layout: zero-layout-pass GPU-driven 3D Globe + silky spring bottom control sheet.
+ * Drag progress updates synchronously via a single [mutableFloatStateOf] with zero coroutine
+ * allocations per pointer-move event.
  */
 @Composable
 internal fun PhoneDashboardSheetLayout(
-    state: QzyriumUiState,
-    connected: Boolean,
-    primaryGroupName: String,
-    primaryGroupIcon: String?,
-    selectedNodeName: String?,
-    selectedNodeIcon: String?,
-    selectedNodeDelay: Int?,
-    proxyPort: Int?,
+    slice: DashboardUiSlice,
     powerFocusRequester: FocusRequester,
     onToggleVpn: () -> Unit,
     onNavigate: (NavDestination) -> Unit,
@@ -104,10 +99,11 @@ internal fun PhoneDashboardSheetLayout(
         val travelPx = with(density) { travelDp.toPx() }
         val scope = rememberCoroutineScope()
 
-        val panelExpanded = !state.settings.dashboardSheetCollapsed
+        val panelExpanded = !slice.dashboardSheetCollapsed
         val currentPanelExpanded by rememberUpdatedState(panelExpanded)
-        // 0f = collapsed, 1f = expanded; single Animatable avoids jump on drag release
-        val sheetProgress = remember { Animatable(if (panelExpanded) 1f else 0f) }
+        // 0f = collapsed, 1f = expanded; synchronous state avoids launching a coroutine per pointer event
+        val sheetProgress = remember { mutableFloatStateOf(if (panelExpanded) 1f else 0f) }
+        var settleJob by remember { mutableStateOf<Job?>(null) }
         var userDragging by remember { mutableStateOf(false) }
         var dragStartedExpanded by remember { mutableStateOf(panelExpanded) }
         val sheetSpring = remember {
@@ -117,21 +113,39 @@ internal fun PhoneDashboardSheetLayout(
             )
         }
 
-        LaunchedEffect(panelExpanded) {
-            val target = if (panelExpanded) 1f else 0f
-            if (!userDragging && !sheetProgress.isRunning && abs(sheetProgress.value - target) > 0.001f) {
-                sheetProgress.animateTo(target, animationSpec = sheetSpring)
+        val cancelSettleAnimation: () -> Unit = {
+            if (settleJob?.isActive == true) {
+                settleJob?.cancel()
+                settleJob = null
             }
         }
 
         val animateSheetTo: (Boolean, Float) -> Unit = { expand, initialVel ->
             onSetSheetCollapsed(!expand)
-            scope.launch {
-                sheetProgress.animateTo(
-                    targetValue = if (expand) 1f else 0f,
-                    animationSpec = sheetSpring,
+            cancelSettleAnimation()
+            val target = if (expand) 1f else 0f
+            settleJob = scope.launch {
+                animate(
+                    initialValue = sheetProgress.floatValue,
+                    targetValue = target,
                     initialVelocity = initialVel.coerceIn(-4f, 4f),
-                )
+                    animationSpec = sheetSpring,
+                ) { value, _ ->
+                    sheetProgress.floatValue = value
+                }
+            }
+        }
+
+        LaunchedEffect(panelExpanded) {
+            val target = if (panelExpanded) 1f else 0f
+            if (!userDragging && settleJob?.isActive != true && abs(sheetProgress.floatValue - target) > 0.001f) {
+                animate(
+                    initialValue = sheetProgress.floatValue,
+                    targetValue = target,
+                    animationSpec = sheetSpring,
+                ) { value, _ ->
+                    sheetProgress.floatValue = value
+                }
             }
         }
 
@@ -145,8 +159,8 @@ internal fun PhoneDashboardSheetLayout(
             contentAlignment = Alignment.Center,
         ) {
             QzyriumGlobe(
-                connected = connected,
-                globeLocations = state.globeLocations,
+                connected = slice.connected,
+                globeLocations = slice.globeLocations,
                 interactive = true,
                 autoRotate = false,
                 modifier = Modifier.fillMaxSize(),
@@ -154,17 +168,17 @@ internal fun PhoneDashboardSheetLayout(
         }
 
         val isCollapsedLayerVisible by remember {
-            derivedStateOf { sheetProgress.value < 0.45f }
+            derivedStateOf { sheetProgress.floatValue < 0.45f }
         }
         val isExpandedLayerActive by remember {
-            derivedStateOf { sheetProgress.value > 0.02f }
+            derivedStateOf { sheetProgress.floatValue > 0.02f }
         }
         val bodyScrollState = rememberScrollState()
 
         val settleSheet: (Float) -> Unit = { velY ->
             userDragging = false
             val velProgress = if (travelPx > 1f) -velY / travelPx else 0f
-            val progress = sheetProgress.value
+            val progress = sheetProgress.floatValue
             val nextExpanded = when {
                 velProgress > 0.35f -> true
                 velProgress < -0.35f -> false
@@ -175,25 +189,24 @@ internal fun PhoneDashboardSheetLayout(
         }
 
         // NestedScrollConnection lets the user pull the expanded sheet down from ANYWHERE inside
-        // the card (as long as the inner body is at the top of scroll) — never disabled mid-drag
-        // so onPreFling ALWAYS fires and smoothly settles the sheet all the way up or down.
+        // the card (as long as the inner body is at the top of scroll) — updates progress synchronously.
         val sheetNestedScroll = remember(travelPx, bodyScrollState) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     if (source != NestedScrollSource.UserInput || travelPx <= 1f) return Offset.Zero
                     val dy = available.y
-                    val cur = sheetProgress.value
-                    // While sheet is partially open/closed, OR pulling down from top of scroll
+                    val cur = sheetProgress.floatValue
                     val shouldConsume = (cur < 0.999f && dy != 0f) ||
                         (cur >= 0.999f && dy > 0f && bodyScrollState.value == 0)
                     if (!shouldConsume) return Offset.Zero
                     if (!userDragging) {
+                        cancelSettleAnimation()
                         userDragging = true
                         dragStartedExpanded = cur >= 0.5f || currentPanelExpanded
                     }
                     val next = (cur - dy / travelPx).coerceIn(0f, 1f)
                     val consumedY = (cur - next) * travelPx
-                    scope.launch { sheetProgress.snapTo(next) }
+                    sheetProgress.floatValue = next
                     return Offset(0f, consumedY)
                 }
 
@@ -205,21 +218,22 @@ internal fun PhoneDashboardSheetLayout(
                     if (source != NestedScrollSource.UserInput || travelPx <= 1f) return Offset.Zero
                     val dy = available.y
                     if (dy > 0f && bodyScrollState.value == 0) {
-                        val cur = sheetProgress.value
+                        val cur = sheetProgress.floatValue
                         if (!userDragging) {
+                            cancelSettleAnimation()
                             userDragging = true
                             dragStartedExpanded = cur >= 0.5f || currentPanelExpanded
                         }
                         val next = (cur - dy / travelPx).coerceIn(0f, 1f)
                         val consumedY = (cur - next) * travelPx
-                        scope.launch { sheetProgress.snapTo(next) }
+                        sheetProgress.floatValue = next
                         return Offset(0f, consumedY)
                     }
                     return Offset.Zero
                 }
 
                 override suspend fun onPreFling(available: Velocity): Velocity {
-                    val cur = sheetProgress.value
+                    val cur = sheetProgress.floatValue
                     val draggingSheet = userDragging ||
                         cur in 0.001f..0.999f ||
                         (cur >= 0.999f && bodyScrollState.value == 0 && available.y > 220f)
@@ -230,12 +244,10 @@ internal fun PhoneDashboardSheetLayout(
             }
         }
 
-        // Persistent draggable state on the always-mounted sheet Column so dragging from the
-        // collapsed bar or handle is NEVER cancelled when CollapsedControlBar fades out at 0.45f.
+        // Persistent draggable state on the always-mounted sheet Column — zero coroutine launch per move.
         val sheetDragState = rememberDraggableState { delta ->
             if (travelPx > 1f) {
-                val next = (sheetProgress.value - delta / travelPx).coerceIn(0f, 1f)
-                scope.launch { sheetProgress.snapTo(next) }
+                sheetProgress.floatValue = (sheetProgress.floatValue - delta / travelPx).coerceIn(0f, 1f)
             }
         }
 
@@ -245,7 +257,7 @@ internal fun PhoneDashboardSheetLayout(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(maxPanelHeight)
-                .offset { IntOffset(0, ((1f - sheetProgress.value) * travelPx).roundToInt()) }
+                .offset { IntOffset(0, ((1f - sheetProgress.floatValue) * travelPx).roundToInt()) }
                 .padding(horizontal = 10.dp)
                 .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                 .background(c.card)
@@ -254,9 +266,9 @@ internal fun PhoneDashboardSheetLayout(
                     state = sheetDragState,
                     orientation = Orientation.Vertical,
                     onDragStarted = {
+                        cancelSettleAnimation()
                         userDragging = true
-                        dragStartedExpanded = sheetProgress.value >= 0.5f
-                        scope.launch { sheetProgress.stop() }
+                        dragStartedExpanded = sheetProgress.floatValue >= 0.5f
                     },
                     onDragStopped = { velocity ->
                         settleSheet(velocity)
@@ -268,7 +280,7 @@ internal fun PhoneDashboardSheetLayout(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(44.dp)
-                    .clickable { animateSheetTo(sheetProgress.value < 0.5f, 0f) },
+                    .clickable { animateSheetTo(sheetProgress.floatValue < 0.5f, 0f) },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -291,19 +303,13 @@ internal fun PhoneDashboardSheetLayout(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                val p = sheetProgress.value
+                                val p = sheetProgress.floatValue
                                 alpha = ((p - 0.16f) / 0.84f).coerceIn(0f, 1f)
                                 translationY = (1f - p) * 18f * density.density
                             },
                     ) {
                         DesktopControlPanelBody(
-                            state = state,
-                            primaryGroupName = primaryGroupName,
-                            primaryGroupIcon = primaryGroupIcon,
-                            selectedNodeName = selectedNodeName,
-                            selectedNodeIcon = selectedNodeIcon,
-                            selectedNodeDelay = selectedNodeDelay,
-                            proxyPort = proxyPort,
+                            slice = slice,
                             powerFocusRequester = powerFocusRequester,
                             onToggleVpn = onToggleVpn,
                             onNavigate = onNavigate,
@@ -324,13 +330,13 @@ internal fun PhoneDashboardSheetLayout(
                             .fillMaxWidth()
                             .height((minPanelHeight - 44.dp).coerceAtLeast(68.dp))
                             .graphicsLayer {
-                                val p = sheetProgress.value
+                                val p = sheetProgress.floatValue
                                 alpha = (1f - p * 2.4f).coerceIn(0f, 1f)
                                 translationY = -p * 10f * density.density
                             },
                     ) {
                         CollapsedControlBar(
-                            state = state,
+                            slice = slice,
                             onToggleVpn = onToggleVpn,
                             onExpand = { animateSheetTo(true, 0f) },
                         )
@@ -343,14 +349,14 @@ internal fun PhoneDashboardSheetLayout(
 
 @Composable
 private fun CollapsedControlBar(
-    state: QzyriumUiState,
+    slice: DashboardUiSlice,
     onToggleVpn: () -> Unit,
     onExpand: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    val running = state.vpn.state == VpnConnectionState.CONNECTED
+    val running = slice.connected
     val status = vpnStatusPresentation(
-        state = state.vpn.state,
+        state = slice.vpnState,
         style = VpnStatusStyle.DASHBOARD_COMPACT,
     )
     val statusLabel = status.label
@@ -385,13 +391,13 @@ private fun CollapsedControlBar(
                 ) {
                     SessionDurationText(
                         connected = true,
-                        connectedSinceMs = state.vpn.connectedSinceMs,
+                        connectedSinceMs = slice.vpnConnectedSinceMs,
                         fontSize = 13.sp,
                     )
                     CollapsedTrafficSpeedText()
                 }
             } else {
-                val activeProfile = state.activeProfile
+                val activeProfile = slice.activeProfile
                 if (activeProfile != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -401,6 +407,7 @@ private fun CollapsedControlBar(
                             logo = activeProfile.logo,
                             isRemote = !activeProfile.url.isNullOrBlank(),
                             size = 16.dp,
+                            proxyPort = slice.proxyPort,
                         )
                         Text(
                             text = activeProfile.name,
@@ -423,7 +430,7 @@ private fun CollapsedControlBar(
         }
 
         DesktopPowerButton(
-            state = state.vpn.state,
+            state = slice.vpnState,
             onClick = onToggleVpn,
             size = 64.dp,
         )

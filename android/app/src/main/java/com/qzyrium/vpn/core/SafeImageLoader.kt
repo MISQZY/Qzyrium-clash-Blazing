@@ -3,6 +3,7 @@ package com.qzyrium.vpn.core
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -10,8 +11,21 @@ import java.net.InetAddress
 import java.net.URI
 import java.net.UnknownHostException
 import java.security.MessageDigest
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/**
+ * Outcome of [SafeImageLoader.fetchHttpsResult], strictly separating SSRF/policy rejections
+ * (which MUST NEVER trigger a proxy fallback) from transient network errors.
+ */
+sealed class SafeFetchResult {
+    data class Ok(val bytes: ByteArray) : SafeFetchResult()
+    data class BlockedByPolicy(val reason: String) : SafeFetchResult()
+    data class NetworkError(val reason: String? = null) : SafeFetchResult()
+}
+
+internal class SsrfBlockedException(message: String) : UnknownHostException(message)
 
 /**
  * Shared SSRF-safe HTTPS image fetcher, Base64 data-URI decoder, SHA-256 cache key helper,
@@ -21,43 +35,104 @@ object SafeImageLoader {
     const val DEFAULT_MAX_REDIRECTS: Int = 3
     private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
 
+    private val BLOCKED_HOSTNAMES = setOf(
+        "localhost",
+        "ip6-localhost",
+        "ip6-loopback",
+    )
+
+    private val BLOCKED_HOST_SUFFIXES = listOf(
+        ".localhost",
+        ".local",
+        ".ip6-localhost",
+        ".ip6-loopback",
+    )
+
     val safeDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
-            val lower = hostname.lowercase()
-            if (lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) {
-                throw UnknownHostException("Blocked host: $hostname")
+            if (isBlockedHostSyntax(hostname)) {
+                throw SsrfBlockedException("Blocked host: $hostname")
             }
-            val addresses = InetAddress.getAllByName(hostname).toList()
+            val normalized = normalizeHost(hostname).removePrefix("[").removeSuffix("]")
+            val addresses = InetAddress.getAllByName(normalized).toList()
             if (addresses.isEmpty() || addresses.any { isBlockedAddress(it) }) {
-                throw UnknownHostException("Blocked resolved address for $hostname")
+                throw SsrfBlockedException("Blocked resolved address for $hostname")
             }
             return addresses
         }
     }
 
+    internal fun normalizeHost(host: String): String =
+        host.trim().trimEnd('.').lowercase(Locale.US)
+
+    private fun isNumericIpv4Label(label: String): Boolean {
+        if (label.isEmpty()) return false
+        if (label.startsWith("0x", ignoreCase = true)) {
+            return label.length > 2 && label.substring(2).all { ch ->
+                ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
+            }
+        }
+        return label.all { ch -> ch in '0'..'9' }
+    }
+
+    /**
+     * Parses a strict canonical dotted-decimal IPv4 address (4 octets, 0..255, no leading zeros).
+     * Returns `null` if [host] is not a canonical dotted-decimal IPv4 literal.
+     */
+    private fun parseCanonicalIpv4(parts: List<String>): ByteArray? {
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for (i in 0 until 4) {
+            val part = parts[i]
+            if (part.isEmpty() || part.length > 3) return null
+            if (part.length > 1 && part[0] == '0') return null
+            if (!part.all { it in '0'..'9' }) return null
+            val value = part.toIntOrNull() ?: return null
+            if (value !in 0..255) return null
+            out[i] = value.toByte()
+        }
+        return out
+    }
+
     fun isBlockedHostSyntax(host: String): Boolean {
-        val lower = host.lowercase()
-        if (lower.isBlank() || lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) {
+        val normalized = normalizeHost(host)
+        if (normalized.isBlank()) return true
+        if (normalized in BLOCKED_HOSTNAMES || BLOCKED_HOST_SUFFIXES.any { normalized.endsWith(it) }) {
             return true
         }
-        val cleaned = lower.trim('[', ']')
+        val cleaned = if (normalized.startsWith("[") || normalized.endsWith("]")) {
+            if (!normalized.startsWith("[") || !normalized.endsWith("]")) return true
+            normalized.substring(1, normalized.length - 1).trimEnd('.')
+        } else {
+            normalized
+        }
+        if (cleaned.isBlank()) return true
         if (cleaned == "127.0.0.1" || cleaned == "::1" || cleaned == "0.0.0.0") return true
-        // Reject raw private/loopback IP literals even when routing through a local proxy.
-        val isIpLiteral = cleaned.all { it.isDigit() || it == '.' } || cleaned.contains(':')
-        if (isIpLiteral) {
+
+        // IPv6 literal (reject zone IDs and check address ranges)
+        if (cleaned.contains(':')) {
+            if (cleaned.contains('%')) return true
             val addr = runCatching { InetAddress.getByName(cleaned) }.getOrNull() ?: return true
             return isBlockedAddress(addr)
+        }
+
+        // Numeric / hex / octal / shorthand IPv4 literal check:
+        // e.g. `2130706433`, `0x7f000001`, `0x7f.0.0.1`, `0177.0.0.1`, `127.1`, `127.0.1`
+        val parts = cleaned.split('.')
+        if (parts.size in 1..4 && parts.all { isNumericIpv4Label(it) }) {
+            val canonical = parseCanonicalIpv4(parts) ?: return true
+            return isBlockedIpv4Bytes(canonical, 0)
         }
         return false
     }
 
-    fun isBlockedHost(host: String): Boolean {
-        val lower = host.lowercase()
-        if (lower.isBlank() || lower == "localhost" || lower.endsWith(".localhost") || lower.endsWith(".local")) {
-            return true
-        }
-        val cleaned = lower.trim('[', ']')
-        val addrs = runCatching { InetAddress.getAllByName(cleaned) }.getOrNull() ?: return true
+    fun isBlockedHost(
+        host: String,
+        resolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    ): Boolean {
+        if (isBlockedHostSyntax(host)) return true
+        val cleaned = normalizeHost(host).removePrefix("[").removeSuffix("]")
+        val addrs = runCatching { resolver(cleaned) }.getOrNull() ?: return true
         return addrs.isEmpty() || addrs.any { isBlockedAddress(it) }
     }
 
@@ -113,13 +188,117 @@ object SafeImageLoader {
     }
 
     fun decodeBase64DataImage(src: String, maxBytes: Int): ByteArray? {
+        if (maxBytes <= 0) return null
         if (!src.startsWith("data:image/", ignoreCase = true)) return null
         val commaIdx = src.indexOf("base64,", ignoreCase = true)
         if (commaIdx < 0) return null
         val b64 = src.substring(commaIdx + "base64,".length).filterNot { it.isWhitespace() }
-        if (b64.length > maxBytes * 2) return null
-        val decoded = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() ?: return null
-        return decoded.takeIf { it.size <= maxBytes }
+        if (b64.isEmpty() || b64.length > maxBytes * 2) return null
+        val androidDecoded: ByteArray? = runCatching {
+            @Suppress("USELESS_CAST")
+            Base64.decode(b64, Base64.DEFAULT) as ByteArray?
+        }.getOrNull()
+        val decoded = androidDecoded ?: runCatching {
+            java.util.Base64.getDecoder().decode(b64)
+        }.getOrNull() ?: return null
+        return decoded.takeIf { it.isNotEmpty() && it.size <= maxBytes }
+    }
+
+    fun fetchHttpsResult(
+        client: OkHttpClient,
+        initialUrl: String,
+        maxBytes: Int,
+        checkDnsLocally: Boolean,
+        maxRedirects: Int = DEFAULT_MAX_REDIRECTS,
+        acceptHeader: String? = null,
+        resolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    ): SafeFetchResult {
+        var currentUrl = initialUrl
+        for (hop in 0..maxRedirects) {
+            if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+                return SafeFetchResult.BlockedByPolicy("Only https:// URLs are allowed")
+            }
+            val uri = runCatching { URI(currentUrl) }.getOrNull()
+                ?: return SafeFetchResult.BlockedByPolicy("Malformed URL")
+            if (!uri.scheme.equals("https", ignoreCase = true)) {
+                return SafeFetchResult.BlockedByPolicy("Only https scheme is allowed")
+            }
+            val host = uri.host
+                ?: return SafeFetchResult.BlockedByPolicy("Missing URL host")
+            if (isBlockedHostSyntax(host)) {
+                return SafeFetchResult.BlockedByPolicy("Blocked host: $host")
+            }
+            if (checkDnsLocally) {
+                val cleaned = normalizeHost(host).removePrefix("[").removeSuffix("]")
+                val addrs = try {
+                    resolver(cleaned)
+                } catch (e: SsrfBlockedException) {
+                    return SafeFetchResult.BlockedByPolicy(e.message ?: "Blocked resolved address for $host")
+                } catch (e: UnknownHostException) {
+                    return SafeFetchResult.NetworkError(e.message ?: "DNS lookup failed")
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    return SafeFetchResult.NetworkError(e.message)
+                }
+                if (addrs.isEmpty()) {
+                    return SafeFetchResult.NetworkError("Empty DNS response for $host")
+                }
+                if (addrs.any { isBlockedAddress(it) }) {
+                    return SafeFetchResult.BlockedByPolicy("Blocked resolved address for $host")
+                }
+            }
+
+            val reqBuilder = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "QzyriumClash/Android")
+            if (!acceptHeader.isNullOrBlank()) {
+                reqBuilder.header("Accept", acceptHeader)
+            }
+
+            val response = try {
+                client.newCall(reqBuilder.build()).execute()
+            } catch (e: SsrfBlockedException) {
+                return SafeFetchResult.BlockedByPolicy(e.message ?: "Blocked by DNS SSRF policy")
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                return SafeFetchResult.NetworkError(e.message)
+            }
+
+            var nextRedirectUrl: String? = null
+            val hopResult: SafeFetchResult? = response.use { resp ->
+                if (resp.code in REDIRECT_STATUS_CODES) {
+                    if (hop == maxRedirects) {
+                        return@use SafeFetchResult.NetworkError("Too many redirects")
+                    }
+                    val loc = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: return@use SafeFetchResult.NetworkError("Missing redirect location")
+                    val resolved = runCatching { uri.resolve(loc).toString() }.getOrNull()
+                        ?: return@use SafeFetchResult.BlockedByPolicy("Invalid redirect URL")
+                    nextRedirectUrl = resolved
+                    return@use null
+                }
+                if (!resp.isSuccessful) {
+                    return@use SafeFetchResult.NetworkError("HTTP ${resp.code}")
+                }
+                val body = resp.body ?: return@use SafeFetchResult.NetworkError("Empty response body")
+                if (body.contentLength() > maxBytes) {
+                    return@use SafeFetchResult.BlockedByPolicy("Response exceeds $maxBytes byte limit")
+                }
+                body.byteStream().use { input ->
+                    try {
+                        SafeFetchResult.Ok(FileIoUtils.readBytesBounded(input, maxBytes.toLong()))
+                    } catch (e: IllegalArgumentException) {
+                        SafeFetchResult.BlockedByPolicy(e.message ?: "Response exceeds size limit")
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        SafeFetchResult.NetworkError(e.message)
+                    }
+                }
+            }
+            if (hopResult != null) return hopResult
+            currentUrl = nextRedirectUrl ?: return SafeFetchResult.NetworkError("Missing redirect target")
+        }
+        return SafeFetchResult.NetworkError("Too many redirects")
     }
 
     fun fetchHttpsBytes(
@@ -129,39 +308,18 @@ object SafeImageLoader {
         checkDnsLocally: Boolean,
         maxRedirects: Int = DEFAULT_MAX_REDIRECTS,
         acceptHeader: String? = null,
-    ): ByteArray? {
-        var currentUrl = initialUrl
-        for (hop in 0..maxRedirects) {
-            if (!currentUrl.startsWith("https://", ignoreCase = true)) return null
-            val uri = runCatching { URI(currentUrl) }.getOrNull() ?: return null
-            if (!uri.scheme.equals("https", ignoreCase = true)) return null
-            val host = uri.host?.lowercase() ?: return null
-            if (isBlockedHostSyntax(host)) return null
-            if (checkDnsLocally && isBlockedHost(host)) return null
-
-            val reqBuilder = Request.Builder()
-                .url(currentUrl)
-                .header("User-Agent", "QzyriumClash/Android")
-            if (!acceptHeader.isNullOrBlank()) {
-                reqBuilder.header("Accept", acceptHeader)
-            }
-
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.code in REDIRECT_STATUS_CODES) {
-                    if (hop == maxRedirects) return null
-                    val loc = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-                    currentUrl = runCatching { uri.resolve(loc).toString() }.getOrNull() ?: return null
-                    return@use
-                }
-                if (!resp.isSuccessful) return null
-                val body = resp.body ?: return null
-                if (body.contentLength() > maxBytes) return null
-                return body.byteStream().use { input ->
-                    runCatching { FileIoUtils.readBytesBounded(input, maxBytes.toLong()) }.getOrNull()
-                }
-            }
-        }
-        return null
+    ): ByteArray? = when (
+        val res = fetchHttpsResult(
+            client = client,
+            initialUrl = initialUrl,
+            maxBytes = maxBytes,
+            checkDnsLocally = checkDnsLocally,
+            maxRedirects = maxRedirects,
+            acceptHeader = acceptHeader,
+        )
+    ) {
+        is SafeFetchResult.Ok -> res.bytes
+        is SafeFetchResult.BlockedByPolicy, is SafeFetchResult.NetworkError -> null
     }
 
     fun sha256CacheKey(source: String, byteCount: Int = 16): String =

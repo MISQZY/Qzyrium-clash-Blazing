@@ -3,15 +3,20 @@ package com.qzyrium.vpn
 import android.net.Uri
 import android.util.Log
 import com.qzyrium.vpn.core.JsonFormats
+import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.core.NetworkClients
+import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.ConnectionEntry
+import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.CustomThemePack
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.data.isHttpUrl
+import com.qzyrium.vpn.data.sanitizeLogLevel
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -116,6 +121,30 @@ class NativeCore {
         external fun validateRule(ruleType: String, payload: String): String?
 
         @JvmStatic
+        external fun resolveEffectiveRules(baseRulesJson: String, customRulesJson: String): String?
+
+        @JvmStatic
+        external fun resolveEffectiveRulesChecked(baseRulesJson: String, customRulesJson: String): String?
+
+        @JvmStatic
+        external fun parseBaseRulesFromYaml(profileYaml: String): String?
+
+        @JvmStatic
+        external fun mergeRuleOverrides(baseRulesJson: String, customRulesJson: String): String?
+
+        @JvmStatic
+        external fun toCustomRules(visualRulesJson: String): String?
+
+        @JvmStatic
+        external fun serializeRulesToYaml(visualRulesJson: String): String?
+
+        @JvmStatic
+        external fun parseYamlToVisualRules(yamlText: String, baseRulesJson: String): String?
+
+        @JvmStatic
+        external fun collectProxyGroupsFromYaml(profileYaml: String): String?
+
+        @JvmStatic
         external fun validateCustomTheme(rawJson: String): String?
 
         @JvmStatic
@@ -161,12 +190,30 @@ class NativeCore {
             return raw
         }
 
+        fun safeBuildActiveConfig(
+            profileYaml: String,
+            settings: AppSettings,
+            customRules: List<CustomRuleItem>,
+        ): Result<String> = runCatching {
+            val settingsJson = MihomoProcessManager.buildCoreSettingsJson(settings)
+            val rulesJson = json.encodeToString(customRules)
+            safeBuildConfig(
+                profileYaml = profileYaml,
+                mixedPort = settings.mixedPort,
+                controllerPort = settings.controllerPort,
+                settingsJson = settingsJson,
+                customRulesJson = rulesJson,
+                logLevel = sanitizeLogLevel(settings.logLevel),
+            )
+        }
+
         fun safeBuildConfig(
             profileYaml: String,
             mixedPort: Int,
             controllerPort: Int,
             settingsJson: String = "",
             customRulesJson: String = "[]",
+            logLevel: String = "info",
         ): String {
             if (isLoaded) {
                 // Prefer structured result API so exact YAML/settings/rules errors surface to UI/logs.
@@ -205,7 +252,7 @@ class NativeCore {
                     cause,
                 )
             }
-            return buildFallbackConfig(profileYaml, mixedPort, controllerPort)
+            return buildFallbackConfig(profileYaml, mixedPort, controllerPort, sanitizeLogLevel(logLevel))
         }
 
         fun safeParseSubscriptionMetadata(
@@ -262,9 +309,134 @@ class NativeCore {
                 return null
             }
             if (raw.isNullOrBlank()) return null
-            return runCatching {
+            val parsed = runCatching {
                 json.decodeFromString<ClassifiedServiceCheckDto>(raw)
-            }.getOrNull()?.takeIf { it.status.isNotBlank() }
+            }.onFailure { err ->
+                Log.w(TAG, "classifyServiceCheck decode failed: ${err.message}")
+            }.getOrNull() ?: return null
+            if (parsed.ok == false || !parsed.error.isNullOrBlank()) {
+                Log.w(TAG, "classifyServiceCheck native error: ${parsed.error ?: "unknown error"}")
+                return null
+            }
+            return parsed.takeIf { it.status.isNotBlank() }
+        }
+
+        fun safeParseBaseRulesFromYaml(profileYaml: String): List<VisualRuleItem> {
+            if (profileYaml.isBlank()) return emptyList()
+            if (isLoaded) {
+                val raw = try {
+                    parseBaseRulesFromYaml(profileYaml)
+                } catch (_: UnsatisfiedLinkError) {
+                    null
+                } catch (t: Throwable) {
+                    Log.w(TAG, "parseBaseRulesFromYaml failed: ${t.message}")
+                    null
+                }
+                if (!raw.isNullOrBlank()) {
+                    runCatching { json.decodeFromString<List<VisualRuleItem>>(raw) }
+                        .getOrNull()
+                        ?.let { return it }
+                }
+            }
+            return fallbackParseBaseRulesFromYaml(profileYaml)
+        }
+
+        fun safeMergeRuleOverrides(
+            baseRules: List<VisualRuleItem>,
+            customRules: List<CustomRuleItem>,
+        ): List<VisualRuleItem>? {
+            if (!isLoaded) return null
+            val raw = try {
+                mergeRuleOverrides(json.encodeToString(baseRules), json.encodeToString(customRules))
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "mergeRuleOverrides failed: ${t.message}")
+                return null
+            }
+            if (raw.isNullOrBlank()) return null
+            val parsed = runCatching { json.decodeFromString<VisualRulesResultDto>(raw) }.getOrNull() ?: return null
+            if (!parsed.ok) {
+                Log.w(TAG, "mergeRuleOverrides error: ${parsed.error}")
+                return null
+            }
+            return parsed.rules
+        }
+
+        fun safeToCustomRules(visualRules: List<VisualRuleItem>): List<CustomRuleItem>? {
+            if (!isLoaded) return null
+            val raw = try {
+                toCustomRules(json.encodeToString(visualRules))
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "toCustomRules failed: ${t.message}")
+                return null
+            }
+            if (raw.isNullOrBlank()) return null
+            val parsed = runCatching { json.decodeFromString<CustomRulesResultDto>(raw) }.getOrNull() ?: return null
+            if (!parsed.ok) {
+                Log.w(TAG, "toCustomRules error: ${parsed.error}")
+                return null
+            }
+            return parsed.rules
+        }
+
+        fun safeCollectProxyGroupsFromYaml(profileYaml: String): List<String> {
+            if (profileYaml.isBlank() || !isLoaded) return emptyList()
+            val raw = try {
+                collectProxyGroupsFromYaml(profileYaml)
+            } catch (_: UnsatisfiedLinkError) {
+                return emptyList()
+            } catch (t: Throwable) {
+                Log.w(TAG, "collectProxyGroupsFromYaml failed: ${t.message}")
+                return emptyList()
+            }
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        }
+
+        private fun fallbackParseBaseRulesFromYaml(profileYaml: String): List<VisualRuleItem> {
+            val out = mutableListOf<VisualRuleItem>()
+            var inRules = false
+            val seenCounts = mutableMapOf<String, Int>()
+            for (line in profileYaml.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+                if (!line[0].isWhitespace()) {
+                    inRules = trimmed.startsWith("rules:")
+                    continue
+                }
+                if (!inRules) continue
+                if (!trimmed.startsWith("-")) continue
+                val rawRule = trimmed.removePrefix("-").trim().trim('"', '\'')
+                if (rawRule.isEmpty()) continue
+                val occ = seenCounts.getOrDefault(rawRule, 0)
+                seenCounts[rawRule] = occ + 1
+                val parts = rawRule.split(',').map { it.trim() }
+                val ruleType = parts.getOrNull(0).orEmpty().uppercase()
+                val payload = if (ruleType == "MATCH") "" else parts.getOrNull(1).orEmpty()
+                val proxy = if (ruleType == "MATCH") {
+                    parts.getOrNull(1).orEmpty()
+                } else {
+                    parts.getOrNull(2).orEmpty()
+                }
+                val extra = if (ruleType == "MATCH") parts.drop(2) else parts.drop(3)
+                out.add(
+                    VisualRuleItem(
+                        id = "base:$occ:$rawRule",
+                        ruleType = ruleType,
+                        payload = payload,
+                        proxy = proxy,
+                        additionalParams = extra,
+                        isCustom = false,
+                        sourceRule = rawRule,
+                        sourceOccurrence = occ,
+                        enabled = true,
+                    ),
+                )
+            }
+            return out
         }
 
         /**
@@ -514,6 +686,29 @@ class NativeCore {
                     "Неподдерживаемая платформа обновления: ${trimmed.substringAfter(':').trim()}"
                 trimmed == "Validation failed" ->
                     "Ошибка проверки правила"
+                trimmed.startsWith("Theme JSON exceeds") ->
+                    "Размер JSON темы превышает лимит 256 КБ"
+                trimmed.startsWith("Invalid theme JSON:") ->
+                    "Некорректный JSON темы: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "Invalid theme JSON" ->
+                    "Некорректный JSON темы"
+                trimmed.startsWith("Unsafe identifier:") ->
+                    "Недопустимый идентификатор: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "Theme name must be 1-80 characters" ->
+                    "Название темы должно содержать от 1 до 80 символов"
+                trimmed == "Theme ID conflicts with a built-in theme" ||
+                    trimmed == "Theme ID conflicts with built-in theme" ->
+                    "ID темы конфликтует со встроенной темой"
+                trimmed == "Theme base must be 'dark' or 'light'" ->
+                    "Базовая тема должна быть «dark» или «light»"
+                trimmed == "Theme pack must contain between 1 and 200 color tokens" ->
+                    "Тема должна содержать от 1 до 200 цветовых токенов"
+                trimmed.startsWith("Invalid theme token key:") ->
+                    "Недопустимый ключ токена темы: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Unsafe or invalid CSS value for token ") -> {
+                    val tok = trimmed.removePrefix("Unsafe or invalid CSS value for token ").trim()
+                    "Небезопасное или некорректное CSS-значение для токена $tok"
+                }
                 else -> raw
             }
         }
@@ -667,6 +862,7 @@ class NativeCore {
             profileYaml: String,
             mixedPort: Int,
             controllerPort: Int,
+            logLevel: String = "info",
         ): String {
             // Strip conflicting and security-sensitive top-level keys (including their indented child blocks)
             // from the source YAML so our port/controller/secret/TUN settings always take precedence.
@@ -695,12 +891,13 @@ class NativeCore {
             val cleanedBody = cleanedLines.joinToString("\n")
             val secret = NetworkClients.sessionControllerSecret
             require(secret.isNotBlank()) { "Session controller secret is empty" }
+            val resolvedLogLevel = sanitizeLogLevel(logLevel)
             return buildString {
                 appendLine("mixed-port: $mixedPort")
                 appendLine("allow-lan: false")
                 appendLine("bind-address: 127.0.0.1")
                 appendLine("mode: rule")
-                appendLine("log-level: warning")
+                appendLine("log-level: $resolvedLogLevel")
                 appendLine("external-controller: 127.0.0.1:$controllerPort")
                 appendLine("secret: \"$secret\"")
                 appendLine("ipv6: false")
@@ -784,10 +981,26 @@ data class ServiceCheckPresetsDto(
 
 @Serializable
 data class ClassifiedServiceCheckDto(
+    val ok: Boolean? = null,
+    val error: String? = null,
     val status: String = "",
     val details: String? = null,
     val region: String? = null,
     val needsNetflixOriginalsProbe: Boolean = false,
+)
+
+@Serializable
+private data class VisualRulesResultDto(
+    val ok: Boolean = false,
+    val rules: List<VisualRuleItem>? = null,
+    val error: String? = null,
+)
+
+@Serializable
+private data class CustomRulesResultDto(
+    val ok: Boolean = false,
+    val rules: List<CustomRuleItem>? = null,
+    val error: String? = null,
 )
 
 @Serializable

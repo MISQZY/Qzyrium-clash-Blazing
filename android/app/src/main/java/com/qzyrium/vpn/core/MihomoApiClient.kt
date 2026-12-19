@@ -6,6 +6,7 @@ import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.RuleEntry
 import com.qzyrium.vpn.data.TrafficSample
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -93,9 +94,13 @@ class MihomoApiClient(
         httpClient: OkHttpClient = client,
         handle: (Response) -> T,
     ): T = withContext(Dispatchers.IO) {
-        runCatching {
-            httpClient.newCall(request).execute().use(handle)
-        }.getOrElse { default }
+        try {
+            httpClient.newCall(request).awaitResponse().use(handle)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            default
+        }
     }
 
     private suspend fun <T> executeJson(

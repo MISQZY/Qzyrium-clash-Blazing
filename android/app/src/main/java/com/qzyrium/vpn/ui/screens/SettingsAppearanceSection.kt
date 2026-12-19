@@ -74,7 +74,7 @@ internal fun SettingsInterfaceCard(
     customThemesExpanded: Boolean,
     onToggleCustomThemesExpanded: () -> Unit,
     languageOptions: List<Pair<String, String>>,
-    themeOptions: List<Pair<String, String>>,
+    themeOptionGroups: List<SelectOptionGroup>,
     onSetLanguage: (String) -> Unit,
     onSelectThemeId: (String) -> Unit,
     onSelectAppIcon: (String) -> Unit,
@@ -108,15 +108,15 @@ internal fun SettingsInterfaceCard(
 
         Spacer(Modifier.height(14.dp))
 
-        // Theme dropdown row (`setting_row` + `settings_select` — exact Desktop!)
-        DesktopSelectSettingRow(
+        // Theme dropdown row (`setting_row` + `settings_select` — grouped Built-in / Dark / Light with Moon/Sun/Monitor icons)
+        DesktopGroupedSelectSettingRow(
             title = tr("Тема", "Theme"),
             hint = tr(
                 "Следовать системной теме или выбрать вручную",
                 "Follow your system theme or choose one explicitly",
             ),
             selectedId = settings.activeThemeId,
-            options = themeOptions,
+            groups = themeOptionGroups,
             onSelect = onSelectThemeId,
         )
 

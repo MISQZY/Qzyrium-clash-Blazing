@@ -136,8 +136,9 @@ object ProfileLogoCache {
         forceRefresh: Boolean,
     ): ImageBitmap? {
         val cacheFile = cacheFileFor(appContext, src)
-        if (!forceRefresh && cacheFile.exists() && cacheFile.length() > 0L) {
-            decodeScaledBitmap(cacheFile.readBytes())?.let { bmp ->
+        if (!forceRefresh && cacheFile.isFile && cacheFile.length() in 1L..MAX_DOWNLOAD_BYTES.toLong()) {
+            val cachedBytes = runCatching { cacheFile.readBytes() }.getOrNull()
+            cachedBytes?.let { decodeScaledBitmap(it) }?.let { bmp ->
                 val img = bmp.asImageBitmap()
                 synchronized(cacheLock) {
                     failedKeys.remove("direct:$src")
@@ -183,29 +184,34 @@ object ProfileLogoCache {
         if (!src.startsWith("https://", ignoreCase = true)) {
             return null
         }
-        // Try direct first; if unreachable/blocked and VPN proxy is running, fall back via local Mihomo proxy.
-        val direct = runCatching {
-            SafeImageLoader.fetchHttpsBytes(
+        // Try direct first; NEVER fall back to VPN proxy if direct fetch was rejected by SSRF/policy.
+        return when (
+            val direct = SafeImageLoader.fetchHttpsResult(
                 client = logoHttpClient,
                 initialUrl = src,
                 maxBytes = MAX_DOWNLOAD_BYTES,
                 checkDnsLocally = true,
                 acceptHeader = "image/*,*/*;q=0.8",
             )
-        }.getOrNull()
-        if (direct != null) return direct
-        if (proxyPort != null) {
-            return runCatching {
-                SafeImageLoader.fetchHttpsBytes(
-                    client = proxiedHttpClient(proxyPort),
-                    initialUrl = src,
-                    maxBytes = MAX_DOWNLOAD_BYTES,
-                    checkDnsLocally = false,
-                    acceptHeader = "image/*,*/*;q=0.8",
-                )
-            }.getOrNull()
+        ) {
+            is SafeFetchResult.Ok -> direct.bytes
+            is SafeFetchResult.BlockedByPolicy -> null
+            is SafeFetchResult.NetworkError -> {
+                if (proxyPort == null) return null
+                when (
+                    val viaProxy = SafeImageLoader.fetchHttpsResult(
+                        client = proxiedHttpClient(proxyPort),
+                        initialUrl = src,
+                        maxBytes = MAX_DOWNLOAD_BYTES,
+                        checkDnsLocally = false,
+                        acceptHeader = "image/*,*/*;q=0.8",
+                    )
+                ) {
+                    is SafeFetchResult.Ok -> viaProxy.bytes
+                    is SafeFetchResult.BlockedByPolicy, is SafeFetchResult.NetworkError -> null
+                }
+            }
         }
-        return null
     }
 
     private fun decodeScaledBitmap(raw: ByteArray): Bitmap? {

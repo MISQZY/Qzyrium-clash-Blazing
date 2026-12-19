@@ -43,11 +43,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.qzyrium.vpn.data.NavDestination
-import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatDuration
 import com.qzyrium.vpn.data.formatSpeed
-import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DelayBadge
 import com.qzyrium.vpn.ui.components.DesktopPowerButton
 import com.qzyrium.vpn.ui.components.ProfileAvatar
@@ -105,13 +103,7 @@ internal fun SessionDurationText(
 
 @Composable
 internal fun DesktopControlPanelCard(
-    state: QzyriumUiState,
-    primaryGroupName: String,
-    primaryGroupIcon: String?,
-    selectedNodeName: String?,
-    selectedNodeIcon: String?,
-    selectedNodeDelay: Int?,
-    proxyPort: Int?,
+    slice: DashboardUiSlice,
     powerFocusRequester: FocusRequester,
     onToggleVpn: () -> Unit,
     onNavigate: (NavDestination) -> Unit,
@@ -125,13 +117,7 @@ internal fun DesktopControlPanelCard(
             .verticalScroll(rememberScrollState()),
     ) {
         DesktopControlPanelBody(
-            state = state,
-            primaryGroupName = primaryGroupName,
-            primaryGroupIcon = primaryGroupIcon,
-            selectedNodeName = selectedNodeName,
-            selectedNodeIcon = selectedNodeIcon,
-            selectedNodeDelay = selectedNodeDelay,
-            proxyPort = proxyPort,
+            slice = slice,
             powerFocusRequester = powerFocusRequester,
             onToggleVpn = onToggleVpn,
             onNavigate = onNavigate,
@@ -142,13 +128,7 @@ internal fun DesktopControlPanelCard(
 
 @Composable
 internal fun DesktopControlPanelBody(
-    state: QzyriumUiState,
-    primaryGroupName: String,
-    primaryGroupIcon: String?,
-    selectedNodeName: String?,
-    selectedNodeIcon: String?,
-    selectedNodeDelay: Int?,
-    proxyPort: Int?,
+    slice: DashboardUiSlice,
     powerFocusRequester: FocusRequester,
     onToggleVpn: () -> Unit,
     onNavigate: (NavDestination) -> Unit,
@@ -157,11 +137,11 @@ internal fun DesktopControlPanelBody(
     liveMetricsActive: Boolean = true,
 ) {
     val c = LocalQzyriumColors.current
-    val running = state.vpn.state == VpnConnectionState.CONNECTED
+    val running = slice.connected
     val status = vpnStatusPresentation(
-        state = state.vpn.state,
+        state = slice.vpnState,
         style = VpnStatusStyle.DASHBOARD,
-        errorMessage = state.vpn.errorMessage,
+        errorMessage = slice.vpnErrorMessage,
     )
     val statusLabel = status.label
     val statusColor = status.color
@@ -184,7 +164,7 @@ internal fun DesktopControlPanelBody(
             )
 
             DesktopPowerButton(
-                state = state.vpn.state,
+                state = slice.vpnState,
                 onClick = onToggleVpn,
                 size = if (compact) 110.dp else 132.dp,
                 modifier = Modifier.focusRequester(powerFocusRequester),
@@ -192,7 +172,7 @@ internal fun DesktopControlPanelBody(
 
             SessionDurationText(
                 connected = running && liveMetricsActive,
-                connectedSinceMs = state.vpn.connectedSinceMs,
+                connectedSinceMs = slice.vpnConnectedSinceMs,
                 fontSize = if (compact) 21.sp else 24.sp,
                 inactiveAlpha = 0.18f,
             )
@@ -218,6 +198,7 @@ internal fun DesktopControlPanelBody(
         }
 
         // 3. Proxy Node Selector (moved cleanly inside main panel)
+        val selectedNodeName = slice.selectedNodeName
         if (selectedNodeName != null) {
             Box(
                 modifier = Modifier
@@ -225,12 +206,12 @@ internal fun DesktopControlPanelBody(
                     .padding(horizontal = 14.dp, vertical = if (compact) 4.dp else 6.dp),
             ) {
                 PanelRouteSelectorRow(
-                    groupName = primaryGroupName,
-                    groupIcon = primaryGroupIcon,
+                    groupName = slice.primaryGroupName,
+                    groupIcon = slice.primaryGroupIcon,
                     nodeName = selectedNodeName,
-                    nodeIcon = selectedNodeIcon,
-                    proxyPort = proxyPort,
-                    delayMs = selectedNodeDelay,
+                    nodeIcon = slice.selectedNodeIcon,
+                    proxyPort = slice.proxyPort,
+                    delayMs = slice.selectedNodeDelay,
                     onClick = { onNavigate(NavDestination.PROXIES) },
                 )
             }
@@ -243,7 +224,7 @@ internal fun DesktopControlPanelBody(
                 .padding(horizontal = 16.dp, vertical = if (compact) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val active = state.activeProfile
+            val active = slice.activeProfile
             if (active != null) {
                 val isRemote = !active.url.isNullOrBlank()
                 Row(
@@ -267,6 +248,7 @@ internal fun DesktopControlPanelBody(
                             isRemote = isRemote,
                             size = 24.dp,
                             showBadgeBackground = true,
+                            proxyPort = slice.proxyPort,
                         )
                         Text(
                             text = active.name,
@@ -278,7 +260,7 @@ internal fun DesktopControlPanelBody(
                         )
                     }
                     Text(
-                        text = if (state.settings.enableTun) "TUN" else ":${state.settings.mixedPort}",
+                        text = if (slice.enableTun) "TUN" else ":${slice.mixedPort}",
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
                         color = c.primary,

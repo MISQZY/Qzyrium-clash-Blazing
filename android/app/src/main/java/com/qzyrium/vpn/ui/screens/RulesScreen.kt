@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -23,12 +24,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.InstalledAppItem
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.RuleEntry
 import com.qzyrium.vpn.data.SplitTunnelMode
+import com.qzyrium.vpn.data.VisualRuleItem
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
@@ -64,19 +67,29 @@ fun RulesScreen(
     onToggleSplitPackage: (String) -> Unit,
     onLoadInstalledApps: () -> Unit,
     onAddRule: (action: String, ruleType: String, payload: String, target: String) -> Boolean,
+    onUpdateRule: (ruleId: String, ruleType: String, payload: String, target: String, position: String) -> Boolean,
     onToggleRule: (String) -> Unit,
     onRemoveRule: (String) -> Unit,
+    onToggleBaseRule: (VisualRuleItem) -> Unit,
+    onOverrideBaseRule: (VisualRuleItem, newTarget: String, enabled: Boolean) -> Unit,
+    onLoadMergedRules: suspend (String) -> List<VisualRuleItem>,
 ) {
     var showAddSiteDialog by remember { mutableStateOf(false) }
+    var editingCustomRule by remember { mutableStateOf<CustomRuleItem?>(null) }
+    var editingBaseRule by remember { mutableStateOf<VisualRuleItem?>(null) }
     var showAppsDialog by remember { mutableStateOf(false) }
-    var siteInput by remember { mutableStateOf("") }
-    var siteError by remember { mutableStateOf<String?>(null) }
-    var siteAction by remember { mutableStateOf(RuleActionChoice.DIRECT) }
+    var mergedProfileRules by remember { mutableStateOf<List<VisualRuleItem>>(emptyList()) }
 
     // Isolate RulesScreenContent from 1-second VPN traffic/connection/log ticks in QzyriumUiState.
     val isConnected = state.vpn.state == VpnConnectionState.CONNECTED
     val activeProfile = state.activeProfile
     val isRu = state.settings.language.equals("ru", ignoreCase = true)
+
+    LaunchedEffect(activeProfile?.id, activeProfile?.customRules, activeProfile?.updatedAt) {
+        val pid = activeProfile?.id
+        mergedProfileRules = if (pid != null) onLoadMergedRules(pid) else emptyList()
+    }
+
     val slice = remember(
         isConnected,
         state.settings.mode,
@@ -103,36 +116,62 @@ fun RulesScreen(
         )
     }
 
+    val primaryProxyTarget = remember(state.proxyGroups) { state.primaryProxyTarget }
+    val proxyGroupNames = remember(state.proxyGroups) {
+        state.proxyGroups
+            .filter { !it.hidden && it.name != "DIRECT" && it.name != "REJECT" && it.name != "GLOBAL" }
+            .map { it.name }
+    }
+
     RulesScreenContent(
         slice = slice,
+        mergedProfileRules = mergedProfileRules,
         onSelectMode = onSelectMode,
         onTogglePreset = onTogglePreset,
         onSetSplitMode = onSetSplitMode,
         onLoadInstalledApps = onLoadInstalledApps,
         onToggleRule = onToggleRule,
+        onEditRule = { rule ->
+            editingCustomRule = rule
+            showAddSiteDialog = true
+        },
         onRemoveRule = onRemoveRule,
-        onOpenAddSiteDialog = { showAddSiteDialog = true },
+        onToggleBaseRule = onToggleBaseRule,
+        onEditBaseRule = { rule -> editingBaseRule = rule },
+        onOpenAddSiteDialog = {
+            editingCustomRule = null
+            showAddSiteDialog = true
+        },
         onOpenAppsDialog = { showAppsDialog = true },
     )
 
-    // Simple Mobile/TV "Add Site" Dialog
+    // Add / Edit Custom Rule Dialog (with Rule Type, Target Group, and Position pickers)
     if (showAddSiteDialog) {
-        val primaryProxyTarget = remember(state.proxyGroups) { state.primaryProxyTarget }
         AddSiteRuleDialog(
-            state = state,
+            hasActiveProfile = activeProfile != null,
+            isRu = isRu,
             primaryProxyTarget = primaryProxyTarget,
-            siteInput = siteInput,
-            siteError = siteError,
-            siteAction = siteAction,
-            onSiteInputChange = { siteInput = it },
-            onSiteErrorChange = { siteError = it },
-            onSiteActionChange = { siteAction = it },
+            proxyGroupNames = proxyGroupNames,
+            editingRule = editingCustomRule,
             onAddRule = onAddRule,
+            onUpdateRule = onUpdateRule,
             onDismiss = {
                 showAddSiteDialog = false
-                siteInput = ""
-                siteError = null
+                editingCustomRule = null
             },
+        )
+    }
+
+    // Override Base Profile Rule Dialog
+    editingBaseRule?.let { baseRule ->
+        BaseRuleOverrideDialog(
+            rule = baseRule,
+            primaryProxyTarget = primaryProxyTarget,
+            proxyGroupNames = proxyGroupNames,
+            onSave = { newTarget, enabled ->
+                onOverrideBaseRule(baseRule, newTarget, enabled)
+            },
+            onDismiss = { editingBaseRule = null },
         )
     }
 
@@ -150,12 +189,16 @@ fun RulesScreen(
 @Composable
 private fun RulesScreenContent(
     slice: RulesUiSlice,
+    mergedProfileRules: List<VisualRuleItem>,
     onSelectMode: (RoutingMode) -> Unit,
     onTogglePreset: (presetId: String, rules: List<Triple<String, String, String>>) -> Unit,
     onSetSplitMode: (SplitTunnelMode) -> Unit,
     onLoadInstalledApps: () -> Unit,
     onToggleRule: (String) -> Unit,
+    onEditRule: (CustomRuleItem) -> Unit,
     onRemoveRule: (String) -> Unit,
+    onToggleBaseRule: (VisualRuleItem) -> Unit,
+    onEditBaseRule: (VisualRuleItem) -> Unit,
     onOpenAddSiteDialog: () -> Unit,
     onOpenAppsDialog: () -> Unit,
 ) {
@@ -169,7 +212,11 @@ private fun RulesScreenContent(
 
     val customRules = slice.activeProfile?.customRules.orEmpty()
     val userSiteRules = remember(customRules) {
-        customRules.filterNot { it.id.startsWith("preset:") }
+        customRules.filter { !it.id.startsWith("preset:") && it.sourceRule.isNullOrBlank() && !it.isDeleted }
+    }
+    val profileRuleCount = remember(mergedProfileRules, slice.liveRules) {
+        val baseCount = mergedProfileRules.count { !it.isCustom && !it.sourceRule.isNullOrBlank() }
+        if (baseCount > 0) baseCount else slice.liveRules.size
     }
     val activePresetIds = remember(customRules) {
         customRules
@@ -198,7 +245,7 @@ private fun RulesScreenContent(
             QzyriumSegmentedControl(
                 options = listOf(
                     tr("Умные правила", "Smart Rules"),
-                    tr("Из профиля (${slice.liveRules.size})", "Profile (${slice.liveRules.size})"),
+                    tr("Из профиля ($profileRuleCount)", "Profile ($profileRuleCount)"),
                 ),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
@@ -220,7 +267,7 @@ private fun RulesScreenContent(
                 QzyriumSegmentedControl(
                     options = listOf(
                         tr("Умные", "Smart"),
-                        tr("Профиль (${slice.liveRules.size})", "Profile (${slice.liveRules.size})"),
+                        tr("Профиль ($profileRuleCount)", "Profile ($profileRuleCount)"),
                     ),
                     selectedIndex = activeTab,
                     onSelect = { activeTab = it },
@@ -406,6 +453,7 @@ private fun RulesScreenContent(
                                             item = item,
                                             isRu = slice.isRu,
                                             onToggle = { onToggleRule(item.id) },
+                                            onEdit = { onEditRule(item) },
                                             onRemove = { onRemoveRule(item.id) },
                                         )
                                     }
@@ -417,9 +465,12 @@ private fun RulesScreenContent(
             }
         } else {
             LiveRulesInspectorTab(
+                mergedRules = mergedProfileRules,
                 liveRules = slice.liveRules,
                 liveSearch = liveSearch,
                 onLiveSearchChange = { liveSearch = it },
+                onToggleBaseRule = onToggleBaseRule,
+                onEditBaseRule = onEditBaseRule,
                 isTv = isTv,
             )
         }

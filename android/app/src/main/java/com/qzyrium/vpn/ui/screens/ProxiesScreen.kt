@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Public
@@ -50,6 +51,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,8 +71,10 @@ import com.qzyrium.vpn.ui.components.ProxyIconImage
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
+import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
+import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
@@ -101,6 +106,7 @@ private data class ProxiesUiSlice(
 private data class ServiceCheckSlice(
     val open: Boolean,
     val running: Boolean,
+    val activeTab: String,
     val ip: ExitIpInfo?,
     val results: List<ServiceCheckResultItem>,
 )
@@ -158,7 +164,9 @@ fun ProxiesScreen(
     onTestGroupDelays: (groupName: String) -> Unit,
     onTestAllDelays: () -> Unit,
     onOpenServiceCheck: () -> Unit,
+    onSelectServiceCheckTab: (String) -> Unit,
     onCloseServiceCheck: () -> Unit,
+    onNotifyCopied: (String) -> Unit = {},
 ) {
     // Isolate ProxiesListContent from 1-second VPN traffic/connection/log ticks in QzyriumUiState.
     val proxyPort = if (state.vpn.state == VpnConnectionState.CONNECTED) state.settings.mixedPort else null
@@ -192,20 +200,24 @@ fun ProxiesScreen(
         val serviceSlice = remember(
             state.serviceCheckOpen,
             state.serviceCheckRunning,
+            state.serviceCheckTab,
             state.serviceCheckIp,
             state.serviceCheckResults,
         ) {
             ServiceCheckSlice(
                 open = state.serviceCheckOpen,
                 running = state.serviceCheckRunning,
+                activeTab = state.serviceCheckTab,
                 ip = state.serviceCheckIp,
                 results = state.serviceCheckResults,
             )
         }
         ServiceCheckModal(
             slice = serviceSlice,
+            onSelectTab = onSelectServiceCheckTab,
             onRecheck = onOpenServiceCheck,
             onDismiss = onCloseServiceCheck,
+            onNotifyCopied = onNotifyCopied,
         )
     }
 }
@@ -881,16 +893,33 @@ private fun ProxyNodeTile(
 @Composable
 private fun ServiceCheckModal(
     slice: ServiceCheckSlice,
+    onSelectTab: (String) -> Unit,
     onRecheck: () -> Unit,
     onDismiss: () -> Unit,
+    onNotifyCopied: (String) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val clipboard = LocalClipboardManager.current
+    val copiedMsg = tr("IP скопирован", "IP copied")
+    val selectedTabIdx = if (slice.activeTab.equals("default", ignoreCase = true)) 1 else 0
+
     QzyriumModalDialog(
         title = tr("Проверка сервисов и IP", "Service Check & Exit IP"),
         onDismiss = onDismiss,
         primaryActionLabel = if (slice.running) null else tr("Повторить", "Recheck"),
         onPrimaryAction = if (slice.running) null else onRecheck,
     ) {
+        QzyriumSegmentedControl(
+            options = listOf(
+                tr("Геопроверка", "GeoCheck"),
+                tr("Базовые", "Default"),
+            ),
+            selectedIndex = selectedTabIdx,
+            onSelect = { idx ->
+                onSelectTab(if (idx == 1) "default" else "geocheck")
+            },
+        )
+
         slice.ip?.let { ip ->
             val flag = countryCodeToFlag(ip.countryCode)
             val locationLine = buildList {
@@ -911,15 +940,35 @@ private fun ServiceCheckModal(
                     .clip(ServiceIpBoxShape)
                     .background(c.muted.copy(alpha = 0.45f))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Text(
-                    text = ip.ip,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    color = c.primary,
-                    fontSize = 15.sp,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = ip.ip,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.primary,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    QzyriumIconButton(
+                        icon = Icons.Rounded.ContentCopy,
+                        contentDescription = tr("Скопировать IP", "Copy IP"),
+                        tint = c.mutedForeground,
+                        size = 32.dp,
+                        iconSize = 16.dp,
+                        onClick = {
+                            clipboard.setText(AnnotatedString(ip.ip))
+                            onNotifyCopied(copiedMsg)
+                        },
+                    )
+                }
                 if (locationLine.isNotEmpty()) {
                     Text(
                         text = locationLine,
@@ -928,6 +977,33 @@ private fun ServiceCheckModal(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (ip.asn.isNotBlank() || ip.ipType.isNotBlank()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (ip.asn.isNotBlank()) {
+                            QzyriumBadge(
+                                text = ip.asn,
+                                color = c.mutedForeground,
+                                backgroundColor = c.muted.copy(alpha = 0.75f),
+                                fontSize = 11.sp,
+                            )
+                        }
+                        if (ip.ipType.isNotBlank()) {
+                            val isDatacenter = ip.ipType.equals("datacenter", ignoreCase = true)
+                            QzyriumBadge(
+                                text = if (isDatacenter) {
+                                    tr("Дата-центр", "Datacenter")
+                                } else {
+                                    tr("Резидентский", "Residential")
+                                },
+                                color = if (isDatacenter) c.warning else c.success,
+                                fontSize = 11.sp,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -959,6 +1035,7 @@ private fun ServiceCheckModal(
                     "unreachable" -> tr("Недоступно", "Unreachable")
                     else -> tr("Заблокировано", "Blocked")
                 }
+                val detailText = res.statusText.trim()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -968,15 +1045,29 @@ private fun ServiceCheckModal(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = res.name,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = c.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Column(
                         modifier = Modifier.weight(1f),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = res.name,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (detailText.isNotEmpty() && !detailText.equals(badgeText, ignoreCase = true)) {
+                            Text(
+                                text = detailText,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = c.mutedForeground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                     if (regionLabel.isNotEmpty()) {
                         Text(
                             text = regionLabel,

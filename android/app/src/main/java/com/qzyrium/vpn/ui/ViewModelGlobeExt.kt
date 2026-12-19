@@ -2,11 +2,15 @@ package com.qzyrium.vpn.ui
 
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.core.NetworkClients
+import com.qzyrium.vpn.core.awaitResponse
 import com.qzyrium.vpn.data.ConnectionEntry
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.isActive
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
@@ -17,9 +21,21 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.Proxy
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+
+private val directOriginHttpClient: OkHttpClient by lazy {
+    NetworkClients.sharedHttpClient.newBuilder()
+        .proxy(Proxy.NO_PROXY)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+}
 
 private const val KEY_ORIGIN_JSON = "cached_origin_json"
 private const val KEY_ORIGIN_TS_MS = "cached_origin_ts_ms"
@@ -53,7 +69,7 @@ internal fun QzyriumViewModel.fallbackCountryCode(): String {
 }
 
 internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
-    if (globeOriginFetched || _uiState.value.vpn.state == VpnConnectionState.CONNECTED) return
+    if (globeOriginFetched || _uiState.value.vpn.state.isActive) return
     globeOriginFetched = true
     viewModelScope.launch(Dispatchers.IO) {
         val prefs = cachePrefs
@@ -64,13 +80,18 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
         } else {
             null
         }
-        val point = cachedPoint ?: fetchOriginFromEndpoints()?.also { fresh ->
+        val point = cachedPoint ?: run {
+            if (_uiState.value.vpn.state.isActive) return@run null
+            val fresh = fetchOriginFromEndpoints() ?: return@run null
+            // Never cache direct-origin if VPN became active mid-flight (prevents VPN exit IP poisoning 6h cache).
+            if (_uiState.value.vpn.state.isActive) return@run null
             runCatching {
                 prefs.edit()
                     .putString(KEY_ORIGIN_JSON, json.encodeToString(GlobePoint.serializer(), fresh))
                     .putLong(KEY_ORIGIN_TS_MS, System.currentTimeMillis())
                     .apply()
             }
+            fresh
         }
         if (point != null) {
             cachedGlobeOrigin = point
@@ -87,7 +108,7 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
     }
 }
 
-private fun QzyriumViewModel.fetchOriginFromEndpoints(): GlobePoint? =
+private suspend fun fetchOriginFromEndpoints(): GlobePoint? =
     fetchOriginEndpoint(
         url = "https://ipwho.is/",
         countryKey = "country",
@@ -98,16 +119,16 @@ private fun QzyriumViewModel.fetchOriginFromEndpoints(): GlobePoint? =
         requireSuccessFlag = false,
     )
 
-private fun QzyriumViewModel.fetchOriginEndpoint(
+private suspend fun fetchOriginEndpoint(
     url: String,
     countryKey: String,
     requireSuccessFlag: Boolean,
-): GlobePoint? = runCatching {
+): GlobePoint? = try {
     val req = Request.Builder().url(url).build()
-    executeUpdateRequest(req).use { resp ->
+    directOriginHttpClient.newCall(req).awaitResponse().use { resp ->
         if (!resp.isSuccessful) return@use null
         val body = resp.body?.string().orEmpty()
-        val obj = json.decodeFromString<JsonObject>(body)
+        val obj = com.qzyrium.vpn.core.JsonFormats.Default.decodeFromString<JsonObject>(body)
         if (requireSuccessFlag && obj["success"]?.jsonPrimitive?.booleanOrNull != true) {
             return@use null
         }
@@ -136,7 +157,11 @@ private fun QzyriumViewModel.fetchOriginEndpoint(
             city = city,
         )
     }
-}.getOrNull()
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Throwable) {
+    null
+}
 
 internal fun QzyriumViewModel.startDashboardGlobePolling() {
     globePollJob?.cancel()

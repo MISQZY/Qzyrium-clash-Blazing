@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -23,7 +24,9 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.NavDestination
+import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.QzyriumUiState
@@ -35,6 +38,27 @@ import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 
+@Immutable
+internal data class DashboardUiSlice(
+    val vpnState: VpnConnectionState,
+    val vpnConnectedSinceMs: Long?,
+    val vpnErrorMessage: String?,
+    val routingMode: RoutingMode,
+    val enableTun: Boolean,
+    val mixedPort: Int,
+    val dashboardSheetCollapsed: Boolean,
+    val activeProfile: ProfileItem?,
+    val globeLocations: GlobeLocations,
+    val primaryGroupName: String,
+    val primaryGroupIcon: String?,
+    val selectedNodeName: String?,
+    val selectedNodeIcon: String?,
+    val selectedNodeDelay: Int?,
+    val proxyPort: Int?,
+) {
+    val connected: Boolean get() = vpnState == VpnConnectionState.CONNECTED
+}
+
 /**
  * Dashboard ported 1-to-1 from Desktop `crates/qzyrium-gpui/src/pages/dashboard.rs`:
  * - Widescreen (TV / Tablet): Full-bleed 3D Dotted Globe + right floating Control Panel Card (`304dp`).
@@ -44,6 +68,78 @@ import com.qzyrium.vpn.ui.theme.tr
 @Composable
 fun DashboardScreen(
     state: QzyriumUiState,
+    onToggleVpn: () -> Unit,
+    onSelectMode: (RoutingMode) -> Unit,
+    onNavigate: (NavDestination) -> Unit,
+    onSetSheetCollapsed: (Boolean) -> Unit,
+    onOpenTvImport: () -> Unit,
+) {
+    // Isolate DashboardScreenContent from unrelated 1-second connection/log/rules ticks in QzyriumUiState.
+    val activeProfile = state.activeProfile
+    val connected = state.vpn.state == VpnConnectionState.CONNECTED
+    val primaryGroup = remember(state.proxyGroups) { state.primaryProxyGroup() }
+    val selectedNodeName = primaryGroup?.now?.takeIf { it.isNotBlank() }
+    val selectedNodeDelay = selectedNodeName?.let { state.proxyNodes[it]?.delay }
+    val groupIconsByName = remember(state.proxyGroups) {
+        state.proxyGroups.mapNotNull { g ->
+            g.icon?.trim()?.takeIf { it.isNotEmpty() }?.let { g.name to it }
+        }.toMap()
+    }
+    val primaryGroupIcon = primaryGroup?.icon?.takeIf { it.isNotBlank() }
+    val selectedNodeIcon = selectedNodeName?.let { node ->
+        state.proxyNodes[node]?.icon?.takeIf { it.isNotBlank() } ?: groupIconsByName[node]
+    }
+    val proxyPort = if (connected) state.settings.mixedPort else null
+
+    val slice = remember(
+        state.vpn.state,
+        state.vpn.connectedSinceMs,
+        state.vpn.errorMessage,
+        state.settings.mode,
+        state.settings.enableTun,
+        state.settings.mixedPort,
+        state.settings.dashboardSheetCollapsed,
+        activeProfile,
+        state.globeLocations,
+        primaryGroup?.name,
+        primaryGroupIcon,
+        selectedNodeName,
+        selectedNodeIcon,
+        selectedNodeDelay,
+        proxyPort,
+    ) {
+        DashboardUiSlice(
+            vpnState = state.vpn.state,
+            vpnConnectedSinceMs = state.vpn.connectedSinceMs,
+            vpnErrorMessage = state.vpn.errorMessage,
+            routingMode = state.settings.mode,
+            enableTun = state.settings.enableTun,
+            mixedPort = state.settings.mixedPort,
+            dashboardSheetCollapsed = state.settings.dashboardSheetCollapsed,
+            activeProfile = activeProfile,
+            globeLocations = state.globeLocations,
+            primaryGroupName = primaryGroup?.name.orEmpty(),
+            primaryGroupIcon = primaryGroupIcon,
+            selectedNodeName = selectedNodeName,
+            selectedNodeIcon = selectedNodeIcon,
+            selectedNodeDelay = selectedNodeDelay,
+            proxyPort = proxyPort,
+        )
+    }
+
+    DashboardScreenContent(
+        slice = slice,
+        onToggleVpn = onToggleVpn,
+        onSelectMode = onSelectMode,
+        onNavigate = onNavigate,
+        onSetSheetCollapsed = onSetSheetCollapsed,
+        onOpenTvImport = onOpenTvImport,
+    )
+}
+
+@Composable
+private fun DashboardScreenContent(
+    slice: DashboardUiSlice,
     onToggleVpn: () -> Unit,
     onSelectMode: (RoutingMode) -> Unit,
     onNavigate: (NavDestination) -> Unit,
@@ -62,27 +158,9 @@ fun DashboardScreen(
         }
     }
 
-    val connected = state.vpn.state == VpnConnectionState.CONNECTED
-    val primaryGroup = remember(state.proxyGroups) { state.primaryProxyGroup() }
-    val selectedNodeName = primaryGroup?.now?.takeIf { it.isNotBlank() }
-    val selectedNodeDelay = selectedNodeName?.let { state.proxyNodes[it]?.delay }
-    val groupIconsByName = remember(state.proxyGroups) {
-        state.proxyGroups.mapNotNull { g ->
-            g.icon?.trim()?.takeIf { it.isNotEmpty() }?.let { g.name to it }
-        }.toMap()
-    }
-    val primaryGroupIcon = primaryGroup?.icon?.takeIf { it.isNotBlank() }
-    val selectedNodeIcon = selectedNodeName?.let { node ->
-        state.proxyNodes[node]?.icon?.takeIf { it.isNotBlank() } ?: groupIconsByName[node]
-    }
-    val proxyPort = if (connected) state.settings.mixedPort else null
-
     if (isTv) {
         TvDashboardLayout(
-            state = state,
-            connected = connected,
-            selectedNodeName = selectedNodeName,
-            selectedNodeDelay = selectedNodeDelay,
+            slice = slice,
             powerFocusRequester = powerFocusRequester,
             onToggleVpn = onToggleVpn,
             onSelectMode = onSelectMode,
@@ -102,7 +180,7 @@ fun DashboardScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SectionTitle(title = tr("Обзор", "Overview"))
-                state.activeProfile?.let { prof ->
+                slice.activeProfile?.let { prof ->
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -116,6 +194,7 @@ fun DashboardScreen(
                             logo = prof.logo,
                             isRemote = !prof.url.isNullOrBlank(),
                             size = 16.dp,
+                            proxyPort = slice.proxyPort,
                         )
                         Text(
                             text = prof.name,
@@ -142,8 +221,8 @@ fun DashboardScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     QzyriumGlobe(
-                        connected = connected,
-                        globeLocations = state.globeLocations,
+                        connected = slice.connected,
+                        globeLocations = slice.globeLocations,
                         interactive = true,
                         autoRotate = false,
                         modifier = Modifier.fillMaxSize(),
@@ -157,13 +236,7 @@ fun DashboardScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     DesktopControlPanelCard(
-                        state = state,
-                        primaryGroupName = primaryGroup?.name.orEmpty(),
-                        primaryGroupIcon = primaryGroupIcon,
-                        selectedNodeName = selectedNodeName,
-                        selectedNodeIcon = selectedNodeIcon,
-                        selectedNodeDelay = selectedNodeDelay,
-                        proxyPort = proxyPort,
+                        slice = slice,
                         powerFocusRequester = powerFocusRequester,
                         onToggleVpn = onToggleVpn,
                         onNavigate = onNavigate,
@@ -174,14 +247,7 @@ fun DashboardScreen(
         }
     } else {
         PhoneDashboardSheetLayout(
-            state = state,
-            connected = connected,
-            primaryGroupName = primaryGroup?.name.orEmpty(),
-            primaryGroupIcon = primaryGroupIcon,
-            selectedNodeName = selectedNodeName,
-            selectedNodeIcon = selectedNodeIcon,
-            selectedNodeDelay = selectedNodeDelay,
-            proxyPort = proxyPort,
+            slice = slice,
             powerFocusRequester = powerFocusRequester,
             onToggleVpn = onToggleVpn,
             onNavigate = onNavigate,
