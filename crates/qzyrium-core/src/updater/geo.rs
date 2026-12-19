@@ -1,7 +1,10 @@
 use super::http::apply_mirror;
 use crate::atomic::write_atomic;
-use crate::net::{read_response_capped, shared_client, validate_external_url};
+use crate::net::{
+    fetch_external_safe, read_response_capped, validate_external_url, SafeFetchOpts, APP_USER_AGENT,
+};
 use anyhow::{bail, Context, Result};
+use reqwest::header::HeaderMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,15 +15,20 @@ const MIN_GEO_FILE_BYTES: usize = 16 * 1024;
 pub async fn download_geo_file(url: &str, mirror: &str, dest_path: &Path) -> Result<usize> {
     let final_url = apply_mirror(url, mirror);
     let parsed = reqwest::Url::parse(&final_url).context("Invalid geodata URL")?;
-    validate_external_url(&parsed, false)?;
-    let client = shared_client()?;
-    let resp = client
-        .get(parsed)
-        .timeout(Duration::from_secs(90))
-        .send()
-        .await?
-        .error_for_status()?;
-    validate_external_url(resp.url(), false)?;
+    let resp = fetch_external_safe(
+        &parsed,
+        SafeFetchOpts {
+            allow_http: false,
+            max_redirects: 8,
+            timeout: Duration::from_secs(90),
+            proxy_url: None,
+            user_agent: Some(APP_USER_AGENT),
+        },
+        |u| validate_external_url(u, false),
+        |_| HeaderMap::new(),
+    )
+    .await?
+    .error_for_status()?;
     let bytes = read_response_capped(resp, MAX_GEO_FILE_BYTES).await?;
     if bytes.len() < MIN_GEO_FILE_BYTES {
         bail!(

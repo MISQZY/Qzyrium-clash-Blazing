@@ -348,4 +348,59 @@ mod tests {
         };
         assert_eq!(format_mihomo_test_error(&out), "Mihomo config test failed");
     }
+
+    #[tokio::test]
+    async fn config_stager_stage_and_validate_cleans_candidate_and_preserves_active_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let active = run_dir.join("config.yaml");
+        std::fs::write(&active, b"mode: rule\n# original\n").unwrap();
+
+        #[cfg(windows)]
+        let fake_validator = {
+            let p = dir.path().join("fake-mihomo.cmd");
+            std::fs::write(
+                &p,
+                "@echo off\r\necho time=\"2026-01-01\" level=fatal msg=\"Parse config error: bad yaml\" 1>&2\r\nexit /b 1\r\n",
+            )
+            .unwrap();
+            p
+        };
+        #[cfg(not(windows))]
+        let fake_validator = {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.path().join("fake-mihomo.sh");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\necho 'time=\"2026-01-01\" level=fatal msg=\"Parse config error: bad yaml\"' >&2\nexit 1\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+
+        let stager = ConfigStager::new(&run_dir, &active);
+        let err = stager
+            .stage_and_validate(&fake_validator, b"invalid: [yaml")
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Parse config error: bad yaml"),
+            "unexpected validation error: {err}"
+        );
+        assert!(
+            !stager.staged_path().exists(),
+            "config.candidate.yaml must be cleaned up when validation fails"
+        );
+        assert!(
+            !stager.backup_path().exists(),
+            "backup file must not be created when validation fails"
+        );
+        assert_eq!(
+            std::fs::read(&active).unwrap(),
+            b"mode: rule\n# original\n",
+            "existing config.yaml must remain untouched"
+        );
+    }
 }

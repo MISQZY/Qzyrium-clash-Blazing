@@ -11,6 +11,29 @@ use std::time::Duration;
 
 pub const APP_USER_AGENT: &str = concat!("Qzyrium-clash/", env!("CARGO_PKG_VERSION"));
 
+/// Typed error for SSRF, blocked host/IP, disallowed scheme, or HTTPS-downgrade rejections.
+/// [`with_proxy_fallback`] inspects the error chain for this type and refuses to bypass it via proxy.
+#[derive(Debug, Clone)]
+pub struct SecurityPolicyError(pub String);
+
+impl SecurityPolicyError {
+    pub fn new(msg: impl Into<String>) -> Self {
+        Self(msg.into())
+    }
+}
+
+impl std::fmt::Display for SecurityPolicyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SecurityPolicyError {}
+
+pub fn is_security_policy_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| e.is::<SecurityPolicyError>())
+}
+
 #[derive(Debug, Clone)]
 pub struct HttpClientOpts<'a> {
     pub user_agent: Option<&'a str>,
@@ -87,22 +110,26 @@ pub async fn read_response_capped(
     read_response_capped_with_progress(resp, max_bytes, None).await
 }
 
+const MAX_INITIAL_RESPONSE_CAPACITY: usize = 1024 * 1024;
+
+fn initial_response_capacity(content_length: Option<u64>, max_bytes: usize) -> Result<usize> {
+    if let Some(cl) = content_length {
+        if cl > max_bytes as u64 {
+            bail!("Response exceeds {} size limit", format_byte_limit(max_bytes));
+        }
+    }
+    Ok(content_length
+        .map(|n| (n.min(max_bytes as u64) as usize).min(MAX_INITIAL_RESPONSE_CAPACITY))
+        .unwrap_or_else(|| max_bytes.min(64 * 1024)))
+}
+
 pub async fn read_response_capped_with_progress(
     mut resp: reqwest::Response,
     max_bytes: usize,
     on_progress: Option<&(dyn Fn(u8) + Send + Sync)>,
 ) -> Result<Vec<u8>> {
     let total = resp.content_length();
-    if let Some(cl) = total {
-        if cl as usize > max_bytes {
-            bail!("Response exceeds {} size limit", format_byte_limit(max_bytes));
-        }
-    }
-    let mut out = Vec::with_capacity(
-        total
-            .map(|n| (n as usize).min(max_bytes))
-            .unwrap_or(64 * 1024),
-    );
+    let mut out = Vec::with_capacity(initial_response_capacity(total, max_bytes)?);
     let mut last_pct: u8 = u8::MAX;
     while let Some(chunk) = resp.chunk().await? {
         if out.len().saturating_add(chunk.len()) > max_bytes {
@@ -169,13 +196,14 @@ pub fn validate_external_url(url: &Url, allow_http: bool) -> Result<()> {
         url.scheme() == "https"
     };
     if !scheme_ok {
-        bail!(
+        return Err(SecurityPolicyError::new(format!(
             "URL must use {}",
             if allow_http { "http or https" } else { "https" }
-        );
+        ))
+        .into());
     }
     let Some(host) = url.host_str() else {
-        bail!("URL is missing hostname");
+        return Err(SecurityPolicyError::new("URL is missing hostname").into());
     };
     let h = host.trim_end_matches('.').to_ascii_lowercase();
     if h.is_empty()
@@ -185,11 +213,14 @@ pub fn validate_external_url(url: &Url, allow_http: bool) -> Result<()> {
         || h == "ip6-localhost"
         || h == "ip6-loopback"
     {
-        bail!("Localhost URLs are blocked");
+        return Err(SecurityPolicyError::new("Localhost URLs are blocked").into());
     }
     if let Ok(ip) = h.trim_matches(['[', ']']).parse::<IpAddr>() {
         if is_blocked_ip(ip) {
-            bail!("Loopback, private, or link-local IP URLs are blocked");
+            return Err(SecurityPolicyError::new(
+                "Loopback, private, or link-local IP URLs are blocked",
+            )
+            .into());
         }
     }
     Ok(())
@@ -200,11 +231,16 @@ pub async fn resolve_and_validate_external_url(
     allow_http: bool,
 ) -> Result<Vec<SocketAddr>> {
     validate_external_url(url, allow_http)?;
-    let host = url.host_str().context("URL is missing hostname")?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| SecurityPolicyError::new("URL is missing hostname"))?;
     let port = url.port_or_known_default().unwrap_or(443);
     if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         if is_blocked_ip(ip) {
-            bail!("Loopback, private, or link-local IP URLs are blocked");
+            return Err(SecurityPolicyError::new(
+                "Loopback, private, or link-local IP URLs are blocked",
+            )
+            .into());
         }
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
@@ -218,14 +254,25 @@ pub async fn resolve_and_validate_external_url(
     }
     for addr in &resolved {
         if is_blocked_ip(addr.ip()) {
-            bail!(
+            return Err(SecurityPolicyError::new(format!(
                 "Resolved IP {} for {} is blocked (loopback/private/link-local)",
                 addr.ip(),
                 clean_host
-            );
+            ))
+            .into());
         }
     }
     Ok(resolved)
+}
+
+fn resolve_redirect_url(current_url: &Url, location: &str) -> Result<Url> {
+    let next_url = current_url
+        .join(location)
+        .context("Invalid redirect Location URL")?;
+    if current_url.scheme() == "https" && next_url.scheme() == "http" {
+        return Err(SecurityPolicyError::new("Refused insecure HTTPS to HTTP redirect").into());
+    }
+    Ok(next_url)
 }
 
 #[derive(Debug, Clone)]
@@ -276,7 +323,7 @@ where
             let addrs = resolve_and_validate_external_url(&current_url, opts.allow_http).await?;
             let host = current_url
                 .host_str()
-                .context("URL is missing hostname")?;
+                .ok_or_else(|| SecurityPolicyError::new("URL is missing hostname"))?;
             build_client(HttpClientOpts {
                 user_agent: opts.user_agent,
                 timeout: Some(opts.timeout),
@@ -307,12 +354,7 @@ where
             else {
                 return Ok(resp);
             };
-            let next_url = current_url
-                .join(loc)
-                .context("Invalid redirect Location URL")?;
-            if initial_url.scheme() == "https" && next_url.scheme() == "http" {
-                bail!("Refused insecure HTTPS to HTTP redirect");
-            }
+            let next_url = resolve_redirect_url(&current_url, loc)?;
             validate_url(&next_url)?;
             current_url = next_url;
             continue;
@@ -323,8 +365,9 @@ where
     bail!("External fetch produced no response")
 }
 
-/// Try `work(None)` directly first; on error, if `fallback_proxy` is non-empty, retry once
-/// with `work(Some(proxy))`, preserving the original direct error if fallback also fails.
+/// Try `work(None)` directly first; on non-security error, if `fallback_proxy` is non-empty,
+/// retry once with `work(Some(proxy))`, preserving the original direct error if fallback also fails.
+/// Never retries via proxy when `work(None)` fails with a [`SecurityPolicyError`].
 pub async fn with_proxy_fallback<T, F, Fut>(
     fallback_proxy: Option<&str>,
     mut work: F,
@@ -337,6 +380,9 @@ where
         Ok(val) => return Ok(val),
         Err(err) => err,
     };
+    if is_security_policy_error(&direct_err) {
+        return Err(direct_err);
+    }
     if let Some(proxy) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(val) = work(Some(proxy.to_string())).await {
             return Ok(val);
@@ -371,5 +417,133 @@ mod tests {
         assert_eq!(format_host_port("[::1]", 7890), "[::1]:7890");
         assert_eq!(format_host_port(" 2001:db8::1 ", 8080), "[2001:db8::1]:8080");
         assert_eq!(format_host_port(" [2001:db8::1] ", 8080), "[2001:db8::1]:8080");
+    }
+
+    #[tokio::test]
+    async fn with_proxy_fallback_never_retries_on_security_policy_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = AtomicUsize::new(0);
+        let err = with_proxy_fallback(Some("http://127.0.0.1:7895"), |proxy| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert!(
+                    proxy.is_none(),
+                    "proxy fallback must never be invoked after SecurityPolicyError"
+                );
+                let url = Url::parse("https://127.0.0.1/secret").unwrap();
+                validate_external_url(&url, false)
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(err.downcast_ref::<SecurityPolicyError>().is_some());
+        assert!(is_security_policy_error(&err));
+
+        // Even when wrapped with anyhow context, SecurityPolicyError must block proxy retry
+        let wrapped_calls = AtomicUsize::new(0);
+        let wrapped_err = with_proxy_fallback(Some("http://127.0.0.1:7895"), |proxy| {
+            wrapped_calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert!(proxy.is_none());
+                let url = Url::parse("https://localhost./secret").unwrap();
+                validate_external_url(&url, false).context("outer context")
+            }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(wrapped_calls.load(Ordering::SeqCst), 1);
+        assert!(is_security_policy_error(&wrapped_err));
+    }
+
+    #[tokio::test]
+    async fn with_proxy_fallback_retries_on_ordinary_network_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = AtomicUsize::new(0);
+        let res = with_proxy_fallback(Some("http://127.0.0.1:7895"), |proxy| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if let Some(p) = proxy {
+                    assert_eq!(p, "http://127.0.0.1:7895");
+                    Ok("proxied-ok")
+                } else {
+                    bail!("connection reset by peer")
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(res, "proxied-ok");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn redirect_blocks_http_to_https_to_http_downgrade_with_security_policy_error() {
+        let hop0 = Url::parse("http://example.com/start").unwrap();
+        // Hop 1: http -> https upgrade is permitted
+        let hop1 = resolve_redirect_url(&hop0, "https://example.com/secure").unwrap();
+        assert_eq!(hop1.scheme(), "https");
+
+        // Hop 2: https -> http downgrade must be rejected even though initial URL was http
+        let err = resolve_redirect_url(&hop1, "http://example.com/downgrade").unwrap_err();
+        assert!(err.downcast_ref::<SecurityPolicyError>().is_some());
+        assert!(is_security_policy_error(&err));
+        assert!(err.to_string().contains("HTTPS to HTTP"));
+    }
+
+    #[test]
+    fn content_length_cap_checks_u64_and_bounds_initial_capacity() {
+        // Exceeding max_bytes (including u64::MAX) is rejected without truncation
+        assert!(initial_response_capacity(Some(1025), 1024).is_err());
+        assert!(initial_response_capacity(Some(u64::MAX), 1024).is_err());
+
+        // Huge spoofed Content-Length within max_bytes is capped at 1 MiB initial allocation
+        let cap = initial_response_capacity(Some(250 * 1024 * 1024), 250 * 1024 * 1024).unwrap();
+        assert_eq!(cap, MAX_INITIAL_RESPONSE_CAPACITY);
+
+        // Smaller values allocate exact expected size
+        assert_eq!(initial_response_capacity(Some(4096), 1024 * 1024).unwrap(), 4096);
+        assert_eq!(initial_response_capacity(None, 4096).unwrap(), 4096);
+        assert_eq!(initial_response_capacity(None, 1024 * 1024).unwrap(), 64 * 1024);
+    }
+
+    #[tokio::test]
+    async fn read_response_capped_rejects_oversized_content_length_and_reads_within_cap() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for (cl, body) in [(1000usize, ""), (5usize, "hello")] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 512];
+                let _ = sock.read(&mut req_buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {cl}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let client = build_client(HttpClientOpts {
+            no_proxy: true,
+            ..HttpClientOpts::default()
+        })
+        .unwrap();
+
+        let resp1 = client.get(format!("http://{addr}/big")).send().await.unwrap();
+        let err = read_response_capped(resp1, 100).await.unwrap_err();
+        assert!(err.to_string().contains("100 bytes"));
+
+        let resp2 = client.get(format!("http://{addr}/ok")).send().await.unwrap();
+        let body = read_response_capped(resp2, 100).await.unwrap();
+        assert_eq!(body, b"hello");
+
+        server.await.unwrap();
     }
 }

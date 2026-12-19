@@ -3,12 +3,11 @@ use super::types::extract_github_asset_sha256;
 use crate::atomic::{verify_sha256, write_atomic_executable};
 use crate::models::CoreVersionInfo;
 use crate::net::{
-    fetch_external_safe, read_response_capped, shared_client, validate_external_url,
-    with_proxy_fallback, SafeFetchOpts,
+    build_client, fetch_external_safe, read_response_capped, shared_client, validate_external_url,
+    with_proxy_fallback, HttpClientOpts, SafeFetchOpts,
 };
 use anyhow::{bail, Context, Result};
 use reqwest::header::HeaderMap;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Read;
@@ -370,6 +369,29 @@ async fn fetch_https_capped(
     .await
 }
 
+async fn github_json_with_proxy<T: serde::de::DeserializeOwned>(
+    url: &str,
+    timeout: Duration,
+    fallback_proxy: Option<&str>,
+) -> Result<T> {
+    with_proxy_fallback(fallback_proxy, |proxy| {
+        let url = url.to_string();
+        async move {
+            let client = if let Some(ref p) = proxy {
+                build_client(HttpClientOpts {
+                    proxy_url: Some(p),
+                    ..HttpClientOpts::default()
+                })
+                .context("Failed to create proxied GitHub API client")?
+            } else {
+                shared_client()?.clone()
+            };
+            github_json(&client, url, timeout).await
+        }
+    })
+    .await
+}
+
 /// Check latest release for an explicit [`CoreSourceSpec`] (`MetaCubeX/mihomo`, `legiz-ru/Prizrak-Core`,
 /// or a user-configured Mihomo-compatible GitHub repository), with optional fallback local proxy.
 pub async fn check_core_release_for_source_with_proxy(
@@ -378,10 +400,10 @@ pub async fn check_core_release_for_source_with_proxy(
     mirror: &str,
     fallback_proxy: Option<&str>,
 ) -> Result<CoreVersionInfo> {
-    let client = shared_client()?;
     let api_url = release_api_endpoint(source);
 
-    let resp: Value = github_json(client, api_url, Duration::from_secs(15)).await?;
+    let resp: Value =
+        github_json_with_proxy(&api_url, Duration::from_secs(15), fallback_proxy).await?;
 
     let mut latest = resp["tag_name"]
         .as_str()
@@ -456,7 +478,6 @@ pub async fn check_core_release_for_source_with_proxy(
 }
 
 async fn fetch_official_core_sha256(
-    client: &Client,
     source: &CoreSourceSpec,
     asset_name: &str,
     fallback_proxy: Option<&str>,
@@ -464,7 +485,8 @@ async fn fetch_official_core_sha256(
     // Only query the exact release endpoint for this source (never fall back to /releases/latest
     // when a specific tag is pinned, preventing cross-tag digest confusion).
     let endpoint = release_api_endpoint(source);
-    let json = github_json::<Value>(client, endpoint, Duration::from_secs(15)).await?;
+    let json: Value =
+        github_json_with_proxy(&endpoint, Duration::from_secs(15), fallback_proxy).await?;
     let Some(assets) = json["assets"].as_array() else {
         bail!(
             "No assets found on {} release for '{}'",
@@ -639,9 +661,8 @@ pub async fn download_and_install_core_for_source_with_proxy(
     }
     let asset_name = decoded_seg;
 
-    let client = shared_client()?;
     let expected_sha256 =
-        fetch_official_core_sha256(client, source, &asset_name, fallback_proxy).await?;
+        fetch_official_core_sha256(source, &asset_name, fallback_proxy).await?;
 
     let bytes = fetch_https_capped(
         download_url,

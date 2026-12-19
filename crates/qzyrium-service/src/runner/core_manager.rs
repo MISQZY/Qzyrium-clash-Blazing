@@ -308,6 +308,48 @@ impl CoreManager {
             .await
     }
 
+    async fn apply_promoted_reload(
+        &mut self,
+        stager: &ConfigStager,
+        ctrl_port: u16,
+        runtime_secret: &str,
+        new_mixed_port: u16,
+    ) -> Result<Option<CoreHandleInfo>> {
+        let had_backup = stager.promote()?;
+
+        let api = MihomoApiClient::new(ctrl_port, Some(runtime_secret.to_string()));
+        match api
+            .reload_config(&stager.active_path().to_string_lossy())
+            .await
+        {
+            Ok(()) => {
+                stager.cleanup_backup();
+                if let Some(ref mut c) = self.running {
+                    c.mixed_port = new_mixed_port;
+                    let info = CoreHandleInfo {
+                        pid: c.pid,
+                        controller_port: c.controller_port,
+                        mixed_port: c.mixed_port,
+                        secret: c.secret.clone(),
+                    };
+                    self.publish_snapshot();
+                    return Ok(Some(info));
+                }
+                Ok(None)
+            }
+            Err(reload_err) => {
+                self.check_alive();
+                if self.running.is_some() {
+                    if had_backup {
+                        let _ = stager.rollback();
+                    }
+                    return Err(reload_err);
+                }
+                Ok(None)
+            }
+        }
+    }
+
     pub(super) async fn reload_core(
         &mut self,
         profile_yaml: &str,
@@ -348,39 +390,219 @@ impl CoreManager {
                 .await;
         };
 
-        let had_backup = prepared.stager.promote()?;
-
-        let api = MihomoApiClient::new(current_ctrl_port, Some(runtime_secret.clone()));
-        match api
-            .reload_config(&prepared.stager.active_path().to_string_lossy())
-            .await
+        if let Some(info) = self
+            .apply_promoted_reload(
+                &prepared.stager,
+                current_ctrl_port,
+                &runtime_secret,
+                prepared.effective.mixed_port,
+            )
+            .await?
         {
-            Ok(()) => {
-                prepared.stager.cleanup_backup();
-                if let Some(ref mut c) = self.running {
-                    c.mixed_port = prepared.effective.mixed_port;
-                    let info = CoreHandleInfo {
-                        pid: c.pid,
-                        controller_port: c.controller_port,
-                        mixed_port: c.mixed_port,
-                        secret: c.secret.clone(),
-                    };
-                    self.publish_snapshot();
-                    return Ok(info);
-                }
-            }
-            Err(reload_err) => {
-                self.check_alive();
-                if self.running.is_some() {
-                    if had_backup {
-                        let _ = prepared.stager.rollback();
-                    }
-                    return Err(reload_err);
-                }
-            }
+            return Ok(info);
         }
         // Core exited during reload; reuse the already-validated & promoted config without running mihomo -t twice
         self.start_with_prepared(prepared, runtime_secret, low_mem, true)
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::ServiceManifest;
+    use crate::security::sha256_file;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn spawn_dummy_alive_child() -> Child {
+        qzyrium_core::process::hidden_tokio_command(qzyrium_core::process::system32_binary(
+            "ping.exe",
+        ))
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn dummy long-lived child process")
+    }
+
+    async fn spawn_failing_reload_controller(
+        config_path: PathBuf,
+    ) -> (u16, tokio::task::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let seen_on_disk = std::fs::read_to_string(&config_path).unwrap_or_default();
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 19\r\nConnection: close\r\n\r\nhot reload rejected",
+                )
+                .await;
+            let _ = sock.shutdown().await;
+            seen_on_disk
+        });
+        (port, task)
+    }
+
+    fn make_manager_with_running_dummy(
+        root_dir: PathBuf,
+        sha: String,
+        ctrl_port: u16,
+        mixed_port: u16,
+    ) -> CoreManager {
+        let logs = Arc::new(Mutex::new(VecDeque::new()));
+        let snap = Arc::new(RwLock::new(ServiceStatus {
+            protocol_version: PROTOCOL_VERSION,
+            service_version: env!("CARGO_PKG_VERSION").to_string(),
+            mihomo_sha256: sha.clone(),
+            core_running: false,
+            core_pid: None,
+            controller_port: None,
+            mixed_port: None,
+            mihomo_version: None,
+        }));
+        let mut mgr = CoreManager::new(root_dir, sha, logs, snap);
+        let child = spawn_dummy_alive_child();
+        let pid = child.id().unwrap_or(1);
+        mgr.running = Some(RunningCore {
+            child,
+            pid,
+            controller_port: ctrl_port,
+            mixed_port,
+            secret: "test-runtime-secret".to_string(),
+            low_mem: false,
+        });
+        mgr
+    }
+
+    #[tokio::test]
+    async fn apply_promoted_reload_rolls_back_config_and_removes_prev_when_controller_rejects() {
+        let root = std::env::temp_dir().join(format!(
+            "qzyrium-core-mgr-rb-unit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let run_dir = root.join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let active_cfg = run_dir.join("config.yaml");
+        std::fs::write(&active_cfg, b"mode: rule\n# original-config\n").unwrap();
+
+        let (ctrl_port, server_task) = spawn_failing_reload_controller(active_cfg.clone()).await;
+        let mut mgr = make_manager_with_running_dummy(root.clone(), "0".repeat(64), ctrl_port, 7895);
+
+        let stager = ConfigStager::new(&run_dir, &active_cfg);
+        stager.stage(b"mode: global\n# promoted-candidate\n").unwrap();
+
+        let err = mgr
+            .apply_promoted_reload(&stager, ctrl_port, "test-runtime-secret", 7896)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("500"));
+
+        let seen_during_reload = server_task.await.unwrap();
+        assert!(
+            seen_during_reload.contains("# promoted-candidate"),
+            "candidate config must have been promoted before PUT /configs"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&active_cfg).unwrap(),
+            "mode: rule\n# original-config\n",
+            "config.yaml must be restored from .prev on hot-reload failure"
+        );
+        assert!(
+            !stager.backup_path().exists(),
+            "config.yaml.prev must be removed after rollback"
+        );
+        assert!(
+            mgr.running.is_some(),
+            "running core must remain tracked when hot-reload fails"
+        );
+
+        mgr.stop_core().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn reload_core_rolls_back_config_when_reload_config_fails_post_promotion() {
+        let src_mihomo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("resources")
+            .join("sidecar")
+            .join("mihomo.exe");
+        if !src_mihomo.is_file() {
+            return;
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "qzyrium-core-mgr-rb-e2e-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let run_dir = root.join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+
+        let dst_mihomo = root.join("mihomo.exe");
+        std::fs::copy(&src_mihomo, &dst_mihomo).unwrap();
+        let sha = sha256_file(&dst_mihomo).unwrap();
+        let manifest = ServiceManifest {
+            protocol_version: PROTOCOL_VERSION,
+            service_version: env!("CARGO_PKG_VERSION").to_string(),
+            mihomo_sha256: sha.clone(),
+            owner_sid: None,
+        };
+        std::fs::write(
+            root.join("service-manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let active_cfg = run_dir.join("config.yaml");
+        let original = "mode: rule\n# original-active-before-reload\n";
+        std::fs::write(&active_cfg, original).unwrap();
+
+        let (ctrl_port, server_task) = spawn_failing_reload_controller(active_cfg.clone()).await;
+        let mut mgr = make_manager_with_running_dummy(root.clone(), sha, ctrl_port, 17895);
+
+        let settings = serde_json::json!({
+            "general": { "lowMemoryMode": false },
+            "kernel": {
+                "mode": "global",
+                "mixedPort": 17895,
+                "controllerPort": ctrl_port,
+                "tun": { "enable": false }
+            }
+        });
+        let err = mgr
+            .reload_core("proxies: []\nrules:\n  - MATCH,DIRECT\n", settings, &[])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("500"));
+
+        let seen_during_reload = server_task.await.unwrap();
+        assert!(
+            seen_during_reload.contains("mode: global"),
+            "validated config should have been promoted before PUT /configs"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&active_cfg).unwrap(),
+            original,
+            "config.yaml must be restored from .prev when reload_config fails"
+        );
+        assert!(
+            !run_dir.join("config.yaml.prev").exists(),
+            "config.yaml.prev must be removed after rollback"
+        );
+        assert!(
+            !run_dir.join("config.candidate.yaml").exists(),
+            "config.candidate.yaml must not remain after reload"
+        );
+
+        mgr.stop_core().await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -150,6 +150,7 @@ pub fn validate_service_check_targets(targets: &[ServiceCheckTarget]) -> Result<
                 t.url
             );
         }
+        crate::net::validate_external_url(&parsed, false)?;
         if !urls.insert(parsed.as_str().to_string()) {
             bail!("Duplicate service URL: {}", t.url);
         }
@@ -167,4 +168,31 @@ pub fn validate_service_check_targets(targets: &[ServiceCheckTarget]) -> Result<
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_targets_pass_validation() {
+        assert!(validate_service_check_targets(&default_service_check_targets()).is_ok());
+        assert!(validate_service_check_targets(&remnawave_geocheck_targets()).is_ok());
+    }
+
+    #[test]
+    fn validate_service_check_targets_rejects_loopback_and_private_urls() {
+        for blocked in [
+            "https://127.0.0.1/test",
+            "https://localhost/test",
+            "https://169.254.169.254/latest",
+            "https://10.0.0.1/internal",
+        ] {
+            let targets = vec![ServiceCheckTarget::http("probe", "Probe", blocked, "200")];
+            assert!(
+                validate_service_check_targets(&targets).is_err(),
+                "expected {blocked} to be rejected"
+            );
+        }
+    }
 }

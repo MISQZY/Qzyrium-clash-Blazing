@@ -128,6 +128,33 @@ async fn sandbox_ipc_rapid_status_and_ping_no_disconnect_race() {
 }
 
 #[tokio::test]
+async fn sandbox_ipc_server_exits_cleanly_when_shutdown_sender_is_dropped() {
+    let sandbox = TempDirGuard::new("qzyrium-svc-drop-shutdown");
+    write_sandbox_manifest(sandbox.path(), "0".repeat(64));
+    let pipe_name = unique_pipe("drop-shutdown");
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let srv_root = sandbox.path().to_path_buf();
+    let srv_pipe = pipe_name.clone();
+    let srv_task =
+        tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let pong = send_request_on_pipe(&pipe_name, &ServiceRequest::Ping, Duration::from_secs(2))
+        .await
+        .expect("Ping before dropping shutdown_tx");
+    assert!(matches!(pong, ServiceResponse::Pong(_)));
+
+    // Dropping shutdown_tx without sending `true` must exit cleanly instead of busy-spinning
+    drop(shutdown_tx);
+    let res = tokio::time::timeout(Duration::from_secs(3), srv_task)
+        .await
+        .expect("IPC server must exit promptly when shutdown_tx is dropped")
+        .expect("IPC server task join");
+    assert!(res.is_ok(), "IPC server returned error on dropped shutdown_tx: {res:?}");
+}
+
+#[tokio::test]
 async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop() {
     let src_mihomo = sidecar_mihomo();
     if !src_mihomo.is_file() {

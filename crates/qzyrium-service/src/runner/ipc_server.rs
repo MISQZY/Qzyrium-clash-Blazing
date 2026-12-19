@@ -201,8 +201,8 @@ pub(super) async fn run_ipc_server_with_ready(
 
     loop {
         tokio::select! {
-            _ = shutdown_rx.changed() => {
-                if *shutdown_rx.borrow() {
+            res = shutdown_rx.changed() => {
+                if res.is_err() || *shutdown_rx.borrow() {
                     break;
                 }
             }
@@ -221,8 +221,8 @@ pub(super) async fn run_ipc_server_with_ready(
                         Err(err) => {
                             error!("Failed to recreate named pipe instance: {:#}", err);
                             tokio::select! {
-                                _ = shutdown_rx.changed() => {
-                                    if *shutdown_rx.borrow() {
+                                res = shutdown_rx.changed() => {
+                                    if res.is_err() || *shutdown_rx.borrow() {
                                         drop(connected);
                                         info!("Qzyrium TUN Service stopping core...");
                                         manager.lock().await.stop_core().await;
