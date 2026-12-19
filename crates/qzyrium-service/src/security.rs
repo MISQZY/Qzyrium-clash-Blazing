@@ -1,8 +1,8 @@
 use crate::protocol::ServiceManifest;
 use anyhow::{bail, Context, Result};
-use sha2::{Digest, Sha256};
-use std::io::Read;
+pub use qzyrium_core::atomic::sha256_file;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// Restrict Win32 DLL search order to `System32` only (mitigates DLL sideloading).
 pub fn harden_dll_search_order() {
@@ -105,22 +105,6 @@ pub fn is_valid_sid_string(sid: &str) -> bool {
             .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
 }
 
-/// Compute lowercase hex SHA-256 of a file using streaming reads.
-pub fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path)
-        .with_context(|| format!("Failed to open {} for hashing", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
-}
-
 pub fn load_manifest(root: &Path) -> Result<ServiceManifest> {
     let path = root.join("service-manifest.json");
     let raw = std::fs::read_to_string(&path)
@@ -142,7 +126,7 @@ pub fn load_manifest(root: &Path) -> Result<ServiceManifest> {
 pub fn verify_manifest_and_mihomo(root: &Path) -> Result<(PathBuf, ServiceManifest)> {
     let manifest = load_manifest(root)?;
     let mihomo = root.join("mihomo.exe");
-    let actual = sha256_file(&mihomo)?;
+    let actual = qzyrium_core::atomic::sha256_file(&mihomo)?;
     if !actual.eq_ignore_ascii_case(&manifest.mihomo_sha256) {
         bail!(
             "Service mihomo.exe SHA-256 mismatch (expected {}, got {})",
@@ -151,6 +135,148 @@ pub fn verify_manifest_and_mihomo(root: &Path) -> Result<(PathBuf, ServiceManife
         );
     }
     Ok((mihomo, manifest))
+}
+
+/// RAII wrapper around a Win32 self-relative `PSECURITY_DESCRIPTOR` allocated by
+/// `ConvertStringSecurityDescriptorToSecurityDescriptorW` and freed via `LocalFree`.
+#[cfg(windows)]
+pub struct OwnedSecurityDescriptor {
+    sd: windows::Win32::Security::PSECURITY_DESCRIPTOR,
+}
+
+#[cfg(windows)]
+unsafe impl Send for OwnedSecurityDescriptor {}
+#[cfg(windows)]
+unsafe impl Sync for OwnedSecurityDescriptor {}
+
+#[cfg(windows)]
+impl OwnedSecurityDescriptor {
+    pub fn from_sddl(sddl: &str) -> Result<Self> {
+        use windows::core::HSTRING;
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::PSECURITY_DESCRIPTOR;
+
+        let sddl_h = HSTRING::from(sddl);
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                &sddl_h,
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .context("ConvertStringSecurityDescriptorToSecurityDescriptorW failed")?;
+        }
+        if sd.0.is_null() {
+            bail!("ConvertStringSecurityDescriptorToSecurityDescriptorW returned null descriptor");
+        }
+        Ok(Self { sd })
+    }
+
+    pub fn as_raw(&self) -> windows::Win32::Security::PSECURITY_DESCRIPTOR {
+        self.sd
+    }
+
+    /// Construct a non-inheritable `SECURITY_ATTRIBUTES` pointing into this descriptor.
+    /// Caller must keep `&self` alive for as long as the returned `SECURITY_ATTRIBUTES` is used.
+    pub fn security_attributes(&self) -> windows::Win32::Security::SECURITY_ATTRIBUTES {
+        windows::Win32::Security::SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<windows::Win32::Security::SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.sd.0,
+            bInheritHandle: false.into(),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OwnedSecurityDescriptor {
+    fn drop(&mut self) {
+        if !self.sd.0.is_null() {
+            unsafe {
+                let _ = windows::Win32::Foundation::LocalFree(windows::Win32::Foundation::HLOCAL(
+                    self.sd.0,
+                ));
+            }
+        }
+    }
+}
+
+/// RAII guard initializing COM STA (`COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE`)
+/// as recommended by Microsoft before calling `ShellExecuteExW`.
+#[cfg(windows)]
+pub struct ComStaGuard(bool);
+
+#[cfg(windows)]
+impl ComStaGuard {
+    pub fn init() -> Self {
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(pv_reserved: *mut core::ffi::c_void, dw_coinit: u32) -> i32;
+        }
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+        const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+        let hr = unsafe {
+            CoInitializeEx(
+                core::ptr::null_mut(),
+                COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+            )
+        };
+        // S_OK (0) or S_FALSE (1) both require a matching CoUninitialize.
+        Self(hr == 0 || hr == 1)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            #[link(name = "ole32")]
+            extern "system" {
+                fn CoUninitialize();
+            }
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+/// Launch `exe` with UAC elevation (`ShellExecuteExW` `"runas"`) under an initialized COM STA
+/// apartment and return the child's owned process handle.
+#[cfg(windows)]
+pub fn spawn_elevated_process(
+    exe: &Path,
+    args: &str,
+    show: i32,
+) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::core::{w, HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
+
+    let _com = ComStaGuard::init();
+    let file = HSTRING::from(exe.as_os_str());
+    let params = HSTRING::from(args);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: show,
+        ..Default::default()
+    };
+    unsafe {
+        ShellExecuteExW(&mut info)
+            .with_context(|| format!("UAC prompt cancelled or failed to launch {}", exe.display()))?;
+        if info.hProcess.is_invalid() {
+            bail!("Windows did not return an elevated process handle");
+        }
+        Ok(OwnedHandle::from_raw_handle(info.hProcess.0))
+    }
 }
 
 /// Return the current process token's user SID string (e.g. `S-1-5-21-...`).
@@ -230,16 +356,13 @@ pub fn reject_reparse_point(_path: &Path) -> Result<()> {
 /// `SYSTEM: Full`, `Administrators: Full`, inheritance disabled.
 #[cfg(windows)]
 pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::core::HSTRING;
-    use windows::Win32::Foundation::{CloseHandle, LocalFree, BOOL, HLOCAL};
-    use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetSecurityInfo, SDDL_REVISION_1,
-        SE_FILE_OBJECT,
-    };
+    use windows::Win32::Foundation::{BOOL, HANDLE};
+    use windows::Win32::Security::Authorization::{SetSecurityInfo, SE_FILE_OBJECT};
     use windows::Win32::Security::{
         GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACL, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        PSID,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
     };
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
@@ -255,39 +378,35 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
         .with_context(|| format!("Failed to create directory {}", path.display()))?;
 
     // Owner: Built-in Administrators (BA); Protected DACL: SYSTEM Full, Built-in Admins Full
-    let sddl = HSTRING::from("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            &sddl,
-            SDDL_REVISION_1,
-            &mut sd,
-            None,
-        )
-        .context("ConvertStringSecurityDescriptorToSecurityDescriptorW failed")?;
+    let sd = OwnedSecurityDescriptor::from_sddl("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
 
+    unsafe {
         let mut owner_sid = PSID::default();
         let mut owner_defaulted = BOOL(0);
-        let owner_res = GetSecurityDescriptorOwner(sd, &mut owner_sid, &mut owner_defaulted);
+        let owner_res =
+            GetSecurityDescriptorOwner(sd.as_raw(), &mut owner_sid, &mut owner_defaulted);
         let mut dacl_present = BOOL(0);
         let mut dacl_defaulted = BOOL(0);
         let mut dacl: *mut ACL = std::ptr::null_mut();
-        let dacl_res =
-            GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted);
+        let dacl_res = GetSecurityDescriptorDacl(
+            sd.as_raw(),
+            &mut dacl_present,
+            &mut dacl,
+            &mut dacl_defaulted,
+        );
         if owner_res.is_err()
             || owner_sid.0.is_null()
             || dacl_res.is_err()
             || !dacl_present.as_bool()
             || dacl.is_null()
         {
-            let _ = LocalFree(HLOCAL(sd.0));
             bail!("Failed to extract owner SID or DACL from SDDL");
         }
 
         // Open directory handle without following reparse points (READ_CONTROL | WRITE_DAC | WRITE_OWNER)
         const ACCESS_RIGHTS: u32 = 0x0002_0000 | 0x0004_0000 | 0x0008_0000;
         let path_h = HSTRING::from(path.as_os_str());
-        let handle = match CreateFileW(
+        let raw_handle = CreateFileW(
             &path_h,
             ACCESS_RIGHTS,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -295,27 +414,15 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
             OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
             None,
-        ) {
-            Ok(h) => h,
-            Err(e) => {
-                let _ = LocalFree(HLOCAL(sd.0));
-                bail!("CreateFileW failed on {}: {}", path.display(), e);
-            }
-        };
+        )
+        .with_context(|| format!("CreateFileW failed on {}", path.display()))?;
+        let dir_handle = OwnedHandle::from_raw_handle(raw_handle.0);
+        let handle = HANDLE(dir_handle.as_raw_handle());
 
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        if let Err(e) = GetFileInformationByHandle(handle, &mut info) {
-            let _ = CloseHandle(handle);
-            let _ = LocalFree(HLOCAL(sd.0));
-            bail!(
-                "GetFileInformationByHandle failed on {}: {}",
-                path.display(),
-                e
-            );
-        }
+        GetFileInformationByHandle(handle, &mut info)
+            .with_context(|| format!("GetFileInformationByHandle failed on {}", path.display()))?;
         if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
-            let _ = CloseHandle(handle);
-            let _ = LocalFree(HLOCAL(sd.0));
             bail!(
                 "Refusing to lock reparse point / junction at {}",
                 path.display()
@@ -333,8 +440,6 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
             Some(dacl),
             None,
         );
-        let _ = CloseHandle(handle);
-        let _ = LocalFree(HLOCAL(sd.0));
         if err.is_err() {
             bail!("SetSecurityInfo failed on {}: {:?}", path.display(), err);
         }
@@ -384,6 +489,8 @@ pub struct KillOnCloseJob {
     handle: std::os::windows::io::OwnedHandle,
 }
 
+static GLOBAL_JOB: OnceLock<Result<KillOnCloseJob, String>> = OnceLock::new();
+
 impl KillOnCloseJob {
     pub fn new() -> Result<Self> {
         #[cfg(windows)]
@@ -413,6 +520,19 @@ impl KillOnCloseJob {
         {
             Ok(Self {})
         }
+    }
+
+    /// Lazily initialize and return the process-wide `KillOnCloseJob`.
+    pub fn global() -> Result<&'static Self> {
+        GLOBAL_JOB
+            .get_or_init(|| Self::new().map_err(|e| format!("{e:#}")))
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Assign `child` to the process-wide `KillOnCloseJob`.
+    pub fn assign_global(child: &tokio::process::Child) -> Result<()> {
+        Self::global()?.assign_child(child)
     }
 
     pub fn assign_child(&self, child: &tokio::process::Child) -> Result<()> {

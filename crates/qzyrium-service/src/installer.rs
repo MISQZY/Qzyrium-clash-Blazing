@@ -6,27 +6,54 @@ mod imp {
     use crate::security::{
         current_user_sid_string, is_elevated, is_valid_sid_string, lock_admin_only_dir,
         service_exe_path, service_manifest_path, service_mihomo_path, service_root_dir,
-        service_run_dir, sha256_file,
+        service_run_dir, spawn_elevated_process,
     };
     use anyhow::{bail, Context, Result};
-    use qzyrium_core::atomic::write_atomic;
+    use qzyrium_core::atomic::{is_transient_windows_lock, sha256_file, write_atomic};
     use qzyrium_core::process::{hidden_std_command, system32_binary};
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::time::{Duration, Instant};
-    use windows::core::{w, HSTRING, PCWSTR, PWSTR};
+    use windows::core::{HSTRING, PWSTR};
     use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Services::*;
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
-    use windows::Win32::UI::Shell::{
-        ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
-    };
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     const LEGACY_TASKS: &[&str] = &[
         "Qzyrium - Clash (Blaze) Elevate",
         "Qzyrium-clash-blazing-elevate",
     ];
+
+    /// RAII guard for a Windows Service Control Manager / Service `SC_HANDLE`.
+    struct ScHandle(SC_HANDLE);
+
+    impl ScHandle {
+        fn open_manager(access: u32) -> Result<Self> {
+            let raw = unsafe { OpenSCManagerW(None, None, access) }
+                .context("OpenSCManagerW failed")?;
+            Ok(Self(raw))
+        }
+
+        fn open_service(&self, name: &str, access: u32) -> Result<Self> {
+            let svc_name = HSTRING::from(name);
+            let raw = unsafe { OpenServiceW(self.0, &svc_name, access) }
+                .with_context(|| format!("OpenServiceW({}) failed", name))?;
+            Ok(Self(raw))
+        }
+
+        fn raw(&self) -> SC_HANDLE {
+            self.0
+        }
+    }
+
+    impl Drop for ScHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseServiceHandle(self.0);
+            }
+        }
+    }
 
     /// Clean up legacy unsafe on-demand elevation scheduled tasks.
     pub fn cleanup_legacy_elevation_tasks() {
@@ -39,23 +66,12 @@ mod imp {
     }
 
     fn query_service_state() -> Option<SERVICE_STATUS_CURRENT_STATE> {
-        unsafe {
-            let scm = OpenSCManagerW(None, None, SC_MANAGER_CONNECT).ok()?;
-            let name = HSTRING::from(SERVICE_NAME);
-            let state = match OpenServiceW(scm, &name, SERVICE_QUERY_STATUS) {
-                Ok(svc) => {
-                    let mut status = SERVICE_STATUS::default();
-                    let res = QueryServiceStatus(svc, &mut status)
-                        .ok()
-                        .map(|_| status.dwCurrentState);
-                    let _ = CloseServiceHandle(svc);
-                    res
-                }
-                Err(_) => None,
-            };
-            let _ = CloseServiceHandle(scm);
-            state
-        }
+        let scm = ScHandle::open_manager(SC_MANAGER_CONNECT).ok()?;
+        let svc = scm.open_service(SERVICE_NAME, SERVICE_QUERY_STATUS).ok()?;
+        let mut status = SERVICE_STATUS::default();
+        unsafe { QueryServiceStatus(svc.raw(), &mut status) }
+            .ok()
+            .map(|_| status.dwCurrentState)
     }
 
     pub fn is_service_installed() -> bool {
@@ -79,14 +95,16 @@ mod imp {
     }
 
     fn wait_for_state(
-        svc: SC_HANDLE,
+        svc: &ScHandle,
         target: SERVICE_STATUS_CURRENT_STATE,
         timeout: Duration,
     ) -> bool {
         let start = Instant::now();
         while start.elapsed() < timeout {
             let mut st = SERVICE_STATUS::default();
-            if unsafe { QueryServiceStatus(svc, &mut st) }.is_ok() && st.dwCurrentState == target {
+            if unsafe { QueryServiceStatus(svc.raw(), &mut st) }.is_ok()
+                && st.dwCurrentState == target
+            {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -94,55 +112,48 @@ mod imp {
         false
     }
 
-    fn stop_existing_service(scm: SC_HANDLE) -> Result<()> {
-        let name = HSTRING::from(SERVICE_NAME);
-        let Ok(svc) = (unsafe { OpenServiceW(scm, &name, SERVICE_STOP | SERVICE_QUERY_STATUS) })
-        else {
+    fn stop_existing_service(scm: &ScHandle) -> Result<()> {
+        let Ok(svc) = scm.open_service(SERVICE_NAME, SERVICE_STOP | SERVICE_QUERY_STATUS) else {
             return Ok(());
         };
         let mut st = SERVICE_STATUS::default();
-        if unsafe { QueryServiceStatus(svc, &mut st) }.is_ok()
+        if unsafe { QueryServiceStatus(svc.raw(), &mut st) }.is_ok()
             && st.dwCurrentState == SERVICE_STOPPED
         {
-            let _ = unsafe { CloseServiceHandle(svc) };
             return Ok(());
         }
-        let _ = unsafe { ControlService(svc, SERVICE_CONTROL_STOP, &mut st) };
-        let stopped = wait_for_state(svc, SERVICE_STOPPED, Duration::from_secs(10));
-        let _ = unsafe { CloseServiceHandle(svc) };
-        if !stopped {
+        let _ = unsafe { ControlService(svc.raw(), SERVICE_CONTROL_STOP, &mut st) };
+        if !wait_for_state(&svc, SERVICE_STOPPED, Duration::from_secs(10)) {
             bail!("Timed out waiting for existing Qzyrium TUN Service to stop");
         }
         Ok(())
     }
 
-    fn copy_with_retry(src: &Path, dst: &Path) -> Result<()> {
+    /// Create and lock the admin-only service root, parent (`C:\ProgramData\Qzyrium`), and run dir.
+    fn lock_service_dirs() -> Result<()> {
+        let root = service_root_dir();
+        if let Some(parent) = root.parent() {
+            lock_admin_only_dir(parent)?;
+        }
+        lock_admin_only_dir(&root)?;
+        lock_admin_only_dir(&service_run_dir())?;
+        Ok(())
+    }
+
+    fn start_and_wait_service(svc: &ScHandle, context_prefix: &str) -> Result<()> {
+        unsafe { StartServiceW(svc.raw(), None) }
+            .with_context(|| format!("{context_prefix} but failed to start Qzyrium TUN Service"))?;
+        if !wait_for_state(svc, SERVICE_RUNNING, Duration::from_secs(10)) {
+            bail!("{context_prefix} but Qzyrium TUN Service did not reach RUNNING state");
+        }
+        Ok(())
+    }
+
+    fn install_binary(src: &Path, dst: &Path) -> Result<()> {
         let data = std::fs::read(src)
             .with_context(|| format!("Failed to read source binary {}", src.display()))?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match write_atomic(dst, &data, false) {
-                Ok(()) => return Ok(()),
-                Err(err) if Instant::now() < deadline => {
-                    let is_transient_lock = err.chain().any(|cause| {
-                        cause.downcast_ref::<std::io::Error>().is_some_and(|io_err| {
-                            io_err.kind() == std::io::ErrorKind::PermissionDenied
-                                || matches!(io_err.raw_os_error(), Some(5 | 32 | 33))
-                        })
-                    });
-                    if !is_transient_lock {
-                        return Err(err).with_context(|| {
-                            format!("Failed to install binary to {}", dst.display())
-                        });
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-                Err(err) => {
-                    return Err(err)
-                        .with_context(|| format!("Failed to install binary to {}", dst.display()));
-                }
-            }
-        }
+        write_atomic(dst, &data, false)
+            .with_context(|| format!("Failed to install binary to {}", dst.display()))
     }
 
     fn sync_geo_files(geo_dir: Option<&Path>, run_dir: &Path) {
@@ -182,25 +193,19 @@ mod imp {
             .map(String::from)
             .or_else(|| current_user_sid_string().ok());
 
-        let root = service_root_dir();
         let run_dir = service_run_dir();
         let dst_service = service_exe_path();
         let dst_mihomo = service_mihomo_path();
         let self_exe = std::env::current_exe().context("Cannot resolve current_exe")?;
 
-        let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_ALL_ACCESS) }
-            .context("OpenSCManagerW failed")?;
+        let scm = ScHandle::open_manager(SC_MANAGER_ALL_ACCESS)?;
 
         // 1. Stop running service so binaries unlock cleanly
-        stop_existing_service(scm)?;
+        stop_existing_service(&scm)?;
 
         // 2. Create & lock admin-only directories (including parent C:\ProgramData\Qzyrium so
         // a standard user who pre-created it cannot rename/replace the service directory).
-        if let Some(parent) = root.parent() {
-            lock_admin_only_dir(parent)?;
-        }
-        lock_admin_only_dir(&root)?;
-        lock_admin_only_dir(&run_dir)?;
+        lock_service_dirs()?;
 
         // 3. Copy service binary and mihomo.exe into admin-only root (skip self-copy if already running from dst)
         let same_exe = std::fs::canonicalize(&self_exe)
@@ -208,9 +213,9 @@ mod imp {
             .zip(std::fs::canonicalize(&dst_service).ok())
             .is_some_and(|(a, b)| a == b);
         if !same_exe {
-            copy_with_retry(&self_exe, &dst_service)?;
+            install_binary(&self_exe, &dst_service)?;
         }
-        copy_with_retry(source_mihomo, &dst_mihomo)?;
+        install_binary(source_mihomo, &dst_mihomo)?;
         sync_geo_files(geo_dir, &run_dir);
 
         // 4. Write pinned SHA-256 manifest
@@ -221,11 +226,11 @@ mod imp {
         let display_name = HSTRING::from(SERVICE_DISPLAY_NAME);
         let bin_cmd = HSTRING::from(format!("\"{}\" --run-service", dst_service.display()));
 
-        let svc = match unsafe { OpenServiceW(scm, &svc_name, SERVICE_ALL_ACCESS) } {
+        let svc = match scm.open_service(SERVICE_NAME, SERVICE_ALL_ACCESS) {
             Ok(existing) => {
                 unsafe {
                     ChangeServiceConfigW(
-                        existing,
+                        existing.raw(),
                         SERVICE_WIN32_OWN_PROCESS,
                         SERVICE_AUTO_START,
                         SERVICE_ERROR_NORMAL,
@@ -241,24 +246,27 @@ mod imp {
                 .context("ChangeServiceConfigW failed")?;
                 existing
             }
-            Err(_) => unsafe {
-                CreateServiceW(
-                    scm,
-                    &svc_name,
-                    &display_name,
-                    SERVICE_ALL_ACCESS,
-                    SERVICE_WIN32_OWN_PROCESS,
-                    SERVICE_AUTO_START,
-                    SERVICE_ERROR_NORMAL,
-                    &bin_cmd,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
+            Err(_) => {
+                let created = unsafe {
+                    CreateServiceW(
+                        scm.raw(),
+                        &svc_name,
+                        &display_name,
+                        SERVICE_ALL_ACCESS,
+                        SERVICE_WIN32_OWN_PROCESS,
+                        SERVICE_AUTO_START,
+                        SERVICE_ERROR_NORMAL,
+                        &bin_cmd,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                }
+                .context("CreateServiceW failed")?;
+                ScHandle(created)
             }
-            .context("CreateServiceW failed")?,
         };
 
         // Set human-readable service description
@@ -271,28 +279,18 @@ mod imp {
         };
         let _ = unsafe {
             ChangeServiceConfig2W(
-                svc,
+                svc.raw(),
                 SERVICE_CONFIG_DESCRIPTION,
                 Some(&desc as *const _ as *const _),
             )
         };
 
-        // Start service
-        let start_res = unsafe { StartServiceW(svc, None) };
-        if start_res.is_ok() {
-            wait_for_state(svc, SERVICE_RUNNING, Duration::from_secs(10));
-        }
-
-        let _ = unsafe { CloseServiceHandle(svc) };
-        let _ = unsafe { CloseServiceHandle(scm) };
-
-        // Remove legacy unsafe Task Scheduler elevation tasks
+        // Start service, then remove legacy unsafe Task Scheduler elevation tasks regardless of start outcome
+        let start_res = start_and_wait_service(&svc, "Qzyrium TUN Service installed");
+        drop(svc);
+        drop(scm);
         cleanup_legacy_elevation_tasks();
-
-        if let Err(err) = start_res {
-            bail!("Qzyrium TUN Service installed but failed to start: {}", err);
-        }
-        Ok(())
+        start_res
     }
 
     /// Update only the pinned `mihomo.exe` inside the admin-only service root and restart the service.
@@ -305,40 +303,18 @@ mod imp {
         }
         let root = service_root_dir();
         let existing_manifest = crate::security::load_manifest(&root).ok();
-        let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_ALL_ACCESS) }
-            .context("OpenSCManagerW failed")?;
+        let scm = ScHandle::open_manager(SC_MANAGER_ALL_ACCESS)?;
 
-        stop_existing_service(scm)?;
-        if let Some(parent) = root.parent() {
-            lock_admin_only_dir(parent)?;
-        }
-        lock_admin_only_dir(&root)?;
-        lock_admin_only_dir(&service_run_dir())?;
+        stop_existing_service(&scm)?;
+        lock_service_dirs()?;
         let dst_mihomo = service_mihomo_path();
-        copy_with_retry(source_mihomo, &dst_mihomo)?;
+        install_binary(source_mihomo, &dst_mihomo)?;
         write_service_manifest(&dst_mihomo, existing_manifest.and_then(|m| m.owner_sid))?;
 
-        let svc_name = HSTRING::from(SERVICE_NAME);
-        let svc = unsafe { OpenServiceW(scm, &svc_name, SERVICE_START | SERVICE_QUERY_STATUS) }
+        let svc = scm
+            .open_service(SERVICE_NAME, SERVICE_START | SERVICE_QUERY_STATUS)
             .context("Failed to open Qzyrium TUN Service for restart")?;
-        let start_res = unsafe { StartServiceW(svc, None) };
-        let running = if start_res.is_ok() {
-            wait_for_state(svc, SERVICE_RUNNING, Duration::from_secs(10))
-        } else {
-            false
-        };
-        let _ = unsafe { CloseServiceHandle(svc) };
-        let _ = unsafe { CloseServiceHandle(scm) };
-        if let Err(err) = start_res {
-            bail!(
-                "Updated service mihomo.exe but failed to restart Qzyrium TUN Service: {}",
-                err
-            );
-        }
-        if !running {
-            bail!("Updated service mihomo.exe but Qzyrium TUN Service did not reach RUNNING state");
-        }
-        Ok(())
+        start_and_wait_service(&svc, "Updated service mihomo.exe")
     }
 
     /// Stop and remove `QzyriumTunService`, delete `C:\ProgramData\Qzyrium\service\`,
@@ -347,25 +323,28 @@ mod imp {
         if !is_elevated() {
             bail!("Administrator privileges are required to uninstall Qzyrium TUN Service");
         }
-        if let Ok(scm) = unsafe { OpenSCManagerW(None, None, SC_MANAGER_ALL_ACCESS) } {
-            let _ = stop_existing_service(scm);
-            let svc_name = HSTRING::from(SERVICE_NAME);
+        if let Ok(scm) = ScHandle::open_manager(SC_MANAGER_ALL_ACCESS) {
+            let _ = stop_existing_service(&scm);
             const DELETE: u32 = 0x0001_0000;
-            if let Ok(svc) = unsafe { OpenServiceW(scm, &svc_name, DELETE | SERVICE_STOP) } {
-                let _ = unsafe { DeleteService(svc) };
-                let _ = unsafe { CloseServiceHandle(svc) };
+            if let Ok(svc) = scm.open_service(SERVICE_NAME, DELETE | SERVICE_STOP) {
+                let _ = unsafe { DeleteService(svc.raw()) };
             }
-            let _ = unsafe { CloseServiceHandle(scm) };
         }
         cleanup_legacy_elevation_tasks();
 
         // Give SCM a moment to release the service executable handle before removing directory
         let root = service_root_dir();
         for _ in 0..10 {
-            if !root.exists() || std::fs::remove_dir_all(&root).is_ok() {
+            if !root.exists() {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(200));
+            match std::fs::remove_dir_all(&root) {
+                Ok(()) => break,
+                Err(e) if is_transient_windows_lock(&e) => {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(_) => break,
+            }
         }
         Ok(())
     }
@@ -404,24 +383,9 @@ mod imp {
         if !service_exe.is_file() {
             bail!("qzyrium-service.exe not found at {}", service_exe.display());
         }
-        let file = HSTRING::from(service_exe.as_os_str());
-        let params = HSTRING::from(args);
-        let mut info = SHELLEXECUTEINFOW {
-            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-            lpVerb: w!("runas"),
-            lpFile: PCWSTR(file.as_ptr()),
-            lpParameters: PCWSTR(params.as_ptr()),
-            nShow: SW_HIDE.0,
-            ..Default::default()
-        };
+        let child = spawn_elevated_process(service_exe, args, SW_HIDE.0)
+            .context("User cancelled UAC or failed to launch qzyrium-service installer")?;
         unsafe {
-            ShellExecuteExW(&mut info)
-                .context("User cancelled UAC or failed to launch qzyrium-service installer")?;
-            if info.hProcess.is_invalid() {
-                bail!("Windows did not return an installer process handle");
-            }
-            let child = OwnedHandle::from_raw_handle(info.hProcess.0);
             let status = WaitForSingleObject(HANDLE(child.as_raw_handle()), 30_000);
             if status != WAIT_OBJECT_0 {
                 bail!("Timed out waiting for qzyrium-service installer");
@@ -510,7 +474,10 @@ mod tests {
 
     #[test]
     fn quote_arg_escapes_trailing_backslashes_and_quotes() {
-        assert_eq!(quote_arg(r"C:\Program Files\Qzyrium\"), r#""C:\Program Files\Qzyrium\\""#);
+        assert_eq!(
+            quote_arg(r"C:\Program Files\Qzyrium\"),
+            r#""C:\Program Files\Qzyrium\\""#
+        );
         assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
         assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#);
         assert_eq!(quote_arg(r"C:\plain\path.exe"), r#""C:\plain\path.exe""#);

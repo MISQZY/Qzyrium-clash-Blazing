@@ -2,7 +2,7 @@ use super::parser::parse_rule_string_with_id;
 use super::types::VisualRuleItem;
 use super::validator::validate_visual_rule;
 use crate::models::CustomRuleItem;
-use crate::process::run_mihomo_config_test;
+use crate::process::{format_mihomo_test_error, run_mihomo_config_test};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -125,18 +125,10 @@ pub async fn validate_rules_with_mihomo(
             bail!("Base profile rule error: {}", detail);
         }
 
-        let summary = combined
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .rev()
-            .find(|l| {
-                let low = l.to_ascii_lowercase();
-                low.contains("fatal") || low.contains("error") || low.contains("failed")
-            })
-            .or_else(|| combined.lines().map(str::trim).rfind(|l| !l.is_empty()))
-            .unwrap_or("Mihomo config test failed");
-        bail!("Mihomo config validation failed: {}", summary);
+        bail!(
+            "Mihomo config validation failed: {}",
+            format_mihomo_test_error(&output)
+        );
     }
 
     bail!("Rule validation exceeded maximum quarantine iterations")

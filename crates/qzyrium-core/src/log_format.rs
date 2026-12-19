@@ -95,6 +95,55 @@ pub fn parse_mihomo_log_line(raw: &str) -> (Option<&'static str>, String) {
     (None, text)
 }
 
+/// Heuristically detect a Mihomo/core log level from an unparsed stdout/stderr line.
+pub fn detect_log_level(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("level=error")
+        || lower.contains("level=fatal")
+        || lower.starts_with("erro[")
+        || lower.starts_with("fata[")
+        || lower.contains(" [error] ")
+        || lower.contains(" fatal ")
+    {
+        "error".to_string()
+    } else if lower.contains("level=warning")
+        || lower.contains("level=warn")
+        || lower.starts_with("warn[")
+        || lower.contains(" [warn] ")
+        || lower.contains(" [warning] ")
+    {
+        "warning".to_string()
+    } else if lower.contains("level=debug") || lower.starts_with("debu[") {
+        "debug".to_string()
+    } else {
+        "info".to_string()
+    }
+}
+
+/// Parse a raw Mihomo stdout/stderr or JSON log line into a timestamped [`crate::models::LogMessage`].
+/// Returns `None` if the trimmed payload is empty.
+pub fn parse_mihomo_log_message(raw: &str) -> Option<crate::models::LogMessage> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (parsed_level, payload) = parse_mihomo_log_line(trimmed);
+    let payload = payload.trim().to_string();
+    if payload.is_empty() {
+        return None;
+    }
+    let log_type = parsed_level
+        .map(str::to_string)
+        .unwrap_or_else(|| detect_log_level(trimmed));
+    Some(crate::models::LogMessage {
+        log_type,
+        payload,
+        time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        source: crate::models::LogSource::Mihomo,
+        timestamp_ms: chrono::Utc::now().timestamp_millis(),
+    })
+}
+
 /// Parse a Mihomo connection log line into semantic color parts with neutral brackets `()[]`.
 /// Supports both routed connections and `dial ... error:` failure lines.
 pub fn parse_connection_log_parts(message: &str) -> Option<Vec<LogMessagePart>> {
@@ -300,5 +349,22 @@ mod tests {
         assert_eq!(lvl, Some("warning"));
         assert_eq!(msg, "[TCP] mihomo --> 8.8.8.8:443 using VPN[🇩🇪 EU-2]");
         assert!(parse_connection_log_parts(&msg).is_some());
+    }
+
+    #[test]
+    fn parse_mihomo_log_message_handles_json_logfmt_and_empty() {
+        assert!(parse_mihomo_log_message("   \n\t ").is_none());
+        let json_msg = parse_mihomo_log_message(
+            r#"{"type":"warn","payload":"[TCP] mihomo --> 1.1.1.1:443 using DIRECT"}"#,
+        )
+        .expect("json line should parse");
+        assert_eq!(json_msg.log_type, "warning");
+        assert_eq!(json_msg.payload, "[TCP] mihomo --> 1.1.1.1:443 using DIRECT");
+        assert_eq!(json_msg.source, crate::models::LogSource::Mihomo);
+
+        let fallback = parse_mihomo_log_message("ERRO[0001] bind: address already in use")
+            .expect("plain stderr line should parse");
+        assert_eq!(fallback.log_type, "error");
+        assert_eq!(fallback.payload, "ERRO[0001] bind: address already in use");
     }
 }

@@ -1,5 +1,5 @@
 //! Shared subprocess helpers (hidden Windows console window flags, System32 binary resolution,
-//! and Mihomo `-t` config validation runner).
+//! Mihomo runtime command builder, and Mihomo `-t` config validation runner).
 
 use anyhow::{Context, Result};
 use std::ffi::OsStr;
@@ -31,6 +31,53 @@ pub fn hidden_tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Comma
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Build a configured `tokio::process::Command` for launching Mihomo with standard flags,
+/// hidden Windows console window, piped stdio, `kill_on_drop(true)`, and Go GC/memory tuning.
+pub fn build_mihomo_command(
+    bin: &Path,
+    run_dir: &Path,
+    cfg: &Path,
+    ext_ctl: Option<u16>,
+    low_mem: bool,
+) -> tokio::process::Command {
+    let mut cmd = hidden_tokio_command(bin);
+    cmd.kill_on_drop(true)
+        .arg("-d")
+        .arg(run_dir)
+        .arg("-f")
+        .arg(cfg);
+    if let Some(port) = ext_ctl {
+        cmd.arg("-ext-ctl").arg(format!("127.0.0.1:{}", port));
+    }
+    cmd.env("GOGC", if low_mem { "20" } else { "35" })
+        .env("GOMEMLIMIT", if low_mem { "32MiB" } else { "48MiB" })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+/// Extract a concise error summary from a failed `mihomo -t` process output.
+pub fn format_mihomo_test_error(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if let Some(err_line) = lines.iter().rev().find(|l| {
+        let low = l.to_ascii_lowercase();
+        low.contains("fatal") || low.contains("error") || low.contains("failed")
+    }) {
+        (*err_line).to_string()
+    } else if !lines.is_empty() {
+        lines.join(" | ")
+    } else {
+        "Mihomo config test failed".to_string()
+    }
 }
 
 /// Resolve an absolute executable path inside `%SystemRoot%\System32` (prevents PATH hijacking).
@@ -72,4 +119,31 @@ pub async fn run_mihomo_config_test(
             )
         })?
         .context("Failed to wait for Mihomo validation process")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_mihomo_test_error_prefers_fatal_or_error_line() {
+        let out = std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: b"time=\"2026-01-01\" level=info msg=\"Start initial configuration\"\ntime=\"2026-01-01\" level=fatal msg=\"Parse config error: invalid YAML\"\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        let detail = format_mihomo_test_error(&out);
+        assert!(detail.contains("level=fatal"));
+        assert!(detail.contains("invalid YAML"));
+    }
+
+    #[test]
+    fn format_mihomo_test_error_falls_back_when_empty() {
+        let out = std::process::Output {
+            status: std::process::ExitStatus::default(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(format_mihomo_test_error(&out), "Mihomo config test failed");
+    }
 }
