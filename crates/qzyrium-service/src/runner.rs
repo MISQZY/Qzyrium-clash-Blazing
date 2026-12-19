@@ -17,12 +17,12 @@ mod imp {
     use qzyrium_core::MihomoApiClient;
     use std::collections::VecDeque;
     use std::path::PathBuf;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::{Arc, OnceLock, RwLock};
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
     use tokio::net::windows::named_pipe::ServerOptions;
     use tokio::process::Child;
-    use tokio::sync::{watch, Mutex};
+    use tokio::sync::{oneshot, watch, Mutex, Semaphore};
     use tracing::{error, info, warn};
     use windows::core::{HSTRING, PWSTR};
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
@@ -33,6 +33,9 @@ mod imp {
     use windows::Win32::System::Services::*;
 
     const MAX_LOG_LINES: usize = 500;
+    const MAX_CONCURRENT_IPC_CLIENTS: usize = 32;
+    const IPC_READ_TIMEOUT: Duration = Duration::from_secs(3);
+    const IPC_MUTATION_WAIT_TIMEOUT: Duration = Duration::from_secs(38);
 
     static CORE_JOB: OnceLock<Result<KillOnCloseJob, String>> = OnceLock::new();
 
@@ -71,24 +74,53 @@ mod imp {
         controller_port: u16,
         mixed_port: u16,
         secret: String,
+        low_mem: bool,
     }
 
     struct CoreManager {
         root_dir: PathBuf,
         running: Option<RunningCore>,
         logs: Arc<Mutex<VecDeque<String>>>,
+        status_snapshot: Arc<RwLock<ServiceStatus>>,
         mihomo_sha256: String,
         mihomo_version: Option<String>,
     }
 
     impl CoreManager {
-        fn new(root_dir: PathBuf, mihomo_sha256: String) -> Self {
-            Self {
+        fn new(
+            root_dir: PathBuf,
+            mihomo_sha256: String,
+            logs: Arc<Mutex<VecDeque<String>>>,
+            status_snapshot: Arc<RwLock<ServiceStatus>>,
+        ) -> Self {
+            let mgr = Self {
                 root_dir,
                 running: None,
-                logs: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES))),
+                logs,
+                status_snapshot,
                 mihomo_sha256,
                 mihomo_version: None,
+            };
+            mgr.publish_snapshot();
+            mgr
+        }
+
+        fn build_status(&self) -> ServiceStatus {
+            ServiceStatus {
+                protocol_version: PROTOCOL_VERSION,
+                service_version: env!("CARGO_PKG_VERSION").to_string(),
+                mihomo_sha256: self.mihomo_sha256.clone(),
+                core_running: self.running.is_some(),
+                core_pid: self.running.as_ref().map(|c| c.pid),
+                controller_port: self.running.as_ref().map(|c| c.controller_port),
+                mixed_port: self.running.as_ref().map(|c| c.mixed_port),
+                mihomo_version: self.mihomo_version.clone(),
+            }
+        }
+
+        fn publish_snapshot(&self) {
+            if let Ok(mut guard) = self.status_snapshot.write() {
+                *guard = self.build_status();
             }
         }
 
@@ -104,33 +136,32 @@ mod imp {
             if let Some(ref mut core) = self.running {
                 if let Ok(Some(_)) = core.child.try_wait() {
                     self.running = None;
+                    self.publish_snapshot();
                 }
             }
         }
 
         fn status(&mut self) -> ServiceStatus {
             self.check_alive();
-            ServiceStatus {
-                protocol_version: PROTOCOL_VERSION,
-                service_version: env!("CARGO_PKG_VERSION").to_string(),
-                mihomo_sha256: self.mihomo_sha256.clone(),
-                core_running: self.running.is_some(),
-                core_pid: self.running.as_ref().map(|c| c.pid),
-                controller_port: self.running.as_ref().map(|c| c.controller_port),
-                mixed_port: self.running.as_ref().map(|c| c.mixed_port),
-                mihomo_version: self.mihomo_version.clone(),
+            let st = self.build_status();
+            if let Ok(mut guard) = self.status_snapshot.write() {
+                *guard = st.clone();
             }
+            st
         }
 
         async fn stop_core(&mut self) {
             let Some(mut core) = self.running.take() else {
+                self.publish_snapshot();
                 return;
             };
+            self.publish_snapshot();
             let api = MihomoApiClient::new(core.controller_port, Some(core.secret.clone()));
             // Gracefully disable TUN and flush connections so Wintun tears down routes/DNS cleanly
             api.graceful_teardown_tun().await;
             let _ = core.child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(3), core.child.wait()).await;
+            self.publish_snapshot();
         }
 
         async fn validate_config(
@@ -164,17 +195,30 @@ mod imp {
             runtime_secret: &str,
             required_ctrl_port: Option<u16>,
         ) -> Result<Option<PreparedConfig>> {
-            // Verify pinned admin-only mihomo.exe SHA-256 before touching any running core
-            let (mihomo_bin, manifest) = verify_manifest_and_mihomo(&self.root_dir)?;
+            // Verify pinned admin-only mihomo.exe SHA-256 on blocking pool before touching any running core
+            let root_for_verify = self.root_dir.clone();
+            let (mihomo_bin, manifest) = tokio::task::spawn_blocking(move || {
+                verify_manifest_and_mihomo(&root_for_verify)
+            })
+            .await
+            .context("verify_manifest_and_mihomo worker failed")??;
             self.mihomo_sha256 = manifest.mihomo_sha256;
+            self.publish_snapshot();
 
             validate_settings_value(&settings)?;
-            if let Some(k) = settings.get_mut("kernel").and_then(|v| v.as_object_mut()) {
-                k.insert(
-                    "controllerSecret".to_string(),
-                    serde_json::Value::String(runtime_secret.to_string()),
-                );
-            }
+            let Some(root_obj) = settings.as_object_mut() else {
+                bail!("Service settings must be a JSON object");
+            };
+            let kernel_val = root_obj
+                .entry("kernel".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            let Some(k) = kernel_val.as_object_mut() else {
+                bail!("Service settings.kernel must be a JSON object");
+            };
+            k.insert(
+                "controllerSecret".to_string(),
+                serde_json::Value::String(runtime_secret.to_string()),
+            );
 
             let builder = ActiveConfigBuilder::from_settings(settings);
             let (rendered, effective) =
@@ -207,27 +251,12 @@ mod imp {
             }))
         }
 
-        async fn start_or_restart(
+        async fn start_with_prepared(
             &mut self,
-            profile_yaml: &str,
-            settings: serde_json::Value,
-            custom_rules: &[qzyrium_core::models::CustomRuleItem],
+            prepared: PreparedConfig,
+            runtime_secret: String,
+            low_mem: bool,
         ) -> Result<CoreHandleInfo> {
-            let low_mem = settings["general"]["lowMemoryMode"]
-                .as_bool()
-                .unwrap_or(false);
-            let runtime_secret = generate_controller_secret();
-            let prepared = self
-                .prepare_and_validate_config(
-                    profile_yaml,
-                    settings,
-                    custom_rules,
-                    &runtime_secret,
-                    None,
-                )
-                .await?
-                .expect("prepare_and_validate_config with no required port always returns Some");
-
             self.stop_core().await;
             write_atomic(&prepared.config_path, prepared.rendered.as_bytes(), false)?;
             let _ = std::fs::remove_file(&prepared.candidate_path);
@@ -299,7 +328,7 @@ mod imp {
                     // Gracefully tear down TUN before killing on timeout
                     api.graceful_teardown_tun().await;
                     let _ = child.kill().await;
-                    let _ = child.wait().await;
+                    let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
                     return Err(err);
                 }
             };
@@ -310,13 +339,40 @@ mod imp {
                 controller_port: prepared.effective.controller_port,
                 mixed_port: prepared.effective.mixed_port,
                 secret: runtime_secret.clone(),
+                low_mem,
             });
+            self.publish_snapshot();
             Ok(CoreHandleInfo {
                 pid,
                 controller_port: prepared.effective.controller_port,
                 mixed_port: prepared.effective.mixed_port,
                 secret: runtime_secret,
             })
+        }
+
+        async fn start_or_restart(
+            &mut self,
+            profile_yaml: &str,
+            settings: serde_json::Value,
+            custom_rules: &[qzyrium_core::models::CustomRuleItem],
+        ) -> Result<CoreHandleInfo> {
+            let low_mem = settings["general"]["lowMemoryMode"]
+                .as_bool()
+                .unwrap_or(false);
+            let runtime_secret = generate_controller_secret();
+            let prepared = self
+                .prepare_and_validate_config(
+                    profile_yaml,
+                    settings,
+                    custom_rules,
+                    &runtime_secret,
+                    None,
+                )
+                .await?
+                .expect("prepare_and_validate_config with no required port always returns Some");
+
+            self.start_with_prepared(prepared, runtime_secret, low_mem)
+                .await
         }
 
         async fn reload_core(
@@ -326,11 +382,20 @@ mod imp {
             custom_rules: &[qzyrium_core::models::CustomRuleItem],
         ) -> Result<CoreHandleInfo> {
             self.check_alive();
+            let low_mem = settings["general"]["lowMemoryMode"]
+                .as_bool()
+                .unwrap_or(false);
             let Some(ref core) = self.running else {
                 return self
                     .start_or_restart(profile_yaml, settings, custom_rules)
                     .await;
             };
+            // Process env vars (GOGC/GOMEMLIMIT) only take effect on spawn
+            if core.low_mem != low_mem {
+                return self
+                    .start_or_restart(profile_yaml, settings, custom_rules)
+                    .await;
+            }
             // Preserve the active runtime secret & verify whether controller port changed
             let runtime_secret = core.secret.clone();
             let current_ctrl_port = core.controller_port;
@@ -354,7 +419,7 @@ mod imp {
             write_atomic(&prepared.config_path, prepared.rendered.as_bytes(), false)?;
             let _ = std::fs::remove_file(&prepared.candidate_path);
 
-            let api = MihomoApiClient::new(current_ctrl_port, Some(runtime_secret));
+            let api = MihomoApiClient::new(current_ctrl_port, Some(runtime_secret.clone()));
             match api
                 .reload_config(&prepared.config_path.to_string_lossy())
                 .await
@@ -362,12 +427,14 @@ mod imp {
                 Ok(()) => {
                     if let Some(ref mut c) = self.running {
                         c.mixed_port = prepared.effective.mixed_port;
-                        return Ok(CoreHandleInfo {
+                        let info = CoreHandleInfo {
                             pid: c.pid,
                             controller_port: c.controller_port,
                             mixed_port: c.mixed_port,
                             secret: c.secret.clone(),
-                        });
+                        };
+                        self.publish_snapshot();
+                        return Ok(info);
                     }
                 }
                 Err(reload_err) => {
@@ -380,7 +447,8 @@ mod imp {
                     }
                 }
             }
-            self.start_or_restart(profile_yaml, settings, custom_rules)
+            // Core exited during reload; reuse the already-validated PreparedConfig without running mihomo -t twice
+            self.start_with_prepared(prepared, runtime_secret, low_mem)
                 .await
         }
     }
@@ -418,29 +486,62 @@ mod imp {
         res.context("Failed to create Qzyrium TUN Service named pipe")
     }
 
+    fn read_status_nonblocking(
+        manager: &Arc<Mutex<CoreManager>>,
+        status_snapshot: &Arc<RwLock<ServiceStatus>>,
+    ) -> ServiceStatus {
+        if let Ok(mut mgr) = manager.try_lock() {
+            mgr.status()
+        } else {
+            status_snapshot
+                .read()
+                .map(|g| g.clone())
+                .unwrap_or_else(|e| e.into_inner().clone())
+        }
+    }
+
     async fn handle_pipe_client(
         mut pipe: tokio::net::windows::named_pipe::NamedPipeServer,
         manager: Arc<Mutex<CoreManager>>,
+        logs: Arc<Mutex<VecDeque<String>>>,
+        status_snapshot: Arc<RwLock<ServiceStatus>>,
     ) {
-        let res: Result<()> = tokio::time::timeout(Duration::from_secs(45), async {
-            let req: ServiceRequest = read_framed_json(&mut pipe).await?;
+        let req_res: Result<ServiceRequest> =
+            tokio::time::timeout(IPC_READ_TIMEOUT, read_framed_json(&mut pipe))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("IPC client read timed out")));
 
-            let resp = match req {
-                ServiceRequest::Ping => {
-                    let mut mgr = manager.lock().await;
-                    ServiceResponse::Pong(mgr.status())
-                }
-                ServiceRequest::Status => {
-                    let mut mgr = manager.lock().await;
-                    ServiceResponse::Status(mgr.status())
-                }
-                ServiceRequest::StartCore {
-                    profile_yaml,
-                    settings,
-                    custom_rules,
-                } => {
-                    let mut mgr = manager.lock().await;
-                    match mgr
+        let req = match req_res {
+            Ok(req) => req,
+            Err(err) => {
+                warn!("TUN service IPC read error: {}", err);
+                let _ = pipe.disconnect();
+                return;
+            }
+        };
+
+        let resp = match req {
+            ServiceRequest::Ping => {
+                ServiceResponse::Pong(read_status_nonblocking(&manager, &status_snapshot))
+            }
+            ServiceRequest::Status => {
+                ServiceResponse::Status(read_status_nonblocking(&manager, &status_snapshot))
+            }
+            ServiceRequest::GetLogs => {
+                let lines = logs.lock().await.iter().cloned().collect();
+                ServiceResponse::Logs { lines }
+            }
+            // Run state mutations in a detached non-cancellable task so an IPC timeout never
+            // drops `child` mid-start/stop without `graceful_teardown_tun()`.
+            ServiceRequest::StartCore {
+                profile_yaml,
+                settings,
+                custom_rules,
+            } => {
+                let mgr = manager.clone();
+                let op = tokio::spawn(async move {
+                    let mut guard = mgr.lock().await;
+                    match guard
                         .start_or_restart(&profile_yaml, settings, &custom_rules)
                         .await
                     {
@@ -449,14 +550,26 @@ mod imp {
                             message: format!("{:#}", e),
                         },
                     }
+                });
+                match tokio::time::timeout(IPC_MUTATION_WAIT_TIMEOUT, op).await {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(join_err)) => ServiceResponse::Error {
+                        message: format!("Core start task failed: {}", join_err),
+                    },
+                    Err(_) => ServiceResponse::Error {
+                        message: "Timed out waiting for core startup".to_string(),
+                    },
                 }
-                ServiceRequest::ReloadCore {
-                    profile_yaml,
-                    settings,
-                    custom_rules,
-                } => {
-                    let mut mgr = manager.lock().await;
-                    match mgr
+            }
+            ServiceRequest::ReloadCore {
+                profile_yaml,
+                settings,
+                custom_rules,
+            } => {
+                let mgr = manager.clone();
+                let op = tokio::spawn(async move {
+                    let mut guard = mgr.lock().await;
+                    match guard
                         .reload_core(&profile_yaml, settings, &custom_rules)
                         .await
                     {
@@ -465,22 +578,37 @@ mod imp {
                             message: format!("{:#}", e),
                         },
                     }
+                });
+                match tokio::time::timeout(IPC_MUTATION_WAIT_TIMEOUT, op).await {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(join_err)) => ServiceResponse::Error {
+                        message: format!("Core reload task failed: {}", join_err),
+                    },
+                    Err(_) => ServiceResponse::Error {
+                        message: "Timed out waiting for core reload".to_string(),
+                    },
                 }
-                ServiceRequest::StopCore => {
-                    let mut mgr = manager.lock().await;
-                    mgr.stop_core().await;
+            }
+            ServiceRequest::StopCore => {
+                let mgr = manager.clone();
+                let op = tokio::spawn(async move {
+                    let mut guard = mgr.lock().await;
+                    guard.stop_core().await;
                     ServiceResponse::Stopped
+                });
+                match tokio::time::timeout(Duration::from_secs(12), op).await {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(join_err)) => ServiceResponse::Error {
+                        message: format!("Core stop task failed: {}", join_err),
+                    },
+                    Err(_) => ServiceResponse::Error {
+                        message: "Timed out waiting for core stop".to_string(),
+                    },
                 }
-                ServiceRequest::GetLogs => {
-                    let logs = {
-                        let mgr = manager.lock().await;
-                        mgr.logs.clone()
-                    };
-                    let lines = logs.lock().await.iter().cloned().collect();
-                    ServiceResponse::Logs { lines }
-                }
-            };
+            }
+        };
 
+        let write_res: Result<()> = tokio::time::timeout(Duration::from_secs(5), async {
             write_framed_json(&mut pipe, &resp).await?;
             // Wait for the client to finish reading the response and close its end before
             // disconnecting the pipe — DisconnectNamedPipe discards unread kernel buffer bytes!
@@ -489,25 +617,47 @@ mod imp {
             Ok(())
         })
         .await
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("IPC client timed out")));
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("IPC response write timed out")));
 
-        if let Err(err) = res {
-            warn!("TUN service IPC error: {}", err);
+        if let Err(err) = write_res {
+            warn!("TUN service IPC write error: {}", err);
         }
         let _ = pipe.disconnect();
     }
 
-    pub async fn run_ipc_server(
+    async fn run_ipc_server_with_ready(
         root: PathBuf,
         pipe_name: &str,
         mut shutdown_rx: watch::Receiver<bool>,
+        ready_tx: Option<oneshot::Sender<()>>,
     ) -> Result<()> {
         let manifest = load_manifest(&root).context("Failed to load service-manifest.json")?;
         let sddl = pipe_sddl_for_owner(manifest.owner_sid.as_deref());
-        let manager = Arc::new(Mutex::new(CoreManager::new(root, manifest.mihomo_sha256)));
+        let logs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)));
+        let status_snapshot = Arc::new(RwLock::new(ServiceStatus {
+            protocol_version: PROTOCOL_VERSION,
+            service_version: env!("CARGO_PKG_VERSION").to_string(),
+            mihomo_sha256: manifest.mihomo_sha256.clone(),
+            core_running: false,
+            core_pid: None,
+            controller_port: None,
+            mixed_port: None,
+            mihomo_version: None,
+        }));
+        let manager = Arc::new(Mutex::new(CoreManager::new(
+            root,
+            manifest.mihomo_sha256,
+            logs.clone(),
+            status_snapshot.clone(),
+        )));
 
         let mut server = create_secured_pipe(pipe_name, &sddl, true)?;
         info!("Qzyrium TUN Service listening on {}", pipe_name);
+        if let Some(tx) = ready_tx {
+            let _ = tx.send(());
+        }
+
+        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CLIENTS));
 
         loop {
             tokio::select! {
@@ -523,11 +673,42 @@ mod imp {
                         continue;
                     }
                     let connected = server;
-                    server = create_secured_pipe(pipe_name, &sddl, false)?;
-                    let mgr = manager.clone();
-                    tokio::spawn(async move {
-                        handle_pipe_client(connected, mgr).await;
-                    });
+                    // Never exit the accept loop via `?` on transient pipe creation errors,
+                    // because skipping shutdown cleanup would leave Wintun routes orphaned.
+                    server = loop {
+                        match create_secured_pipe(pipe_name, &sddl, false) {
+                            Ok(next) => break next,
+                            Err(err) => {
+                                error!("Failed to recreate named pipe instance: {:#}", err);
+                                tokio::select! {
+                                    _ = shutdown_rx.changed() => {
+                                        if *shutdown_rx.borrow() {
+                                            drop(connected);
+                                            info!("Qzyrium TUN Service stopping core...");
+                                            manager.lock().await.stop_core().await;
+                                            return Ok(());
+                                        }
+                                    }
+                                    _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                                }
+                            }
+                        }
+                    };
+                    match permits.clone().try_acquire_owned() {
+                        Ok(permit) => {
+                            let mgr = manager.clone();
+                            let logs_ref = logs.clone();
+                            let snap_ref = status_snapshot.clone();
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                handle_pipe_client(connected, mgr, logs_ref, snap_ref).await;
+                            });
+                        }
+                        Err(_) => {
+                            warn!("Rejecting IPC client: concurrent client limit reached");
+                            drop(connected);
+                        }
+                    }
                 }
             }
         }
@@ -537,8 +718,20 @@ mod imp {
         Ok(())
     }
 
-    async fn run_ipc_loop(shutdown_rx: watch::Receiver<bool>) -> Result<()> {
-        run_ipc_server(service_root_dir(), SERVICE_PIPE_NAME, shutdown_rx).await
+    pub async fn run_ipc_server(
+        root: PathBuf,
+        pipe_name: &str,
+        shutdown_rx: watch::Receiver<bool>,
+    ) -> Result<()> {
+        run_ipc_server_with_ready(root, pipe_name, shutdown_rx, None).await
+    }
+
+    async fn run_ipc_loop(
+        shutdown_rx: watch::Receiver<bool>,
+        ready_tx: Option<oneshot::Sender<()>>,
+    ) -> Result<()> {
+        run_ipc_server_with_ready(service_root_dir(), SERVICE_PIPE_NAME, shutdown_rx, ready_tx)
+            .await
     }
 
     pub fn run_console() -> Result<()> {
@@ -551,7 +744,7 @@ mod imp {
             let _ = tokio::signal::ctrl_c().await;
             let _ = tx.send(true);
         });
-        rt.block_on(run_ipc_loop(rx))
+        rt.block_on(run_ipc_loop(rx, None))
     }
 
     static SCM_SHUTDOWN: OnceLock<Mutex<Option<watch::Sender<bool>>>> = OnceLock::new();
@@ -624,12 +817,18 @@ mod imp {
             }
         };
 
-        set_scm_state(
-            SERVICE_RUNNING,
-            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
-            0,
-        );
-        let exit_code = match rt.block_on(run_ipc_loop(rx)) {
+        let (ready_tx, ready_rx) = oneshot::channel::<()>();
+        // Only advertise SERVICE_RUNNING to SCM once manifest loading and initial pipe creation succeed.
+        rt.spawn(async move {
+            if ready_rx.await.is_ok() {
+                set_scm_state(
+                    SERVICE_RUNNING,
+                    SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
+                    0,
+                );
+            }
+        });
+        let exit_code = match rt.block_on(run_ipc_loop(rx, Some(ready_tx))) {
             Ok(()) => 0,
             Err(e) => {
                 error!("Qzyrium TUN Service exited with error: {:#}", e);

@@ -78,32 +78,71 @@ mod imp {
         write_atomic(&service_manifest_path(), &manifest_bytes, false)
     }
 
-    fn wait_for_state(svc: SC_HANDLE, target: SERVICE_STATUS_CURRENT_STATE, timeout: Duration) {
+    fn wait_for_state(
+        svc: SC_HANDLE,
+        target: SERVICE_STATUS_CURRENT_STATE,
+        timeout: Duration,
+    ) -> bool {
         let start = Instant::now();
         while start.elapsed() < timeout {
             let mut st = SERVICE_STATUS::default();
             if unsafe { QueryServiceStatus(svc, &mut st) }.is_ok() && st.dwCurrentState == target {
-                return;
+                return true;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        false
     }
 
-    fn stop_existing_service(scm: SC_HANDLE) {
+    fn stop_existing_service(scm: SC_HANDLE) -> Result<()> {
         let name = HSTRING::from(SERVICE_NAME);
-        if let Ok(svc) = unsafe { OpenServiceW(scm, &name, SERVICE_STOP | SERVICE_QUERY_STATUS) } {
-            let mut st = SERVICE_STATUS::default();
-            let _ = unsafe { ControlService(svc, SERVICE_CONTROL_STOP, &mut st) };
-            wait_for_state(svc, SERVICE_STOPPED, Duration::from_secs(10));
+        let Ok(svc) = (unsafe { OpenServiceW(scm, &name, SERVICE_STOP | SERVICE_QUERY_STATUS) })
+        else {
+            return Ok(());
+        };
+        let mut st = SERVICE_STATUS::default();
+        if unsafe { QueryServiceStatus(svc, &mut st) }.is_ok()
+            && st.dwCurrentState == SERVICE_STOPPED
+        {
             let _ = unsafe { CloseServiceHandle(svc) };
+            return Ok(());
         }
+        let _ = unsafe { ControlService(svc, SERVICE_CONTROL_STOP, &mut st) };
+        let stopped = wait_for_state(svc, SERVICE_STOPPED, Duration::from_secs(10));
+        let _ = unsafe { CloseServiceHandle(svc) };
+        if !stopped {
+            bail!("Timed out waiting for existing Qzyrium TUN Service to stop");
+        }
+        Ok(())
     }
 
     fn copy_with_retry(src: &Path, dst: &Path) -> Result<()> {
         let data = std::fs::read(src)
             .with_context(|| format!("Failed to read source binary {}", src.display()))?;
-        write_atomic(dst, &data, false)
-            .with_context(|| format!("Failed to install binary to {}", dst.display()))
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match write_atomic(dst, &data, false) {
+                Ok(()) => return Ok(()),
+                Err(err) if Instant::now() < deadline => {
+                    let is_transient_lock = err.chain().any(|cause| {
+                        cause.downcast_ref::<std::io::Error>().is_some_and(|io_err| {
+                            io_err.kind() == std::io::ErrorKind::PermissionDenied
+                                || matches!(io_err.raw_os_error(), Some(5 | 32 | 33))
+                        })
+                    });
+                    if !is_transient_lock {
+                        return Err(err).with_context(|| {
+                            format!("Failed to install binary to {}", dst.display())
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("Failed to install binary to {}", dst.display()));
+                }
+            }
+        }
     }
 
     fn sync_geo_files(geo_dir: Option<&Path>, run_dir: &Path) {
@@ -153,7 +192,7 @@ mod imp {
             .context("OpenSCManagerW failed")?;
 
         // 1. Stop running service so binaries unlock cleanly
-        stop_existing_service(scm);
+        stop_existing_service(scm)?;
 
         // 2. Create & lock admin-only directories (prevents non-admin tampering)
         lock_admin_only_dir(&root)?;
@@ -265,20 +304,32 @@ mod imp {
         let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_ALL_ACCESS) }
             .context("OpenSCManagerW failed")?;
 
-        stop_existing_service(scm);
+        stop_existing_service(scm)?;
         lock_admin_only_dir(&root)?;
         let dst_mihomo = service_mihomo_path();
         copy_with_retry(source_mihomo, &dst_mihomo)?;
         write_service_manifest(&dst_mihomo, existing_manifest.and_then(|m| m.owner_sid))?;
 
         let svc_name = HSTRING::from(SERVICE_NAME);
-        if let Ok(svc) = unsafe { OpenServiceW(scm, &svc_name, SERVICE_START | SERVICE_QUERY_STATUS) }
-        {
-            let _ = unsafe { StartServiceW(svc, None) };
-            wait_for_state(svc, SERVICE_RUNNING, Duration::from_secs(10));
-            let _ = unsafe { CloseServiceHandle(svc) };
-        }
+        let svc = unsafe { OpenServiceW(scm, &svc_name, SERVICE_START | SERVICE_QUERY_STATUS) }
+            .context("Failed to open Qzyrium TUN Service for restart")?;
+        let start_res = unsafe { StartServiceW(svc, None) };
+        let running = if start_res.is_ok() {
+            wait_for_state(svc, SERVICE_RUNNING, Duration::from_secs(10))
+        } else {
+            false
+        };
+        let _ = unsafe { CloseServiceHandle(svc) };
         let _ = unsafe { CloseServiceHandle(scm) };
+        if let Err(err) = start_res {
+            bail!(
+                "Updated service mihomo.exe but failed to restart Qzyrium TUN Service: {}",
+                err
+            );
+        }
+        if !running {
+            bail!("Updated service mihomo.exe but Qzyrium TUN Service did not reach RUNNING state");
+        }
         Ok(())
     }
 
@@ -289,7 +340,7 @@ mod imp {
             bail!("Administrator privileges are required to uninstall Qzyrium TUN Service");
         }
         if let Ok(scm) = unsafe { OpenSCManagerW(None, None, SC_MANAGER_ALL_ACCESS) } {
-            stop_existing_service(scm);
+            let _ = stop_existing_service(scm);
             let svc_name = HSTRING::from(SERVICE_NAME);
             const DELETE: u32 = 0x0001_0000;
             if let Ok(svc) = unsafe { OpenServiceW(scm, &svc_name, DELETE | SERVICE_STOP) } {
@@ -311,8 +362,34 @@ mod imp {
         Ok(())
     }
 
-    fn quote_arg(arg: &str) -> String {
-        format!("\"{}\"", arg.replace('"', "\\\""))
+    pub(crate) fn quote_arg(arg: &str) -> String {
+        let mut out = String::with_capacity(arg.len() + 2);
+        out.push('"');
+        let mut backslashes = 0usize;
+        for ch in arg.chars() {
+            match ch {
+                '\\' => backslashes += 1,
+                '"' => {
+                    for _ in 0..(backslashes * 2 + 1) {
+                        out.push('\\');
+                    }
+                    out.push('"');
+                    backslashes = 0;
+                }
+                _ => {
+                    for _ in 0..backslashes {
+                        out.push('\\');
+                    }
+                    backslashes = 0;
+                    out.push(ch);
+                }
+            }
+        }
+        for _ in 0..(backslashes * 2) {
+            out.push('\\');
+        }
+        out.push('"');
+        out
     }
 
     fn run_elevated_helper(service_exe: &Path, args: &str) -> Result<()> {
@@ -418,3 +495,16 @@ mod stub {
 
 #[cfg(not(windows))]
 pub use stub::*;
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::quote_arg;
+
+    #[test]
+    fn quote_arg_escapes_trailing_backslashes_and_quotes() {
+        assert_eq!(quote_arg(r"C:\Program Files\Qzyrium\"), r#""C:\Program Files\Qzyrium\\""#);
+        assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
+        assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#);
+        assert_eq!(quote_arg(r"C:\plain\path.exe"), r#""C:\plain\path.exe""#);
+    }
+}

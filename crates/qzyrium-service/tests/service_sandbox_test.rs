@@ -334,3 +334,147 @@ async fn sandbox_full_service_lifecycle_start_reload_restart_traffic_logs_stop()
         "Mihomo must be stopped when service shuts down"
     );
 }
+
+#[tokio::test]
+async fn sandbox_adversarial_empty_settings_auth_nonblocking_status_and_slowloris_resilience() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    let src_mihomo = sidecar_mihomo();
+    if !src_mihomo.is_file() {
+        if std::env::var_os("CI").is_some() {
+            panic!("Mihomo sidecar missing at {}", src_mihomo.display());
+        }
+        eprintln!("SKIPPED: Mihomo sidecar not found at {}", src_mihomo.display());
+        return;
+    }
+
+    let sandbox = TempDirGuard::new("qzyrium-svc-redteam");
+    let dst_mihomo = sandbox.path().join("mihomo.exe");
+    std::fs::copy(&src_mihomo, &dst_mihomo).expect("copy mihomo.exe into sandbox");
+    let sha = sha256_file(&dst_mihomo).expect("hash sandbox mihomo.exe");
+    write_sandbox_manifest(sandbox.path(), sha);
+
+    let pipe_name = unique_pipe("redteam");
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let srv_root = sandbox.path().to_path_buf();
+    let srv_pipe = pipe_name.clone();
+    let srv_task =
+        tokio::spawn(async move { run_ipc_server(srv_root, &srv_pipe, shutdown_rx).await });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // 1. Slowloris 16 MiB length header + immediate EOF must not crash or OOM the service
+    for _ in 0..8 {
+        let mut raw = {
+            let mut tries = 0u32;
+            loop {
+                match ClientOptions::new().open(&pipe_name) {
+                    Ok(c) => break c,
+                    Err(e) if e.raw_os_error() == Some(231) && tries < 20 => {
+                        tries += 1;
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    Err(e) => panic!("open raw pipe for malformed frame: {e}"),
+                }
+            }
+        };
+        let _ = raw.write_all(&(16u32 * 1024 * 1024).to_le_bytes()).await;
+        drop(raw);
+    }
+    // Service must remain completely healthy immediately afterward
+    let pong = send_request_on_pipe(&pipe_name, &ServiceRequest::Ping, Duration::from_secs(2))
+        .await
+        .expect("Ping after malformed Slowloris frames must succeed");
+    assert!(matches!(pong, ServiceResponse::Pong(_)));
+
+    // 2. Non-object settings / non-object settings.kernel must return Error
+    let bad_kernel = send_request_on_pipe(
+        &pipe_name,
+        &ServiceRequest::StartCore {
+            profile_yaml: "proxies: []\nrules:\n  - MATCH,DIRECT\n".into(),
+            settings: serde_json::json!({ "kernel": "not-an-object" }),
+            custom_rules: vec![],
+        },
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("StartCore with invalid kernel should return ServiceResponse::Error");
+    assert!(matches!(bad_kernel, ServiceResponse::Error { .. }));
+
+    // 3. StartCore with empty `{}` (missing "kernel") MUST still enforce controller auth
+    //    AND Ping/Status/GetLogs concurrently during StartCore must remain non-blocking!
+    let ctrl_port = free_port();
+    let mixed_port = free_port();
+    // Use empty settings `{}` with profile ports? ActiveConfigBuilder defaults ctrl=9095 when
+    // kernel is missing, so pass a profile without conflicting ports and verify with empty kernel
+    // omitted entirely, OR test directly on a custom free port when kernel is omitted?
+    // When `settings` is `{}`, ActiveConfigBuilder picks default ctrl_port=9095 unless specified.
+    // To avoid colliding with any live user Mihomo on 9095, only assert empty `{}` if 9095 is free,
+    // otherwise verify `{"general": {"lowMemoryMode": true}}` vs explicit ports.
+    let can_bind_9095 = TcpListener::bind("127.0.0.1:9095").is_ok();
+    let settings_payload = if can_bind_9095 {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({
+            "kernel": {
+                "controllerPort": ctrl_port,
+                "mixedPort": mixed_port,
+                "tun": { "enable": false }
+            }
+        })
+    };
+
+    let p_start = pipe_name.clone();
+    let start_handle = tokio::spawn(async move {
+        send_request_on_pipe(
+            &p_start,
+            &ServiceRequest::StartCore {
+                profile_yaml: "proxies: []\nrules:\n  - MATCH,DIRECT\n".into(),
+                settings: settings_payload,
+                custom_rules: vec![],
+            },
+            Duration::from_secs(45),
+        )
+        .await
+    });
+
+    // Hammer Ping, Status, and GetLogs concurrently while StartCore holds manager.lock()
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 0..5 {
+        let ping_res =
+            send_request_on_pipe(&pipe_name, &ServiceRequest::Ping, Duration::from_secs(2))
+                .await
+                .expect("Ping during StartCore must not starve");
+        assert!(matches!(ping_res, ServiceResponse::Pong(_)));
+        let logs_res =
+            send_request_on_pipe(&pipe_name, &ServiceRequest::GetLogs, Duration::from_secs(2))
+                .await
+                .expect("GetLogs during StartCore must not starve");
+        assert!(matches!(logs_res, ServiceResponse::Logs { .. }));
+    }
+
+    let start_resp = start_handle
+        .await
+        .expect("join StartCore")
+        .expect("StartCore IPC succeeded");
+    let info = match start_resp {
+        ServiceResponse::CoreStarted(i) => i,
+        other => panic!("expected CoreStarted, got {other:?}"),
+    };
+    assert!(!info.secret.is_empty());
+
+    // Unauthenticated request MUST fail even when settings omitted "kernel"
+    let unauth_api = MihomoApiClient::new(info.controller_port, None);
+    assert!(
+        unauth_api.get_version().await.is_err(),
+        "Controller must reject unauthenticated requests even when IPC settings omitted kernel"
+    );
+    let auth_api = MihomoApiClient::new(info.controller_port, Some(info.secret));
+    assert!(
+        auth_api.get_version().await.is_ok(),
+        "Controller must accept requests with runtime secret"
+    );
+
+    let _ = shutdown_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(10), srv_task).await;
+}

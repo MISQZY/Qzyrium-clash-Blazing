@@ -110,7 +110,14 @@ where
     if len == 0 || len > MAX_IPC_MESSAGE_BYTES {
         bail!("Invalid IPC frame length: {}", len);
     }
-    let mut buf = vec![0u8; len];
-    reader.read_exact(&mut buf).await?;
+    let mut buf = Vec::with_capacity(len.min(64 * 1024));
+    let n = reader.take(len as u64).read_to_end(&mut buf).await?;
+    if n != len {
+        bail!(
+            "Unexpected EOF reading IPC frame (expected {} bytes, got {})",
+            len,
+            n
+        );
+    }
     serde_json::from_slice(&buf).context("Invalid JSON frame on service IPC")
 }

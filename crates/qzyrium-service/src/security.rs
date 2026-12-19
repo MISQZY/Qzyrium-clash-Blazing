@@ -202,8 +202,32 @@ pub fn current_user_sid_string() -> Result<String> {
     bail!("Windows SID is unavailable on this platform")
 }
 
+/// Reject NTFS reparse points / junctions on security-critical service directories.
+#[cfg(windows)]
+pub fn reject_reparse_point(path: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            bail!(
+                "Refusing to use reparse point / junction at {}",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn reject_reparse_point(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
 /// Create directory (if missing) and apply a protected admin-only NTFS DACL:
-/// `SYSTEM: Full`, `Administrators: Full`, `Users: Read & Execute`, inheritance disabled.
+/// `SYSTEM: Full`, `Administrators: Full`, inheritance disabled.
+/// Built-in Users (`BU`) are denied read/write so runtime controller secrets and VPN
+/// configs inside `run\` cannot be read by unprivileged local accounts.
 #[cfg(windows)]
 pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
     use windows::core::{HSTRING, PWSTR};
@@ -217,11 +241,16 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
     };
 
+    if let Some(parent) = path.parent() {
+        reject_reparse_point(parent)?;
+    }
+    reject_reparse_point(path)?;
     std::fs::create_dir_all(path)
         .with_context(|| format!("Failed to create directory {}", path.display()))?;
+    reject_reparse_point(path)?;
 
-    // Protected DACL: SYSTEM Full, Built-in Admins Full, Built-in Users Read+Execute (0x1200a9)
-    let sddl = HSTRING::from("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)");
+    // Protected DACL: SYSTEM Full, Built-in Admins Full (no BU read access to runtime secrets/configs)
+    let sddl = HSTRING::from("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
     let mut sd = PSECURITY_DESCRIPTOR::default();
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(

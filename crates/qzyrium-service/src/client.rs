@@ -14,16 +14,25 @@ pub async fn send_request_on_pipe(
     use anyhow::Context;
     use tokio::net::windows::named_pipe::ClientOptions;
 
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
     const ERROR_PIPE_BUSY: i32 = 231;
 
     tokio::time::timeout(timeout, async {
         let mut client = {
-            let mut attempts = 0u32;
+            let mut busy_attempts = 0u32;
+            let mut not_found_attempts = 0u32;
             loop {
                 match ClientOptions::new().open(pipe_name) {
                     Ok(c) => break c,
-                    Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 40 => {
-                        attempts += 1;
+                    Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && busy_attempts < 40 => {
+                        busy_attempts += 1;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(e)
+                        if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND)
+                            && not_found_attempts < 10 =>
+                    {
+                        not_found_attempts += 1;
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     Err(e) => {
@@ -92,11 +101,13 @@ async fn call<T>(
 }
 
 pub async fn ping() -> Result<ServiceStatus> {
-    call(&ServiceRequest::Ping, Duration::from_secs(3), "Ping", |r| {
-        match r {
-            ServiceResponse::Pong(status) => Ok(status),
-            other => Err(other),
-        }
+    ping_with_timeout(Duration::from_secs(3)).await
+}
+
+pub async fn ping_with_timeout(timeout: Duration) -> Result<ServiceStatus> {
+    call(&ServiceRequest::Ping, timeout, "Ping", |r| match r {
+        ServiceResponse::Pong(status) => Ok(status),
+        other => Err(other),
     })
     .await
 }
@@ -124,7 +135,7 @@ pub async fn start_core(
         settings,
         custom_rules,
     };
-    call(&req, Duration::from_secs(35), "StartCore", |r| match r {
+    call(&req, Duration::from_secs(45), "StartCore", |r| match r {
         ServiceResponse::CoreStarted(info) => Ok(info),
         other => Err(other),
     })
@@ -141,7 +152,7 @@ pub async fn reload_core(
         settings,
         custom_rules,
     };
-    call(&req, Duration::from_secs(35), "ReloadCore", |r| match r {
+    call(&req, Duration::from_secs(45), "ReloadCore", |r| match r {
         ServiceResponse::CoreReloaded(info) => Ok(info),
         other => Err(other),
     })
