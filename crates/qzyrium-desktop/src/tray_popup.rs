@@ -188,10 +188,10 @@ pub mod win_hover {
 }
 
 /// Resolve the primary selectable proxy group (respecting the `GLOBAL` filter when not in Global mode).
-pub(crate) fn primary_selector_group<'a>(
-    groups: &'a [qzyrium_core::ProxyGroup],
+pub(crate) fn primary_selector_group(
+    groups: &[qzyrium_core::ProxyGroup],
     mode: TunnelMode,
-) -> Option<&'a qzyrium_core::ProxyGroup> {
+) -> Option<&qzyrium_core::ProxyGroup> {
     groups
         .iter()
         .find(|g| {

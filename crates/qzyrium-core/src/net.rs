@@ -73,7 +73,7 @@ pub fn shared_client() -> Result<&'static Client> {
 
 fn format_byte_limit(max_bytes: usize) -> String {
     const MIB: usize = 1024 * 1024;
-    if max_bytes >= MIB && max_bytes % MIB == 0 {
+    if max_bytes >= MIB && max_bytes.is_multiple_of(MIB) {
         format!("{} MiB", max_bytes / MIB)
     } else {
         format!("{} bytes", max_bytes)

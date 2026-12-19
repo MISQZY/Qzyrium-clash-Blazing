@@ -2,7 +2,7 @@ use super::ProfilesPageView;
 use crate::components::dialog::{
     dialog_card, dialog_close_btn, dialog_header, dialog_title_block,
 };
-use crate::components::diff_viewer::render_diff_pane;
+use crate::components::diff_viewer::{DiffPaneIds, render_diff_pane};
 use crate::components::{copy_with_toast, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
@@ -105,14 +105,16 @@ impl ProfilesPageView {
                     .border_color(p.border)
                     .overflow_hidden()
                     .child(render_diff_pane(
-                        if side_by_side {
-                            "prof-config-diff-sbs"
-                        } else {
-                            "prof-config-diff-list"
+                        DiffPaneIds {
+                            list: if side_by_side {
+                                "prof-config-diff-sbs"
+                            } else {
+                                "prof-config-diff-list"
+                            },
+                            row: "cd-dl",
+                            sbs_left: "cd-sbs-l",
+                            sbs_right: "cd-sbs-r",
                         },
-                        "cd-dl",
-                        "cd-sbs-l",
-                        "cd-sbs-r",
                         &self.config_diff_cache,
                         side_by_side,
                         &p,

@@ -14,6 +14,7 @@ use similar::{ChangeTag, TextDiff};
 use std::borrow::Cow;
 
 pub(crate) type DiffCell = Option<(ChangeTag, SharedString)>;
+pub(crate) type NormalizedDiff = (Vec<(ChangeTag, SharedString)>, Vec<(DiffCell, DiffCell)>);
 
 /// Normalize CRLF/CR line endings to LF so line-based diffs never flag every unchanged
 /// line on Windows profiles as deleted + inserted.
@@ -26,10 +27,7 @@ pub(crate) fn normalize_newlines(input: &str) -> Cow<'_, str> {
 }
 
 /// Compute unified diff lines and hunk-paired side-by-side diff rows with normalized newlines.
-pub(crate) fn compute_normalized_diff(
-    orig: &str,
-    current: &str,
-) -> (Vec<(ChangeTag, SharedString)>, Vec<(DiffCell, DiffCell)>) {
+pub(crate) fn compute_normalized_diff(orig: &str, current: &str) -> NormalizedDiff {
     let orig_norm = normalize_newlines(orig);
     let curr_norm = normalize_newlines(current);
     let diff = TextDiff::from_lines(orig_norm.as_ref(), curr_norm.as_ref());
@@ -78,6 +76,35 @@ pub(crate) fn compute_normalized_diff(
     (unified, paired)
 }
 
+// Keep the query across page changes without retaining the input or its subscriptions.
+fn search_field<T: 'static>(
+    state: &Entity<AppState>,
+    placeholder: String,
+    query: &str,
+    save: fn(&mut AppState, String),
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> (Entity<InputState>, Subscription) {
+    let input = cx.new(|cx| {
+        let mut input = InputState::new(window, cx).placeholder(placeholder);
+        if !query.is_empty() {
+            input.set_value(query.to_owned(), window, cx);
+        }
+        input
+    });
+    let state = state.clone();
+    let subscription = cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::Change) {
+            let query = input.read(cx).value().to_string();
+            state.update(cx, |s, cx| {
+                save(s, query);
+                cx.notify();
+            });
+        }
+    });
+    (input, subscription)
+}
+
 #[cfg(test)]
 mod diff_tests {
     use super::*;
@@ -106,33 +133,4 @@ mod diff_tests {
         assert!(paired[2].0.is_none());
         assert_eq!(paired[2].1.as_ref().unwrap().1.as_ref(), "ipv6: true");
     }
-}
-
-// Keep the query across page changes without retaining the input or its subscriptions.
-fn search_field<T: 'static>(
-    state: &Entity<AppState>,
-    placeholder: String,
-    query: &str,
-    save: fn(&mut AppState, String),
-    window: &mut Window,
-    cx: &mut Context<T>,
-) -> (Entity<InputState>, Subscription) {
-    let input = cx.new(|cx| {
-        let mut input = InputState::new(window, cx).placeholder(placeholder);
-        if !query.is_empty() {
-            input.set_value(query.to_owned(), window, cx);
-        }
-        input
-    });
-    let state = state.clone();
-    let subscription = cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
-        if matches!(event, InputEvent::Change) {
-            let query = input.read(cx).value().to_string();
-            state.update(cx, |s, cx| {
-                save(s, query);
-                cx.notify();
-            });
-        }
-    });
-    (input, subscription)
 }

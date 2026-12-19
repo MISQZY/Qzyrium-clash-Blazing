@@ -1,6 +1,6 @@
 use super::SettingsPageView;
 use crate::components::dialog::{dialog_card, dialog_close_btn, dialog_header};
-use crate::components::diff_viewer::{render_diff_pane, render_yaml_lines_pane};
+use crate::components::diff_viewer::{DiffPaneIds, render_diff_pane, render_yaml_lines_pane};
 use crate::components::form::pill_btn;
 use crate::components::{copy_with_toast, modal_backdrop};
 use crate::i18n::ActiveI18n;
@@ -129,10 +129,12 @@ impl SettingsPageView {
                         })
                         .when(show_diff, |c| {
                             c.child(render_diff_pane(
-                                if side_by_side { "cp-diff-sbs" } else { "cp-diff-list" },
-                                "cp-dl",
-                                "cp-sbs-l",
-                                "cp-sbs-r",
+                                DiffPaneIds {
+                                    list: if side_by_side { "cp-diff-sbs" } else { "cp-diff-list" },
+                                    row: "cp-dl",
+                                    sbs_left: "cp-sbs-l",
+                                    sbs_right: "cp-sbs-r",
+                                },
                                 &self.preview_diff_cache,
                                 side_by_side,
                                 &p,

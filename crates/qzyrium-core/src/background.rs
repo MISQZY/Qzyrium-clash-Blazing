@@ -423,7 +423,7 @@ fn fast_blur_rgba(src: &RgbaImage, radius: usize) -> RgbaImage {
 fn rgba_to_bgra_bytes(rgba: &RgbaImage) -> Vec<u8> {
     let raw = rgba.as_raw();
     let mut bgra = Vec::with_capacity(raw.len());
-    for chunk in raw.chunks_exact(4) {
+    for chunk in raw.as_chunks::<4>().0 {
         bgra.push(chunk[2]);
         bgra.push(chunk[1]);
         bgra.push(chunk[0]);

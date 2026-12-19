@@ -26,6 +26,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub(super) type ProcGroupSummary = (String, String, usize, u64, u64);
+
 impl ConnectionsPageView {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_header(
@@ -460,7 +462,7 @@ impl ConnectionsPageView {
         no_selected_process: bool,
         filtered_count: usize,
         proc_count: usize,
-        proc_groups_rc: Rc<Vec<(String, String, usize, u64, u64)>>,
+        proc_groups_rc: Rc<Vec<ProcGroupSummary>>,
         filtered_rc: Rc<Vec<usize>>,
         all_items: Arc<Vec<ConnectionItem>>,
         emoji_rc: Rc<HashMap<String, PathBuf>>,

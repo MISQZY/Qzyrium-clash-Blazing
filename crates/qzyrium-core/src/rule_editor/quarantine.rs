@@ -149,7 +149,7 @@ pub async fn validate_rules_with_mihomo(
                 let low = l.to_ascii_lowercase();
                 low.contains("fatal") || low.contains("error") || low.contains("failed")
             })
-            .or_else(|| combined.lines().map(str::trim).filter(|l| !l.is_empty()).last())
+            .or_else(|| combined.lines().map(str::trim).rfind(|l| !l.is_empty()))
             .unwrap_or("Mihomo config test failed");
         bail!("Mihomo config validation failed: {}", summary);
     }

@@ -134,18 +134,28 @@ impl YamlLinesCache {
     }
 }
 
+/// Element IDs used by `render_diff_pane` for its virtualized list and row elements.
+#[derive(Clone, Copy)]
+pub struct DiffPaneIds {
+    pub list: &'static str,
+    pub row: &'static str,
+    pub sbs_left: &'static str,
+    pub sbs_right: &'static str,
+}
+
 /// Render a virtualized unified or side-by-side diff list with horizontal scroll, tooltips, and click-to-copy.
 pub fn render_diff_pane(
-    list_id: &'static str,
-    row_id_prefix: &'static str,
-    sbs_left_id: &'static str,
-    sbs_right_id: &'static str,
+    ids: DiffPaneIds,
     cache: &DiffCache,
     side_by_side: bool,
     p: &QzyriumPalette,
     state: Entity<AppState>,
     copied_msg: String,
 ) -> impl IntoElement {
+    let list_id = ids.list;
+    let row_id_prefix = ids.row;
+    let sbs_left_id = ids.sbs_left;
+    let sbs_right_id = ids.sbs_right;
     let p_d = p.clone();
     let unified = cache.unified();
     let paired = cache.paired();
