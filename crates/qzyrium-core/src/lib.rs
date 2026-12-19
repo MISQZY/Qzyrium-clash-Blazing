@@ -28,9 +28,9 @@ pub use background::{
 pub use config_builder::{parse_yaml_to_json, ActiveConfigBuilder};
 pub use converter::{
     compute_hwid_header, compute_subscription_health, convert_subscription, download_emoji_svg,
-    download_profile_logo, emoji_cache_path, is_probable_subscription_url, logo_cache_path,
-    parse_clash_deep_link, parse_metadata, parse_offline_proxies, parse_proxy_uri,
-    split_emoji_segments, SubscriptionMetadata,
+    download_profile_logo, emoji_cache_path, is_deep_link_url, is_probable_subscription_url,
+    logo_cache_path, parse_clash_deep_link, parse_metadata, parse_offline_proxies, parse_proxy_uri,
+    split_emoji_segments, SubscriptionMetadata, DEEP_LINK_SCHEMES,
 };
 pub use models::*;
 pub use profile_manager::{ProfileFetchOptions, ProfileManager};

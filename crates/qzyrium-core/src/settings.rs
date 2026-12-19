@@ -210,6 +210,27 @@ fn require_enum(obj: &Value, key: &str, allowed: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn validate_optional_str(
+    obj: &Value,
+    key: &str,
+    check: impl FnOnce(&str) -> Result<()>,
+) -> Result<()> {
+    let Some(val) = obj.get(key) else {
+        return Ok(());
+    };
+    if val.is_null() {
+        return Ok(());
+    }
+    let Some(s) = val.as_str() else {
+        bail!("{key} must be a string");
+    };
+    let trimmed = s.trim();
+    if !trimmed.is_empty() {
+        check(trimmed)?;
+    }
+    Ok(())
+}
+
 pub fn validate_mirror_url(raw: &str) -> Result<reqwest::Url> {
     let m = raw.trim();
     if m.chars().any(|c| c.is_control()) {
@@ -274,46 +295,27 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
                 bail!("controllerSecret contains invalid control characters");
             }
         }
-        if let Some(mirror_val) = kernel.get("coreDownloadMirror") {
-            if let Some(mirror) = mirror_val.as_str() {
-                let m = mirror.trim();
-                if !m.is_empty() {
-                    validate_mirror_url(m)?;
-                }
-            } else if !mirror_val.is_null() {
-                bail!("coreDownloadMirror must be a string");
+        validate_optional_str(kernel, "coreDownloadMirror", |m| {
+            validate_mirror_url(m).map(|_| ())
+        })?;
+        validate_optional_str(kernel, "coreCustomRepo", |r| {
+            if !crate::updater::is_valid_github_repo(r) {
+                bail!("coreCustomRepo must be a valid GitHub 'owner/repo'");
             }
-        }
-        if let Some(repo_val) = kernel.get("coreCustomRepo") {
-            if let Some(repo) = repo_val.as_str() {
-                let r = repo.trim();
-                if !r.is_empty() && !crate::updater::is_valid_github_repo(r) {
-                    bail!("coreCustomRepo must be a valid GitHub 'owner/repo'");
-                }
-            } else if !repo_val.is_null() {
-                bail!("coreCustomRepo must be a string");
+            Ok(())
+        })?;
+        validate_optional_str(kernel, "coreCustomAssetPrefix", |p| {
+            if !crate::updater::is_valid_asset_prefix(p) {
+                bail!("coreCustomAssetPrefix contains invalid characters");
             }
-        }
-        if let Some(pref_val) = kernel.get("coreCustomAssetPrefix") {
-            if let Some(pref) = pref_val.as_str() {
-                let p = pref.trim();
-                if !p.is_empty() && !crate::updater::is_valid_asset_prefix(p) {
-                    bail!("coreCustomAssetPrefix contains invalid characters");
-                }
-            } else if !pref_val.is_null() {
-                bail!("coreCustomAssetPrefix must be a string");
+            Ok(())
+        })?;
+        validate_optional_str(kernel, "coreCustomTag", |t| {
+            if !crate::updater::is_valid_release_tag(t) {
+                bail!("coreCustomTag contains invalid characters");
             }
-        }
-        if let Some(tag_val) = kernel.get("coreCustomTag") {
-            if let Some(tag) = tag_val.as_str() {
-                let t = tag.trim();
-                if !t.is_empty() && !crate::updater::is_valid_release_tag(t) {
-                    bail!("coreCustomTag contains invalid characters");
-                }
-            } else if !tag_val.is_null() {
-                bail!("coreCustomTag must be a string");
-            }
-        }
+            Ok(())
+        })?;
         if let Some(tun) = kernel.get("tun") {
             if !tun.is_object() {
                 bail!("kernel.tun must be an object");
@@ -327,19 +329,12 @@ pub fn validate_settings_value(val: &Value) -> Result<()> {
         require_u64_range(general, "delayTestConcurrency", 1, 32, "")?;
         require_u64_range(general, "connectionInterval", 250, 60000, " ms")?;
         require_u64_range(general, "maxLogs", 50, 50000, "")?;
-        if let Some(url_val) = general.get("delayTestUrl") {
-            if let Some(u) = url_val.as_str() {
-                let trimmed = u.trim();
-                if !trimmed.is_empty()
-                    && !trimmed.starts_with("http://")
-                    && !trimmed.starts_with("https://")
-                {
-                    bail!("delayTestUrl must start with http:// or https://");
-                }
-            } else if !url_val.is_null() {
-                bail!("delayTestUrl must be a string");
+        validate_optional_str(general, "delayTestUrl", |trimmed| {
+            if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+                bail!("delayTestUrl must start with http:// or https://");
             }
-        }
+            Ok(())
+        })?;
         if let Some(targets_val) = general.get("serviceCheckTargets") {
             if !targets_val.is_null() {
                 let targets: Vec<crate::models::ServiceCheckTarget> =
@@ -498,18 +493,22 @@ impl SettingService {
         self.cache.lock().await.clone()
     }
 
+    async fn persist_value(&self, value: &Value) -> Result<()> {
+        let serialized = serde_json::to_string_pretty(value)?;
+        let path = self.config_path.clone();
+        tokio::task::spawn_blocking(move || write_atomic(&path, serialized.as_bytes(), true))
+            .await
+            .context("Settings save task panicked")?
+            .with_context(|| format!("Failed to save config to {:?}", self.config_path))
+    }
+
     pub async fn update_value(&self, patch: Value) -> Result<Value> {
         let mut lock = self.cache.lock().await;
         let mut candidate = lock.clone();
         deep_merge(&mut candidate, &patch);
         sync_general_invariants(&mut candidate, Some(&patch));
         validate_settings_value(&candidate)?;
-        let serialized = serde_json::to_string_pretty(&candidate)?;
-        let path = self.config_path.clone();
-        tokio::task::spawn_blocking(move || write_atomic(&path, serialized.as_bytes(), true))
-            .await
-            .context("Settings save task panicked")?
-            .with_context(|| format!("Failed to save config to {:?}", self.config_path))?;
+        self.persist_value(&candidate).await?;
         let out = candidate.clone();
         *lock = candidate;
         Ok(out)
@@ -522,12 +521,7 @@ impl SettingService {
     pub async fn replace_all(&self, full: Value) -> Result<Value> {
         let base = Self::normalize(&full)?;
         let mut lock = self.cache.lock().await;
-        let serialized = serde_json::to_string_pretty(&base)?;
-        let path = self.config_path.clone();
-        tokio::task::spawn_blocking(move || write_atomic(&path, serialized.as_bytes(), true))
-            .await
-            .context("Settings replace task panicked")?
-            .with_context(|| format!("Failed to replace config at {:?}", self.config_path))?;
+        self.persist_value(&base).await?;
         let out = base.clone();
         *lock = base;
         Ok(out)

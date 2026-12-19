@@ -1,9 +1,11 @@
 use crate::atomic::{ensure_safe_identifier, write_atomic};
 use crate::models::CustomLocalizationPack;
 use anyhow::{bail, Context, Result};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -21,22 +23,33 @@ fn default_dark() -> String {
     "dark".to_string()
 }
 
-pub struct ThemeStore {
-    themes_dir: PathBuf,
+pub trait JsonPack: Serialize + DeserializeOwned {
+    const SUBDIR: &'static str;
+    const MAX_BYTES: usize;
+    const LIMIT_LABEL: &'static str;
+    const KIND_LABEL: &'static str;
+
+    fn id(&self) -> &str;
+    fn sort_name(&self) -> &str;
+    fn validate(&self) -> Result<()>;
 }
 
-const MAX_THEME_BYTES: usize = 256 * 1024;
+pub struct JsonPackStore<T: JsonPack> {
+    dir: PathBuf,
+    _marker: PhantomData<T>,
+}
 
-impl ThemeStore {
+impl<T: JsonPack> JsonPackStore<T> {
     pub fn new(data_dir: &Path) -> Self {
         Self {
-            themes_dir: data_dir.join("themes"),
+            dir: data_dir.join(T::SUBDIR),
+            _marker: PhantomData,
         }
     }
 
-    pub fn load_all(&self) -> Vec<CustomThemePack> {
+    pub fn load_all(&self) -> Vec<T> {
         let mut packs = Vec::new();
-        let Ok(entries) = fs::read_dir(&self.themes_dir) else {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
             return packs;
         };
         for entry in entries.flatten() {
@@ -44,11 +57,11 @@ impl ThemeStore {
             if path.extension().and_then(|e| e.to_str()) == Some("json")
                 && entry
                     .metadata()
-                    .map(|m| m.len() as usize <= MAX_THEME_BYTES)
+                    .map(|m| m.len() as usize <= T::MAX_BYTES)
                     .unwrap_or(false)
             {
                 if let Ok(raw) = fs::read_to_string(&path) {
-                    if let Ok(pack) = serde_json::from_str::<CustomThemePack>(&raw) {
+                    if let Ok(pack) = serde_json::from_str::<T>(&raw) {
                         if Self::validate(&pack).is_ok() {
                             packs.push(pack);
                         }
@@ -56,28 +69,75 @@ impl ThemeStore {
                 }
             }
         }
-        packs.sort_by(|a, b| a.name.cmp(&b.name));
+        packs.sort_by(|a, b| a.sort_name().cmp(b.sort_name()));
         packs
     }
 
-    pub fn validate(pack: &CustomThemePack) -> Result<()> {
-        ensure_safe_identifier(&pack.id)?;
-        if pack.name.trim().is_empty() || pack.name.chars().count() > 80 {
+    pub fn validate(pack: &T) -> Result<()> {
+        pack.validate()
+    }
+
+    pub fn save(&self, pack: &T) -> Result<()> {
+        Self::validate(pack)?;
+        let path = self.dir.join(format!("{}.json", pack.id()));
+        let json = serde_json::to_string_pretty(pack)?;
+        write_atomic(&path, json.as_bytes(), false)?;
+        Ok(())
+    }
+
+    pub fn import_from_json(&self, raw_json: &str) -> Result<T> {
+        if raw_json.len() > T::MAX_BYTES {
+            bail!("{} JSON exceeds {} size limit", T::KIND_LABEL, T::LIMIT_LABEL);
+        }
+        let pack: T = serde_json::from_str(raw_json)
+            .with_context(|| format!("Invalid {} JSON", T::KIND_LABEL.to_ascii_lowercase()))?;
+        Self::validate(&pack)?;
+        self.save(&pack)?;
+        Ok(pack)
+    }
+
+    pub fn delete(&self, id: &str) -> Result<()> {
+        ensure_safe_identifier(id)?;
+        let path = self.dir.join(format!("{}.json", id));
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+}
+
+impl JsonPack for CustomThemePack {
+    const SUBDIR: &'static str = "themes";
+    const MAX_BYTES: usize = 256 * 1024;
+    const LIMIT_LABEL: &'static str = "256 KiB";
+    const KIND_LABEL: &'static str = "Theme";
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn sort_name(&self) -> &str {
+        &self.name
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure_safe_identifier(&self.id)?;
+        if self.name.trim().is_empty() || self.name.chars().count() > 80 {
             bail!("Theme name must be 1-80 characters");
         }
         if matches!(
-            pack.id.to_ascii_lowercase().as_str(),
+            self.id.to_ascii_lowercase().as_str(),
             "system" | "dark" | "light"
         ) {
             bail!("Theme ID conflicts with a built-in theme");
         }
-        if !matches!(pack.base.as_str(), "dark" | "light") {
+        if !matches!(self.base.as_str(), "dark" | "light") {
             bail!("Theme base must be 'dark' or 'light'");
         }
-        if pack.tokens.is_empty() || pack.tokens.len() > 200 {
+        if self.tokens.is_empty() || self.tokens.len() > 200 {
             bail!("Theme pack must contain between 1 and 200 color tokens");
         }
-        for (k, v) in &pack.tokens {
+        for (k, v) in &self.tokens {
             if !k.starts_with("--")
                 || k.len() > 64
                 || !k[2..]
@@ -105,35 +165,41 @@ impl ThemeStore {
         }
         Ok(())
     }
+}
 
-    pub fn save(&self, pack: &CustomThemePack) -> Result<()> {
-        Self::validate(pack)?;
-        let path = self.themes_dir.join(format!("{}.json", pack.id));
-        let json = serde_json::to_string_pretty(pack)?;
-        write_atomic(&path, json.as_bytes(), false)?;
+impl JsonPack for CustomLocalizationPack {
+    const SUBDIR: &'static str = "localizations";
+    const MAX_BYTES: usize = 2 * 1024 * 1024;
+    const LIMIT_LABEL: &'static str = "2 MiB";
+    const KIND_LABEL: &'static str = "Localization";
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn sort_name(&self) -> &str {
+        &self.name
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure_safe_identifier(&self.id)?;
+        if self.name.trim().is_empty() || self.name.chars().count() > 80 {
+            bail!("Localization name must be 1-80 characters");
+        }
+        if !matches!(self.base_language.as_str(), "en" | "ru") {
+            bail!("Base language must be 'en' or 'ru'");
+        }
+        if self.locale.trim().is_empty() || self.locale.len() > 32 {
+            bail!("Localization locale must be 1-32 characters");
+        }
         Ok(())
     }
+}
 
-    pub fn import_from_json(&self, raw_json: &str) -> Result<CustomThemePack> {
-        if raw_json.len() > MAX_THEME_BYTES {
-            bail!("Theme JSON exceeds 256 KiB size limit");
-        }
-        let pack: CustomThemePack =
-            serde_json::from_str(raw_json).context("Invalid custom theme JSON")?;
-        Self::validate(&pack)?;
-        self.save(&pack)?;
-        Ok(pack)
-    }
+pub type ThemeStore = JsonPackStore<CustomThemePack>;
+pub type CustomLocalizationStore = JsonPackStore<CustomLocalizationPack>;
 
-    pub fn delete(&self, id: &str) -> Result<()> {
-        ensure_safe_identifier(id)?;
-        let path = self.themes_dir.join(format!("{}.json", id));
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
-        Ok(())
-    }
-
+impl ThemeStore {
     pub fn sample_template_json() -> String {
         let mut tokens = HashMap::new();
         tokens.insert("--background".into(), "#0c1118".into());
@@ -157,88 +223,6 @@ impl ThemeStore {
             tokens,
         };
         serde_json::to_string_pretty(&sample).unwrap_or_default()
-    }
-}
-
-pub struct CustomLocalizationStore {
-    dir: PathBuf,
-}
-
-const MAX_LOCALIZATION_BYTES: usize = 2 * 1024 * 1024;
-
-impl CustomLocalizationStore {
-    pub fn new(data_dir: &Path) -> Self {
-        Self {
-            dir: data_dir.join("localizations"),
-        }
-    }
-
-    pub fn load_all(&self) -> Vec<CustomLocalizationPack> {
-        let mut packs = Vec::new();
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return packs;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json")
-                && entry
-                    .metadata()
-                    .map(|m| m.len() as usize <= MAX_LOCALIZATION_BYTES)
-                    .unwrap_or(false)
-            {
-                if let Ok(raw) = fs::read_to_string(&path) {
-                    if let Ok(pack) = serde_json::from_str::<CustomLocalizationPack>(&raw) {
-                        if Self::validate(&pack).is_ok() {
-                            packs.push(pack);
-                        }
-                    }
-                }
-            }
-        }
-        packs.sort_by(|a, b| a.name.cmp(&b.name));
-        packs
-    }
-
-    pub fn validate(pack: &CustomLocalizationPack) -> Result<()> {
-        ensure_safe_identifier(&pack.id)?;
-        if pack.name.trim().is_empty() || pack.name.chars().count() > 80 {
-            bail!("Localization name must be 1-80 characters");
-        }
-        if !matches!(pack.base_language.as_str(), "en" | "ru") {
-            bail!("Base language must be 'en' or 'ru'");
-        }
-        if pack.locale.trim().is_empty() || pack.locale.len() > 32 {
-            bail!("Localization locale must be 1-32 characters");
-        }
-        Ok(())
-    }
-
-    pub fn save(&self, pack: &CustomLocalizationPack) -> Result<()> {
-        Self::validate(pack)?;
-        let path = self.dir.join(format!("{}.json", pack.id));
-        let json = serde_json::to_string_pretty(pack)?;
-        write_atomic(&path, json.as_bytes(), false)?;
-        Ok(())
-    }
-
-    pub fn import_from_json(&self, raw_json: &str) -> Result<CustomLocalizationPack> {
-        if raw_json.len() > MAX_LOCALIZATION_BYTES {
-            bail!("Localization JSON exceeds 2 MiB size limit");
-        }
-        let pack: CustomLocalizationPack =
-            serde_json::from_str(raw_json).context("Invalid localization JSON")?;
-        Self::validate(&pack)?;
-        self.save(&pack)?;
-        Ok(pack)
-    }
-
-    pub fn delete(&self, id: &str) -> Result<()> {
-        ensure_safe_identifier(id)?;
-        let path = self.dir.join(format!("{}.json", id));
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
-        Ok(())
     }
 }
 

@@ -9,6 +9,7 @@ use crate::net::{
 };
 use crate::settings::{
     generate_controller_secret, subscription_user_agent, DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS,
+    DEFAULT_SUBSCRIPTION_USER_AGENT,
 };
 use anyhow::{bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
@@ -379,18 +380,30 @@ impl ProfileManager {
         results
     }
 
-    pub async fn update_profile_item(&self, updated: ProfileItem) -> Result<ProfileItem> {
-        ensure_safe_identifier(&updated.id)?;
+    async fn mutate_profile<F>(&self, id: &str, mutator: F) -> Result<ProfileItem>
+    where
+        F: FnOnce(&mut ProfileItem),
+    {
+        ensure_safe_identifier(id)?;
         let mut lock = self.profiles.lock().await;
         let mut next = lock.clone();
         let profile = next
             .iter_mut()
-            .find(|p| p.id == updated.id)
-            .ok_or_else(|| anyhow::anyhow!("Profile not found: {}", updated.id))?;
-        *profile = updated.clone();
+            .find(|p| p.id == id)
+            .ok_or_else(|| anyhow::anyhow!("Profile not found: {}", id))?;
+        mutator(profile);
+        let cloned = profile.clone();
         self.save_profiles_locked(&next)?;
         *lock = next;
-        Ok(updated)
+        Ok(cloned)
+    }
+
+    pub async fn update_profile_item(&self, updated: ProfileItem) -> Result<ProfileItem> {
+        let id = updated.id.clone();
+        self.mutate_profile(&id, move |profile| {
+            *profile = updated;
+        })
+        .await
     }
 
     pub async fn save_custom_rules(
@@ -409,18 +422,8 @@ impl ProfileManager {
     where
         F: FnOnce(&mut Vec<CustomRuleItem>),
     {
-        ensure_safe_identifier(id)?;
-        let mut lock = self.profiles.lock().await;
-        let mut next = lock.clone();
-        let profile = next
-            .iter_mut()
-            .find(|p| p.id == id)
-            .ok_or_else(|| anyhow::anyhow!("Profile not found: {}", id))?;
-        mutator(&mut profile.custom_rules);
-        let cloned = profile.clone();
-        self.save_profiles_locked(&next)?;
-        *lock = next;
-        Ok(cloned)
+        self.mutate_profile(id, |profile| mutator(&mut profile.custom_rules))
+            .await
     }
 
     pub async fn delete_profile(&self, id: &str) -> Result<()> {
@@ -547,7 +550,7 @@ impl ProfileManager {
                 headers.insert(
                     USER_AGENT,
                     HeaderValue::from_str(&ua)
-                        .unwrap_or_else(|_| HeaderValue::from_static("clash.meta/qzyrium")),
+                        .unwrap_or_else(|_| HeaderValue::from_static(DEFAULT_SUBSCRIPTION_USER_AGENT)),
                 );
                 // Send HWID headers only to the original origin (never leak across cross-origin redirects)
                 if opts.send_hwid && current_url.origin() == initial_url.origin() {

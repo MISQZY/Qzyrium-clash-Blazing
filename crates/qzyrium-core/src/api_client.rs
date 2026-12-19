@@ -3,7 +3,8 @@ use crate::models::{
 };
 use crate::net::{build_client, HttpClientOpts};
 use anyhow::Result;
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -227,7 +228,11 @@ impl MihomoApiClient {
         self.endpoint.read().ok().and_then(|e| e.secret.clone())
     }
 
-    fn request(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn url(&self, path: &str) -> String {
+        format!("{}{}", self.base_url(), path)
+    }
+
+    fn request(&self, builder: RequestBuilder) -> RequestBuilder {
         if let Some(sec) = self.secret() {
             if !sec.is_empty() {
                 return builder.header("Authorization", format!("Bearer {}", sec));
@@ -236,59 +241,45 @@ impl MihomoApiClient {
         builder
     }
 
-    pub async fn get_version(&self) -> Result<String> {
-        let url = format!("{}/version", self.base_url());
-        let resp = self
-            .request(self.client.get(&url))
+    async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        Ok(self
+            .request(self.client.get(self.url(path)))
             .send()
             .await?
             .error_for_status()?
-            .json::<Value>()
-            .await?;
+            .json::<T>()
+            .await?)
+    }
+
+    async fn send_ok(&self, req: RequestBuilder) -> Result<()> {
+        self.request(req).send().await?.error_for_status()?;
+        Ok(())
+    }
+
+    pub async fn get_version(&self) -> Result<String> {
+        let resp: Value = self.get_json("/version").await?;
         Ok(resp["version"].as_str().unwrap_or("unknown").to_string())
     }
 
     pub async fn get_configs(&self) -> Result<Value> {
-        let url = format!("{}/configs", self.base_url());
-        let resp = self
-            .request(self.client.get(&url))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
-        Ok(resp)
+        self.get_json("/configs").await
     }
 
     pub async fn patch_configs(&self, patch: Value) -> Result<()> {
-        let url = format!("{}/configs", self.base_url());
-        self.request(self.client.patch(&url).json(&patch))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+        self.send_ok(self.client.patch(self.url("/configs")).json(&patch))
+            .await
     }
 
     pub async fn reload_config(&self, config_path: &str) -> Result<()> {
-        let url = format!("{}/configs?force=true", self.base_url());
         let body = serde_json::json!({ "path": config_path });
-        self.request(self.client.put(&url).json(&body))
-            .send()
-            .await?
-            .error_for_status()?;
+        self.send_ok(self.client.put(self.url("/configs?force=true")).json(&body))
+            .await?;
         self.invalidate_provider_index();
         Ok(())
     }
 
     pub async fn get_proxies(&self) -> Result<(Vec<ProxyGroup>, Vec<ProxyNode>)> {
-        let url = format!("{}/proxies", self.base_url());
-        let resp = self
-            .request(self.client.get(&url))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<ProxyRows>()
-            .await?;
+        let resp: ProxyRows = self.get_json("/proxies").await?;
         let mut group_map = BTreeMap::new();
         let mut nodes = Vec::new();
         for (name, data) in resp.proxies {
@@ -347,13 +338,13 @@ impl MihomoApiClient {
 
     pub async fn select_proxy(&self, group: &str, proxy: &str) -> Result<()> {
         let encoded_group = Self::encode_path_segment(group)?;
-        let url = format!("{}/proxies/{}", self.base_url(), encoded_group);
         let body = serde_json::json!({ "name": proxy });
-        self.request(self.client.put(&url).json(&body))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+        self.send_ok(
+            self.client
+                .put(self.url(&format!("/proxies/{}", encoded_group)))
+                .json(&body),
+        )
+        .await
     }
 
     async fn lookup_provider_for_proxy(&self, name: &str) -> Option<String> {
@@ -473,36 +464,16 @@ impl MihomoApiClient {
     }
 
     pub async fn get_rules(&self) -> Result<Vec<RuleItem>> {
-        let url = format!("{}/rules", self.base_url());
-        let resp = self
-            .request(self.client.get(&url))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<RuleRows>()
-            .await?;
+        let resp: RuleRows = self.get_json("/rules").await?;
         Ok(resp.rules.unwrap_or_default())
     }
 
     pub async fn get_connection_usage(&self) -> Result<crate::UsageSnapshot> {
-        Ok(self
-            .request(self.client.get(format!("{}/connections", self.base_url())))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+        self.get_json("/connections").await
     }
 
     pub async fn get_connections_snapshot(&self) -> Result<ConnectionsSnapshot> {
-        let url = format!("{}/connections", self.base_url());
-        let resp = self
-            .request(self.client.get(url))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<ConnectionRows>()
-            .await?;
+        let resp: ConnectionRows = self.get_json("/connections").await?;
         Ok(ConnectionsSnapshot {
             download_total: resp.download_total,
             upload_total: resp.upload_total,
@@ -521,39 +492,26 @@ impl MihomoApiClient {
 
     pub async fn close_connection(&self, id: &str) -> Result<()> {
         let encoded_id = Self::encode_path_segment(id)?;
-        let url = format!("{}/connections/{}", self.base_url(), encoded_id);
-        self.request(self.client.delete(&url))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+        self.send_ok(
+            self.client
+                .delete(self.url(&format!("/connections/{}", encoded_id))),
+        )
+        .await
     }
 
     pub async fn close_all_connections(&self) -> Result<()> {
-        let url = format!("{}/connections", self.base_url());
-        self.request(self.client.delete(&url))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+        self.send_ok(self.client.delete(self.url("/connections")))
+            .await
     }
 
     pub async fn resolve_host(&self, host: &str) -> Result<Vec<String>> {
         let mut ips = Vec::new();
+        let encoded_host = urlencoding::encode(host);
         for qtype in ["A", "AAAA"] {
-            let url = format!(
-                "{}/dns/query?name={}&type={}",
-                self.base_url(),
-                urlencoding::encode(host),
-                qtype
-            );
-            let Ok(resp) = self.request(self.client.get(&url)).send().await else {
-                continue;
-            };
-            let Ok(resp) = resp.error_for_status() else {
-                continue;
-            };
-            let Ok(body) = resp.json::<Value>().await else {
+            let Ok(body) = self
+                .get_json::<Value>(&format!("/dns/query?name={}&type={}", encoded_host, qtype))
+                .await
+            else {
                 continue;
             };
             if let Some(answers) = body.get("Answer").and_then(|v| v.as_array()) {
@@ -572,48 +530,33 @@ impl MihomoApiClient {
     }
 
     pub async fn get_proxy_providers(&self) -> Result<Value> {
-        let url = format!("{}/providers/proxies", self.base_url());
-        let resp = self
-            .request(self.client.get(&url))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
-        Ok(resp)
+        self.get_json("/providers/proxies").await
     }
 
     pub async fn update_proxy_provider(&self, name: &str) -> Result<()> {
         let encoded_name = Self::encode_path_segment(name)?;
-        let url = format!("{}/providers/proxies/{}", self.base_url(), encoded_name);
-        self.request(self.client.put(&url).timeout(Duration::from_secs(60)))
-            .send()
-            .await?
-            .error_for_status()?;
+        self.send_ok(
+            self.client
+                .put(self.url(&format!("/providers/proxies/{}", encoded_name)))
+                .timeout(Duration::from_secs(60)),
+        )
+        .await?;
         self.invalidate_provider_index();
         Ok(())
     }
 
     pub async fn get_rule_providers(&self) -> Result<Value> {
-        let url = format!("{}/providers/rules", self.base_url());
-        let resp = self
-            .request(self.client.get(&url))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
-        Ok(resp)
+        self.get_json("/providers/rules").await
     }
 
     pub async fn update_rule_provider(&self, name: &str) -> Result<()> {
         let encoded_name = Self::encode_path_segment(name)?;
-        let url = format!("{}/providers/rules/{}", self.base_url(), encoded_name);
-        self.request(self.client.put(&url).timeout(Duration::from_secs(60)))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
+        self.send_ok(
+            self.client
+                .put(self.url(&format!("/providers/rules/{}", encoded_name)))
+                .timeout(Duration::from_secs(60)),
+        )
+        .await
     }
 
     /// Gracefully disable TUN and close active connections before stopping the Mihomo process.

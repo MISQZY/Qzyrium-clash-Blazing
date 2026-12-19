@@ -1,9 +1,10 @@
-use super::http::{apply_mirror, github_json};
-use super::types::{extract_github_asset_sha256, parse_sha256sums_entry};
+use super::http::{apply_mirror, github_json, lookup_sha256_in_sums_bytes};
+use super::types::extract_github_asset_sha256;
 use crate::atomic::{verify_sha256, write_atomic_executable};
 use crate::models::CoreVersionInfo;
 use crate::net::{
-    fetch_external_safe, read_response_capped, shared_client, validate_external_url, SafeFetchOpts,
+    fetch_external_safe, read_response_capped, shared_client, validate_external_url,
+    with_proxy_fallback, SafeFetchOpts,
 };
 use anyhow::{bail, Context, Result};
 use reqwest::header::HeaderMap;
@@ -60,48 +61,45 @@ impl CoreSourceSpec {
     }
 }
 
+fn is_valid_slug(raw: &str, max_len: usize, allow_plus: bool) -> bool {
+    !raw.is_empty()
+        && raw.len() <= max_len
+        && !raw.contains("..")
+        && !raw.starts_with('.')
+        && !raw.ends_with('.')
+        && raw.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'-' | b'_' | b'.')
+                || (allow_plus && b == b'+')
+        })
+}
+
 pub fn is_valid_github_repo(repo: &str) -> bool {
     let trimmed = repo.trim();
     let Some((owner, name)) = trimmed.split_once('/') else {
         return false;
     };
-    if name.contains('/') {
-        return false;
-    }
-    let valid_part = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 100
-            && !s.contains("..")
-            && !s.starts_with('.')
-            && !s.ends_with('.')
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    valid_part(owner) && valid_part(name)
+    !name.contains('/') && is_valid_slug(owner, 100, false) && is_valid_slug(name, 100, false)
 }
 
 pub fn is_valid_asset_prefix(prefix: &str) -> bool {
-    let trimmed = prefix.trim();
-    !trimmed.is_empty()
-        && trimmed.len() <= 64
-        && !trimmed.contains("..")
-        && !trimmed.starts_with('.')
-        && !trimmed.ends_with('.')
-        && trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    is_valid_slug(prefix.trim(), 64, false)
 }
 
 pub fn is_valid_release_tag(tag: &str) -> bool {
-    let trimmed = tag.trim();
-    !trimmed.is_empty()
-        && trimmed.len() <= 96
-        && !trimmed.contains("..")
-        && !trimmed.starts_with('.')
-        && !trimmed.ends_with('.')
-        && trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+    is_valid_slug(tag.trim(), 96, true)
+}
+
+/// Normalize a raw core channel string into one of the canonical channel IDs
+/// (`"stable"`, `"alpha"`, `"prizrak"`, `"custom"`, or `"local"`).
+pub fn normalize_core_channel(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "alpha" => "alpha",
+        "prizrak" => "prizrak",
+        "custom" => "custom",
+        "local" => "local",
+        _ => "stable",
+    }
 }
 
 /// Resolve a channel identifier (`stable`, `alpha`, `prizrak`, `custom`) + optional custom GitHub
@@ -195,50 +193,8 @@ fn pick_core_asset_for_target<'a>(
         ".gz"
     };
 
-    if target_os == "windows" && target_arch == "x86_64" {
-        let p_v1 = format!("{pref}-windows-amd64-v1-");
-        let p_compat = format!("{pref}-windows-amd64-compatible-");
-        let p_generic = format!("{pref}-windows-amd64-");
-        // Prefer v1 (universal x86-64) -> compatible -> generic, avoiding AVX2 v3 SIGILL, UPX -compressed-, & go1xx
-        let find_win = |pred: &dyn Fn(&str) -> bool| {
-            assets
-                .iter()
-                .find(|a| a["name"].as_str().is_some_and(|n| pred(&n.to_ascii_lowercase())))
-        };
-        return find_win(&|n| {
-            n.starts_with(&p_v1) && n.ends_with(".zip") && !is_go_legacy(n) && !is_compressed(n)
-        })
-        .or_else(|| {
-            find_win(&|n| {
-                n.starts_with(&p_compat)
-                    && n.ends_with(".zip")
-                    && !is_go_legacy(n)
-                    && !is_compressed(n)
-            })
-        })
-        .or_else(|| {
-            find_win(&|n| {
-                n.starts_with(&p_generic)
-                    && !n.contains("-v2-")
-                    && !n.contains("-v3-")
-                    && n.ends_with(".zip")
-                    && !is_go_legacy(n)
-                    && !is_compressed(n)
-            })
-        })
-        .or_else(|| {
-            find_win(&|n| {
-                n.starts_with(&p_generic)
-                    && !n.contains("-v2-")
-                    && !n.contains("-v3-")
-                    && n.ends_with(".zip")
-                    && !is_go_legacy(n)
-            })
-        })
-        .or_else(|| find_win(&|n| n.starts_with(&p_generic) && n.ends_with(".zip")));
-    }
-
     let arch_prefix = match (target_os, target_arch) {
+        ("windows", "x86_64") => format!("{pref}-windows-amd64-"),
         ("windows", "aarch64") => format!("{pref}-windows-arm64-"),
         ("macos", "aarch64") => format!("{pref}-darwin-arm64-"),
         ("macos", "x86_64") => format!("{pref}-darwin-amd64-"),
@@ -250,58 +206,49 @@ fn pick_core_asset_for_target<'a>(
         _ => return None,
     };
 
-    // For x86_64 Unix builds, prefer universal `-v1-` -> `-compatible-` -> generic non-v2/v3/compressed
-    if target_arch == "x86_64" && matches!(target_os, "linux" | "macos") {
+    let find_asset = |pred: &dyn Fn(&str) -> bool| {
+        assets.iter().find(|a| {
+            a["name"]
+                .as_str()
+                .is_some_and(|n| pred(&n.to_ascii_lowercase()))
+        })
+    };
+
+    // For x86_64 desktop builds, prefer universal `-v1-` -> `-compatible-` -> generic non-v2/v3/compressed
+    // (avoiding AVX2 v3 SIGILL, UPX `-compressed-`, and legacy `-go1xx` builds).
+    if target_arch == "x86_64" && matches!(target_os, "windows" | "linux" | "macos") {
         let p_v1 = format!("{arch_prefix}v1-");
         let p_compat = format!("{arch_prefix}compatible-");
         for needle in [&p_v1, &p_compat] {
-            if let Some(a) = assets.iter().find(|a| {
-                a["name"].as_str().is_some_and(|n| {
-                    let nl = n.to_ascii_lowercase();
-                    nl.starts_with(needle)
-                        && nl.ends_with(ext)
-                        && !is_go_legacy(&nl)
-                        && !is_compressed(&nl)
-                })
+            if let Some(a) = find_asset(&|nl| {
+                nl.starts_with(needle)
+                    && nl.ends_with(ext)
+                    && !is_go_legacy(nl)
+                    && !is_compressed(nl)
             }) {
                 return Some(a);
             }
         }
     }
 
-    assets
-        .iter()
-        .find(|a| {
-            a["name"].as_str().is_some_and(|n| {
-                let nl = n.to_ascii_lowercase();
-                nl.starts_with(&arch_prefix)
-                    && nl.ends_with(ext)
-                    && !nl.contains("-v2-")
-                    && !nl.contains("-v3-")
-                    && !is_go_legacy(&nl)
-                    && !is_compressed(&nl)
-            })
+    find_asset(&|nl| {
+        nl.starts_with(&arch_prefix)
+            && nl.ends_with(ext)
+            && !nl.contains("-v2-")
+            && !nl.contains("-v3-")
+            && !is_go_legacy(nl)
+            && !is_compressed(nl)
+    })
+    .or_else(|| {
+        find_asset(&|nl| {
+            nl.starts_with(&arch_prefix)
+                && nl.ends_with(ext)
+                && !nl.contains("-v2-")
+                && !nl.contains("-v3-")
+                && !is_go_legacy(nl)
         })
-        .or_else(|| {
-            assets.iter().find(|a| {
-                a["name"].as_str().is_some_and(|n| {
-                    let nl = n.to_ascii_lowercase();
-                    nl.starts_with(&arch_prefix)
-                        && nl.ends_with(ext)
-                        && !nl.contains("-v2-")
-                        && !nl.contains("-v3-")
-                        && !is_go_legacy(&nl)
-                })
-            })
-        })
-        .or_else(|| {
-            assets.iter().find(|a| {
-                a["name"].as_str().is_some_and(|n| {
-                    let nl = n.to_ascii_lowercase();
-                    nl.starts_with(&arch_prefix) && nl.ends_with(ext)
-                })
-            })
-        })
+    })
+    .or_else(|| find_asset(&|nl| nl.starts_with(&arch_prefix) && nl.ends_with(ext)))
 }
 
 fn pick_core_asset<'a>(assets: &'a [Value], asset_prefix: &str) -> Option<&'a Value> {
@@ -377,6 +324,29 @@ fn env_https_proxy() -> Option<String> {
     None
 }
 
+async fn fetch_https_capped_once(
+    parsed: &reqwest::Url,
+    timeout: Duration,
+    max_bytes: usize,
+    proxy_url: Option<&str>,
+) -> Result<Vec<u8>> {
+    let resp = fetch_external_safe(
+        parsed,
+        SafeFetchOpts {
+            allow_http: false,
+            max_redirects: 8,
+            timeout,
+            proxy_url,
+            user_agent: Some("Qzyrium-Clash-Blaze"),
+        },
+        |u| validate_external_url(u, false),
+        |_| HeaderMap::new(),
+    )
+    .await?
+    .error_for_status()?;
+    read_response_capped(resp, max_bytes).await
+}
+
 async fn fetch_https_capped(
     url_str: &str,
     timeout: Duration,
@@ -385,40 +355,19 @@ async fn fetch_https_capped(
 ) -> Result<Vec<u8>> {
     let parsed = reqwest::Url::parse(url_str).context("Invalid HTTPS URL")?;
     let env_proxy = env_https_proxy();
-    let mut attempts: Vec<Option<String>> = Vec::new();
-    if let Some(p) = env_proxy {
-        attempts.push(Some(p));
-    }
-    attempts.push(None);
-    if let Some(p) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        if !attempts.iter().any(|a| a.as_deref() == Some(p)) {
-            attempts.push(Some(p.to_string()));
-        }
-    }
-    let mut last_err: Option<anyhow::Error> = None;
-    for proxy_opt in attempts {
-        match fetch_external_safe(
-            &parsed,
-            SafeFetchOpts {
-                allow_http: false,
-                max_redirects: 8,
-                timeout,
-                proxy_url: proxy_opt.as_deref(),
-                user_agent: Some("Qzyrium-Clash-Blaze"),
-            },
-            |u| validate_external_url(u, false),
-            |_| HeaderMap::new(),
-        )
-        .await
+    if let Some(ref proxy) = env_proxy {
+        if let Ok(bytes) = fetch_https_capped_once(&parsed, timeout, max_bytes, Some(proxy)).await
         {
-            Ok(resp) => match resp.error_for_status() {
-                Ok(ok_resp) => return read_response_capped(ok_resp, max_bytes).await,
-                Err(e) => last_err = Some(e.into()),
-            },
-            Err(e) => last_err = Some(e),
+            return Ok(bytes);
         }
     }
-    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Failed to fetch HTTPS resource")))
+    let dedup_fallback =
+        fallback_proxy.filter(|p| env_proxy.as_deref() != Some(p.trim()));
+    with_proxy_fallback(dedup_fallback, |proxy| {
+        let parsed = parsed.clone();
+        async move { fetch_https_capped_once(&parsed, timeout, max_bytes, proxy.as_deref()).await }
+    })
+    .await
 }
 
 /// Check latest release for an explicit [`CoreSourceSpec`] (`MetaCubeX/mihomo`, `legiz-ru/Prizrak-Core`,
@@ -577,10 +526,8 @@ async fn fetch_official_core_sha256(
         )
         .await
         {
-            if let Ok(text) = std::str::from_utf8(&bytes) {
-                if let Some(hash) = parse_sha256sums_entry(text, asset_name) {
-                    return Ok(hash);
-                }
+            if let Some(hash) = lookup_sha256_in_sums_bytes(&bytes, asset_name) {
+                return Ok(hash);
             }
         }
     }
@@ -608,6 +555,78 @@ fn is_non_binary_zip_entry(name_lower: &str) -> bool {
         || base.starts_with("readme")
         || base.starts_with("license")
         || base.starts_with("notice")
+}
+
+fn unpack_core_archive(
+    bytes: Vec<u8>,
+    is_zip: bool,
+    pref_lower: &str,
+    dest: &Path,
+) -> Result<()> {
+    if is_zip {
+        let cursor = std::io::Cursor::new(bytes);
+        let mut archive = zip::ZipArchive::new(cursor).context("Invalid core zip archive")?;
+        // Pick best candidate index (Windows: first .exe; Unix: binary matching prefix or largest non-doc file)
+        let mut chosen_idx: Option<usize> = None;
+        let mut best_score: (u8, u64) = (0, 0);
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i)?;
+            let name_lower = entry.name().to_ascii_lowercase();
+            if cfg!(windows) {
+                if name_lower.ends_with(".exe") {
+                    chosen_idx = Some(i);
+                    break;
+                }
+            } else if !is_non_binary_zip_entry(&name_lower) {
+                let base = name_lower.rsplit('/').next().unwrap_or(&name_lower);
+                let rank = if base.starts_with(pref_lower)
+                    || base.contains("mihomo")
+                    || base.contains("prizrak")
+                {
+                    2u8
+                } else {
+                    1u8
+                };
+                let score = (rank, entry.size());
+                if score > best_score {
+                    best_score = score;
+                    chosen_idx = Some(i);
+                }
+            }
+        }
+        let idx = chosen_idx.context("No executable found inside core zip archive")?;
+        let entry = archive.by_index(idx)?;
+        if entry.size() > MAX_CORE_BINARY_BYTES as u64 {
+            bail!("Core binary inside archive exceeds size limit");
+        }
+        let cap = usize::try_from(entry.size())
+            .unwrap_or(32 * 1024 * 1024)
+            .min(32 * 1024 * 1024);
+        let mut bin_bytes = Vec::with_capacity(cap);
+        entry
+            .take((MAX_CORE_BINARY_BYTES + 1) as u64)
+            .read_to_end(&mut bin_bytes)?;
+        if bin_bytes.len() > MAX_CORE_BINARY_BYTES {
+            bail!("Core binary inside archive exceeds size limit");
+        }
+        write_atomic_executable(dest, &bin_bytes, true)
+    } else {
+        let cursor = std::io::Cursor::new(bytes);
+        let mut decoder = flate2::read::GzDecoder::new(cursor);
+        let mut bin_bytes = Vec::with_capacity(32 * 1024 * 1024);
+        decoder
+            .by_ref()
+            .take((MAX_CORE_BINARY_BYTES + 1) as u64)
+            .read_to_end(&mut bin_bytes)
+            .context("Failed to decompress core .gz archive")?;
+        if bin_bytes.is_empty() {
+            bail!("Decompressed core .gz archive is empty");
+        }
+        if bin_bytes.len() > MAX_CORE_BINARY_BYTES {
+            bail!("Decompressed core binary exceeds size limit");
+        }
+        write_atomic_executable(dest, &bin_bytes, true)
+    }
 }
 
 /// Download a core release archive for `source`, verify its official SHA-256 digest from GitHub,
@@ -657,75 +676,9 @@ pub async fn download_and_install_core_for_source_with_proxy(
     let dest = dest_binary.to_path_buf();
     let is_zip = asset_name.to_ascii_lowercase().ends_with(".zip");
     let pref_lower = source.asset_prefix.to_ascii_lowercase();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        if is_zip {
-            let cursor = std::io::Cursor::new(bytes);
-            let mut archive =
-                zip::ZipArchive::new(cursor).context("Invalid core zip archive")?;
-            // Pick best candidate index (Windows: first .exe; Unix: binary matching prefix or largest non-doc file)
-            let mut chosen_idx: Option<usize> = None;
-            let mut best_score: (u8, u64) = (0, 0);
-            for i in 0..archive.len() {
-                let entry = archive.by_index(i)?;
-                let name_lower = entry.name().to_ascii_lowercase();
-                if cfg!(windows) {
-                    if name_lower.ends_with(".exe") {
-                        chosen_idx = Some(i);
-                        break;
-                    }
-                } else if !is_non_binary_zip_entry(&name_lower) {
-                    let base = name_lower.rsplit('/').next().unwrap_or(&name_lower);
-                    let rank = if base.starts_with(&pref_lower)
-                        || base.contains("mihomo")
-                        || base.contains("prizrak")
-                    {
-                        2u8
-                    } else {
-                        1u8
-                    };
-                    let score = (rank, entry.size());
-                    if score > best_score {
-                        best_score = score;
-                        chosen_idx = Some(i);
-                    }
-                }
-            }
-            let idx = chosen_idx.context("No executable found inside core zip archive")?;
-            let entry = archive.by_index(idx)?;
-            if entry.size() > MAX_CORE_BINARY_BYTES as u64 {
-                bail!("Core binary inside archive exceeds size limit");
-            }
-            let cap = usize::try_from(entry.size())
-                .unwrap_or(32 * 1024 * 1024)
-                .min(32 * 1024 * 1024);
-            let mut bin_bytes = Vec::with_capacity(cap);
-            entry
-                .take((MAX_CORE_BINARY_BYTES + 1) as u64)
-                .read_to_end(&mut bin_bytes)?;
-            if bin_bytes.len() > MAX_CORE_BINARY_BYTES {
-                bail!("Core binary inside archive exceeds size limit");
-            }
-            write_atomic_executable(&dest, &bin_bytes, true)
-        } else {
-            let cursor = std::io::Cursor::new(bytes);
-            let mut decoder = flate2::read::GzDecoder::new(cursor);
-            let mut bin_bytes = Vec::with_capacity(32 * 1024 * 1024);
-            decoder
-                .by_ref()
-                .take((MAX_CORE_BINARY_BYTES + 1) as u64)
-                .read_to_end(&mut bin_bytes)
-                .context("Failed to decompress core .gz archive")?;
-            if bin_bytes.is_empty() {
-                bail!("Decompressed core .gz archive is empty");
-            }
-            if bin_bytes.len() > MAX_CORE_BINARY_BYTES {
-                bail!("Decompressed core binary exceeds size limit");
-            }
-            write_atomic_executable(&dest, &bin_bytes, true)
-        }
-    })
-    .await
-    .context("Core unpack task panicked")?
+    tokio::task::spawn_blocking(move || unpack_core_archive(bytes, is_zip, &pref_lower, &dest))
+        .await
+        .context("Core unpack task panicked")?
 }
 
 /// Download a core release archive for `source`, verify its official SHA-256 digest from GitHub,
@@ -853,5 +806,13 @@ mod tests {
         assert!(crate::settings::validate_mirror_url("https://user:pass@ghfast.top").is_err());
         assert!(crate::settings::validate_mirror_url("https://ghfast.top?x=1").is_err());
         assert!(crate::settings::validate_mirror_url("https://").is_err());
+
+        // Channel normalization
+        assert_eq!(normalize_core_channel(" ALPHA "), "alpha");
+        assert_eq!(normalize_core_channel("Prizrak"), "prizrak");
+        assert_eq!(normalize_core_channel("custom"), "custom");
+        assert_eq!(normalize_core_channel("LOCAL"), "local");
+        assert_eq!(normalize_core_channel("release"), "stable");
+        assert_eq!(normalize_core_channel(""), "stable");
     }
 }

@@ -1,11 +1,31 @@
 use super::parser::{
-    canonical_rule_string, convert_visual_rule_to_string, parse_rule_string,
-    parse_rule_string_with_id,
+    canonical_rule_string, convert_visual_rule_to_string, parse_rule_string_with_id,
 };
 use super::types::VisualRuleItem;
 use super::validator::validate_visual_rule;
 use crate::models::CustomRuleItem;
 use std::collections::{HashMap, HashSet};
+
+fn build_base_visual_rules<'a>(
+    raw_rules: impl IntoIterator<Item = &'a str>,
+    mut make_id: impl FnMut(usize) -> String,
+) -> Vec<VisualRuleItem> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut out = Vec::new();
+    for (idx, raw) in raw_rules.into_iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let occ = *counts.get(trimmed).unwrap_or(&0);
+        counts.insert(trimmed.to_string(), occ + 1);
+        let mut item = parse_rule_string_with_id(trimmed, false, make_id(idx));
+        item.source_rule = Some(trimmed.to_string());
+        item.source_occurrence = Some(occ);
+        out.push(item);
+    }
+    out
+}
 
 /// Build base VisualRuleItems from raw profile YAML rules list (tracking sourceRule + occurrence).
 pub fn parse_base_rules_from_yaml(profile_yaml: &str) -> Vec<VisualRuleItem> {
@@ -15,22 +35,9 @@ pub fn parse_base_rules_from_yaml(profile_yaml: &str) -> Vec<VisualRuleItem> {
     let Some(arr) = doc.get("rules").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::with_capacity(arr.len());
-    for entry in arr {
-        let Some(raw) = entry.as_str() else { continue };
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let occ = *counts.get(trimmed).unwrap_or(&0);
-        counts.insert(trimmed.to_string(), occ + 1);
-        let mut item = parse_rule_string(trimmed, false);
-        item.source_rule = Some(trimmed.to_string());
-        item.source_occurrence = Some(occ);
-        out.push(item);
-    }
-    out
+    build_base_visual_rules(arr.iter().filter_map(|e| e.as_str()), |_| {
+        uuid::Uuid::new_v4().to_string()
+    })
 }
 
 /// Merge base profile rules with non-destructive CustomRuleItem overrides.
@@ -56,22 +63,7 @@ pub fn merge_rule_overrides(
     let mut inserts: Vec<VisualRuleItem> = overrides
         .iter()
         .filter(|ov| ov.source_rule.is_none() && !ov.is_deleted)
-        .map(|ov| VisualRuleItem {
-            id: ov.id.clone(),
-            rule_type: ov.rule_type.clone(),
-            payload: ov.payload.clone(),
-            proxy: ov.proxy.clone(),
-            additional_params: ov.additional_params.clone(),
-            position: ov.position.clone().or_else(|| Some("top".to_string())),
-            is_custom: true,
-            is_deleted: false,
-            offset: ov.offset,
-            source_rule: None,
-            source_occurrence: None,
-            is_moved: false,
-            enabled: ov.enabled,
-            validation_error: ov.validation_error.clone(),
-        })
+        .map(VisualRuleItem::from_custom)
         .collect();
 
     for rule in base_rules {
@@ -236,23 +228,8 @@ pub fn resolve_effective_rules_with_ids(
     if overrides.is_empty() {
         return (base_rules.to_vec(), vec![None; base_rules.len()]);
     }
-    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(base_rules.len());
-    let base_visual: Vec<VisualRuleItem> = base_rules
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, raw)| {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let occ = *counts.get(trimmed).unwrap_or(&0);
-            counts.insert(trimmed, occ + 1);
-            let mut item = parse_rule_string_with_id(trimmed, false, idx.to_string());
-            item.source_rule = Some(trimmed.to_string());
-            item.source_occurrence = Some(occ);
-            Some(item)
-        })
-        .collect();
+    let base_visual =
+        build_base_visual_rules(base_rules.iter().map(String::as_str), |idx| idx.to_string());
 
     let merged = merge_rule_overrides(&base_visual, overrides);
     let mut rules_out = Vec::with_capacity(merged.len());

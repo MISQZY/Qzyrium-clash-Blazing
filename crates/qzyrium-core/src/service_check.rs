@@ -1,6 +1,6 @@
 use crate::api_client::MihomoApiClient;
 use crate::atomic::is_safe_identifier;
-use crate::config_builder::{parse_yaml_to_json, UNTRUSTED_PROFILE_STRIP_KEYS};
+use crate::config_builder::{parse_yaml_to_json, strip_untrusted_profile_keys};
 use crate::models::{ProxyIpInfo, ServiceCheckResult, ServiceCheckTarget};
 use crate::net::{build_client, HttpClientOpts};
 use crate::process::hidden_tokio_command;
@@ -39,36 +39,35 @@ pub fn default_service_check_targets() -> Vec<ServiceCheckTarget> {
     ]
 }
 
-pub fn matches_service_http_status(expected: &str, status: u16) -> bool {
-    expected.split(['/', ',']).any(|part| {
+fn parse_status_ranges(expected: &str) -> Option<Vec<(u16, u16)>> {
+    let trimmed = expected.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut ranges = Vec::new();
+    for part in trimmed.split(['/', ',']) {
         let p = part.trim();
-        if let Some((a, b)) = p.split_once('-') {
-            if let (Ok(min), Ok(max)) = (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
-                return status >= min && status <= max;
-            }
-        } else if let Ok(exact) = p.parse::<u16>() {
-            return status == exact;
+        let (lo, hi) = if let Some((a, b)) = p.split_once('-') {
+            (a.trim().parse::<u16>().ok()?, b.trim().parse::<u16>().ok()?)
+        } else {
+            let exact = p.parse::<u16>().ok()?;
+            (exact, exact)
+        };
+        if !(100..=599).contains(&lo) || !(100..=599).contains(&hi) || lo > hi {
+            return None;
         }
-        false
-    })
+        ranges.push((lo, hi));
+    }
+    Some(ranges)
+}
+
+pub fn matches_service_http_status(expected: &str, status: u16) -> bool {
+    parse_status_ranges(expected)
+        .is_some_and(|ranges| ranges.into_iter().any(|(lo, hi)| (lo..=hi).contains(&status)))
 }
 
 fn is_valid_expected_status(expected: &str) -> bool {
-    let trimmed = expected.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    trimmed.split(['/', ',']).all(|part| {
-        let p = part.trim();
-        if let Some((a, b)) = p.split_once('-') {
-            match (a.trim().parse::<u16>(), b.trim().parse::<u16>()) {
-                (Ok(lo), Ok(hi)) => (100..=599).contains(&lo) && (100..=599).contains(&hi) && lo <= hi,
-                _ => false,
-            }
-        } else {
-            p.parse::<u16>().is_ok_and(|c| (100..=599).contains(&c))
-        }
-    })
+    parse_status_ranges(expected).is_some()
 }
 
 pub fn validate_service_check_targets(targets: &[ServiceCheckTarget]) -> Result<()> {
@@ -373,11 +372,8 @@ pub async fn run_service_checks_isolated(
     };
 
     // Strip all live ports, controllers, DNS listeners, profile cache, and TUN from the isolated instance
-    for key in UNTRUSTED_PROFILE_STRIP_KEYS
-        .iter()
-        .copied()
-        .chain(["mixed-port", "tun", "dns", "profile"])
-    {
+    strip_untrusted_profile_keys(map);
+    for key in ["mixed-port", "tun", "dns", "profile"] {
         map.remove(key);
     }
     map.insert("mode".to_string(), serde_json::json!("rule"));

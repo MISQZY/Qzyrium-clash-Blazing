@@ -145,7 +145,6 @@ pub(super) fn parse_rule_string_with_id(
         return VisualRuleItem {
             id,
             rule_type: "MATCH".to_string(),
-            payload: String::new(),
             proxy: if !payload.is_empty() {
                 payload
             } else if !proxy.is_empty() {
@@ -153,16 +152,10 @@ pub(super) fn parse_rule_string_with_id(
             } else {
                 "DIRECT".to_string()
             },
-            additional_params: Vec::new(),
-            position: None,
             is_custom,
-            is_deleted: false,
             offset,
-            source_rule: None,
-            source_occurrence: None,
-            is_moved: false,
             enabled: true,
-            validation_error: None,
+            ..VisualRuleItem::default()
         };
     }
 
@@ -180,15 +173,10 @@ pub(super) fn parse_rule_string_with_id(
             proxy
         },
         additional_params: extra,
-        position: None,
         is_custom,
-        is_deleted: false,
         offset,
-        source_rule: None,
-        source_occurrence: None,
-        is_moved: false,
         enabled: true,
-        validation_error: None,
+        ..VisualRuleItem::default()
     }
 }
 

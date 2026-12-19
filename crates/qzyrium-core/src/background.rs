@@ -145,17 +145,49 @@ fn detect_allowed_raster_format(bytes: &[u8]) -> Result<ImageFormat> {
     bail!("Unsupported background image format (only PNG, JPEG, and WebP are supported)")
 }
 
-/// Decode raw image bytes into validated RGBA8 under strict dimension/memory limits.
-fn decode_validated_background_image(bytes: &[u8]) -> Result<RgbaImage> {
-    let format = detect_allowed_raster_format(bytes)?;
-
+fn image_decode_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_BACKGROUND_WIDTH);
     limits.max_image_height = Some(MAX_BACKGROUND_HEIGHT);
     limits.max_alloc = Some(MAX_BACKGROUND_DECODE_ALLOC);
+    limits
+}
+
+fn downscale_to_max_side(img: &RgbaImage, max_side: u32) -> Option<(RgbaImage, f64)> {
+    let (w, h) = img.dimensions();
+    if w <= max_side && h <= max_side {
+        return None;
+    }
+    let scale = (max_side as f64 / w.max(h) as f64).min(1.0);
+    let nw = ((w as f64 * scale).round() as u32).max(1);
+    let nh = ((h as f64 * scale).round() as u32).max(1);
+    Some((resize(img, nw, nh, FilterType::Triangle), scale))
+}
+
+fn purge_prefixed_pngs(dir: &Path, prefix: &str, keep: Option<&Path>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if keep.is_some_and(|k| path == k) {
+                continue;
+            }
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".png"))
+            {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Decode raw image bytes into validated RGBA8 under strict dimension/memory limits.
+fn decode_validated_background_image(bytes: &[u8]) -> Result<RgbaImage> {
+    let format = detect_allowed_raster_format(bytes)?;
 
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(limits);
+    reader.limits(image_decode_limits());
 
     let (w, h) = reader
         .into_dimensions()
@@ -171,11 +203,7 @@ fn decode_validated_background_image(bytes: &[u8]) -> Result<RgbaImage> {
     }
 
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    let mut decode_limits = Limits::default();
-    decode_limits.max_image_width = Some(MAX_BACKGROUND_WIDTH);
-    decode_limits.max_image_height = Some(MAX_BACKGROUND_HEIGHT);
-    decode_limits.max_alloc = Some(MAX_BACKGROUND_DECODE_ALLOC);
-    reader.limits(decode_limits);
+    reader.limits(image_decode_limits());
 
     let decoded = reader
         .decode()
@@ -239,27 +267,14 @@ pub fn prepare_local_background_crop(
     let rgba = decode_validated_background_image(&raw)?;
     let (orig_w, orig_h) = rgba.dimensions();
 
-    let preview_img = if orig_w > CROP_PREVIEW_MAX_SIDE || orig_h > CROP_PREVIEW_MAX_SIDE {
-        let scale = (CROP_PREVIEW_MAX_SIDE as f64 / orig_w.max(orig_h) as f64).min(1.0);
-        let pw = ((orig_w as f64 * scale).round() as u32).max(1);
-        let ph = ((orig_h as f64 * scale).round() as u32).max(1);
-        resize(&rgba, pw, ph, FilterType::Triangle)
-    } else {
-        rgba
-    };
+    let preview_img = downscale_to_max_side(&rgba, CROP_PREVIEW_MAX_SIDE)
+        .map(|(img, _)| img)
+        .unwrap_or(rgba);
     let preview_png = encode_rgba_png(&preview_img)?;
 
     std::fs::create_dir_all(backgrounds_dir)?;
     // Clean up any stale temporary crop previews left behind by a previous crash.
-    if let Ok(entries) = std::fs::read_dir(backgrounds_dir) {
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.starts_with("crop-preview-") && name.ends_with(".png") {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-    }
+    purge_prefixed_pngs(backgrounds_dir, "crop-preview-", None);
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -466,15 +481,8 @@ fn load_or_get_cached_bg_source(source: &Path) -> Result<(RgbaImage, RgbaImage, 
 
     let raw = read_local_background_bytes(source)?;
     let full = decode_validated_background_image(&raw)?;
-    let (orig_w, orig_h) = full.dimensions();
-    let (work, work_scale) = if orig_w > BLUR_PREBAKE_MAX_SIDE || orig_h > BLUR_PREBAKE_MAX_SIDE {
-        let scale = (BLUR_PREBAKE_MAX_SIDE as f64 / orig_w.max(orig_h) as f64).min(1.0);
-        let nw = ((orig_w as f64 * scale).round() as u32).max(1);
-        let nh = ((orig_h as f64 * scale).round() as u32).max(1);
-        (resize(&full, nw, nh, FilterType::Triangle), scale)
-    } else {
-        (full.clone(), 1.0)
-    };
+    let (work, work_scale) = downscale_to_max_side(&full, BLUR_PREBAKE_MAX_SIDE)
+        .unwrap_or_else(|| (full.clone(), 1.0));
 
     if let Ok(mut guard) = lock.lock() {
         *guard = Some(CachedBgSource {
@@ -492,18 +500,7 @@ fn load_or_get_cached_bg_source(source: &Path) -> Result<(RgbaImage, RgbaImage, 
 fn write_blurred_png_cache(dest: &Path, blurred: &RgbaImage, backgrounds_dir: &Path) -> Result<()> {
     let png = encode_rgba_png(blurred)?;
     std::fs::create_dir_all(backgrounds_dir)?;
-    if let Ok(entries) = std::fs::read_dir(backgrounds_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path != dest {
-                if let Some(name) = entry.file_name().to_str() {
-                    if name.starts_with("blur-") && name.ends_with(".png") {
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
-            }
-        }
-    }
+    purge_prefixed_pngs(backgrounds_dir, "blur-", Some(dest));
     write_atomic(dest, &png, false)?;
     Ok(())
 }
@@ -544,33 +541,6 @@ pub fn render_background_bgra(
     }
     let (w, h) = blurred.dimensions();
     Ok((w, h, rgba_to_bgra_bytes(&blurred)))
-}
-
-/// Pre-bake a blurred PNG for a sanitized background image once on disk so runtime rendering
-/// stays a single static texture draw with zero per-frame blur shader overhead.
-pub fn ensure_blurred_background(
-    source: &Path,
-    blur: u32,
-    backgrounds_dir: &Path,
-) -> Result<PathBuf> {
-    let clamped = blur.min(MAX_BACKGROUND_BLUR);
-    if clamped == 0 {
-        return Ok(source.to_path_buf());
-    }
-    let dest = blurred_background_cache_path(source, clamped, backgrounds_dir);
-    if dest.exists() {
-        if let Ok(meta) = std::fs::metadata(&dest) {
-            if meta.is_file() && meta.len() > 0 {
-                return Ok(dest);
-            }
-        }
-    }
-
-    let (_, work, scale) = load_or_get_cached_bg_source(source)?;
-    let radius = ((clamped as f64 * scale * 1.15).round() as usize).max(1);
-    let blurred = fast_blur_rgba(&work, radius);
-    write_blurred_png_cache(&dest, &blurred, backgrounds_dir)?;
-    Ok(dest)
 }
 
 fn is_allowed_content_type(ct: &str) -> bool {

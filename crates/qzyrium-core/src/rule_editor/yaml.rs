@@ -156,100 +156,118 @@ fn hydrate_override_entry(
     item
 }
 
-/// Parse edited YAML text back into visual rules while matching against original base rules.
-/// Accepts flat `rules:` (with optional `disabled:`) / sequence as well as classic override
-/// format (`prepend`/`append`/`delete`/`disabled`), supporting both plain rule strings and
-/// `{ rule, enabled, validationError }` metadata objects.
-pub fn parse_yaml_to_visual_rules(
-    yaml_text: &str,
+fn parse_legacy_override_yaml(
+    doc: &Value,
     base_rules: &[VisualRuleItem],
 ) -> Result<Vec<VisualRuleItem>, String> {
-    let doc: Value = crate::config_builder::parse_yaml_to_json(yaml_text)
-        .map_err(|e| format!("Invalid YAML: {}", e))?;
-
-    if doc.get("rules").is_none()
-        && !doc.is_array()
-        && (doc.get("prepend").is_some()
-            || doc.get("append").is_some()
-            || doc.get("delete").is_some()
-            || doc.get("disabled").is_some())
-    {
-        let read_entries = |key: &str| -> Result<Vec<ParsedYamlRuleEntry>, String> {
-            match doc.get(key) {
-                None | Some(Value::Null) => Ok(Vec::new()),
-                Some(Value::Array(arr)) => read_yaml_rule_entries(arr, key),
-                Some(_) => Err(format!("Invalid YAML: '{}' must be a sequence", key)),
-            }
-        };
-        let prepend = read_entries("prepend")?;
-        let append = read_entries("append")?;
-        let deleted: HashSet<String> = read_entries("delete")?
-            .into_iter()
-            .map(|e| canonical_rule_string(&e.rule))
-            .collect();
-        let disabled_entries = read_entries("disabled")?;
-        let mut disabled_map: HashMap<String, ParsedYamlRuleEntry> = HashMap::new();
-        for e in &disabled_entries {
-            disabled_map.insert(canonical_rule_string(&e.rule), e.clone());
+    let read_entries = |key: &str| -> Result<Vec<ParsedYamlRuleEntry>, String> {
+        match doc.get(key) {
+            None | Some(Value::Null) => Ok(Vec::new()),
+            Some(Value::Array(arr)) => read_yaml_rule_entries(arr, key),
+            Some(_) => Err(format!("Invalid YAML: '{}' must be a sequence", key)),
         }
-
-        let mut out: Vec<VisualRuleItem> = Vec::new();
-        let mut consumed_disabled: HashSet<String> = HashSet::new();
-        for entry in prepend {
-            out.push(hydrate_override_entry(
-                entry,
-                "top",
-                &disabled_map,
-                &mut consumed_disabled,
-            ));
-        }
-        let mut match_tail = Vec::new();
-        for b in base_rules {
-            let mut item = b.clone();
-            let canon = item
-                .source_rule
-                .as_deref()
-                .map(canonical_rule_string)
-                .unwrap_or_else(|| convert_visual_rule_to_string(&item));
-            if deleted.contains(&canon) {
-                item.is_deleted = true;
-            }
-            if let Some(dis) = disabled_map.get(&canon) {
-                consumed_disabled.insert(canon);
-                item.enabled = dis.enabled.unwrap_or(dis.validation_error.is_some());
-                item.validation_error = dis.validation_error.clone();
-            }
-            if item.rule_type.eq_ignore_ascii_case("MATCH") {
-                match_tail.push(item);
-            } else {
-                out.push(item);
-            }
-        }
-        for entry in append {
-            out.push(hydrate_override_entry(
-                entry,
-                "bottom",
-                &disabled_map,
-                &mut consumed_disabled,
-            ));
-        }
-        for entry in disabled_entries {
-            let canon = canonical_rule_string(&entry.rule);
-            if consumed_disabled.contains(&canon) {
-                continue;
-            }
-            let mut item = parse_rule_string(&entry.rule, true);
-            item.position = Some("top".to_string());
-            item.enabled = entry.enabled.unwrap_or(entry.validation_error.is_some());
-            item.validation_error = entry
-                .validation_error
-                .or_else(|| validate_visual_rule(&item).err());
-            out.push(item);
-        }
-        out.extend(match_tail);
-        return Ok(out);
+    };
+    let prepend = read_entries("prepend")?;
+    let append = read_entries("append")?;
+    let deleted: HashSet<String> = read_entries("delete")?
+        .into_iter()
+        .map(|e| canonical_rule_string(&e.rule))
+        .collect();
+    let disabled_entries = read_entries("disabled")?;
+    let mut disabled_map: HashMap<String, ParsedYamlRuleEntry> = HashMap::new();
+    for e in &disabled_entries {
+        disabled_map.insert(canonical_rule_string(&e.rule), e.clone());
     }
 
+    let mut out: Vec<VisualRuleItem> = Vec::new();
+    let mut consumed_disabled: HashSet<String> = HashSet::new();
+    for entry in prepend {
+        out.push(hydrate_override_entry(
+            entry,
+            "top",
+            &disabled_map,
+            &mut consumed_disabled,
+        ));
+    }
+    let mut match_tail = Vec::new();
+    for b in base_rules {
+        let mut item = b.clone();
+        let canon = item
+            .source_rule
+            .as_deref()
+            .map(canonical_rule_string)
+            .unwrap_or_else(|| convert_visual_rule_to_string(&item));
+        if deleted.contains(&canon) {
+            item.is_deleted = true;
+        }
+        if let Some(dis) = disabled_map.get(&canon) {
+            consumed_disabled.insert(canon);
+            item.enabled = dis.enabled.unwrap_or(dis.validation_error.is_some());
+            item.validation_error = dis.validation_error.clone();
+        }
+        if item.rule_type.eq_ignore_ascii_case("MATCH") {
+            match_tail.push(item);
+        } else {
+            out.push(item);
+        }
+    }
+    for entry in append {
+        out.push(hydrate_override_entry(
+            entry,
+            "bottom",
+            &disabled_map,
+            &mut consumed_disabled,
+        ));
+    }
+    for entry in disabled_entries {
+        let canon = canonical_rule_string(&entry.rule);
+        if consumed_disabled.contains(&canon) {
+            continue;
+        }
+        let mut item = parse_rule_string(&entry.rule, true);
+        item.position = Some("top".to_string());
+        item.enabled = entry.enabled.unwrap_or(entry.validation_error.is_some());
+        item.validation_error = entry
+            .validation_error
+            .or_else(|| validate_visual_rule(&item).err());
+        out.push(item);
+    }
+    out.extend(match_tail);
+    Ok(out)
+}
+
+fn match_base_or_build_custom(
+    entry: ParsedYamlRuleEntry,
+    enabled: bool,
+    base_lookup: &mut HashMap<String, Vec<(usize, &VisualRuleItem)>>,
+    matched_ids: &mut HashSet<(Option<String>, Option<usize>)>,
+) -> (VisualRuleItem, Option<usize>) {
+    let canon = canonical_rule_string(&entry.rule);
+    if let Some(list) = base_lookup.get_mut(&canon) {
+        if !list.is_empty() {
+            let (base_idx, base_item) = list.remove(0);
+            let mut matched = base_item.clone();
+            matched.is_deleted = false;
+            matched.enabled = enabled;
+            matched.is_moved = false;
+            matched.validation_error = entry.validation_error;
+            matched_ids.insert((matched.source_rule.clone(), matched.source_occurrence));
+            return (matched, Some(base_idx));
+        }
+    }
+    let mut custom = parse_rule_string(&entry.rule, true);
+    custom.position = Some("top".to_string());
+    custom.enabled = enabled;
+    custom.validation_error = entry
+        .validation_error
+        .or_else(|| validate_visual_rule(&custom).err());
+    (custom, None)
+}
+
+fn parse_flat_rules_yaml(
+    doc: &Value,
+    base_rules: &[VisualRuleItem],
+) -> Result<Vec<VisualRuleItem>, String> {
     let entries: Vec<ParsedYamlRuleEntry> = if let Some(val) = doc.get("rules") {
         if val.is_null() {
             Vec::new()
@@ -287,28 +305,13 @@ pub fn parse_yaml_to_visual_rules(
     let mut matched_order: Vec<(usize, usize)> = Vec::new();
 
     for entry in entries {
-        let canon = canonical_rule_string(&entry.rule);
-        if let Some(list) = base_lookup.get_mut(&canon) {
-            if !list.is_empty() {
-                let (base_idx, base_item) = list.remove(0);
-                let mut matched = base_item.clone();
-                matched.is_deleted = false;
-                matched.enabled = entry.enabled.unwrap_or(true);
-                matched.is_moved = false;
-                matched.validation_error = entry.validation_error;
-                matched_ids.insert((matched.source_rule.clone(), matched.source_occurrence));
-                matched_order.push((out.len(), base_idx));
-                out.push(matched);
-                continue;
-            }
+        let enabled = entry.enabled.unwrap_or(true);
+        let (item, base_idx) =
+            match_base_or_build_custom(entry, enabled, &mut base_lookup, &mut matched_ids);
+        if let Some(bi) = base_idx {
+            matched_order.push((out.len(), bi));
         }
-        let mut custom = parse_rule_string(&entry.rule, true);
-        custom.position = Some("top".to_string());
-        custom.enabled = entry.enabled.unwrap_or(true);
-        custom.validation_error = entry
-            .validation_error
-            .or_else(|| validate_visual_rule(&custom).err());
-        out.push(custom);
+        out.push(item);
     }
 
     // Mark base rules whose relative order changed in YAML as `is_moved = true` so `to_custom_rules` preserves it.
@@ -322,29 +325,12 @@ pub fn parse_yaml_to_visual_rules(
 
     // Restore disabled & quarantined rules without converting them into deleted rules.
     for entry in disabled_entries {
-        let canon = canonical_rule_string(&entry.rule);
         let restored_enabled = entry
             .enabled
             .unwrap_or_else(|| entry.validation_error.is_some());
-        if let Some(list) = base_lookup.get_mut(&canon) {
-            if !list.is_empty() {
-                let (_, base_item) = list.remove(0);
-                let mut matched = base_item.clone();
-                matched.is_deleted = false;
-                matched.enabled = restored_enabled;
-                matched.validation_error = entry.validation_error;
-                matched_ids.insert((matched.source_rule.clone(), matched.source_occurrence));
-                out.push(matched);
-                continue;
-            }
-        }
-        let mut custom = parse_rule_string(&entry.rule, true);
-        custom.position = Some("top".to_string());
-        custom.enabled = restored_enabled;
-        custom.validation_error = entry
-            .validation_error
-            .or_else(|| validate_visual_rule(&custom).err());
-        out.push(custom);
+        let (item, _) =
+            match_base_or_build_custom(entry, restored_enabled, &mut base_lookup, &mut matched_ids);
+        out.push(item);
     }
 
     // Preserve deleted base rules as soft-deleted so they aren't lost silently on next subscription update
@@ -358,6 +344,30 @@ pub fn parse_yaml_to_visual_rules(
     }
 
     Ok(out)
+}
+
+/// Parse edited YAML text back into visual rules while matching against original base rules.
+/// Accepts flat `rules:` (with optional `disabled:`) / sequence as well as classic override
+/// format (`prepend`/`append`/`delete`/`disabled`), supporting both plain rule strings and
+/// `{ rule, enabled, validationError }` metadata objects.
+pub fn parse_yaml_to_visual_rules(
+    yaml_text: &str,
+    base_rules: &[VisualRuleItem],
+) -> Result<Vec<VisualRuleItem>, String> {
+    let doc: Value = crate::config_builder::parse_yaml_to_json(yaml_text)
+        .map_err(|e| format!("Invalid YAML: {}", e))?;
+
+    if doc.get("rules").is_none()
+        && !doc.is_array()
+        && (doc.get("prepend").is_some()
+            || doc.get("append").is_some()
+            || doc.get("delete").is_some()
+            || doc.get("disabled").is_some())
+    {
+        return parse_legacy_override_yaml(&doc, base_rules);
+    }
+
+    parse_flat_rules_yaml(&doc, base_rules)
 }
 
 /// Collect available proxy target names from profile YAML (`proxy-groups` + `proxies` + `sub-rules` + builtins).

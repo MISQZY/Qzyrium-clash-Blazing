@@ -24,22 +24,7 @@ pub fn quarantine_invalid_rules_local(mut rules: Vec<CustomRuleItem>) -> Vec<Cus
         let vis = if let Some(ref repl) = r.replacement_rule {
             parse_rule_string_with_id(repl, false, r.id.clone())
         } else {
-            VisualRuleItem {
-                id: r.id.clone(),
-                rule_type: r.rule_type.clone(),
-                payload: r.payload.clone(),
-                proxy: r.proxy.clone(),
-                additional_params: r.additional_params.clone(),
-                position: r.position.clone(),
-                is_custom: true,
-                is_deleted: false,
-                offset: r.offset,
-                source_rule: r.source_rule.clone(),
-                source_occurrence: r.source_occurrence,
-                is_moved: false,
-                enabled: true,
-                validation_error: None,
-            }
+            VisualRuleItem::from_custom(r)
         };
         r.validation_error = validate_visual_rule(&vis).err();
     }

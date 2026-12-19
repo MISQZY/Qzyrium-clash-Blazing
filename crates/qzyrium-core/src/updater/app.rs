@@ -1,8 +1,7 @@
-use super::http::github_json;
+use super::http::{fetch_stable_releases, lookup_sha256_in_sums_bytes};
 use super::types::{
-    compare_semver, extract_github_asset_sha256, parse_sha256sums_entry,
-    select_latest_release_for_target, stable_release_for_target, AppReleaseTarget, AppUpdateStatus,
-    GithubRelease, APP_REPO,
+    compare_semver, extract_github_asset_sha256, select_latest_release_for_target,
+    AppReleaseTarget, AppUpdateStatus, GithubRelease, APP_REPO,
 };
 use crate::atomic::{is_valid_sha256_hex, verify_sha256, write_atomic_executable};
 use crate::net::{
@@ -84,25 +83,10 @@ async fn fetch_releases_via_api(
     repo: &str,
     target: AppReleaseTarget,
 ) -> Result<Vec<GithubRelease>> {
-    let mut matching = Vec::new();
-    for page in 1..=5 {
-        let batch: Vec<GithubRelease> = github_json(
-            client,
-            format!("https://api.github.com/repos/{repo}/releases?per_page=100&page={page}"),
-            Duration::from_secs(12),
-        )
-        .await?;
-        let last = batch.len() < 100;
-        matching.extend(
-            batch
-                .into_iter()
-                .filter(|r| stable_release_for_target(r, target)),
-        );
-        if last || !matching.is_empty() {
-            break;
-        }
-    }
-    Ok(matching)
+    fetch_stable_releases(client, repo, target, Duration::from_secs(12), |matching| {
+        !matching.is_empty()
+    })
+    .await
 }
 
 async fn fetch_release_via_atom(
@@ -224,8 +208,7 @@ async fn check_app_update_with_client(
                 {
                     if let Ok(resp) = resp.error_for_status() {
                         if let Ok(bytes) = read_response_capped(resp, 64 * 1024).await {
-                            let text = String::from_utf8_lossy(&bytes);
-                            installer_sha256 = parse_sha256sums_entry(&text, asset_name);
+                            installer_sha256 = lookup_sha256_in_sums_bytes(&bytes, asset_name);
                         }
                     }
                 }
@@ -284,15 +267,6 @@ pub async fn check_app_update(
     current_version: &str,
 ) -> Result<AppUpdateStatus> {
     check_app_update_with_options(target, current_version, &[], None).await
-}
-
-/// Check latest GitHub release using a non-pooled ephemeral HTTP client (safe for
-/// short-lived per-call runtimes such as mobile FFI bridges).
-pub async fn check_app_update_isolated(
-    target: AppReleaseTarget,
-    current_version: &str,
-) -> Result<AppUpdateStatus> {
-    check_app_update_isolated_with_options(target, current_version, &[], None).await
 }
 
 /// Check latest GitHub release using a non-pooled ephemeral HTTP client with preferred ABIs

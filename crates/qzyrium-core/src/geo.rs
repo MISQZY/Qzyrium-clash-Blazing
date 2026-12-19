@@ -36,6 +36,72 @@ pub fn lookup_country_center(code: &str) -> Option<(f32, f32)> {
     country_centers().get(&up).copied()
 }
 
+const COUNTRY_KEYWORD_PATTERNS: &[(&[&str], &str)] = &[
+    (&["GERMANY", "FRANKFURT", "BERLIN", "MUNICH", "ГЕРМАН"], "DE"),
+    (&["NETHERLANDS", "AMSTERDAM", "HOLLAND", "НИДЕРЛАНД"], "NL"),
+    (
+        &[
+            "UNITED STATES",
+            "USA",
+            "NEW YORK",
+            "LOS ANGELES",
+            "DALLAS",
+            "MIAMI",
+            "SEATTLE",
+            "ASHBURN",
+            "США",
+        ],
+        "US",
+    ),
+    (&["UNITED KINGDOM", "LONDON", "BRITAIN", "ВЕЛИКОБРИТ"], "GB"),
+    (&["FINLAND", "HELSINKI", "ФИНЛЯНД"], "FI"),
+    (&["SWEDEN", "STOCKHOLM", "ШВЕЦ"], "SE"),
+    (&["NORWAY", "OSLO", "НОРВЕГ"], "NO"),
+    (&["FRANCE", "PARIS", "ФРАНЦ"], "FR"),
+    (&["SINGAPORE", "СИНГАПУР"], "SG"),
+    (&["JAPAN", "TOKYO", "OSAKA", "ЯПОН"], "JP"),
+    (&["HONG KONG", "ГОНКОНГ"], "HK"),
+    (&["KOREA", "SEOUL", "КОРЕ"], "KR"),
+    (&["TURKEY", "ISTANBUL", "ТУРЦ"], "TR"),
+    (&["POLAND", "WARSAW", "ПОЛЬШ"], "PL"),
+    (&["SWITZERLAND", "ZURICH", "ШВЕЙЦАР"], "CH"),
+    (&["AUSTRIA", "VIENNA", "АВСТР"], "AT"),
+    (&["CANADA", "TORONTO", "MONTREAL", "КАНАД"], "CA"),
+    (&["ESTONIA", "TALLINN", "ЭСТОН"], "EE"),
+    (&["LATVIA", "RIGA", "ЛАТВ"], "LV"),
+    (&["LITHUANIA", "VILNIUS", "ЛИТВ"], "LT"),
+    (&["CZECH", "PRAGUE", "ЧЕХ"], "CZ"),
+    (&["ITALY", "MILAN", "ROME", "ИТАЛ"], "IT"),
+    (&["SPAIN", "MADRID", "ИСПАНИ"], "ES"),
+    (&["KAZAKHSTAN", "ALMATY", "КАЗАХСТАН"], "KZ"),
+    (&["RUSSIA", "MOSCOW", "SPB", "РОССИ"], "RU"),
+    (&["UKRAINE", "KYIV", "УКРАИН"], "UA"),
+    (&["UNITED ARAB EMIRATES", "DUBAI", "ОАЭ"], "AE"),
+    (&["ISRAEL", "TEL AVIV", "ИЗРАИЛ"], "IL"),
+    (&["INDIA", "MUMBAI", "ИНДИ"], "IN"),
+    (&["AUSTRALIA", "SYDNEY", "АВСТРАЛ"], "AU"),
+    (&["BRAZIL", "SAO PAULO", "БРАЗИЛ"], "BR"),
+    (&["TAIWAN", "TAIPEI", "ТАЙВАН"], "TW"),
+    (&["VIETNAM", "ВЬЕТНАМ"], "VN"),
+    (&["THAILAND", "BANGKOK", "ТАИЛАНД"], "TH"),
+    (&["ROMANIA", "BUCHAREST", "РУМЫН"], "RO"),
+    (&["BULGARIA", "SOFIA", "БОЛГАР"], "BG"),
+    (&["IRELAND", "DUBLIN", "ИРЛАНД"], "IE"),
+    (&["BELGIUM", "BRUSSELS", "БЕЛЬГ"], "BE"),
+    (&["DENMARK", "COPENHAGEN", "ДАНИ"], "DK"),
+    (&["PORTUGAL", "LISBON", "ПОРТУГАЛ"], "PT"),
+    (&["HUNGARY", "BUDAPEST", "ВЕНГР"], "HU"),
+    (&["SERBIA", "BELGRADE", "СЕРБ"], "RS"),
+    (&["MOLDOVA", "МОЛДОВ"], "MD"),
+    (&["GEORGIA", "TBILISI", "ГРУЗ"], "GE"),
+    (&["ARMENIA", "YEREVAN", "АРМЕН"], "AM"),
+];
+
+const ISO2_STOP_TOKENS: &[&str] = &[
+    "V2", "SS", "IP", "WS", "H2", "UP", "OK", "NO", "ON", "TV", "AI", "IN", "AT", "TO", "BY",
+    "IS", "IT", "MY", "ME", "AM", "DO", "ID", "BE", "SO", "OR", "AS", "OF", "IF", "AN", "GO",
+];
+
 /// Extract ISO-2 country code from regional indicator flag emoji (e.g. 🇩🇪 -> DE) or proxy name keywords.
 /// Uses pre-lowercased patterns with zero inner-loop heap allocations.
 pub fn guess_country_from_name(name: &str) -> Option<String> {
@@ -50,70 +116,7 @@ pub fn guess_country_from_name(name: &str) -> Option<String> {
 
     // 2. Check common country / city keywords (case-insensitive via single uppercase pass)
     let upper = name.to_uppercase();
-    const PATTERNS: &[(&[&str], &str)] = &[
-        (
-            &["GERMANY", "FRANKFURT", "BERLIN", "MUNICH", "ГЕРМАН"],
-            "DE",
-        ),
-        (&["NETHERLANDS", "AMSTERDAM", "HOLLAND", "НИДЕРЛАНД"], "NL"),
-        (
-            &[
-                "UNITED STATES",
-                "USA",
-                "NEW YORK",
-                "LOS ANGELES",
-                "DALLAS",
-                "MIAMI",
-                "SEATTLE",
-                "ASHBURN",
-                "США",
-            ],
-            "US",
-        ),
-        (&["UNITED KINGDOM", "LONDON", "BRITAIN", "ВЕЛИКОБРИТ"], "GB"),
-        (&["FINLAND", "HELSINKI", "ФИНЛЯНД"], "FI"),
-        (&["SWEDEN", "STOCKHOLM", "ШВЕЦ"], "SE"),
-        (&["NORWAY", "OSLO", "НОРВЕГ"], "NO"),
-        (&["FRANCE", "PARIS", "ФРАНЦ"], "FR"),
-        (&["SINGAPORE", "СИНГАПУР"], "SG"),
-        (&["JAPAN", "TOKYO", "OSAKA", "ЯПОН"], "JP"),
-        (&["HONG KONG", "ГОНКОНГ"], "HK"),
-        (&["KOREA", "SEOUL", "КОРЕ"], "KR"),
-        (&["TURKEY", "ISTANBUL", "ТУРЦ"], "TR"),
-        (&["POLAND", "WARSAW", "ПОЛЬШ"], "PL"),
-        (&["SWITZERLAND", "ZURICH", "ШВЕЙЦАР"], "CH"),
-        (&["AUSTRIA", "VIENNA", "АВСТР"], "AT"),
-        (&["CANADA", "TORONTO", "MONTREAL", "КАНАД"], "CA"),
-        (&["ESTONIA", "TALLINN", "ЭСТОН"], "EE"),
-        (&["LATVIA", "RIGA", "ЛАТВ"], "LV"),
-        (&["LITHUANIA", "VILNIUS", "ЛИТВ"], "LT"),
-        (&["CZECH", "PRAGUE", "ЧЕХ"], "CZ"),
-        (&["ITALY", "MILAN", "ROME", "ИТАЛ"], "IT"),
-        (&["SPAIN", "MADRID", "ИСПАНИ"], "ES"),
-        (&["KAZAKHSTAN", "ALMATY", "КАЗАХСТАН"], "KZ"),
-        (&["RUSSIA", "MOSCOW", "SPB", "РОССИ"], "RU"),
-        (&["UKRAINE", "KYIV", "УКРАИН"], "UA"),
-        (&["UNITED ARAB EMIRATES", "DUBAI", "ОАЭ"], "AE"),
-        (&["ISRAEL", "TEL AVIV", "ИЗРАИЛ"], "IL"),
-        (&["INDIA", "MUMBAI", "ИНДИ"], "IN"),
-        (&["AUSTRALIA", "SYDNEY", "АВСТРАЛ"], "AU"),
-        (&["BRAZIL", "SAO PAULO", "БРАЗИЛ"], "BR"),
-        (&["TAIWAN", "TAIPEI", "ТАЙВАН"], "TW"),
-        (&["VIETNAM", "ВЬЕТНАМ"], "VN"),
-        (&["THAILAND", "BANGKOK", "ТАИЛАНД"], "TH"),
-        (&["ROMANIA", "BUCHAREST", "РУМЫН"], "RO"),
-        (&["BULGARIA", "SOFIA", "БОЛГАР"], "BG"),
-        (&["IRELAND", "DUBLIN", "ИРЛАНД"], "IE"),
-        (&["BELGIUM", "BRUSSELS", "БЕЛЬГ"], "BE"),
-        (&["DENMARK", "COPENHAGEN", "ДАНИ"], "DK"),
-        (&["PORTUGAL", "LISBON", "ПОРТУГАЛ"], "PT"),
-        (&["HUNGARY", "BUDAPEST", "ВЕНГР"], "HU"),
-        (&["SERBIA", "BELGRADE", "СЕРБ"], "RS"),
-        (&["MOLDOVA", "МОЛДОВ"], "MD"),
-        (&["GEORGIA", "TBILISI", "ГРУЗ"], "GE"),
-        (&["ARMENIA", "YEREVAN", "АРМЕН"], "AM"),
-    ];
-    for (keys, code) in PATTERNS {
+    for (keys, code) in COUNTRY_KEYWORD_PATTERNS {
         if keys.iter().any(|k| upper.contains(k)) {
             return Some((*code).to_string());
         }
@@ -123,38 +126,7 @@ pub fn guess_country_from_name(name: &str) -> Option<String> {
     for token in upper.split(|c: char| !c.is_ascii_alphanumeric()) {
         if token.len() == 2
             && lookup_country_center(token).is_some()
-            && !matches!(
-                token,
-                "V2" | "SS"
-                    | "IP"
-                    | "WS"
-                    | "H2"
-                    | "UP"
-                    | "OK"
-                    | "NO"
-                    | "ON"
-                    | "TV"
-                    | "AI"
-                    | "IN"
-                    | "AT"
-                    | "TO"
-                    | "BY"
-                    | "IS"
-                    | "IT"
-                    | "MY"
-                    | "ME"
-                    | "AM"
-                    | "DO"
-                    | "ID"
-                    | "BE"
-                    | "SO"
-                    | "OR"
-                    | "AS"
-                    | "OF"
-                    | "IF"
-                    | "AN"
-                    | "GO"
-            )
+            && !ISO2_STOP_TOKENS.contains(&token)
         {
             return Some(token.to_string());
         }
@@ -427,27 +399,6 @@ pub async fn fetch_direct_origin() -> Option<GlobePoint> {
     None
 }
 
-/// Fast zero-disk-I/O Globe route resolver using cached `LocalGeoIp` & pre-parsed `server_map`.
-pub fn resolve_globe_locations_cached(
-    origin: Option<GlobePoint>,
-    geoip: Option<&LocalGeoIp>,
-    server_map: &HashMap<String, (String, Option<String>)>,
-    groups: &[ProxyGroup],
-    nodes: &HashMap<String, ProxyNode>,
-    connections: &[ConnectionItem],
-    core_running: bool,
-) -> GlobeLocations {
-    resolve_globe_locations_for_mode(
-        origin,
-        geoip,
-        server_map,
-        groups,
-        nodes,
-        connections,
-        core_running.then_some(crate::VpnMode::Rule),
-    )
-}
-
 pub fn resolve_globe_locations_for_mode(
     origin: Option<GlobePoint>,
     geoip: Option<&LocalGeoIp>,
@@ -461,69 +412,65 @@ pub fn resolve_globe_locations_for_mode(
         connections.iter().map(|c| (c.chains.as_slice(), 1)), active_mode)
 }
 
-pub fn resolve_globe_chains<'a>(
-    origin: Option<GlobePoint>,
-    geoip: Option<&LocalGeoIp>,
+fn is_non_tunnel_outbound(name: &str) -> bool {
+    name.is_empty()
+        || crate::models::is_builtin_outbound(name)
+        || matches!(
+            name.to_ascii_uppercase().as_str(),
+            "REJECTDROP" | "PASS-RULE" | "PASSRULE" | "PATHRULE" | "DNS" | "DNS-OUT"
+        )
+}
+
+fn is_tunnel_node(
+    name: &str,
+    groups: &[ProxyGroup],
+    nodes: &HashMap<String, ProxyNode>,
+) -> bool {
+    !is_non_tunnel_outbound(name)
+        && !groups.iter().any(|g| g.name == name)
+        && !nodes
+            .get(name)
+            .is_some_and(|node| !node.node_type.is_empty() && is_non_tunnel_outbound(&node.node_type))
+}
+
+fn expand_dialer_chain(
+    mut path: Vec<String>,
+    server_map: &HashMap<String, (String, Option<String>)>,
+    groups: &[ProxyGroup],
+    nodes: &HashMap<String, ProxyNode>,
+) -> Vec<String> {
+    if path.len() == 1 {
+        // A dialer may be absent from the live chain. Follow its upstreams once.
+        while path.len() < 10 {
+            let Some((_, Some(upstream))) = server_map.get(path.last().unwrap()) else {
+                break;
+            };
+            let leaf = resolve_leaf_node(upstream, groups, 0);
+            if !is_tunnel_node(&leaf, groups, nodes) || path.contains(&leaf) {
+                break;
+            }
+            path.push(leaf);
+        }
+        path.reverse();
+    }
+    path
+}
+
+fn collect_ranked_globe_paths<'a>(
+    mode: crate::VpnMode,
     server_map: &HashMap<String, (String, Option<String>)>,
     groups: &[ProxyGroup],
     nodes: &HashMap<String, ProxyNode>,
     connections: impl ExactSizeIterator<Item = (&'a [String], usize)>,
-    active_mode: Option<crate::VpnMode>,
-) -> GlobeLocations {
-    let Some(mode) = active_mode else {
-        return GlobeLocations { origin, ..Default::default() };
-    };
-    if mode == crate::VpnMode::Direct {
-        return GlobeLocations {
-            origin,
-            status_note: Some("direct".into()),
-            ..Default::default()
-        };
-    }
-
-    let builtin = |name: &str| {
-        matches!(
-            name.to_ascii_uppercase().as_str(),
-            "" | "DIRECT"
-                | "REJECT"
-                | "REJECT-DROP"
-                | "REJECTDROP"
-                | "PASS"
-                | "PASS-RULE"
-                | "PASSRULE"
-                | "PATHRULE"
-                | "COMPATIBLE"
-                | "DNS"
-                | "DNS-OUT"
-        )
-    };
-    let is_tunnel = |name: &str| {
-        !builtin(name)
-            && !groups.iter().any(|g| g.name == name)
-            && !nodes
-                .get(name)
-                .is_some_and(|node| !node.node_type.is_empty() && builtin(&node.node_type))
-    };
+) -> (Vec<(Vec<String>, usize)>, bool) {
     let mut counts = HashMap::<Vec<String>, usize>::new();
-    let mut add = |mut path: Vec<String>, count: usize| {
-        if path.len() == 1 {
-            // A dialer may be absent from the live chain. Follow its upstreams once.
-            while path.len() < 10 {
-                let Some((_, Some(upstream))) = server_map.get(path.last().unwrap()) else {
-                    break;
-                };
-                let leaf = resolve_leaf_node(upstream, groups, 0);
-                if !is_tunnel(&leaf) || path.contains(&leaf) {
-                    break;
-                }
-                path.push(leaf);
-            }
-            path.reverse();
-        }
-        if !path.is_empty() {
-            *counts.entry(path).or_default() += count;
+    let mut add = |path: Vec<String>, count: usize| {
+        let expanded = expand_dialer_chain(path, server_map, groups, nodes);
+        if !expanded.is_empty() {
+            *counts.entry(expanded).or_default() += count;
         }
     };
+
     let has_connections = connections.len() > 0;
     for (chains, count) in connections {
         // Mihomo reports exit first, followed by upstream nodes and group selectors.
@@ -533,12 +480,13 @@ pub fn resolve_globe_chains<'a>(
             .rev()
             .filter(|(i, name)| {
                 (*i == 0 || nodes.contains_key(*name) || server_map.contains_key(*name))
-                    && is_tunnel(name)
+                    && is_tunnel_node(name, groups, nodes)
             })
             .map(|(_, name)| name.clone())
             .collect();
         add(path, count);
     }
+
     for group in groups {
         if group.name.eq_ignore_ascii_case("GLOBAL") != (mode == crate::VpnMode::Global)
             || (group.hidden && mode != crate::VpnMode::Global)
@@ -546,7 +494,7 @@ pub fn resolve_globe_chains<'a>(
             continue;
         }
         let leaf = resolve_leaf_node(&group.now, groups, 0);
-        if is_tunnel(&leaf) {
+        if is_tunnel_node(&leaf, groups, nodes) {
             add(vec![leaf], 0);
             break;
         }
@@ -554,11 +502,22 @@ pub fn resolve_globe_chains<'a>(
 
     let mut ranked: Vec<_> = counts.into_iter().collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    (ranked, has_connections)
+}
+
+fn build_globe_routes(
+    origin: Option<&GlobePoint>,
+    geoip: Option<&LocalGeoIp>,
+    server_map: &HashMap<String, (String, Option<String>)>,
+    nodes: &HashMap<String, ProxyNode>,
+    ranked: &[(Vec<String>, usize)],
+) -> (Vec<GlobeRoute>, Vec<String>) {
     let mut routes = Vec::new();
     let mut pending_nodes = Vec::new();
     let mut chained = std::collections::HashSet::new();
+
     for (path, count) in ranked.iter().take(12) {
-        let Some(from) = origin.as_ref() else {
+        let Some(from) = origin else {
             for name in path {
                 if !pending_nodes.contains(name) {
                     pending_nodes.push(name.clone());
@@ -602,17 +561,63 @@ pub fn resolve_globe_chains<'a>(
         });
     }
     routes.retain(|route| route.is_chain_segment || !chained.contains(route.name.as_str()));
-    let status_note = if origin.is_none() {
+    (routes, pending_nodes)
+}
+
+fn globe_status_note(
+    has_origin: bool,
+    has_routes: bool,
+    has_ranked: bool,
+    has_connections: bool,
+    geoip: Option<&LocalGeoIp>,
+) -> Option<String> {
+    if !has_origin {
         Some("originUnavailable".into())
-    } else if !routes.is_empty() {
+    } else if has_routes {
         None
-    } else if ranked.is_empty() && has_connections {
+    } else if !has_ranked && has_connections {
         Some("direct".into())
     } else if geoip.is_some_and(|g| g.is_available()) {
         Some("locating".into())
     } else {
         Some("geoipUnavailable".into())
+    }
+}
+
+pub fn resolve_globe_chains<'a>(
+    origin: Option<GlobePoint>,
+    geoip: Option<&LocalGeoIp>,
+    server_map: &HashMap<String, (String, Option<String>)>,
+    groups: &[ProxyGroup],
+    nodes: &HashMap<String, ProxyNode>,
+    connections: impl ExactSizeIterator<Item = (&'a [String], usize)>,
+    active_mode: Option<crate::VpnMode>,
+) -> GlobeLocations {
+    let Some(mode) = active_mode else {
+        return GlobeLocations {
+            origin,
+            ..Default::default()
+        };
     };
+    if mode == crate::VpnMode::Direct {
+        return GlobeLocations {
+            origin,
+            status_note: Some("direct".into()),
+            ..Default::default()
+        };
+    }
+
+    let (ranked, has_connections) =
+        collect_ranked_globe_paths(mode, server_map, groups, nodes, connections);
+    let (routes, pending_nodes) =
+        build_globe_routes(origin.as_ref(), geoip, server_map, nodes, &ranked);
+    let status_note = globe_status_note(
+        origin.is_some(),
+        !routes.is_empty(),
+        !ranked.is_empty(),
+        has_connections,
+        geoip,
+    );
     GlobeLocations {
         origin,
         routes,

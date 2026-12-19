@@ -88,10 +88,24 @@ pub struct TrafficAccounting {
     last_snap_down: u64,
 }
 
-fn is_non_vpn_outbound(name: &str) -> bool {
-    ["DIRECT", "REJECT", "REJECT-DROP", "PASS"]
+/// Built-in Mihomo/Clash outbound names.
+pub const BUILTIN_OUTBOUNDS: &[&str] = &[
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "PASS",
+    "COMPATIBLE",
+];
+
+/// Returns `true` if `name` matches a built-in Mihomo outbound (case-insensitively).
+pub fn is_builtin_outbound(name: &str) -> bool {
+    BUILTIN_OUTBOUNDS
         .iter()
         .any(|builtin| name.eq_ignore_ascii_case(builtin))
+}
+
+fn is_non_vpn_outbound(name: &str) -> bool {
+    is_builtin_outbound(name) && !name.eq_ignore_ascii_case("COMPATIBLE")
 }
 
 impl TrafficAccounting {
@@ -105,28 +119,34 @@ impl TrafficAccounting {
         self.last_snap_down = 0;
     }
 
-    pub fn update_from_snapshot(&mut self, snap: &ConnectionsSnapshot) {
-        if snap.upload_total < self.last_snap_up || snap.download_total < self.last_snap_down {
+    fn apply_snapshot(
+        &mut self,
+        upload_total: u64,
+        download_total: u64,
+        update_fn: impl FnOnce(&mut Self),
+    ) {
+        if upload_total < self.last_snap_up || download_total < self.last_snap_down {
             self.reset();
         }
-        self.last_snap_up = snap.upload_total;
-        self.last_snap_down = snap.download_total;
-        self.update_from_connections(&snap.connections);
+        self.last_snap_up = upload_total;
+        self.last_snap_down = download_total;
+        update_fn(self);
         self.vpn_up = self.vpn_up.min(self.total_up);
         self.vpn_down = self.vpn_down.min(self.total_down);
     }
 
+    pub fn update_from_snapshot(&mut self, snap: &ConnectionsSnapshot) {
+        self.apply_snapshot(snap.upload_total, snap.download_total, |this| {
+            this.update_from_connections(&snap.connections);
+        });
+    }
+
     pub fn update_from_usage_snapshot(&mut self, snap: &UsageSnapshot) {
-        if snap.upload_total < self.last_snap_up || snap.download_total < self.last_snap_down {
-            self.reset();
-        }
-        self.last_snap_up = snap.upload_total;
-        self.last_snap_down = snap.download_total;
-        if let Some(conns) = snap.connections.as_deref() {
-            self.update_from_usage(conns);
-        }
-        self.vpn_up = self.vpn_up.min(self.total_up);
-        self.vpn_down = self.vpn_down.min(self.total_down);
+        self.apply_snapshot(snap.upload_total, snap.download_total, |this| {
+            if let Some(conns) = snap.connections.as_deref() {
+                this.update_from_usage(conns);
+            }
+        });
     }
 
     pub fn update_from_connections(&mut self, conns: &[ConnectionItem]) {
@@ -188,28 +208,42 @@ impl TrafficAccounting {
     }
 }
 
+fn opt_u32_lossy<'de, D>(deserializer: D) -> std::result::Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<i64>::deserialize(deserializer)?.and_then(|v| u32::try_from(v).ok()))
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProxyNode {
+    #[serde(deserialize_with = "null_to_default")]
     pub name: String,
+    #[serde(alias = "type", deserialize_with = "null_to_default")]
     pub node_type: String,
+    #[serde(deserialize_with = "opt_u32_lossy")]
     pub delay: Option<u32>,
-    #[serde(default)]
+    #[serde(deserialize_with = "null_to_default")]
     pub udp: bool,
-    #[serde(default)]
     pub icon: Option<String>,
-    #[serde(default)]
+    #[serde(deserialize_with = "null_to_default")]
     pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProxyGroup {
+    #[serde(deserialize_with = "null_to_default")]
     pub name: String,
+    #[serde(alias = "type", deserialize_with = "null_to_default")]
     pub group_type: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub now: String,
+    #[serde(deserialize_with = "null_to_default")]
     pub all: Vec<String>,
-    #[serde(default)]
     pub icon: Option<String>,
-    #[serde(default)]
+    #[serde(deserialize_with = "null_to_default")]
     pub hidden: bool,
 }
 

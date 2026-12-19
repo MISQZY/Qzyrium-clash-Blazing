@@ -21,6 +21,31 @@ use serde_json::json;
 use std::collections::HashMap;
 use tempfile::tempdir;
 
+fn test_rule(id: &str, rule_type: &str, payload: &str, proxy: &str) -> CustomRuleItem {
+    CustomRuleItem {
+        id: id.into(),
+        rule_type: rule_type.into(),
+        payload: payload.into(),
+        proxy: proxy.into(),
+        enabled: true,
+        ..Default::default()
+    }
+}
+
+fn test_rule_top(
+    id: &str,
+    rule_type: &str,
+    payload: &str,
+    proxy: &str,
+    offset: usize,
+) -> CustomRuleItem {
+    CustomRuleItem {
+        position: Some("top".into()),
+        offset: Some(offset),
+        ..test_rule(id, rule_type, payload, proxy)
+    }
+}
+
 #[test]
 fn test_rule_editor_33_types_validation_and_overrides() {
     assert_eq!(RULE_DEFINITIONS.len(), 33);
@@ -44,21 +69,7 @@ fn test_rule_editor_33_types_validation_and_overrides() {
     let base = parse_base_rules_from_yaml(base_yaml);
     assert_eq!(base.len(), 2);
 
-    let custom = vec![CustomRuleItem {
-        id: "r1".into(),
-        rule_type: "PROCESS-NAME".into(),
-        payload: "chrome.exe".into(),
-        proxy: "DIRECT".into(),
-        additional_params: vec![],
-        position: Some("top".into()),
-        offset: Some(0),
-        source_rule: None,
-        source_occurrence: None,
-        replacement_rule: None,
-        is_deleted: false,
-        enabled: true,
-        validation_error: None,
-    }];
+    let custom = vec![test_rule_top("r1", "PROCESS-NAME", "chrome.exe", "DIRECT", 0)];
 
     let merged = merge_rule_overrides(&base, &custom);
     assert_eq!(merged.len(), 3);
@@ -117,16 +128,7 @@ rule-providers:
 rules:
   - MATCH,DIRECT
 "#;
-    let custom_rules = vec![CustomRuleItem {
-        id: "c1".into(),
-        rule_type: "DOMAIN".into(),
-        payload: "example.org".into(),
-        proxy: "REJECT".into(),
-        position: Some("top".into()),
-        offset: Some(0),
-        enabled: true,
-        ..Default::default()
-    }];
+    let custom_rules = vec![test_rule_top("c1", "DOMAIN", "example.org", "REJECT", 0)];
 
     let builder = ActiveConfigBuilder::from_settings(settings);
     let eff = builder.resolve_effective_core(profile_yaml);
@@ -324,26 +326,10 @@ async fn test_audit_security_and_parity_regressions() {
         "MATCH,DIRECT".to_string(),
     ];
     let overrides = vec![
+        test_rule_top("mid", "DOMAIN", "mid.com", "REJECT", 2),
         CustomRuleItem {
-            id: "mid".into(),
-            rule_type: "DOMAIN".into(),
-            payload: "mid.com".into(),
-            proxy: "REJECT".into(),
-            position: Some("top".into()),
-            offset: Some(2),
-            enabled: true,
-            ..Default::default()
-        },
-        CustomRuleItem {
-            id: "bad".into(),
-            rule_type: "IP-CIDR".into(),
-            payload: "invalid".into(),
-            proxy: "REJECT".into(),
-            position: Some("top".into()),
-            offset: Some(0),
-            enabled: true,
             validation_error: Some("bad cidr".into()),
-            ..Default::default()
+            ..test_rule_top("bad", "IP-CIDR", "invalid", "REJECT", 0)
         },
     ];
     let eff = resolve_effective_rules(&base, &overrides);
@@ -742,35 +728,16 @@ async fn test_rules_and_yaml_audit_regressions() {
     let eff_rules = resolve_effective_rules(
         &["DOMAIN,a.com,PROXY".into(), "MATCH,DIRECT".into()],
         &[
+            test_rule_top("sub", "SUB-RULE", "(NETWORK,tcp)", "my-sub", 0),
             CustomRuleItem {
-                id: "sub".into(),
-                rule_type: "SUB-RULE".into(),
-                payload: "(NETWORK,tcp)".into(),
-                proxy: "my-sub".into(),
-                position: Some("top".into()),
-                offset: Some(0),
-                enabled: true,
-                ..Default::default()
-            },
-            CustomRuleItem {
-                id: "bad-repl".into(),
-                rule_type: "IP-CIDR".into(),
-                payload: "invalid".into(),
-                proxy: "DIRECT".into(),
                 source_rule: Some("DOMAIN,a.com,PROXY".into()),
                 source_occurrence: Some(0),
                 replacement_rule: Some("IP-CIDR,invalid,DIRECT".into()),
-                enabled: true,
-                ..Default::default()
+                ..test_rule("bad-repl", "IP-CIDR", "invalid", "DIRECT")
             },
             CustomRuleItem {
-                id: "bad-param".into(),
-                rule_type: "DOMAIN".into(),
-                payload: "ok.com".into(),
-                proxy: "DIRECT".into(),
                 additional_params: vec!["no-resolve".into()],
-                enabled: true,
-                ..Default::default()
+                ..test_rule("bad-param", "DOMAIN", "ok.com", "DIRECT")
             },
         ],
     );
@@ -798,14 +765,7 @@ async fn test_rules_and_yaml_audit_regressions() {
         .await
         .unwrap();
     mgr.mutate_custom_rules(&prof.id, |rules| {
-        rules.push(CustomRuleItem {
-            id: "r1".into(),
-            rule_type: "DOMAIN".into(),
-            payload: "one.example".into(),
-            proxy: "DIRECT".into(),
-            enabled: true,
-            ..Default::default()
-        });
+        rules.push(test_rule("r1", "DOMAIN", "one.example", "DIRECT"));
     })
     .await
     .unwrap();
@@ -844,26 +804,14 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
     });
     let builder = ActiveConfigBuilder::from_settings(settings);
     let custom_rules = vec![
-        CustomRuleItem {
-            id: "c-valid".into(),
-            rule_type: "DOMAIN".into(),
-            payload: "custom.example".into(),
-            proxy: "DIRECT".into(),
-            position: Some("top".into()),
-            offset: Some(0),
-            enabled: true,
-            ..Default::default()
-        },
-        CustomRuleItem {
-            id: "c-missing-group".into(),
-            rule_type: "DOMAIN".into(),
-            payload: "broken-group.example".into(),
-            proxy: "MISSING-GROUP".into(),
-            position: Some("top".into()),
-            offset: Some(1),
-            enabled: true,
-            ..Default::default()
-        },
+        test_rule_top("c-valid", "DOMAIN", "custom.example", "DIRECT", 0),
+        test_rule_top(
+            "c-missing-group",
+            "DOMAIN",
+            "broken-group.example",
+            "MISSING-GROUP",
+            1,
+        ),
     ];
     let (_rendered, rule_ids) = builder
         .render_with_rule_ids(profile_yaml, &custom_rules)
@@ -880,22 +828,10 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
 
     // 3. Local quarantine catches unknown types & bad payloads, and clears when fixed
     let local_q = quarantine_invalid_rules_local(vec![
+        test_rule("bad-type", "INVALID-RULE-TYPE", "x.com", "DIRECT"),
         CustomRuleItem {
-            id: "bad-type".into(),
-            rule_type: "INVALID-RULE-TYPE".into(),
-            payload: "x.com".into(),
-            proxy: "DIRECT".into(),
-            enabled: true,
-            ..Default::default()
-        },
-        CustomRuleItem {
-            id: "good".into(),
-            rule_type: "DOMAIN".into(),
-            payload: "good.example".into(),
-            proxy: "DIRECT".into(),
-            enabled: true,
             validation_error: Some("stale error".into()),
-            ..Default::default()
+            ..test_rule("good", "DOMAIN", "good.example", "DIRECT")
         },
     ]);
     assert!(local_q[0].validation_error.is_some());
@@ -946,36 +882,15 @@ async fn mihomo_rule_quarantine_and_yaml_metadata_roundtrip() {
     if let Some(mihomo_bin) = candidate_bins.into_iter().find(|p| p.exists()) {
         let dir = tempdir().unwrap();
         let input_rules = vec![
-            CustomRuleItem {
-                id: "valid-rule".into(),
-                rule_type: "DOMAIN".into(),
-                payload: "good.example".into(),
-                proxy: "DIRECT".into(),
-                position: Some("top".into()),
-                offset: Some(0),
-                enabled: true,
-                ..Default::default()
-            },
-            CustomRuleItem {
-                id: "bad-group".into(),
-                rule_type: "DOMAIN".into(),
-                payload: "badgroup.example".into(),
-                proxy: "MISSING-GROUP".into(),
-                position: Some("top".into()),
-                offset: Some(1),
-                enabled: true,
-                ..Default::default()
-            },
-            CustomRuleItem {
-                id: "bad-type".into(),
-                rule_type: "INVALID-RULE-TYPE".into(),
-                payload: "badtype.example".into(),
-                proxy: "DIRECT".into(),
-                position: Some("top".into()),
-                offset: Some(2),
-                enabled: true,
-                ..Default::default()
-            },
+            test_rule_top("valid-rule", "DOMAIN", "good.example", "DIRECT", 0),
+            test_rule_top("bad-group", "DOMAIN", "badgroup.example", "MISSING-GROUP", 1),
+            test_rule_top(
+                "bad-type",
+                "INVALID-RULE-TYPE",
+                "badtype.example",
+                "DIRECT",
+                2,
+            ),
         ];
 
         let validated = validate_rules_with_mihomo(

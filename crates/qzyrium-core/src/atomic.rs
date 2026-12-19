@@ -1,13 +1,31 @@
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 /// Compute lowercase hex-encoded SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+/// Stream a file and compute its lowercase hex-encoded SHA-256 digest.
+pub fn sha256_file(path: &Path) -> Result<String> {
+    let mut file = fs::File::open(path)
+        .with_context(|| format!("Failed to open {} for SHA-256 hashing", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .with_context(|| format!("Failed to read {} for SHA-256 hashing", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Compute the first 16 lowercase hex characters of the SHA-256 digest of `bytes`.
@@ -100,6 +118,39 @@ fn stage(path: &Path, content: &[u8]) -> Result<NamedTempFile> {
     Ok(file)
 }
 
+/// Returns `true` when an I/O error looks like a transient Windows sharing/AV lock
+/// (`ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`).
+pub fn is_transient_windows_lock(e: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        e.kind() == std::io::ErrorKind::PermissionDenied
+            || matches!(e.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// Rename `src` to `dst`, retrying briefly on transient Windows sharing/AV locks.
+pub fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        const RETRY_DELAYS_MS: [u64; 8] = [10, 20, 40, 60, 80, 100, 120, 150];
+        for delay_ms in RETRY_DELAYS_MS {
+            match fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(err) if is_transient_windows_lock(&err) => {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+    fs::rename(src, dst)
+}
+
 #[cfg(windows)]
 fn persist_with_retry(mut file: NamedTempFile, target: &Path) -> Result<()> {
     const RETRY_DELAYS_MS: [u64; 8] = [10, 20, 40, 60, 80, 100, 120, 150];
@@ -107,9 +158,7 @@ fn persist_with_retry(mut file: NamedTempFile, target: &Path) -> Result<()> {
         match file.persist(target) {
             Ok(_) => return Ok(()),
             Err(err) => {
-                let retryable = err.error.kind() == std::io::ErrorKind::PermissionDenied
-                    || matches!(err.error.raw_os_error(), Some(5 | 32 | 33));
-                if !retryable {
+                if !is_transient_windows_lock(&err.error) {
                     return Err(err.error)
                         .with_context(|| format!("Cannot replace {}", target.display()));
                 }
@@ -233,12 +282,6 @@ pub(crate) fn read_checked<T>(path: &Path, parse: impl Fn(&str) -> Option<T>) ->
     Some(value)
 }
 
-pub fn read_with_backup_fallback(path: &Path) -> Option<String> {
-    read_checked(path, |text| {
-        (!text.trim().is_empty()).then(|| text.to_owned())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,5 +300,18 @@ mod tests {
         assert_eq!(fs::read(&first).unwrap(), b"old");
         assert!(!backup_path(&first).exists());
         assert!(second.is_dir());
+    }
+
+    #[test]
+    fn sha256_file_and_rename_with_retry_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a.bin");
+        let dst = dir.path().join("b.bin");
+        let payload = b"qzyrium-core-test-payload";
+        fs::write(&src, payload).unwrap();
+        assert_eq!(sha256_file(&src).unwrap(), sha256_hex(payload));
+        rename_with_retry(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), payload);
     }
 }

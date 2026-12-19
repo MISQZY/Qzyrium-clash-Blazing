@@ -45,14 +45,22 @@ pub const RULE_DEFINITIONS: &[RuleTypeDef] = &[
     RuleTypeDef { name: "MATCH", example: "MATCH", no_resolve: false, src: false, logical: false },
 ];
 
-pub const BUILTIN_PROXY_TARGETS: &[&str] = &[
-    "DIRECT",
-    "REJECT",
-    "REJECT-DROP",
-    "PASS",
-    "COMPATIBLE",
-    "GLOBAL",
-];
+const fn build_builtin_proxy_targets() -> [&'static str; crate::models::BUILTIN_OUTBOUNDS.len() + 1]
+{
+    let mut out = [""; crate::models::BUILTIN_OUTBOUNDS.len() + 1];
+    let mut i = 0;
+    while i < crate::models::BUILTIN_OUTBOUNDS.len() {
+        out[i] = crate::models::BUILTIN_OUTBOUNDS[i];
+        i += 1;
+    }
+    out[i] = "GLOBAL";
+    out
+}
+
+const BUILTIN_PROXY_TARGETS_ARR: [&str; crate::models::BUILTIN_OUTBOUNDS.len() + 1] =
+    build_builtin_proxy_targets();
+
+pub const BUILTIN_PROXY_TARGETS: &[&str] = &BUILTIN_PROXY_TARGETS_ARR;
 
 pub fn get_rule_def(rule_type: &str) -> Option<&'static RuleTypeDef> {
     let up = rule_type.trim().to_ascii_uppercase();
@@ -88,4 +96,25 @@ pub struct VisualRuleItem {
     pub is_moved: bool,
     pub enabled: bool,
     pub validation_error: Option<String>,
+}
+
+impl VisualRuleItem {
+    pub fn from_custom(ov: &crate::models::CustomRuleItem) -> Self {
+        Self {
+            id: ov.id.clone(),
+            rule_type: ov.rule_type.clone(),
+            payload: ov.payload.clone(),
+            proxy: ov.proxy.clone(),
+            additional_params: ov.additional_params.clone(),
+            position: ov.position.clone().or_else(|| Some("top".to_string())),
+            is_custom: true,
+            is_deleted: ov.is_deleted,
+            offset: ov.offset,
+            source_rule: ov.source_rule.clone(),
+            source_occurrence: ov.source_occurrence,
+            is_moved: false,
+            enabled: ov.enabled,
+            validation_error: ov.validation_error.clone(),
+        }
+    }
 }

@@ -3,26 +3,6 @@ use crate::rule_editor::resolve_effective_rules_with_ids;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value as Json};
 
-pub(crate) const UNTRUSTED_PROFILE_STRIP_KEYS: &[&str] = &[
-    "external-controller",
-    "external-controller-tls",
-    "external-controller-unix",
-    "external-controller-pipe",
-    "external-controller-cors",
-    "external-ui",
-    "external-ui-url",
-    "external-ui-name",
-    "secret",
-    "bind-address",
-    "listeners",
-    "tunnels",
-    "authentication",
-    "port",
-    "socks-port",
-    "redir-port",
-    "tproxy-port",
-];
-
 const BLOCKED_KERNEL_OPTION_KEYS: &[&str] = &[
     "external-controller",
     "external-controller-tls",
@@ -37,6 +17,23 @@ const BLOCKED_KERNEL_OPTION_KEYS: &[&str] = &[
     "listeners",
     "tunnels",
 ];
+
+const EXTRA_UNTRUSTED_PROFILE_STRIP_KEYS: &[&str] = &[
+    "authentication",
+    "port",
+    "socks-port",
+    "redir-port",
+    "tproxy-port",
+];
+
+pub(crate) fn strip_untrusted_profile_keys(doc_map: &mut serde_json::Map<String, Json>) {
+    for key in BLOCKED_KERNEL_OPTION_KEYS
+        .iter()
+        .chain(EXTRA_UNTRUSTED_PROFILE_STRIP_KEYS)
+    {
+        doc_map.remove(*key);
+    }
+}
 
 const ALLOWED_KERNEL_RESOURCE_KEYS: &[&str] = &[
     "geodata-mode",
@@ -298,7 +295,6 @@ impl ActiveConfigBuilder {
         custom_rules: &[CustomRuleItem],
     ) -> Result<(String, EffectiveCoreSummary, Vec<Option<String>>)> {
         let mut doc = Self::parse_profile(profile_yaml)?;
-        let kernel = &self.settings["kernel"];
         let profile_mixed = doc
             .get("mixed-port")
             .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
@@ -316,11 +312,45 @@ impl ActiveConfigBuilder {
             );
         }
 
+        let ipv6 = self.apply_untrusted_and_options(&mut doc, &effective);
+        self.apply_mobile_power_save(&mut doc);
+
+        // Apply custom rules non-destructively and preserve per-index custom rule ID attribution
+        let base_rules: Vec<String> = doc
+            .get("rules")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let rule_ids = if !custom_rules.is_empty() {
+            let (merged, ids) = resolve_effective_rules_with_ids(&base_rules, custom_rules);
+            doc["rules"] = json!(merged);
+            ids
+        } else {
+            vec![None; base_rules.len()]
+        };
+
+        self.apply_resources_and_mirrors(&mut doc);
+        let has_dns_override = self.apply_sniffer_and_dns(&mut doc);
+        self.apply_tun_and_fakeip(&mut doc, has_dns_override, ipv6);
+
+        let rendered = serde_yaml::to_string(&doc)?;
+        Ok((rendered, effective, rule_ids))
+    }
+
+    fn apply_untrusted_and_options(
+        &self,
+        doc: &mut Json,
+        effective: &EffectiveCoreSummary,
+    ) -> bool {
+        let kernel = &self.settings["kernel"];
+
         // Strip untrusted control, UI, listener, and conflicting port directives from remote profile YAML
         if let Some(doc_map) = doc.as_object_mut() {
-            for key in UNTRUSTED_PROFILE_STRIP_KEYS {
-                doc_map.remove(*key);
-            }
+            strip_untrusted_profile_keys(doc_map);
         }
 
         // Apply extra kernel.options first so explicit managed fields take precedence
@@ -336,10 +366,7 @@ impl ActiveConfigBuilder {
             }
         }
 
-        let controller_port = effective.controller_port;
         let secret = kernel["controllerSecret"].as_str().unwrap_or("");
-        let mode = effective.mode.as_str();
-        let allow_lan = effective.allow_lan;
         let tun = &kernel["tun"];
         let tun_enable = tun["enable"].as_bool().unwrap_or(false);
         let tun_ipv6 = tun["ipv6"].as_bool().unwrap_or(false);
@@ -352,14 +379,19 @@ impl ActiveConfigBuilder {
         };
 
         doc["mixed-port"] = json!(effective.mixed_port);
-        doc["external-controller"] = json!(format!("127.0.0.1:{}", controller_port));
+        doc["external-controller"] = json!(format!("127.0.0.1:{}", effective.controller_port));
         doc["secret"] = json!(secret);
-        doc["mode"] = json!(mode);
+        doc["mode"] = json!(effective.mode.as_str());
         doc["log-level"] = json!(effective.log_level);
-        doc["allow-lan"] = json!(allow_lan);
+        doc["allow-lan"] = json!(effective.allow_lan);
         doc["ipv6"] = json!(ipv6);
+        ipv6
+    }
 
-        let mobile_power_save = kernel["mobilePowerSave"].as_bool().unwrap_or(false);
+    fn apply_mobile_power_save(&self, doc: &mut Json) {
+        let mobile_power_save = self.settings["kernel"]["mobilePowerSave"]
+            .as_bool()
+            .unwrap_or(false);
         if mobile_power_save {
             // Non-root Android cannot inspect other apps' /proc sockets; `strict` causes
             // per-connection netlink/procfs scans that burn CPU & battery for zero benefit.
@@ -387,21 +419,20 @@ impl ActiveConfigBuilder {
             doc["tcp-concurrent"] = json!(false);
             // HevTunBridge mapdns already handles Fake-IP in RAM on Android; avoid flash disk
             // writes on every DNS lookup by disabling Mihomo's cache.db fake-ip persistence.
-            let profile_map = doc
-                .as_object_mut()
-                .and_then(|m| {
-                    m.entry("profile".to_string())
-                        .or_insert_with(|| json!({}))
-                        .as_object_mut()
-                });
-            if let Some(prof) = profile_map {
+            if let Some(prof) = doc.as_object_mut().and_then(|m| {
+                m.entry("profile".to_string())
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+            }) {
                 prof.insert("store-fake-ip".to_string(), json!(false));
             }
             // Enforce lazy health-checks and >= 600s interval on auto-testing groups/providers
             // so Mihomo never wakes the cellular radio every 60-300s while idle in Doze.
             if let Some(groups) = doc.get_mut("proxy-groups").and_then(|v| v.as_array_mut()) {
                 for g in groups {
-                    let Some(obj) = g.as_object_mut() else { continue };
+                    let Some(obj) = g.as_object_mut() else {
+                        continue;
+                    };
                     let gtype = obj
                         .get("type")
                         .and_then(|v| v.as_str())
@@ -419,31 +450,28 @@ impl ActiveConfigBuilder {
                     }
                 }
             }
-            if let Some(providers) = doc.get_mut("proxy-providers").and_then(|v| v.as_object_mut()) {
-                for (_name, prov) in providers.iter_mut() {
-                    if let Some(obj) = prov.as_object_mut() {
+            for section in ["proxy-providers", "rule-providers"] {
+                if let Some(providers) = doc.get_mut(section).and_then(|v| v.as_object_mut()) {
+                    for (_name, prov) in providers.iter_mut() {
+                        let Some(obj) = prov.as_object_mut() else {
+                            continue;
+                        };
                         if let Some(interval) = obj.get("interval").and_then(|v| v.as_u64()) {
                             if interval > 0 && interval < 21600 {
                                 obj.insert("interval".to_string(), json!(21600));
                             }
                         }
-                        if let Some(hc) = obj.get_mut("health-check").and_then(|v| v.as_object_mut()) {
-                            hc.insert("lazy".to_string(), json!(true));
-                            if let Some(interval) = hc.get("interval").and_then(|v| v.as_u64()) {
-                                if interval > 0 && interval < 600 {
-                                    hc.insert("interval".to_string(), json!(600));
+                        if section == "proxy-providers" {
+                            if let Some(hc) =
+                                obj.get_mut("health-check").and_then(|v| v.as_object_mut())
+                            {
+                                hc.insert("lazy".to_string(), json!(true));
+                                if let Some(interval) = hc.get("interval").and_then(|v| v.as_u64())
+                                {
+                                    if interval > 0 && interval < 600 {
+                                        hc.insert("interval".to_string(), json!(600));
+                                    }
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-            if let Some(rule_providers) = doc.get_mut("rule-providers").and_then(|v| v.as_object_mut()) {
-                for (_name, prov) in rule_providers.iter_mut() {
-                    if let Some(obj) = prov.as_object_mut() {
-                        if let Some(interval) = obj.get("interval").and_then(|v| v.as_u64()) {
-                            if interval > 0 && interval < 21600 {
-                                obj.insert("interval".to_string(), json!(21600));
                             }
                         }
                     }
@@ -464,24 +492,10 @@ impl ActiveConfigBuilder {
         {
             doc["geodata-mode"] = json!(false);
         }
+    }
 
-        // Apply custom rules non-destructively and preserve per-index custom rule ID attribution
-        let base_rules: Vec<String> = doc
-            .get("rules")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let rule_ids = if !custom_rules.is_empty() {
-            let (merged, ids) = resolve_effective_rules_with_ids(&base_rules, custom_rules);
-            doc["rules"] = json!(merged);
-            ids
-        } else {
-            vec![None; base_rules.len()]
-        };
+    fn apply_resources_and_mirrors(&self, doc: &mut Json) {
+        let kernel = &self.settings["kernel"];
 
         // Apply Resources section override if present (strict allowlist so security fields cannot be overridden)
         if let Some(res_obj) = kernel.get("resources").and_then(|v| v.as_object()) {
@@ -493,8 +507,7 @@ impl ActiveConfigBuilder {
         }
 
         // Mirror rule-providers, proxy-providers, and geox-url GitHub URLs if enabled
-        let mirror_rule_providers = kernel["mirrorRuleProviders"].as_bool().unwrap_or(false);
-        if mirror_rule_providers {
+        if kernel["mirrorRuleProviders"].as_bool().unwrap_or(false) {
             let raw_mirror = kernel["coreDownloadMirror"].as_str().unwrap_or("").trim();
             let mirror = if raw_mirror.is_empty() {
                 "https://ghfast.top"
@@ -528,6 +541,10 @@ impl ActiveConfigBuilder {
                 }
             }
         }
+    }
+
+    fn apply_sniffer_and_dns(&self, doc: &mut Json) -> bool {
+        let kernel = &self.settings["kernel"];
 
         // Apply Sniffer section override if present (merging over profile's sniffer block)
         if let Some(sniffer_obj) = kernel.get("sniffer").and_then(|v| v.as_object()) {
@@ -558,7 +575,16 @@ impl ActiveConfigBuilder {
             doc["dns"] = Json::Object(merged);
         }
 
-        // Apply TUN configuration
+        has_dns_override
+    }
+
+    fn apply_tun_and_fakeip(&self, doc: &mut Json, has_dns_override: bool, ipv6: bool) {
+        let kernel = &self.settings["kernel"];
+        let tun = &kernel["tun"];
+        let tun_enable = tun["enable"].as_bool().unwrap_or(false);
+        let tun_ipv6 = tun["ipv6"].as_bool().unwrap_or(false);
+        let mobile_power_save = kernel["mobilePowerSave"].as_bool().unwrap_or(false);
+
         if tun_enable {
             let mut dns_hijack: Vec<String> = tun
                 .get("dnsHijack")
@@ -679,63 +705,66 @@ impl ActiveConfigBuilder {
                 doc["dns"] = Json::Object(dns_map);
             }
 
-            // Resilient DNS fallback injection
-            if tun["resilientDns"].as_bool().unwrap_or(false) {
-                let fallbacks: Vec<String> = tun
-                    .get("fallbackDns")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
-                            .filter(|s| !s.is_empty())
-                            .collect()
-                    })
-                    .filter(|v: &Vec<String>| !v.is_empty())
-                    .unwrap_or_else(|| vec!["77.88.8.8".to_string()]);
-                if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
-                    for key in ["nameserver", "default-nameserver", "proxy-server-nameserver"] {
-                        let ns = dns_map.entry(key.to_string()).or_insert_with(|| json!([]));
-                        if let Some(arr) = ns.as_array_mut() {
-                            for fb in &fallbacks {
-                                if !arr.iter().any(|x| x.as_str() == Some(fb.as_str())) {
-                                    arr.push(json!(fb));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            Self::apply_resilient_dns(doc, tun);
 
             // Ensure sniffer is active in TUN mode if user hasn't explicitly disabled it
             if doc.get("sniffer").is_none() {
                 doc["sniffer"] = default_sniffer_config();
             }
-        } else if let Some(tun_map) = doc.get_mut("tun").and_then(|v| v.as_object_mut()) {
-            tun_map.insert("enable".to_string(), json!(false));
         } else {
-            doc["tun"] = json!({ "enable": false });
-        }
+            if let Some(tun_map) = doc.get_mut("tun").and_then(|v| v.as_object_mut()) {
+                tun_map.insert("enable".to_string(), json!(false));
+            } else {
+                doc["tun"] = json!({ "enable": false });
+            }
 
-        if mobile_power_save && !tun_enable {
-            // Non-root Android uses HevTunBridge instead of Mihomo's built-in TUN (`tun.enable = false`),
-            // so sanitize untrusted/desktop `dns` blocks and ensure default sniffer here too:
-            // - strip privileged `:53` or wildcard listeners (prevents `bind: permission denied` / LAN exposure)
-            // - enforce `dns.ipv6 = false` when IPv6 is disabled
-            if !has_dns_override {
-                if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
-                    strip_unsafe_dns_listen(dns_map, true);
-                    if !ipv6 {
-                        dns_map.insert("ipv6".to_string(), json!(false));
+            if mobile_power_save {
+                // Non-root Android uses HevTunBridge instead of Mihomo's built-in TUN (`tun.enable = false`),
+                // so sanitize untrusted/desktop `dns` blocks and ensure default sniffer here too:
+                // - strip privileged `:53` or wildcard listeners (prevents `bind: permission denied` / LAN exposure)
+                // - enforce `dns.ipv6 = false` when IPv6 is disabled
+                if !has_dns_override {
+                    if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
+                        strip_unsafe_dns_listen(dns_map, true);
+                        if !ipv6 {
+                            dns_map.insert("ipv6".to_string(), json!(false));
+                        }
+                    }
+                }
+                if doc.get("sniffer").is_none() {
+                    doc["sniffer"] = default_sniffer_config();
+                }
+            }
+        }
+    }
+
+    fn apply_resilient_dns(doc: &mut Json, tun: &Json) {
+        if !tun["resilientDns"].as_bool().unwrap_or(false) {
+            return;
+        }
+        let fallbacks: Vec<String> = tun
+            .get("fallbackDns")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| vec!["77.88.8.8".to_string()]);
+        if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
+            for key in ["nameserver", "default-nameserver", "proxy-server-nameserver"] {
+                let ns = dns_map.entry(key.to_string()).or_insert_with(|| json!([]));
+                if let Some(arr) = ns.as_array_mut() {
+                    for fb in &fallbacks {
+                        if !arr.iter().any(|x| x.as_str() == Some(fb.as_str())) {
+                            arr.push(json!(fb));
+                        }
                     }
                 }
             }
-            if doc.get("sniffer").is_none() {
-                doc["sniffer"] = default_sniffer_config();
-            }
         }
-
-        let rendered = serde_yaml::to_string(&doc)?;
-        Ok((rendered, effective, rule_ids))
     }
 }
 

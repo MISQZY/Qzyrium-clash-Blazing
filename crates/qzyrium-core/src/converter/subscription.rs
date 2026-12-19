@@ -1,5 +1,5 @@
 use super::{decode_base64, decode_url, json_str, parse_proxy_uri};
-use crate::models::{QuotaHealth, SubscriptionHealth, SubscriptionUserinfo};
+use crate::models::{QuotaHealth, SubscriptionHealth, SubscriptionUserinfo, BUILTIN_OUTBOUNDS};
 use anyhow::{bail, Result};
 use hmac::{Hmac, Mac};
 use reqwest::header::HeaderMap;
@@ -11,14 +11,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 type HmacSha256 = Hmac<Sha256>;
 
-const BUILTIN_PROXY_NAMES: &[&str] = &[
-    "DIRECT",
-    "REJECT",
-    "REJECT-DROP",
-    "PASS",
-    "COMPATIBLE",
-    "GLOBAL",
+/// Deep-link URI schemes accepted for one-click subscription import.
+pub const DEEP_LINK_SCHEMES: &[&str] = &[
+    "clash://",
+    "clash-meta://",
+    "clashmeta://",
+    "mihomo://",
+    "qzyrium://",
 ];
+
+/// Returns `true` if `raw` begins with a supported Clash/Mihomo/Qzyrium deep-link scheme.
+pub fn is_deep_link_url(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    DEEP_LINK_SCHEMES
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct SubscriptionMetadata {
@@ -68,17 +76,18 @@ pub fn convert_subscription(content: &str) -> Result<String> {
     }
 
     let mut names: Vec<Value> = Vec::with_capacity(nodes.len());
-    let mut reserved: HashSet<String> = BUILTIN_PROXY_NAMES
-        .iter()
-        .map(|s| s.to_ascii_uppercase())
-        .collect();
+    let builtin_names = || {
+        BUILTIN_OUTBOUNDS
+            .iter()
+            .copied()
+            .chain(std::iter::once("GLOBAL"))
+            .map(str::to_ascii_uppercase)
+    };
+    let mut reserved: HashSet<String> = builtin_names().collect();
     for node in &nodes {
         reserved.insert(json_str(node, "name").trim().to_ascii_uppercase());
     }
-    let mut seen: HashSet<String> = BUILTIN_PROXY_NAMES
-        .iter()
-        .map(|s| s.to_ascii_uppercase())
-        .collect();
+    let mut seen: HashSet<String> = builtin_names().collect();
     for node in &mut nodes {
         let base_name = json_str(node, "name").trim().to_string();
         let mut name = base_name.clone();
@@ -158,33 +167,32 @@ fn header_str(headers: &HeaderMap, names: &[&str]) -> Option<String> {
     None
 }
 
+fn header_bool(headers: &HeaderMap, names: &[&str]) -> Option<bool> {
+    header_str(headers, names)
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
 fn parse_content_disposition_filename(cd: &str) -> Option<String> {
-    if let Some(idx) = cd.to_ascii_lowercase().find("filename*=") {
-        let rest = &cd[idx + 10..];
-        let val = rest.split(';').next().unwrap_or("").trim().trim_matches('"');
-        let cleaned = val
-            .strip_prefix("UTF-8''")
-            .or_else(|| val.strip_prefix("utf-8''"))
-            .unwrap_or(val);
-        let decoded = decode_url(cleaned);
-        let stem = decoded
-            .trim_end_matches(".yaml")
-            .trim_end_matches(".yml")
-            .trim();
-        if !stem.is_empty() {
-            return Some(stem.to_string());
-        }
-    }
-    if let Some(idx) = cd.to_ascii_lowercase().find("filename=") {
-        let rest = &cd[idx + 9..];
-        let val = rest.split(';').next().unwrap_or("").trim().trim_matches('"');
-        let stem = decode_url(val)
-            .trim_end_matches(".yaml")
-            .trim_end_matches(".yml")
-            .trim()
-            .to_string();
-        if !stem.is_empty() {
-            return Some(stem);
+    let lower = cd.to_ascii_lowercase();
+    for (marker, strip_charset) in [("filename*=", true), ("filename=", false)] {
+        if let Some(idx) = lower.find(marker) {
+            let rest = &cd[idx + marker.len()..];
+            let val = rest.split(';').next().unwrap_or("").trim().trim_matches('"');
+            let cleaned = if strip_charset {
+                val.strip_prefix("UTF-8''")
+                    .or_else(|| val.strip_prefix("utf-8''"))
+                    .unwrap_or(val)
+            } else {
+                val
+            };
+            let decoded = decode_url(cleaned);
+            let stem = decoded
+                .trim_end_matches(".yaml")
+                .trim_end_matches(".yml")
+                .trim();
+            if !stem.is_empty() {
+                return Some(stem.to_string());
+            }
         }
     }
     None
@@ -279,29 +287,23 @@ pub fn parse_metadata(headers: &HeaderMap) -> SubscriptionMetadata {
         _ => None,
     });
 
-    let protocols_hidden = header_str(
+    let protocols_hidden = header_bool(
         headers,
         &[
             "protocols-hidden",
             "x-protocols-hidden",
             "profile-protocols-hidden",
         ],
-    )
-    .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    );
 
-    let device_status = if header_str(headers, &["x-hwid-max-devices-reached"])
-        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
-    {
-        Some("limit".to_string())
-    } else if header_str(headers, &["x-hwid-not-supported"])
-        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
-    {
-        Some("hwid".to_string())
-    } else {
-        None
-    };
+    let device_status =
+        if header_bool(headers, &["x-hwid-max-devices-reached"]).unwrap_or(false) {
+            Some("limit".to_string())
+        } else if header_bool(headers, &["x-hwid-not-supported"]).unwrap_or(false) {
+            Some("hwid".to_string())
+        } else {
+            None
+        };
 
     SubscriptionMetadata {
         provider_name,
@@ -342,13 +344,7 @@ pub fn extract_yaml_comment_title(content: &str) -> Option<String> {
 /// `mihomo://...`, `qzyrium://...` deep links.
 pub fn parse_clash_deep_link(raw: &str) -> Option<(String, Option<String>)> {
     let trimmed = raw.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("clash://")
-        || lower.starts_with("clash-meta://")
-        || lower.starts_with("clashmeta://")
-        || lower.starts_with("mihomo://")
-        || lower.starts_with("qzyrium://"))
-    {
+    if !is_deep_link_url(trimmed) {
         return None;
     }
     let parsed = Url::parse(trimmed).ok()?;
@@ -386,22 +382,10 @@ pub fn is_probable_subscription_url(raw: &str) -> bool {
     let Ok(parsed) = Url::parse(trimmed) else {
         return false;
     };
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if crate::net::validate_external_url(&parsed, true).is_err() {
         return false;
     }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let host_l = host.to_ascii_lowercase();
-    if host_l == "localhost"
-        || host_l == "127.0.0.1"
-        || host_l == "::1"
-        || host_l.ends_with(".local")
-        || host_l.starts_with("192.168.")
-        || host_l.starts_with("10.")
-    {
-        return false;
-    }
+    let host_l = parsed.host_str().unwrap_or("").to_ascii_lowercase();
 
     let path_l = parsed.path().to_ascii_lowercase();
     let query_l = parsed.query().unwrap_or("").to_ascii_lowercase();
