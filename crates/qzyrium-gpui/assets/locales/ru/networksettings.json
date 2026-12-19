@@ -271,7 +271,7 @@
   "coreCustomRepo": "GitHub репозиторий (owner/repo)",
   "coreCustomAssetPrefix": "Префикс ассетов (необязательно)",
   "coreCustomTag": "Тег релиза (пусто = latest)",
-  "importLocalCoreBinary": "Импортировать бинарник…",
+  "importLocalCoreBinary": "Импортировать бинарник",
   "coreChannelNotInstalled": "Ядро для этого источника ещё не установлено — нажмите «Проверить обновления» или «Импортировать»",
   "coreChannelExplanation": "Выберите источник ядра (Mihomo, Prizrak-Core, свой GitHub или локальный файл).",
   "installedCoreVersion": "Установленная версия",

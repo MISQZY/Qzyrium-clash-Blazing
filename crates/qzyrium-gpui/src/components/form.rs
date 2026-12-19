@@ -245,6 +245,7 @@ pub fn multiline_field(
 }
 
 fn render_select_menu_row(
+    group_name: gpui::SharedString,
     label: String,
     icon: Option<&'static str>,
     checked: bool,
@@ -252,12 +253,19 @@ fn render_select_menu_row(
 ) -> impl IntoElement {
     let p = cx.palette().clone();
     let fg = if checked { p.primary } else { p.foreground };
+    let icon_fg = if checked {
+        p.primary
+    } else {
+        p.muted_foreground
+    };
     let hover_fg = if checked {
         p.foreground
     } else {
         p.accent_foreground
     };
+    let g_ic = group_name.clone();
     div()
+        .group(group_name)
         .flex_1()
         .min_w(px(0.))
         .w_full()
@@ -274,7 +282,9 @@ fn render_select_menu_row(
                 svg()
                     .path(format!("icons/{}.svg", ic))
                     .size(px(13.0))
-                    .flex_shrink_0(),
+                    .flex_shrink_0()
+                    .text_color(icon_fg)
+                    .group_hover(g_ic, move |st| st.text_color(hover_fg)),
             )
         })
         .child(div().flex_1().min_w(px(0.)).truncate().child(label))
@@ -297,6 +307,8 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
     let on_change = Rc::new(on_change);
     let fg_rest = p.primary;
     let fg_hover = p.foreground;
+    let trig_group = gpui::SharedString::from(format!("{id}-trig"));
+    let trig_group_ic = trig_group.clone();
     Button::new(id)
         .xsmall()
         .w(px(220.))
@@ -306,6 +318,7 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
         .dropdown_caret(true)
         .child(
             div()
+                .group(trig_group)
                 .flex_1()
                 .min_w(px(0.))
                 .h_full()
@@ -321,22 +334,31 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
                         svg()
                             .path(format!("icons/{}.svg", ic))
                             .size(px(13.0))
-                            .flex_shrink_0(),
+                            .flex_shrink_0()
+                            .text_color(fg_rest)
+                            .group_hover(trig_group_ic, move |st| st.text_color(fg_hover)),
                     )
                 })
                 .child(div().flex_1().min_w(px(0.)).truncate().child(trigger_label)),
         )
         .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.min_w(px(220.)).max_h(px(340.)).scrollable(true);
-            for (value, label, icon) in &items {
+            menu = menu.min_w(px(240.)).max_h(px(340.)).scrollable(true);
+            for (idx, (value, label, icon)) in items.iter().enumerate() {
                 let checked = value.as_ref() == selected;
                 let value = value.clone();
                 let item_label = label.clone();
                 let item_icon = *icon;
                 let on_change = on_change.clone();
+                let row_group = gpui::SharedString::from(format!("{id}-item-{idx}"));
                 menu = menu.item(
                     PopupMenuItem::element(move |_, cx| {
-                        render_select_menu_row(item_label.clone(), item_icon, checked, cx)
+                        render_select_menu_row(
+                            row_group.clone(),
+                            item_label.clone(),
+                            item_icon,
+                            checked,
+                            cx,
+                        )
                     })
                     .checked(checked)
                     .on_click(move |_, _, cx| on_change(value.clone(), cx)),
@@ -369,14 +391,21 @@ pub fn settings_select<T: AsRef<str> + Clone + 'static>(
         .label(label)
         .dropdown_menu(move |mut menu, _, _| {
             menu = menu.min_w(px(220.)).max_h(px(340.)).scrollable(true);
-            for (value, label) in &items {
+            for (idx, (value, label)) in items.iter().enumerate() {
                 let checked = value.as_ref() == selected;
                 let value = value.clone();
                 let item_label = label.clone();
                 let on_change = on_change.clone();
+                let row_group = gpui::SharedString::from(format!("{id}-item-{idx}"));
                 menu = menu.item(
                     PopupMenuItem::element(move |_, cx| {
-                        render_select_menu_row(item_label.clone(), None, checked, cx)
+                        render_select_menu_row(
+                            row_group.clone(),
+                            item_label.clone(),
+                            None,
+                            checked,
+                            cx,
+                        )
                     })
                     .checked(checked)
                     .on_click(move |_, _, cx| on_change(value.clone(), cx)),
@@ -445,14 +474,21 @@ pub fn plain_select<T: PartialEq + Clone + 'static>(
         if cfg.scrollable {
             menu = menu.scrollable(true);
         }
-        for (value, label) in &items {
+        for (idx, (value, label)) in items.iter().enumerate() {
             let checked = value == &selected;
             let value = value.clone();
             let item_label = label.clone();
             let on_select = on_select.clone();
+            let row_group = gpui::SharedString::from(format!("plain-sel-item-{idx}"));
             menu = menu.item(
                 PopupMenuItem::element(move |_, cx| {
-                    render_select_menu_row(item_label.clone(), None, checked, cx)
+                    render_select_menu_row(
+                        row_group.clone(),
+                        item_label.clone(),
+                        None,
+                        checked,
+                        cx,
+                    )
                 })
                 .checked(checked)
                 .on_click(move |_, _, cx| on_select(value.clone(), cx)),

@@ -271,7 +271,7 @@
   "coreCustomRepo": "GitHub Repository (owner/repo)",
   "coreCustomAssetPrefix": "Asset Prefix (optional)",
   "coreCustomTag": "Release Tag (empty = latest)",
-  "importLocalCoreBinary": "Import binary…",
+  "importLocalCoreBinary": "Import binary",
   "coreChannelNotInstalled": "Core for this source is not installed yet — click Check for Updates or Import",
   "coreChannelExplanation": "Select a core source (Mihomo, Prizrak-Core, custom GitHub repo, or local binary).",
   "installedCoreVersion": "Installed version",

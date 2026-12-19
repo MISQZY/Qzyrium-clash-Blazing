@@ -13,8 +13,23 @@ use gpui_component::input::{InputEvent, InputState};
 use similar::{ChangeTag, TextDiff};
 use std::borrow::Cow;
 
-pub(crate) type DiffCell = Option<(ChangeTag, SharedString)>;
-pub(crate) type NormalizedDiff = (Vec<(ChangeTag, SharedString)>, Vec<(DiffCell, DiffCell)>);
+#[derive(Clone, Debug)]
+pub(crate) struct UnifiedDiffRow {
+    pub tag: ChangeTag,
+    pub old_line: Option<usize>,
+    pub new_line: Option<usize>,
+    pub text: SharedString,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SideDiffCell {
+    pub tag: ChangeTag,
+    pub line_no: usize,
+    pub text: SharedString,
+}
+
+pub(crate) type DiffCell = Option<SideDiffCell>;
+pub(crate) type NormalizedDiff = (Vec<UnifiedDiffRow>, Vec<(DiffCell, DiffCell)>);
 
 /// Normalize CRLF/CR line endings to LF so line-based diffs never flag every unchanged
 /// line on Windows profiles as deleted + inserted.
@@ -32,42 +47,64 @@ pub(crate) fn compute_normalized_diff(orig: &str, current: &str) -> NormalizedDi
     let curr_norm = normalize_newlines(current);
     let diff = TextDiff::from_lines(orig_norm.as_ref(), curr_norm.as_ref());
 
-    let unified: Vec<(ChangeTag, SharedString)> = diff
+    let unified: Vec<UnifiedDiffRow> = diff
         .iter_all_changes()
         .map(|ch| {
             let line = ch.to_string_lossy();
             let clean = line.trim_end_matches(['\r', '\n']);
-            (ch.tag(), SharedString::from(clean.to_owned()))
+            UnifiedDiffRow {
+                tag: ch.tag(),
+                old_line: ch.old_index().map(|i| i + 1),
+                new_line: ch.new_index().map(|i| i + 1),
+                text: SharedString::from(clean.to_owned()),
+            }
         })
         .collect();
 
     let mut paired: Vec<(DiffCell, DiffCell)> = Vec::with_capacity(unified.len());
     let mut idx = 0usize;
     while idx < unified.len() {
-        match unified[idx].0 {
+        match unified[idx].tag {
             ChangeTag::Equal => {
-                let txt = unified[idx].1.clone();
+                let row = &unified[idx];
                 paired.push((
-                    Some((ChangeTag::Equal, txt.clone())),
-                    Some((ChangeTag::Equal, txt)),
+                    Some(SideDiffCell {
+                        tag: ChangeTag::Equal,
+                        line_no: row.old_line.unwrap_or(0),
+                        text: row.text.clone(),
+                    }),
+                    Some(SideDiffCell {
+                        tag: ChangeTag::Equal,
+                        line_no: row.new_line.unwrap_or(0),
+                        text: row.text.clone(),
+                    }),
                 ));
                 idx += 1;
             }
             ChangeTag::Delete | ChangeTag::Insert => {
                 let mut dels = Vec::new();
                 let mut ins = Vec::new();
-                while idx < unified.len() && unified[idx].0 != ChangeTag::Equal {
-                    match unified[idx].0 {
-                        ChangeTag::Delete => dels.push(unified[idx].1.clone()),
-                        ChangeTag::Insert => ins.push(unified[idx].1.clone()),
+                while idx < unified.len() && unified[idx].tag != ChangeTag::Equal {
+                    let row = &unified[idx];
+                    match row.tag {
+                        ChangeTag::Delete => dels.push(SideDiffCell {
+                            tag: ChangeTag::Delete,
+                            line_no: row.old_line.unwrap_or(0),
+                            text: row.text.clone(),
+                        }),
+                        ChangeTag::Insert => ins.push(SideDiffCell {
+                            tag: ChangeTag::Insert,
+                            line_no: row.new_line.unwrap_or(0),
+                            text: row.text.clone(),
+                        }),
                         ChangeTag::Equal => break,
                     }
                     idx += 1;
                 }
                 let rows = dels.len().max(ins.len());
                 for r in 0..rows {
-                    let left = dels.get(r).cloned().map(|t| (ChangeTag::Delete, t));
-                    let right = ins.get(r).cloned().map(|t| (ChangeTag::Insert, t));
+                    let left = dels.get(r).cloned();
+                    let right = ins.get(r).cloned();
                     paired.push((left, right));
                 }
             }
@@ -115,8 +152,11 @@ mod diff_tests {
             "proxies: []\r\nrules:\r\n  - MATCH,DIRECT\r\n",
             "proxies: []\nrules:\n  - MATCH,DIRECT\n",
         );
-        assert!(unified.iter().all(|(tag, _)| *tag == ChangeTag::Equal));
+        assert!(unified.iter().all(|row| row.tag == ChangeTag::Equal));
+        assert_eq!(unified[0].old_line, Some(1));
+        assert_eq!(unified[0].new_line, Some(1));
         assert_eq!(paired.len(), 3);
+        assert_eq!(paired[2].0.as_ref().unwrap().line_no, 3);
     }
 
     #[test]
@@ -126,11 +166,16 @@ mod diff_tests {
             "mode: global\nlog-level: debug\nipv6: true\n",
         );
         assert_eq!(paired.len(), 3);
-        assert_eq!(paired[0].0.as_ref().unwrap().1.as_ref(), "mode: rule");
-        assert_eq!(paired[0].1.as_ref().unwrap().1.as_ref(), "mode: global");
-        assert_eq!(paired[1].0.as_ref().unwrap().1.as_ref(), "log-level: info");
-        assert_eq!(paired[1].1.as_ref().unwrap().1.as_ref(), "log-level: debug");
+        assert_eq!(paired[0].0.as_ref().unwrap().text.as_ref(), "mode: rule");
+        assert_eq!(paired[0].0.as_ref().unwrap().line_no, 1);
+        assert_eq!(paired[0].1.as_ref().unwrap().text.as_ref(), "mode: global");
+        assert_eq!(paired[0].1.as_ref().unwrap().line_no, 1);
+        assert_eq!(paired[1].0.as_ref().unwrap().text.as_ref(), "log-level: info");
+        assert_eq!(paired[1].0.as_ref().unwrap().line_no, 2);
+        assert_eq!(paired[1].1.as_ref().unwrap().text.as_ref(), "log-level: debug");
+        assert_eq!(paired[1].1.as_ref().unwrap().line_no, 2);
         assert!(paired[2].0.is_none());
-        assert_eq!(paired[2].1.as_ref().unwrap().1.as_ref(), "ipv6: true");
+        assert_eq!(paired[2].1.as_ref().unwrap().text.as_ref(), "ipv6: true");
+        assert_eq!(paired[2].1.as_ref().unwrap().line_no, 3);
     }
 }

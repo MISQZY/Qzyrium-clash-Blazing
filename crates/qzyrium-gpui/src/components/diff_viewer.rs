@@ -1,7 +1,7 @@
 //! Reusable virtualized YAML & diff viewer (unified + side-by-side) with click-to-copy.
 
 use crate::components::{app_tooltip, copy_with_toast};
-use crate::pages::{DiffCell, compute_normalized_diff};
+use crate::pages::{DiffCell, SideDiffCell, UnifiedDiffRow, compute_normalized_diff};
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
@@ -27,7 +27,7 @@ pub fn text_pair_fingerprint(a: &str, b: &str) -> u64 {
 /// Cached unified + side-by-side diff state paired with its virtualized scroll handle.
 pub struct DiffCache {
     key: u64,
-    unified: Rc<Vec<(ChangeTag, SharedString)>>,
+    unified: Rc<Vec<UnifiedDiffRow>>,
     paired: Rc<Vec<(DiffCell, DiffCell)>>,
     scroll: UniformListScrollHandle,
 }
@@ -69,11 +69,11 @@ impl DiffCache {
         }
     }
 
-    pub fn unified(&self) -> Rc<Vec<(ChangeTag, SharedString)>> {
+    pub(crate) fn unified(&self) -> Rc<Vec<UnifiedDiffRow>> {
         self.unified.clone()
     }
 
-    pub fn paired(&self) -> Rc<Vec<(DiffCell, DiffCell)>> {
+    pub(crate) fn paired(&self) -> Rc<Vec<(DiffCell, DiffCell)>> {
         self.paired.clone()
     }
 
@@ -177,18 +177,22 @@ pub fn render_diff_pane(
                     uniform_list(list_id, count, move |range, _, _| {
                         range
                             .filter_map(|i| c_u.get(i).map(|row| (i, row)))
-                            .map(|(i, (tag, txt))| {
-                                let (bg, fg, prefix) = match tag {
+                            .map(|(i, row)| {
+                                let (bg, fg, prefix) = match row.tag {
                                     ChangeTag::Insert => (p_u.success.opacity(0.14), p_u.success, "+ "),
                                     ChangeTag::Delete => (p_u.destructive.opacity(0.14), p_u.destructive, "- "),
                                     ChangeTag::Equal => (gpui::transparent_black(), p_u.muted_foreground, "  "),
                                 };
+                                let txt = &row.text;
+                                let old_s = row.old_line.map(|n| n.to_string()).unwrap_or_default();
+                                let new_s = row.new_line.map(|n| n.to_string()).unwrap_or_default();
                                 let long = txt.len() > 80;
                                 let tip = txt.clone();
                                 let line_cp = txt.clone();
                                 let st_row = st_cp.clone();
                                 let msg_row = cp_msg.clone();
                                 let hover_bg = p_u.muted.opacity(0.45);
+                                let gutter_fg = p_u.muted_foreground.opacity(0.65);
                                 div()
                                     .id((row_id_prefix, i))
                                     .h(px(20.0))
@@ -196,16 +200,48 @@ pub fn render_diff_pane(
                                     .bg(bg)
                                     .hover(move |st| st.bg(hover_bg))
                                     .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
                                     .font_family("Consolas")
                                     .text_size(px(11.5))
-                                    .text_color(fg)
-                                    .overflow_x_scroll()
-                                    .whitespace_nowrap()
                                     .on_click(move |_, _, cx| {
                                         copy_with_toast(&st_row, line_cp.as_ref(), msg_row.clone(), cx);
                                     })
                                     .when(long, |el| el.tooltip(app_tooltip(tip)))
-                                    .child(format!("{}{}", prefix, txt))
+                                    .child(
+                                        div()
+                                            .w(px(34.0))
+                                            .flex_shrink_0()
+                                            .text_right()
+                                            .text_color(gutter_fg)
+                                            .child(old_s),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(34.0))
+                                            .flex_shrink_0()
+                                            .text_right()
+                                            .text_color(gutter_fg)
+                                            .child(new_s),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(1.0))
+                                            .h(px(14.0))
+                                            .flex_shrink_0()
+                                            .bg(p_u.border.opacity(0.5)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id((row_id_prefix, i.saturating_add(1_000_000)))
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_color(fg)
+                                            .overflow_x_scroll()
+                                            .whitespace_nowrap()
+                                            .child(format!("{}{}", prefix, txt)),
+                                    )
                             })
                             .collect()
                     })
@@ -227,28 +263,44 @@ pub fn render_diff_pane(
                             .filter_map(|i| paired.get(i).map(|row| (i, row)))
                             .map(|(i, (left, right))| {
                                 let render_cell = |side: &'static str, opt: &DiffCell| {
-                                    let (bg, fg, text, tip) = match opt {
-                                        Some((ChangeTag::Delete, t)) => (
+                                    let (bg, fg, line_s, text, tip) = match opt {
+                                        Some(SideDiffCell {
+                                            tag: ChangeTag::Delete,
+                                            line_no,
+                                            text: t,
+                                        }) => (
                                             p_d.destructive.opacity(0.14),
                                             p_d.destructive,
+                                            line_no.to_string(),
                                             format!("- {t}"),
                                             Some(t.clone()),
                                         ),
-                                        Some((ChangeTag::Insert, t)) => (
+                                        Some(SideDiffCell {
+                                            tag: ChangeTag::Insert,
+                                            line_no,
+                                            text: t,
+                                        }) => (
                                             p_d.success.opacity(0.14),
                                             p_d.success,
+                                            line_no.to_string(),
                                             format!("+ {t}"),
                                             Some(t.clone()),
                                         ),
-                                        Some((ChangeTag::Equal, t)) => (
+                                        Some(SideDiffCell {
+                                            tag: ChangeTag::Equal,
+                                            line_no,
+                                            text: t,
+                                        }) => (
                                             gpui::transparent_black(),
                                             p_d.muted_foreground,
+                                            line_no.to_string(),
                                             format!("  {t}"),
                                             Some(t.clone()),
                                         ),
                                         None => (
                                             p_d.muted.opacity(0.18),
                                             p_d.muted_foreground,
+                                            String::new(),
                                             String::new(),
                                             None,
                                         ),
@@ -257,6 +309,7 @@ pub fn render_diff_pane(
                                     let copy_txt = tip.clone();
                                     let st_row = st_cp.clone();
                                     let msg_row = cp_msg.clone();
+                                    let gutter_fg = p_d.muted_foreground.opacity(0.65);
                                     div()
                                         .id((side, i))
                                         .flex_1()
@@ -264,11 +317,11 @@ pub fn render_diff_pane(
                                         .h(px(20.0))
                                         .px(px(6.0))
                                         .bg(bg)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
                                         .font_family("Consolas")
                                         .text_size(px(11.0))
-                                        .text_color(fg)
-                                        .overflow_x_scroll()
-                                        .whitespace_nowrap()
                                         .when_some(copy_txt, |el, raw_t| {
                                             el.cursor_pointer().on_click(move |_, _, cx| {
                                                 copy_with_toast(&st_row, raw_t.as_ref(), msg_row.clone(), cx);
@@ -281,7 +334,31 @@ pub fn render_diff_pane(
                                                 el
                                             }
                                         })
-                                        .child(text)
+                                        .child(
+                                            div()
+                                                .w(px(34.0))
+                                                .flex_shrink_0()
+                                                .text_right()
+                                                .text_color(gutter_fg)
+                                                .child(line_s),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(1.0))
+                                                .h(px(14.0))
+                                                .flex_shrink_0()
+                                                .bg(p_d.border.opacity(0.5)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id((side, i.saturating_add(1_000_000)))
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .text_color(fg)
+                                                .overflow_x_scroll()
+                                                .whitespace_nowrap()
+                                                .child(text),
+                                        )
                                 };
                                 div()
                                     .w_full()
@@ -342,8 +419,6 @@ pub fn render_yaml_lines_pane(
                             .cursor_pointer()
                             .font_family("Consolas")
                             .text_size(px(11.5))
-                            .overflow_x_scroll()
-                            .whitespace_nowrap()
                             .on_click(move |_, _, cx| {
                                 copy_with_toast(&st_row, line_cp.as_ref(), msg_row.clone(), cx);
                             })
@@ -353,10 +428,19 @@ pub fn render_yaml_lines_pane(
                                     .w(px(36.0))
                                     .flex_shrink_0()
                                     .text_right()
-                                    .text_color(muted.opacity(0.6))
+                                    .text_color(muted.opacity(0.65))
                                     .child(format!("{}", i + 1)),
                             )
-                            .child(div().text_color(fg).child(line.clone()))
+                            .child(
+                                div()
+                                    .id((row_id_prefix, i.saturating_add(1_000_000)))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_color(fg)
+                                    .overflow_x_scroll()
+                                    .whitespace_nowrap()
+                                    .child(line.clone()),
+                            )
                     })
                     .collect()
             })
