@@ -1,8 +1,8 @@
-use super::{SettingsPageView, persist_capture_settings, subpage_header, update_icon};
+use super::{SettingsPageView, persist_capture_settings, subpage_footer_bar, subpage_header};
 use crate::components::form::{
-    field_block, setting_row, settings_input, settings_select, toggle_pill,
+    accent_chip, field_block, setting_row, settings_input, settings_select, toggle_pill,
 };
-use crate::components::{lucide_icon, page_spacing};
+use crate::components::{lucide_icon, page_spacing, spinning_icon};
 use crate::i18n::ActiveI18n;
 use crate::state::{NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
@@ -127,7 +127,13 @@ impl SettingsPageView {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(update_icon("core-update-spin", checking || installing, &p))
+                                    .child(spinning_icon(
+                                        "core-update-spin",
+                                        "refresh-cw",
+                                        checking || installing,
+                                        px(14.0),
+                                        p.muted_foreground,
+                                    ))
                                     .px(px(12.0))
                                     .py(px(6.0))
                                     .rounded(px(7.0))
@@ -310,7 +316,8 @@ impl SettingsPageView {
                             .child(div().w(px(180.0)).child(field_block(&p, cx.t("networksettings", "subscriptionTimeout"), &self.sub_timeout_input))),
                     )
                     // Mirror preset chips
-                    .child(
+                    .child({
+                        let cur_mirror = self.mirror_input.read(cx).value().trim().to_string();
                         div()
                             .flex()
                             .flex_wrap()
@@ -321,24 +328,22 @@ impl SettingsPageView {
                                 ("ghproxy", "ghproxy.net".to_string(), "https://ghproxy.net"),
                             ].into_iter().map(|(id, label, url)| {
                                 let url_s = url.to_string();
-                                div()
-                                    .id(SharedString::from(format!("mirror-pre-{}", id)))
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .bg(p.muted.opacity(0.6))
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .text_size(px(11.0))
-                                    .text_color(p.foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                accent_chip(
+                                    &p,
+                                    SharedString::from(format!("mirror-pre-{}", id)),
+                                    label,
+                                    cur_mirror == url,
+                                    cx.listener(move |this, _, window, cx| {
                                         this.mirror_input.update(cx, |i, cx| i.set_value(url_s.clone(), window, cx));
                                         cx.notify();
-                                    }))
-                                    .child(label)
-                            })),
-                    )
+                                    }),
+                                )
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(5.0))
+                                .text_size(px(11.0))
+                            }))
+                    })
                     // Collapsible Advanced Core (kernel.options)
                     .child(
                         div()
@@ -422,169 +427,119 @@ impl SettingsPageView {
             )
             )
             // Sticky footer Save/Reset bar
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(pad)
-                    .py(px(10.0))
-                    .border_t_1()
-                    .border_color(p.border)
-                    .bg(p.card)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(div().flex_1().min_w(px(180.0)).text_size(px(11.0)).text_color(p.muted_foreground).child(cx.t("networksettings", "savingCoreSettingsRestartsMihomoExistingSessionsWillReconnect")))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .id("core-reset-btn")
-                                    .px(px(12.0))
-                                    .py(px(7.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.muted)
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .cursor_pointer()
-                                    .hover(move |st| st.text_color(p.foreground))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let page_e = cx.entity().downgrade();
-                                        let def_k = qzyrium_core::settings::default_app_config_json()["kernel"].clone();
-                                        this.state.update(cx, |s, cx| {
-                                            s.save_settings_patch_then(json!({ "kernel": def_k }), cx, move |saved, s, cx| {
-                                                if saved {
-                                                    let snapshot = s.settings.clone();
-                                                    s.apply_settings_snapshot(&snapshot, appearance, cx);
-                                                    s.reload_core_if_running(cx);
-                                                    let _ = page_e.update(cx, |page, cx| { page.loaded_tab = None; cx.notify(); });
-                                                    s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
-                                                }
-                                            });
-                                        });
-                                    }))
-                                    .child(cx.t("networksettings", "resetSection")),
-                            )
-                            .child(
-                                div()
-                                    .id("core-save-btn")
-                                    .flex_shrink_0()
-                                    .px(px(16.0))
-                                    .py(px(7.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .whitespace_nowrap()
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.primary.opacity(0.9)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let mp_raw = this.mixed_port_input.read(cx).value().trim().to_string();
-                                        let Some(mp) = mp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
-                                            this.state.update(cx, |s, cx| {
-                                                s.push_toast(cx.t("networksettings", "mixedPortInvalid"), ToastKind::Error, cx);
-                                            });
-                                            return;
-                                        };
-                                        let cp_raw = this.ctrl_port_input.read(cx).value().trim().to_string();
-                                        let Some(cp) = cp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
-                                            this.state.update(cx, |s, cx| {
-                                                s.push_toast(cx.t("networksettings", "controllerPortInvalid"), ToastKind::Error, cx);
-                                            });
-                                            return;
-                                        };
-                                        if mp == cp {
-                                            this.state.update(cx, |s, cx| {
-                                                s.push_toast(cx.t("networksettings", "mixedAndControllerPortsMustBeDifferent"), ToastKind::Error, cx);
-                                            });
-                                            return;
-                                        }
-                                        let sec = this.ctrl_secret_input.read(cx).value().to_string();
-                                        let mir = this.mirror_input.read(cx).value().trim().to_string();
-                                        let to_raw = this.sub_timeout_input.read(cx).value().trim().to_string();
-                                        let to = if to_raw.is_empty() {
-                                            60
-                                        } else if let Ok(v) = to_raw.parse::<u64>() {
-                                            v.clamp(5, 300)
-                                        } else {
-                                            this.state.update(cx, |s, cx| {
-                                                s.push_toast(cx.t("networksettings", "subscriptionTimeoutInvalid"), ToastKind::Error, cx);
-                                            });
-                                            return;
-                                        };
-                                        let mut opts = this.state.read(cx).settings["kernel"]["options"]
-                                            .as_object()
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        let set_opt_str = |map: &mut serde_json::Map<String, Value>, k: &str, v: String| {
-                                            if v.is_empty() { map.remove(k); } else { map.insert(k.into(), json!(v)); }
-                                        };
-                                        let http_port_raw = this.core_http_port_input.read(cx).value().trim().to_string();
-                                        if http_port_raw.is_empty() {
-                                            opts.remove("port");
-                                        } else if let Ok(p) = http_port_raw.parse::<u16>() {
-                                            opts.insert("port".into(), json!(p));
-                                        } else {
-                                            this.state.update(cx, |s, cx| {
-                                                s.push_toast(cx.t("networksettings", "httpPortInvalid"), ToastKind::Error, cx);
-                                            });
-                                            return;
-                                        }
-                                        let socks_port_raw = this.core_socks_port_input.read(cx).value().trim().to_string();
-                                        if socks_port_raw.is_empty() {
-                                            opts.remove("socks-port");
-                                        } else if let Ok(p) = socks_port_raw.parse::<u16>() {
-                                            opts.insert("socks-port".into(), json!(p));
-                                        } else {
-                                            this.state.update(cx, |s, cx| {
-                                                s.push_toast(cx.t("networksettings", "socksPortInvalid"), ToastKind::Error, cx);
-                                            });
-                                            return;
-                                        }
-                                        let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &'static str, raw: String| -> Result<(), &'static str> {
-                                            if raw.is_empty() {
-                                                map.remove(k);
-                                                Ok(())
-                                            } else if let Ok(n) = raw.parse::<u64>() {
-                                                map.insert(k.into(), json!(n));
-                                                Ok(())
-                                            } else {
-                                                Err(k)
-                                            }
-                                        };
-                                        if let Err(field) = set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string())
-                                            .and_then(|_| set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string()))
-                                        {
-                                            this.state.update(cx, |s, cx| {
-                                                let msg = cx.t_args("networksettings", "invalidNumericOption", &[("field", field)]);
-                                                s.push_toast(msg, ToastKind::Error, cx);
-                                            });
-                                            return;
-                                        }
-                                        set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
-                                        set_opt_str(&mut opts, "global-client-fingerprint", this.core_fp_input.read(cx).value().trim().to_string());
-                                        set_opt_str(&mut opts, "bind-address", this.core_bind_addr_input.read(cx).value().trim().to_string());
-                                        this.state.update(cx, |s, cx| {
-                                            s.save_and_reload(json!({
-                                                "kernel": {
-                                                    "mixedPort": mp,
-                                                    "controllerPort": cp,
-                                                    "controllerSecret": sec,
-                                                    "coreDownloadMirror": mir,
-                                                    "subscriptionTimeoutSeconds": to,
-                                                    "options": opts
-                                                }
-                                            }), cx);
-                                        });
-                                    }))
-                                    .child(cx.t("networksettings", "saveChanges")),
-                            ),
-                    ),
-            )
+            .child(subpage_footer_bar(
+                &p,
+                pad,
+                Some(cx.t("networksettings", "savingCoreSettingsRestartsMihomoExistingSessionsWillReconnect")),
+                "core-reset-btn",
+                cx.t("networksettings", "resetSection"),
+                cx.listener(move |this, _, _, cx| {
+                    let def_k = qzyrium_core::settings::default_app_config_json()["kernel"].clone();
+                    this.reset_settings_section(json!({ "kernel": def_k }), appearance, cx, |s, cx| {
+                        s.reload_core_if_running(cx);
+                    });
+                }),
+                "core-save-btn",
+                cx.t("networksettings", "saveChanges"),
+                cx.listener(|this, _, _, cx| {
+                    let mp_raw = this.mixed_port_input.read(cx).value().trim().to_string();
+                    let Some(mp) = mp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "mixedPortInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    };
+                    let cp_raw = this.ctrl_port_input.read(cx).value().trim().to_string();
+                    let Some(cp) = cp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "controllerPortInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    };
+                    if mp == cp {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "mixedAndControllerPortsMustBeDifferent"), ToastKind::Error, cx);
+                        });
+                        return;
+                    }
+                    let sec = this.ctrl_secret_input.read(cx).value().to_string();
+                    let mir = this.mirror_input.read(cx).value().trim().to_string();
+                    let to_raw = this.sub_timeout_input.read(cx).value().trim().to_string();
+                    let to = if to_raw.is_empty() {
+                        60
+                    } else if let Ok(v) = to_raw.parse::<u64>() {
+                        v.clamp(5, 300)
+                    } else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "subscriptionTimeoutInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    };
+                    let mut opts = this.state.read(cx).settings["kernel"]["options"]
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    let set_opt_str = |map: &mut serde_json::Map<String, Value>, k: &str, v: String| {
+                        if v.is_empty() { map.remove(k); } else { map.insert(k.into(), json!(v)); }
+                    };
+                    let http_port_raw = this.core_http_port_input.read(cx).value().trim().to_string();
+                    if http_port_raw.is_empty() {
+                        opts.remove("port");
+                    } else if let Ok(p) = http_port_raw.parse::<u16>() {
+                        opts.insert("port".into(), json!(p));
+                    } else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "httpPortInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    }
+                    let socks_port_raw = this.core_socks_port_input.read(cx).value().trim().to_string();
+                    if socks_port_raw.is_empty() {
+                        opts.remove("socks-port");
+                    } else if let Ok(p) = socks_port_raw.parse::<u16>() {
+                        opts.insert("socks-port".into(), json!(p));
+                    } else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "socksPortInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    }
+                    let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &'static str, raw: String| -> Result<(), &'static str> {
+                        if raw.is_empty() {
+                            map.remove(k);
+                            Ok(())
+                        } else if let Ok(n) = raw.parse::<u64>() {
+                            map.insert(k.into(), json!(n));
+                            Ok(())
+                        } else {
+                            Err(k)
+                        }
+                    };
+                    if let Err(field) = set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string())
+                        .and_then(|_| set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string()))
+                    {
+                        this.state.update(cx, |s, cx| {
+                            let msg = cx.t_args("networksettings", "invalidNumericOption", &[("field", field)]);
+                            s.push_toast(msg, ToastKind::Error, cx);
+                        });
+                        return;
+                    }
+                    set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
+                    set_opt_str(&mut opts, "global-client-fingerprint", this.core_fp_input.read(cx).value().trim().to_string());
+                    set_opt_str(&mut opts, "bind-address", this.core_bind_addr_input.read(cx).value().trim().to_string());
+                    this.state.update(cx, |s, cx| {
+                        s.save_and_reload(json!({
+                            "kernel": {
+                                "mixedPort": mp,
+                                "controllerPort": cp,
+                                "controllerSecret": sec,
+                                "coreDownloadMirror": mir,
+                                "subscriptionTimeoutSeconds": to,
+                                "options": opts
+                            }
+                        }), cx);
+                    });
+                }),
+            ))
     }
 }

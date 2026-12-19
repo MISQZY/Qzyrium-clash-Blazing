@@ -6,11 +6,13 @@
 //! - Resources: geodata-mode/loader/auto-update + manual Country.mmdb & geosite.dat updates
 //! - Floating SaveBar (Discard + Save & Reload Core).
 
-use crate::components::{lucide_icon, render_switch_visual};
+use crate::components::form::{
+    accent_chip, field_block, join_json_string_list, multiline_field, parse_clamped_u64,
+    parse_string_list,
+};
+use crate::components::{lucide_icon, page_spacing, render_switch_visual, spinning_icon};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab};
-use crate::components::page_spacing;
-use crate::components::form::multiline_field;
 use super::settings::subpage_header;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
@@ -19,7 +21,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 use serde_json::{Value, json};
 
@@ -221,26 +223,26 @@ impl ProfileConfigPageView {
         self.dns_fakeip_filter_mode = dns["fake-ip-filter-mode"].as_str().unwrap_or("blacklist").to_string();
         self.dns_cache_algorithm = dns["cache-algorithm"].as_str().unwrap_or("lru").to_string();
         self.dns_default_ns_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&dns["default-nameserver"]), window, cx);
+            i.set_value(join_json_string_list(&dns["default-nameserver"]), window, cx);
         });
         self.dns_nameserver_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&dns["nameserver"]), window, cx);
+            i.set_value(join_json_string_list(&dns["nameserver"]), window, cx);
         });
         self.dns_proxy_server_ns_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&dns["proxy-server-nameserver"]), window, cx);
+            i.set_value(join_json_string_list(&dns["proxy-server-nameserver"]), window, cx);
         });
         self.dns_direct_ns_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&dns["direct-nameserver"]), window, cx);
+            i.set_value(join_json_string_list(&dns["direct-nameserver"]), window, cx);
         });
         self.dns_fallback_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&dns["fallback"]), window, cx);
+            i.set_value(join_json_string_list(&dns["fallback"]), window, cx);
         });
         self.dns_fakeip_filter_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&dns["fake-ip-filter"]), window, cx);
+            i.set_value(join_json_string_list(&dns["fake-ip-filter"]), window, cx);
         });
         self.resilient_dns = k["tun"]["resilientDns"].as_bool().unwrap_or(false);
         self.fallback_dns_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&k["tun"]["fallbackDns"]), window, cx);
+            i.set_value(join_json_string_list(&k["tun"]["fallbackDns"]), window, cx);
         });
 
         // Sniffer
@@ -251,16 +253,16 @@ impl ProfileConfigPageView {
         self.sniffer_override_dest = sn["override-destination"].as_bool().unwrap_or(true);
         self.sniffer_force_dns_mapping = sn["force-dns-mapping"].as_bool().unwrap_or(true);
         self.sniffer_force_domain_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&sn["force-domain"]), window, cx);
+            i.set_value(join_json_string_list(&sn["force-domain"]), window, cx);
         });
         self.sniffer_skip_domain_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&sn["skip-domain"]), window, cx);
+            i.set_value(join_json_string_list(&sn["skip-domain"]), window, cx);
         });
         self.sniffer_skip_src_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&sn["skip-src-address"]), window, cx);
+            i.set_value(join_json_string_list(&sn["skip-src-address"]), window, cx);
         });
         self.sniffer_skip_dst_input.update(cx, |i, cx| {
-            i.set_value(join_str_arr(&sn["skip-dst-address"]), window, cx);
+            i.set_value(join_json_string_list(&sn["skip-dst-address"]), window, cx);
         });
 
         // Resources
@@ -320,27 +322,27 @@ impl ProfileConfigPageView {
                     if let Ok(t) = self.dns_ipv6_timeout_input.read(cx).value().trim().parse::<u64>() {
                         obj["ipv6-timeout"] = json!(t);
                     }
-                    let def_ns = split_csv(&self.dns_default_ns_input.read(cx).value());
+                    let def_ns = parse_string_list(&self.dns_default_ns_input.read(cx).value());
                     if !def_ns.is_empty() {
                         obj["default-nameserver"] = json!(def_ns);
                     }
-                    let ns = split_csv(&self.dns_nameserver_input.read(cx).value());
+                    let ns = parse_string_list(&self.dns_nameserver_input.read(cx).value());
                     if !ns.is_empty() {
                         obj["nameserver"] = json!(ns);
                     }
-                    let ps_ns = split_csv(&self.dns_proxy_server_ns_input.read(cx).value());
+                    let ps_ns = parse_string_list(&self.dns_proxy_server_ns_input.read(cx).value());
                     if !ps_ns.is_empty() {
                         obj["proxy-server-nameserver"] = json!(ps_ns);
                     }
-                    let dir_ns = split_csv(&self.dns_direct_ns_input.read(cx).value());
+                    let dir_ns = parse_string_list(&self.dns_direct_ns_input.read(cx).value());
                     if !dir_ns.is_empty() {
                         obj["direct-nameserver"] = json!(dir_ns);
                     }
-                    let fb = split_csv(&self.dns_fallback_input.read(cx).value());
+                    let fb = parse_string_list(&self.dns_fallback_input.read(cx).value());
                     if !fb.is_empty() {
                         obj["fallback"] = json!(fb);
                     }
-                    let fip = split_csv(&self.dns_fakeip_filter_input.read(cx).value());
+                    let fip = parse_string_list(&self.dns_fakeip_filter_input.read(cx).value());
                     if !fip.is_empty() {
                         obj["fake-ip-filter"] = json!(fip);
                     }
@@ -348,7 +350,7 @@ impl ProfileConfigPageView {
                 } else {
                     Value::Null
                 };
-                let fb_dns = split_csv(&self.fallback_dns_input.read(cx).value());
+                let fb_dns = parse_string_list(&self.fallback_dns_input.read(cx).value());
                 json!({
                     "kernel": {
                         "dns": dns_val,
@@ -367,19 +369,19 @@ impl ProfileConfigPageView {
                         "override-destination": self.sniffer_override_dest,
                         "force-dns-mapping": self.sniffer_force_dns_mapping,
                     });
-                    let fd = split_csv(&self.sniffer_force_domain_input.read(cx).value());
+                    let fd = parse_string_list(&self.sniffer_force_domain_input.read(cx).value());
                     if !fd.is_empty() {
                         obj["force-domain"] = json!(fd);
                     }
-                    let sd = split_csv(&self.sniffer_skip_domain_input.read(cx).value());
+                    let sd = parse_string_list(&self.sniffer_skip_domain_input.read(cx).value());
                     if !sd.is_empty() {
                         obj["skip-domain"] = json!(sd);
                     }
-                    let ss = split_csv(&self.sniffer_skip_src_input.read(cx).value());
+                    let ss = parse_string_list(&self.sniffer_skip_src_input.read(cx).value());
                     if !ss.is_empty() {
                         obj["skip-src-address"] = json!(ss);
                     }
-                    let sd2 = split_csv(&self.sniffer_skip_dst_input.read(cx).value());
+                    let sd2 = parse_string_list(&self.sniffer_skip_dst_input.read(cx).value());
                     if !sd2.is_empty() {
                         obj["skip-dst-address"] = json!(sd2);
                     }
@@ -391,14 +393,7 @@ impl ProfileConfigPageView {
             }
             _ => {
                 let res_val = if self.res_override {
-                    let iv = self
-                        .res_geo_interval_input
-                        .read(cx)
-                        .value()
-                        .trim()
-                        .parse::<u64>()
-                        .unwrap_or(24)
-                        .clamp(1, 720);
+                    let iv = parse_clamped_u64(&self.res_geo_interval_input, 24, 1, 720, cx);
                     let mut obj = json!({
                         "geodata-mode": self.res_geodata_mode,
                         "geodata-loader": self.res_geodata_loader,
@@ -624,7 +619,7 @@ impl Render for ProfileConfigPageView {
                                             .gap(px(8.0))
                                             .children(doh_presets.iter().map(|(name, url, boot)| {
                                                 let u = (*url).to_string();
-                                                let selected = split_csv(&self.dns_nameserver_input.read(cx).value()).contains(&u);
+                                                let selected = parse_string_list(&self.dns_nameserver_input.read(cx).value()).contains(&u);
                                                 let b = (*boot).to_string();
                                                 div()
                                                     .id(SharedString::from(format!("doh-preset-{}", *name)))
@@ -641,7 +636,7 @@ impl Render for ProfileConfigPageView {
                                                     .on_click(cx.listener(move |this, _, window, cx| {
                                                         this.dns_override = true;
                                                         this.dns_enable = true;
-                                                        let mut cur_ns = split_csv(&this.dns_nameserver_input.read(cx).value());
+                                                        let mut cur_ns = parse_string_list(&this.dns_nameserver_input.read(cx).value());
                                                         if cur_ns.contains(&u) {
                                                             cur_ns.retain(|entry| entry != &u);
                                                         } else {
@@ -650,7 +645,7 @@ impl Render for ProfileConfigPageView {
                                                         this.dns_nameserver_input.update(cx, |i, cx| {
                                                             i.set_value(cur_ns.join("\n"), window, cx);
                                                         });
-                                                        let mut cur_boot = split_csv(&this.dns_default_ns_input.read(cx).value());
+                                                        let mut cur_boot = parse_string_list(&this.dns_default_ns_input.read(cx).value());
                                                         if cur_ns.contains(&u) && !cur_boot.contains(&b) {
                                                             cur_boot.push(b.clone());
                                                         }
@@ -748,32 +743,32 @@ impl Render for ProfileConfigPageView {
                                                 .flex()
                                                 .flex_wrap()
                                                 .gap(px(8.0))
-                                                .child(toggle_chip(&p, "dns-en", &cx.t("profileconfig", "dnsEnable"), d_en, cx.listener(|this, _, _, cx| {
+                                                .child(accent_chip(&p, "dns-en", cx.t("profileconfig", "dnsEnable"), d_en, cx.listener(|this, _, _, cx| {
                                                     this.dns_enable = !this.dns_enable;
                                                     this.dirty = true;
                                                     cx.notify();
                                                 })))
-                                                .child(toggle_chip(&p, "dns-v6", &cx.t("profileconfig", "dnsIpv6"), d_v6, cx.listener(|this, _, _, cx| {
+                                                .child(accent_chip(&p, "dns-v6", cx.t("profileconfig", "dnsIpv6"), d_v6, cx.listener(|this, _, _, cx| {
                                                     this.dns_ipv6 = !this.dns_ipv6;
                                                     this.dirty = true;
                                                     cx.notify();
                                                 })))
-                                                .child(toggle_chip(&p, "dns-h3", &cx.t("profileconfig", "dnsPreferH3"), d_h3, cx.listener(|this, _, _, cx| {
+                                                .child(accent_chip(&p, "dns-h3", cx.t("profileconfig", "dnsPreferH3"), d_h3, cx.listener(|this, _, _, cx| {
                                                     this.dns_prefer_h3 = !this.dns_prefer_h3;
                                                     this.dirty = true;
                                                     cx.notify();
                                                 })))
-                                                .child(toggle_chip(&p, "dns-hosts", &cx.t("profileconfig", "dnsUseHosts"), d_hosts, cx.listener(|this, _, _, cx| {
+                                                .child(accent_chip(&p, "dns-hosts", cx.t("profileconfig", "dnsUseHosts"), d_hosts, cx.listener(|this, _, _, cx| {
                                                     this.dns_use_hosts = !this.dns_use_hosts;
                                                     this.dirty = true;
                                                     cx.notify();
                                                 })))
-                                                .child(toggle_chip(&p, "dns-syshosts", &cx.t("profileconfig", "dnsUseSystemHosts"), d_syshosts, cx.listener(|this, _, _, cx| {
+                                                .child(accent_chip(&p, "dns-syshosts", cx.t("profileconfig", "dnsUseSystemHosts"), d_syshosts, cx.listener(|this, _, _, cx| {
                                                     this.dns_use_system_hosts = !this.dns_use_system_hosts;
                                                     this.dirty = true;
                                                     cx.notify();
                                                 })))
-                                                .child(toggle_chip(&p, "dns-rules", &cx.t("profileconfig", "dnsRespectRules"), d_rules, cx.listener(|this, _, _, cx| {
+                                                .child(accent_chip(&p, "dns-rules", cx.t("profileconfig", "dnsRespectRules"), d_rules, cx.listener(|this, _, _, cx| {
                                                     this.dns_respect_rules = !this.dns_respect_rules;
                                                     this.dirty = true;
                                                     cx.notify();
@@ -866,13 +861,13 @@ impl Render for ProfileConfigPageView {
                                         )
                                         .child(
                                             div().flex().flex_wrap().gap(px(10.0))
-                                                .child(div().flex_1().min_w(px(180.0)).child(labeled_input(&p, &cx.t("profileconfig", "dnsListen"), &self.dns_listen_input)))
-                                                .child(div().w(px(150.0)).child(labeled_input(&p, &cx.t("profileconfig", "dnsIpv6Timeout"), &self.dns_ipv6_timeout_input))),
+                                                .child(div().flex_1().min_w(px(180.0)).child(field_block(&p, cx.t("profileconfig", "dnsListen"), &self.dns_listen_input)))
+                                                .child(div().w(px(150.0)).child(field_block(&p, cx.t("profileconfig", "dnsIpv6Timeout"), &self.dns_ipv6_timeout_input))),
                                         )
                                         .child(
                                             div().flex().flex_wrap().gap(px(10.0))
-                                                .child(div().flex_1().min_w(px(180.0)).child(labeled_input(&p, &cx.t("profileconfig", "dnsFakeIpRange"), &self.dns_fakeip_range_input)))
-                                                .child(div().flex_1().min_w(px(180.0)).child(labeled_input(&p, &cx.t("profileconfig", "dnsFakeIpRange6"), &self.dns_fakeip_range6_input))),
+                                                .child(div().flex_1().min_w(px(180.0)).child(field_block(&p, cx.t("profileconfig", "dnsFakeIpRange"), &self.dns_fakeip_range_input)))
+                                                .child(div().flex_1().min_w(px(180.0)).child(field_block(&p, cx.t("profileconfig", "dnsFakeIpRange6"), &self.dns_fakeip_range6_input))),
                                         )
                                         .child(multiline_field(&p, cx.t("profileconfig", "dnsDefaultNameserver"), String::new(), &self.dns_default_ns_input, 3))
                                         .child(multiline_field(&p, cx.t("profileconfig", "dnsNameserver"), String::new(), &self.dns_nameserver_input, 3))
@@ -900,22 +895,22 @@ impl Render for ProfileConfigPageView {
                                         .flex()
                                         .flex_wrap()
                                         .gap(px(8.0))
-                                        .child(toggle_chip(&p, "sn-en", &cx.t("profileconfig", "snifferEnable"), self.sniffer_enable, cx.listener(|this, _, _, cx| {
+                                        .child(accent_chip(&p, "sn-en", cx.t("profileconfig", "snifferEnable"), self.sniffer_enable, cx.listener(|this, _, _, cx| {
                                             this.sniffer_enable = !this.sniffer_enable;
                                             this.dirty = true;
                                             cx.notify();
                                         })))
-                                        .child(toggle_chip(&p, "sn-pure", &cx.t("profileconfig", "snifferParsePureIp"), self.sniffer_parse_pure_ip, cx.listener(|this, _, _, cx| {
+                                        .child(accent_chip(&p, "sn-pure", cx.t("profileconfig", "snifferParsePureIp"), self.sniffer_parse_pure_ip, cx.listener(|this, _, _, cx| {
                                             this.sniffer_parse_pure_ip = !this.sniffer_parse_pure_ip;
                                             this.dirty = true;
                                             cx.notify();
                                         })))
-                                        .child(toggle_chip(&p, "sn-od", &cx.t("profileconfig", "snifferOverrideDestination"), self.sniffer_override_dest, cx.listener(|this, _, _, cx| {
+                                        .child(accent_chip(&p, "sn-od", cx.t("profileconfig", "snifferOverrideDestination"), self.sniffer_override_dest, cx.listener(|this, _, _, cx| {
                                             this.sniffer_override_dest = !this.sniffer_override_dest;
                                             this.dirty = true;
                                             cx.notify();
                                         })))
-                                        .child(toggle_chip(&p, "sn-fdm", &cx.t("profileconfig", "snifferForceDnsMapping"), self.sniffer_force_dns_mapping, cx.listener(|this, _, _, cx| {
+                                        .child(accent_chip(&p, "sn-fdm", cx.t("profileconfig", "snifferForceDnsMapping"), self.sniffer_force_dns_mapping, cx.listener(|this, _, _, cx| {
                                             this.sniffer_force_dns_mapping = !this.sniffer_force_dns_mapping;
                                             this.dirty = true;
                                             cx.notify();
@@ -947,22 +942,22 @@ impl Render for ProfileConfigPageView {
                                             .flex()
                                             .flex_wrap()
                                             .gap(px(8.0))
-                                            .child(toggle_chip(&p, "res-gmode", &cx.t("profileconfig", "resGeodataMode"), self.res_geodata_mode, cx.listener(|this, _, _, cx| {
+                                            .child(accent_chip(&p, "res-gmode", cx.t("profileconfig", "resGeodataMode"), self.res_geodata_mode, cx.listener(|this, _, _, cx| {
                                                 this.res_geodata_mode = !this.res_geodata_mode;
                                                 this.dirty = true;
                                                 cx.notify();
                                             })))
-                                            .child(toggle_chip(&p, "res-auto", &cx.t("profileconfig", "resGeoAutoUpdate"), self.res_geo_auto_update, cx.listener(|this, _, _, cx| {
+                                            .child(accent_chip(&p, "res-auto", cx.t("profileconfig", "resGeoAutoUpdate"), self.res_geo_auto_update, cx.listener(|this, _, _, cx| {
                                                 this.res_geo_auto_update = !this.res_geo_auto_update;
                                                 this.dirty = true;
                                                 cx.notify();
                                             })))
-                                            .child(toggle_chip(&p, "res-store-sel", &cx.t("profileconfig", "resStoreSelected"), self.res_store_selected, cx.listener(|this, _, _, cx| {
+                                            .child(accent_chip(&p, "res-store-sel", cx.t("profileconfig", "resStoreSelected"), self.res_store_selected, cx.listener(|this, _, _, cx| {
                                                 this.res_store_selected = !this.res_store_selected;
                                                 this.dirty = true;
                                                 cx.notify();
                                             })))
-                                            .child(toggle_chip(&p, "res-store-fip", &cx.t("profileconfig", "resStoreFakeIp"), self.res_store_fake_ip, cx.listener(|this, _, _, cx| {
+                                            .child(accent_chip(&p, "res-store-fip", cx.t("profileconfig", "resStoreFakeIp"), self.res_store_fake_ip, cx.listener(|this, _, _, cx| {
                                                 this.res_store_fake_ip = !this.res_store_fake_ip;
                                                 this.dirty = true;
                                                 cx.notify();
@@ -999,10 +994,10 @@ impl Render for ProfileConfigPageView {
                                                     .child(lbl)
                                             })),
                                     )
-                                    .child(labeled_input(&p, &cx.t("profileconfig", "resGeoUpdateInterval"), &self.res_geo_interval_input))
-                                    .child(labeled_input(&p, &cx.t("profileconfig", "resGeoxMmdb"), &self.res_geox_mmdb_input))
-                                    .child(labeled_input(&p, &cx.t("profileconfig", "resGeoxGeoip"), &self.res_geox_geoip_input))
-                                    .child(labeled_input(&p, &cx.t("profileconfig", "resGeoxGeosite"), &self.res_geox_geosite_input)),
+                                    .child(field_block(&p, cx.t("profileconfig", "resGeoUpdateInterval"), &self.res_geo_interval_input))
+                                    .child(field_block(&p, cx.t("profileconfig", "resGeoxMmdb"), &self.res_geox_mmdb_input))
+                                    .child(field_block(&p, cx.t("profileconfig", "resGeoxGeoip"), &self.res_geox_geoip_input))
+                                    .child(field_block(&p, cx.t("profileconfig", "resGeoxGeosite"), &self.res_geox_geosite_input)),
                             )
                         })
                         // Manual GeoIP / GeoSite database update card
@@ -1125,9 +1120,7 @@ impl Render for ProfileConfigPageView {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(if busy {
-                        crate::components::rotating_icon("saving", icon, px(16.), color).into_any_element()
-                    } else { lucide_icon(icon, px(16.), color).into_any_element() })
+                    .child(spinning_icon("saving", icon, busy, px(16.), color))
                     .child(div().min_w(px(0.)).flex_1().truncate().text_size(px(13.)).font_semibold()
                         .text_color(if self.status == SaveStatus::Failed {p.destructive} else {p.foreground})
                         .child(cx.t("networksettings", key)))
@@ -1146,9 +1139,13 @@ impl Render for ProfileConfigPageView {
                             .cursor_pointer().hover(move |el| el.bg(p.primary.opacity(0.88)))
                             .on_click(cx.listener(move |this, _, _, cx| this.save_current_tab(tab, cx))))
                         .when(!dirty || busy, |el| el.bg(p.secondary).text_color(p.secondary_foreground).opacity(0.5))
-                        .child(if busy {
-                            crate::components::rotating_icon("saving-button", "loader-circle", px(14.), p.secondary_foreground).into_any_element()
-                        } else { lucide_icon("save", px(14.), if dirty {p.primary_foreground} else {p.secondary_foreground}).into_any_element() })
+                        .child(spinning_icon(
+                            "saving-button",
+                            if busy { "loader-circle" } else { "save" },
+                            busy,
+                            px(14.),
+                            if busy || !dirty { p.secondary_foreground } else { p.primary_foreground },
+                        ))
                         .child(cx.t("networksettings", if busy { "saving" } else { "saveChanges" })));
                 let wrapper = div().flex().justify_center().w_full().flex_shrink_0();
                 if crate::components::reduced_motion() {
@@ -1163,62 +1160,4 @@ impl Render for ProfileConfigPageView {
                 }
             })
     }
-}
-
-fn toggle_chip(
-    p: &crate::theme::QzyriumPalette,
-    id: &'static str,
-    label: &str,
-    active: bool,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .px(px(10.0))
-        .py(px(6.0))
-        .rounded(px(7.0))
-        .bg(if active { p.primary.opacity(0.16) } else { p.background })
-        .border_1()
-        .border_color(if active { p.primary } else { p.border })
-        .text_xs()
-        .text_color(if active { p.primary } else { p.muted_foreground })
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(label.to_string())
-}
-
-fn labeled_input(
-    p: &crate::theme::QzyriumPalette,
-    label: &str,
-    input: &Entity<InputState>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_xs()
-                .text_color(p.muted_foreground)
-                .child(label.to_string()),
-        )
-        .child(Input::new(input))
-}
-
-fn join_str_arr(val: &Value) -> String {
-    val.as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-
-fn split_csv(raw: &str) -> Vec<String> {
-    raw.split([',', '\n'])
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
 }

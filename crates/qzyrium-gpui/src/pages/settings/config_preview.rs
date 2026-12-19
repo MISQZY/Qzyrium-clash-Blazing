@@ -2,9 +2,8 @@ use super::SettingsPageView;
 use crate::components::dialog::{dialog_card, dialog_close_btn, dialog_header};
 use crate::components::diff_viewer::{render_diff_pane, render_yaml_lines_pane};
 use crate::components::form::pill_btn;
-use crate::components::modal_backdrop;
+use crate::components::{copy_with_toast, modal_backdrop};
 use crate::i18n::ActiveI18n;
-use crate::state::ToastKind;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{Context, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder as _, px};
 use gpui_component::StyledExt;
@@ -58,13 +57,8 @@ impl SettingsPageView {
                             cx.t("connections", "copy"),
                             false,
                             move |cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    yaml_for_copy.to_string(),
-                                ));
                                 let copied = cx.t("connections", "copied");
-                                st_copy.update(cx, |s, cx| {
-                                    s.push_toast(copied, ToastKind::Info, cx);
-                                });
+                                copy_with_toast(&st_copy, yaml_for_copy.to_string(), copied, cx);
                             },
                         ))
                         .child(pill_btn(

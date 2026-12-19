@@ -1,6 +1,6 @@
-use super::{SettingsPageView, persist_startup};
+use super::{SettingsPageView, inline_save_btn};
 use crate::components::form::{
-    field_block, setting_row, settings_input, settings_select, toggle_pill,
+    field_block, parse_clamped_u64, setting_row, settings_input, settings_select, toggle_pill,
 };
 use crate::components::{app_tooltip, lucide_icon};
 use crate::i18n::ActiveI18n;
@@ -421,7 +421,7 @@ impl SettingsPageView {
                         cx.t("networksettings", "autoStartDescription"),
                         toggle_pill(&p, "set-autostart", auto_start, move |cx| {
                             st_as.update(cx, |s, cx| {
-                                persist_startup(s, !auto_start, auto_start_admin, silent_start, cx);
+                                s.persist_startup_settings(!auto_start, auto_start_admin, silent_start, cx);
                             });
                         }),
                     ))
@@ -431,7 +431,7 @@ impl SettingsPageView {
                         cx.t("networksettings", "autoStartAsAdminDescription"),
                         toggle_pill(&p, "set-autostart-adm", auto_start_admin, move |cx| {
                             st_asa.update(cx, |s, cx| {
-                                persist_startup(s, auto_start, !auto_start_admin, silent_start, cx);
+                                s.persist_startup_settings(auto_start, !auto_start_admin, silent_start, cx);
                             });
                         }),
                     ))
@@ -454,7 +454,7 @@ impl SettingsPageView {
                         cx.t("networksettings", "silentStartDescription"),
                         toggle_pill(&p, "set-silent", silent_start, move |cx| {
                             st_sil.update(cx, |s, cx| {
-                                persist_startup(s, auto_start, auto_start_admin, !silent_start, cx);
+                                s.persist_startup_settings(auto_start, auto_start_admin, !silent_start, cx);
                             });
                         }),
                     ))
@@ -560,35 +560,25 @@ impl SettingsPageView {
                                 cx.t("networksettings", "autoReleaseWindowMinutes"),
                                 &this.auto_release_mins_input,
                             )))
-                            .child(
-                                div()
-                                    .id("save-perf-nums")
-                                    .px(px(12.0))
-                                    .py(px(7.0))
-                                    .rounded(px(7.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let ci = this.conn_interval_input.read(cx).value().trim().parse::<u64>().unwrap_or(2000).clamp(500, 15000);
-                                        let ml = this.max_logs_input.read(cx).value().trim().parse::<u64>().unwrap_or(500).clamp(100, 10000);
-                                        let arm = this.auto_release_mins_input.read(cx).value().trim().parse::<u64>().unwrap_or(10).clamp(1, 240);
-                                        this.state.update(cx, |s, cx| {
-                                            s.save_settings_patch_then(json!({
-                                                "general": {
-                                                    "connectionInterval": ci,
-                                                    "maxLogs": ml,
-                                                    "autoReleaseWindowMinutes": arm
-                                                }
-                                            }), cx, |saved, s, cx| {
-                                                if saved { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
-                                            });
-                                        });
-                                    }))
-                                    .child(cx.t("common", "save")),
-                            ),
+                            .child(inline_save_btn(
+                                &p,
+                                "save-perf-nums",
+                                cx.t("common", "save"),
+                                cx.listener(|this, _, _, cx| {
+                                    let ci = parse_clamped_u64(&this.conn_interval_input, 2000, 500, 15000, cx);
+                                    let ml = parse_clamped_u64(&this.max_logs_input, 500, 100, 10000, cx);
+                                    let arm = parse_clamped_u64(&this.auto_release_mins_input, 10, 1, 240, cx);
+                                    this.state.update(cx, |s, cx| {
+                                        s.save_settings_with_toast(json!({
+                                            "general": {
+                                                "connectionInterval": ci,
+                                                "maxLogs": ml,
+                                                "autoReleaseWindowMinutes": arm
+                                            }
+                                        }), cx);
+                                    });
+                                }),
+                            )),
                     )
                     .child(setting_row(
                         &p,
@@ -662,33 +652,23 @@ impl SettingsPageView {
                             .gap(px(8.0))
                             .child(div().w(px(210.0)).child(field_block(&p, cx.t("networksettings", "profileUpdateInterval"), &this.prof_upd_interval_input)))
                             .child(div().w(px(210.0)).child(field_block(&p, cx.t("networksettings", "profileStartupMaxAgeHours"), &this.prof_stale_hours_input)))
-                            .child(
-                                div()
-                                    .id("save-sub-nums")
-                                    .px(px(12.0))
-                                    .py(px(7.0))
-                                    .rounded(px(7.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let iv = this.prof_upd_interval_input.read(cx).value().trim().parse::<u64>().unwrap_or(60).clamp(5, 10080);
-                                        let mh = this.prof_stale_hours_input.read(cx).value().trim().parse::<u64>().unwrap_or(24).clamp(1, 720);
-                                        this.state.update(cx, |s, cx| {
-                                            s.save_settings_patch_then(json!({
-                                                "general": {
-                                                    "profileUpdateInterval": iv,
-                                                    "profileStartupMaxAgeHours": mh
-                                                }
-                                            }), cx, |saved, s, cx| {
-                                                if saved { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
-                                            });
-                                        });
-                                    }))
-                                    .child(cx.t("common", "save")),
-                            ),
+                            .child(inline_save_btn(
+                                &p,
+                                "save-sub-nums",
+                                cx.t("common", "save"),
+                                cx.listener(|this, _, _, cx| {
+                                    let iv = parse_clamped_u64(&this.prof_upd_interval_input, 60, 5, 10080, cx);
+                                    let mh = parse_clamped_u64(&this.prof_stale_hours_input, 24, 1, 720, cx);
+                                    this.state.update(cx, |s, cx| {
+                                        s.save_settings_with_toast(json!({
+                                            "general": {
+                                                "profileUpdateInterval": iv,
+                                                "profileStartupMaxAgeHours": mh
+                                            }
+                                        }), cx);
+                                    });
+                                }),
+                            )),
                     )
             },
         )
@@ -747,35 +727,25 @@ impl SettingsPageView {
                             .child(div().w(px(175.0)).child(field_block(&p, cx.t("networksettings", "resumeDelaySeconds"), &this.resume_delay_input)))
                             .child(div().w(px(195.0)).child(field_block(&p, cx.t("networksettings", "coreRestartDelaySeconds"), &this.restart_delay_input)))
                             .child(div().w(px(185.0)).child(field_block(&p, cx.t("networksettings", "coreRestartMaxAttempts"), &this.restart_max_input)))
-                            .child(
-                                div()
-                                    .id("save-conn-nums")
-                                    .px(px(12.0))
-                                    .py(px(7.0))
-                                    .rounded(px(7.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let rd = this.resume_delay_input.read(cx).value().trim().parse::<u64>().unwrap_or(5).clamp(0, 30);
-                                        let cd = this.restart_delay_input.read(cx).value().trim().parse::<u64>().unwrap_or(3).clamp(1, 60);
-                                        let ma = this.restart_max_input.read(cx).value().trim().parse::<u64>().unwrap_or(3).clamp(1, 20);
-                                        this.state.update(cx, |s, cx| {
-                                            s.save_settings_patch_then(json!({
-                                                "general": {
-                                                    "resumeDelaySeconds": rd,
-                                                    "coreRestartDelaySeconds": cd,
-                                                    "coreRestartMaxAttempts": ma
-                                                }
-                                            }), cx, |saved, s, cx| {
-                                                if saved { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
-                                            });
-                                        });
-                                    }))
-                                    .child(cx.t("common", "save")),
-                            ),
+                            .child(inline_save_btn(
+                                &p,
+                                "save-conn-nums",
+                                cx.t("common", "save"),
+                                cx.listener(|this, _, _, cx| {
+                                    let rd = parse_clamped_u64(&this.resume_delay_input, 5, 0, 30, cx);
+                                    let cd = parse_clamped_u64(&this.restart_delay_input, 3, 1, 60, cx);
+                                    let ma = parse_clamped_u64(&this.restart_max_input, 3, 1, 20, cx);
+                                    this.state.update(cx, |s, cx| {
+                                        s.save_settings_with_toast(json!({
+                                            "general": {
+                                                "resumeDelaySeconds": rd,
+                                                "coreRestartDelaySeconds": cd,
+                                                "coreRestartMaxAttempts": ma
+                                            }
+                                        }), cx);
+                                    });
+                                }),
+                            )),
                     )
             },
         )
@@ -798,53 +768,43 @@ impl SettingsPageView {
                             .child(div().flex_1().min_w(px(200.)).child(field_block(&p, cx.t("networksettings", "delayTestUrlLabel"), &this.delay_url_input)))
                             .child(div().w(px(120.)).child(field_block(&p, cx.t("networksettings", "delayTestTimeoutLabel"), &this.delay_timeout_input)))
                             .child(div().w(px(110.)).child(field_block(&p, cx.t("networksettings", "delayTestConcurrencyLabel"), &this.delay_conc_input)))
-                            .child(
-                                div()
-                                    .id("save-latency-ua")
-                                    .px(px(12.0))
-                                    .py(px(7.0))
-                                    .rounded(px(7.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let ua = this.ua_input.read(cx).value().trim().to_string();
-                                        let url = this.delay_url_input.read(cx).value().trim().to_string();
-                                        let to_raw = this.delay_timeout_input.read(cx).value().trim().to_string();
-                                        let Ok(to_parsed) = to_raw.parse::<u64>() else {
-                                            this.state.update(cx, |s, cx| {
-                                                s.push_toast(cx.t("networksettings", "delayTestTimeoutInvalid"), ToastKind::Error, cx);
-                                            });
-                                            return;
-                                        };
-                                        let conc_raw = this.delay_conc_input.read(cx).value().trim().to_string();
-                                        let Ok(conc_parsed) = conc_raw.parse::<u64>() else {
-                                            this.state.update(cx, |s, cx| {
-                                                s.push_toast(cx.t("networksettings", "delayTestConcurrencyInvalid"), ToastKind::Error, cx);
-                                            });
-                                            return;
-                                        };
-                                        let to = to_parsed.clamp(500, 30000);
-                                        let conc = conc_parsed.clamp(1, 32);
-                                        this.delay_timeout_input.update(cx, |i, cx| i.set_value(to.to_string(), window, cx));
-                                        this.delay_conc_input.update(cx, |i, cx| i.set_value(conc.to_string(), window, cx));
+                            .child(inline_save_btn(
+                                &p,
+                                "save-latency-ua",
+                                cx.t("common", "save"),
+                                cx.listener(|this, _, window, cx| {
+                                    let ua = this.ua_input.read(cx).value().trim().to_string();
+                                    let url = this.delay_url_input.read(cx).value().trim().to_string();
+                                    let to_raw = this.delay_timeout_input.read(cx).value().trim().to_string();
+                                    let Ok(to_parsed) = to_raw.parse::<u64>() else {
                                         this.state.update(cx, |s, cx| {
-                                            s.save_settings_patch_then(json!({
-                                                "general": {
-                                                    "userAgent": ua,
-                                                    "delayTestUrl": url,
-                                                    "delayTestTimeout": to,
-                                                    "delayTestConcurrency": conc
-                                                }
-                                            }), cx, |saved,s,cx| {
-                                                if saved { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
-                                            });
+                                            s.push_toast(cx.t("networksettings", "delayTestTimeoutInvalid"), ToastKind::Error, cx);
                                         });
-                                    }))
-                                    .child(cx.t("common", "save")),
-                            ),
+                                        return;
+                                    };
+                                    let conc_raw = this.delay_conc_input.read(cx).value().trim().to_string();
+                                    let Ok(conc_parsed) = conc_raw.parse::<u64>() else {
+                                        this.state.update(cx, |s, cx| {
+                                            s.push_toast(cx.t("networksettings", "delayTestConcurrencyInvalid"), ToastKind::Error, cx);
+                                        });
+                                        return;
+                                    };
+                                    let to = to_parsed.clamp(500, 30000);
+                                    let conc = conc_parsed.clamp(1, 32);
+                                    this.delay_timeout_input.update(cx, |i, cx| i.set_value(to.to_string(), window, cx));
+                                    this.delay_conc_input.update(cx, |i, cx| i.set_value(conc.to_string(), window, cx));
+                                    this.state.update(cx, |s, cx| {
+                                        s.save_settings_with_toast(json!({
+                                            "general": {
+                                                "userAgent": ua,
+                                                "delayTestUrl": url,
+                                                "delayTestTimeout": to,
+                                                "delayTestConcurrency": conc
+                                            }
+                                        }), cx);
+                                    });
+                                }),
+                            )),
                     )
             },
         )
@@ -910,46 +870,38 @@ impl SettingsPageView {
                             .child(div().w(px(140.0)).child(settings_input(&this.svc_name_input)))
                             .child(div().flex_1().min_w(px(200.)).child(settings_input(&this.svc_url_input)))
                             .child(div().w(px(120.)).child(settings_input(&this.svc_codes_input)))
-                            .child(
-                                div()
-                                    .id("add-svc-target")
-                                    .px(px(10.0))
-                                    .py(px(7.0))
-                                    .rounded(px(7.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let name = this.svc_name_input.read(cx).value().trim().to_string();
-                                        let url = this.svc_url_input.read(cx).value().trim().to_string();
-                                        let expected = this.svc_codes_input.read(cx).value().trim().to_string();
-                                        let id = name.to_ascii_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
-                                        let mut list = targets_clone.clone();
-                                        list.push(ServiceCheckTarget {
-                                            id: if id.is_empty() { format!("svc-{}", list.len()) } else { id },
-                                            name,
-                                            url,
-                                            expected: if expected.is_empty() { "200-399".into() } else { expected },
-                                            kind: Some("http".into()),
-                                            preset: None,
-                                            content: None,
+                            .child(inline_save_btn(
+                                &p,
+                                "add-svc-target",
+                                cx.t("networksettings", "addService"),
+                                cx.listener(move |this, _, window, cx| {
+                                    let name = this.svc_name_input.read(cx).value().trim().to_string();
+                                    let url = this.svc_url_input.read(cx).value().trim().to_string();
+                                    let expected = this.svc_codes_input.read(cx).value().trim().to_string();
+                                    let id = name.to_ascii_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+                                    let mut list = targets_clone.clone();
+                                    list.push(ServiceCheckTarget {
+                                        id: if id.is_empty() { format!("svc-{}", list.len()) } else { id },
+                                        name,
+                                        url,
+                                        expected: if expected.is_empty() { "200-399".into() } else { expected },
+                                        kind: Some("http".into()),
+                                        preset: None,
+                                        content: None,
+                                    });
+                                    if let Err(e) = validate_service_check_targets(&list) {
+                                        this.state.update(cx, |s, cx| s.push_toast(e.to_string(), ToastKind::Error, cx));
+                                        return;
+                                    }
+                                    this.state.update(cx, |s, cx| {
+                                        s.save_settings_patch_then(json!({ "general": { "serviceCheckTargets": list } }), cx, |saved,s,cx| {
+                                            if saved { s.push_toast(cx.t("networksettings", "serviceTargetAdded"), ToastKind::Success, cx); }
                                         });
-                                        if let Err(e) = validate_service_check_targets(&list) {
-                                            this.state.update(cx, |s, cx| s.push_toast(e.to_string(), ToastKind::Error, cx));
-                                            return;
-                                        }
-                                        this.state.update(cx, |s, cx| {
-                                            s.save_settings_patch_then(json!({ "general": { "serviceCheckTargets": list } }), cx, |saved,s,cx| {
-                                                if saved { s.push_toast(cx.t("networksettings", "serviceTargetAdded"), ToastKind::Success, cx); }
-                                            });
-                                        });
-                                        this.svc_name_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                        this.svc_url_input.update(cx, |i, cx| i.set_value("", window, cx));
-                                    }))
-                                    .child(cx.t("networksettings", "addService")),
-                            )
+                                    });
+                                    this.svc_name_input.update(cx, |i, cx| i.set_value("", window, cx));
+                                    this.svc_url_input.update(cx, |i, cx| i.set_value("", window, cx));
+                                }),
+                            ))
                             .child(
                                 div()
                                     .id("reset-svc-targets")
@@ -1041,41 +993,31 @@ impl SettingsPageView {
                         )
                     })
                     .child(
-                        div().flex().justify_end().child(
-                            div()
-                                .id("save-log-limits")
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(7.0))
-                                .bg(p.primary)
-                                .text_xs()
-                                .font_medium()
-                                .text_color(p.primary_foreground)
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let amb = this.app_log_mb_input.read(cx).value().trim().parse::<u64>().unwrap_or(10).clamp(1, 500);
-                                    let aar = this.app_log_arch_input.read(cx).value().trim().parse::<u64>().unwrap_or(20).clamp(1, 100);
-                                    let ady = this.app_log_days_input.read(cx).value().trim().parse::<u64>().unwrap_or(30).clamp(1, 365);
-                                    let cmb = this.conn_log_mb_input.read(cx).value().trim().parse::<u64>().unwrap_or(10).clamp(1, 500);
-                                    let car = this.conn_log_arch_input.read(cx).value().trim().parse::<u64>().unwrap_or(20).clamp(1, 100);
-                                    let cdy = this.conn_log_days_input.read(cx).value().trim().parse::<u64>().unwrap_or(30).clamp(1, 365);
-                                    this.state.update(cx, |s, cx| {
-                                        s.save_settings_patch_then(json!({
-                                            "general": {
-                                                "appLogMaxSizeMb": amb,
-                                                "appLogArchives": aar,
-                                                "appLogRetentionDays": ady,
-                                                "connectionLogMaxSizeMb": cmb,
-                                                "connectionLogArchives": car,
-                                                "connectionLogRetentionDays": cdy
-                                            }
-                                        }), cx, |saved, s, cx| {
-                                            if saved { s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx); }
-                                        });
-                                    });
-                                }))
-                                .child(cx.t("common", "save")),
-                        ),
+                        div().flex().justify_end().child(inline_save_btn(
+                            &p,
+                            "save-log-limits",
+                            cx.t("common", "save"),
+                            cx.listener(|this, _, _, cx| {
+                                let amb = parse_clamped_u64(&this.app_log_mb_input, 10, 1, 500, cx);
+                                let aar = parse_clamped_u64(&this.app_log_arch_input, 20, 1, 100, cx);
+                                let ady = parse_clamped_u64(&this.app_log_days_input, 30, 1, 365, cx);
+                                let cmb = parse_clamped_u64(&this.conn_log_mb_input, 10, 1, 500, cx);
+                                let car = parse_clamped_u64(&this.conn_log_arch_input, 20, 1, 100, cx);
+                                let cdy = parse_clamped_u64(&this.conn_log_days_input, 30, 1, 365, cx);
+                                this.state.update(cx, |s, cx| {
+                                    s.save_settings_with_toast(json!({
+                                        "general": {
+                                            "appLogMaxSizeMb": amb,
+                                            "appLogArchives": aar,
+                                            "appLogRetentionDays": ady,
+                                            "connectionLogMaxSizeMb": cmb,
+                                            "connectionLogArchives": car,
+                                            "connectionLogRetentionDays": cdy
+                                        }
+                                    }), cx);
+                                });
+                            }),
+                        )),
                     )
             },
         )

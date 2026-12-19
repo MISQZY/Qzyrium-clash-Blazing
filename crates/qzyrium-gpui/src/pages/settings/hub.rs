@@ -4,7 +4,7 @@ use crate::components::{
     app_tooltip, lucide_icon, page_heading, page_spacing, render_switch_visual, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
-use crate::state::{NavTab, ToastKind};
+use crate::state::NavTab;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -234,23 +234,8 @@ impl SettingsPageView {
                                                         })
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.reset_confirm = false;
-                                                            let st = this.state.clone();
-                                                            let page_entity = cx.entity().downgrade();
-                                                            st.update(cx, |s, cx| {
-                                                                let defaults = qzyrium_core::settings::default_app_config_json();
-                                                                let gen_def = defaults["general"].clone();
-                                                                s.save_settings_patch_then(json!({ "general": gen_def }), cx, move |saved, s, cx| {
-                                                                    if saved {
-                                                                        let snapshot = s.settings.clone();
-                                                                        s.apply_settings_snapshot(&snapshot, appearance, cx);
-                                                                        let _ = page_entity.update(cx, |page, cx| {
-                                                                            page.loaded_tab = None;
-                                                                            cx.notify();
-                                                                        });
-                                                                        s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
-                                                                    }
-                                                                });
-                                                            });
+                                                            let gen_def = qzyrium_core::settings::default_app_config_json()["general"].clone();
+                                                            this.reset_settings_section(json!({ "general": gen_def }), appearance, cx, |_, _| {});
                                                         }))
                                                         .child(lucide_icon("triangle-alert", px(13.0), p.destructive))
                                                         .child(cx.t("networksettings", "resetSection")),

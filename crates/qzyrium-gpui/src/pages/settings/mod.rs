@@ -18,21 +18,23 @@ mod sysproxy;
 mod tun;
 
 use crate::components::diff_viewer::{DiffCache, YamlLinesCache};
+use crate::components::form::join_json_string_list;
+use crate::components::toolbar::toolbar_btn;
 use crate::components::{lucide_icon, page_heading};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab, ToastKind};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Animation, AnimationExt as _, App, AppContext, Context, Entity, FocusHandle,
+    Animation, AnimationExt as _, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::input::{InputState, TextareaState};
 use gpui_component::slider::{SliderEvent, SliderState};
 use qzyrium_core::background::MAX_BACKGROUND_BLUR;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -254,10 +256,7 @@ impl SettingsPageView {
         self.sp_host_input.update(cx, |i, cx| {
             i.set_value(s["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1"), window, cx);
         });
-        let bypass_str = s["sysProxy"]["bypass"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("\n"))
-            .unwrap_or_default();
+        let bypass_str = join_json_string_list(&s["sysProxy"]["bypass"]);
         self.sp_bypass_input.update(cx, |i, cx| i.set_value(bypass_str, window, cx));
         self.sp_pac_input.update(cx, |i, cx| {
             i.set_value(s["sysProxy"]["pacScript"].as_str().unwrap_or(""), window, cx);
@@ -266,10 +265,11 @@ impl SettingsPageView {
         self.tun_mtu_input.update(cx, |i, cx| {
             i.set_value(s["kernel"]["tun"]["mtu"].as_u64().unwrap_or(9000).to_string(), window, cx);
         });
-        let hijack_str = s["kernel"]["tun"]["dnsHijack"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("\n"))
-            .unwrap_or_else(|| "any:53\ntcp://any:53".into());
+        let hijack_str = if s["kernel"]["tun"]["dnsHijack"].is_array() {
+            join_json_string_list(&s["kernel"]["tun"]["dnsHijack"])
+        } else {
+            "any:53\ntcp://any:53".into()
+        };
         self.tun_hijack_input.update(cx, |i, cx| i.set_value(hijack_str, window, cx));
 
         self.mixed_port_input.update(cx, |i, cx| {
@@ -354,16 +354,11 @@ impl SettingsPageView {
         self.tun_udp_timeout_input.update(cx, |i, cx| {
             i.set_value(topts["udp-timeout"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
         });
-        let join_arr = |v: &Value| {
-            v.as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("\n"))
-                .unwrap_or_default()
-        };
         self.tun_route_addr_input.update(cx, |i, cx| {
-            i.set_value(join_arr(&topts["route-address"]), window, cx);
+            i.set_value(join_json_string_list(&topts["route-address"]), window, cx);
         });
         self.tun_route_excl_input.update(cx, |i, cx| {
-            i.set_value(join_arr(&topts["route-exclude-address"]), window, cx);
+            i.set_value(join_json_string_list(&topts["route-exclude-address"]), window, cx);
         });
 
         let kopts = &s["kernel"]["options"];
@@ -468,6 +463,30 @@ impl SettingsPageView {
             card.child(body)
         }
     }
+
+    pub(super) fn reset_settings_section(
+        &mut self,
+        patch: Value,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+        on_applied: impl FnOnce(&mut AppState, &mut Context<AppState>) + 'static,
+    ) {
+        let page_e = cx.entity().downgrade();
+        self.state.update(cx, |s, cx| {
+            s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
+                if saved {
+                    let snapshot = s.settings.clone();
+                    s.apply_settings_snapshot(&snapshot, appearance, cx);
+                    on_applied(s, cx);
+                    let _ = page_e.update(cx, |page, cx| {
+                        page.loaded_tab = None;
+                        cx.notify();
+                    });
+                    s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
+                }
+            });
+        });
+    }
 }
 
 impl Render for SettingsPageView {
@@ -518,43 +537,115 @@ pub(super) fn subpage_header(
     back_label: String,
     on_back: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
-    let hover_bg = p.muted;
     div()
         .flex_shrink_0()
         .flex()
         .items_center()
-        .flex_wrap().justify_between().gap(px(14.0))
+        .flex_wrap()
+        .justify_between()
+        .gap(px(14.0))
         .child(page_heading(title, p))
         .child(
-            div()
-                .id("subpage-back-btn")
-                .flex_shrink_0()
-                .px(px(10.0))
-                .h(px(32.0))
-                .rounded(px(8.0))
-                .bg(p.card)
-                .border_1()
-                .border_color(p.border)
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .text_xs()
-                .whitespace_nowrap()
-                .text_color(p.foreground)
-                .cursor_pointer()
-                .hover(move |st| st.bg(hover_bg))
-                .on_click(move |_, _, cx| on_back(cx))
-                .child(lucide_icon("arrow-left", px(14.0), p.foreground))
-                .child(back_label),
+            toolbar_btn(p, "subpage-back-btn", Some("arrow-left"), back_label)
+                .on_click(move |_, _, cx| on_back(cx)),
         )
 }
 
-fn update_icon(id: &'static str, busy: bool, p: &QzyriumPalette) -> gpui::AnyElement {
-    if busy {
-        crate::components::rotating_icon(id, "refresh-cw", px(14.0), p.muted_foreground).into_any_element()
+#[allow(clippy::too_many_arguments)]
+pub(super) fn subpage_footer_bar(
+    p: &QzyriumPalette,
+    pad: Pixels,
+    notice: Option<String>,
+    reset_id: &'static str,
+    reset_label: String,
+    on_reset: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    save_id: &'static str,
+    save_label: String,
+    on_save: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let fg = p.foreground;
+    let prim_hover = p.primary.opacity(0.9);
+    let reset_btn = div()
+        .id(reset_id)
+        .px(px(12.0))
+        .py(px(7.0))
+        .rounded(px(8.0))
+        .bg(p.muted)
+        .text_xs()
+        .text_color(p.muted_foreground)
+        .cursor_pointer()
+        .hover(move |st| st.text_color(fg))
+        .on_click(on_reset)
+        .child(reset_label);
+    let save_btn = div()
+        .id(save_id)
+        .flex_shrink_0()
+        .px(px(16.0))
+        .py(px(7.0))
+        .rounded(px(8.0))
+        .bg(p.primary)
+        .text_xs()
+        .font_medium()
+        .whitespace_nowrap()
+        .text_color(p.primary_foreground)
+        .cursor_pointer()
+        .hover(move |st| st.bg(prim_hover))
+        .on_click(on_save)
+        .child(save_label);
+    let bar = div()
+        .flex_shrink_0()
+        .px(pad)
+        .py(px(10.0))
+        .border_t_1()
+        .border_color(p.border)
+        .bg(p.card)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0));
+    if let Some(text) = notice {
+        bar.child(
+            div()
+                .flex_1()
+                .min_w(px(180.0))
+                .text_size(px(11.0))
+                .text_color(p.muted_foreground)
+                .child(text),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(reset_btn)
+                .child(save_btn),
+        )
     } else {
-        lucide_icon("refresh-cw", px(14.0), p.muted_foreground).into_any_element()
+        bar.child(reset_btn).child(save_btn)
     }
+}
+
+pub(super) fn inline_save_btn(
+    p: &QzyriumPalette,
+    id: &'static str,
+    label: String,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let hover_bg = p.primary.opacity(0.9);
+    div()
+        .id(id)
+        .px(px(12.0))
+        .py(px(7.0))
+        .rounded(px(7.0))
+        .bg(p.primary)
+        .text_xs()
+        .font_medium()
+        .text_color(p.primary_foreground)
+        .cursor_pointer()
+        .hover(move |st| st.bg(hover_bg))
+        .on_click(on_click)
+        .child(label)
 }
 
 fn persist_capture_settings(s: &mut AppState, patch: Value, cx: &mut Context<AppState>) {
@@ -570,63 +661,4 @@ fn persist_proxy_settings(s: &mut AppState, patch: Value, cx: &mut Context<AppSt
             s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
         }
     });
-}
-
-fn persist_startup(s: &mut AppState, enabled: bool, as_admin: bool, silent: bool, cx: &mut Context<AppState>) {
-    let general = &s.settings["general"];
-    let previous = (
-        general["autoStart"].as_bool().unwrap_or(false),
-        general["autoStartAsAdmin"].as_bool().unwrap_or(false),
-        general["silentStart"].as_bool().unwrap_or(false),
-    );
-    let update_registration = previous.0 || enabled;
-    let services = s.services.clone();
-    cx.spawn(async move |this, cx| {
-        if update_registration {
-            let hooks = services.hooks.clone();
-            let reg_res = services
-                .tokio
-                .clone()
-                .spawn_blocking(move || hooks.set_auto_start(enabled, as_admin, silent))
-                .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
-            if let Err(err) = reg_res {
-                let raw = err.to_string();
-                let needs_admin = crate::error_i18n::is_admin_required_error(&raw);
-                let _ = this.update(cx, |s, cx| {
-                    if needs_admin {
-                        let title = cx.t("app", "adminPrivilegesRequired");
-                        s.push_rich_toast(Some(title), raw, None, true, ToastKind::Warning, cx);
-                    } else {
-                        s.push_toast(raw, ToastKind::Error, cx);
-                    }
-                });
-                return;
-            }
-        }
-        let _ = this.update(cx, |s, cx| {
-            let patch = json!({"general": {"autoStart": enabled, "autoStartAsAdmin": as_admin, "silentStart": silent}});
-            s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
-                if !saved && update_registration {
-                    let hooks = s.services.hooks.clone();
-                    let tokio_rt = s.services.tokio.clone();
-                    cx.spawn(async move |this, cx| {
-                        let rb = tokio_rt
-                            .spawn_blocking(move || {
-                                hooks.set_auto_start(previous.0, previous.1, previous.2)
-                            })
-                            .await
-                            .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
-                        if let Err(err) = rb {
-                            let _ = this.update(cx, |s, cx| {
-                                s.push_toast(err.to_string(), ToastKind::Error, cx);
-                            });
-                        }
-                    })
-                    .detach();
-                }
-            });
-        });
-    })
-    .detach();
 }

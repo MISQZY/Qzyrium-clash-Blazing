@@ -1,4 +1,9 @@
 use super::{CropDragKind, CropDragState, SettingsPageView};
+use crate::components::dialog::{
+    DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
+    dialog_title_block,
+};
+use crate::components::form::accent_chip;
 use crate::components::{lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::SidebarPosition;
@@ -8,7 +13,6 @@ use gpui::{
     MouseUpEvent, ObjectFit, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled,
     StyledImage, Window, div, img, prelude::FluentBuilder as _, px,
 };
-use gpui_component::StyledExt;
 use qzyrium_core::background::{BackgroundCropRect, PreparedBackgroundCrop};
 
 impl SettingsPageView {
@@ -200,90 +204,36 @@ impl SettingsPageView {
                            active: bool,
                            target: Option<f32>,
                            cx: &mut Context<Self>| {
-            let p_c = p.clone();
-            div()
-                .id(id)
-                .h(px(26.0))
-                .px(px(9.0))
-                .rounded(px(6.0))
-                .bg(if active { p_c.primary } else { p_c.muted.opacity(0.6) })
-                .text_xs()
-                .font_medium()
-                .text_color(if active {
-                    p_c.primary_foreground
-                } else {
-                    p_c.muted_foreground
-                })
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .when(!active, |b| b.hover(move |st| st.bg(p_c.muted).text_color(p_c.foreground)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+            accent_chip(
+                &p,
+                id,
+                label,
+                active,
+                cx.listener(move |this, _, _, cx| {
                     this.apply_crop_aspect_preset(target, img_w, img_h);
                     cx.notify();
-                }))
-                .child(label)
+                }),
+            )
+            .h(px(26.0))
+            .px(px(9.0))
+            .py(px(0.0))
         };
 
         let cur_rect_move = [rx, ry, rw, rh];
         let panel_w = (stage_w + 64.0).clamp(440.0, (avail_w - 8.0).max(440.0));
-        let panel = div()
-            .w(px(panel_w))
-            .max_w_full()
+        let panel = dialog_card(&p, px(panel_w), 14.0, px(16.0), px(10.0))
             .max_h_full()
-            .overflow_hidden()
-            .p(px(16.0))
-            .rounded(px(14.0))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.border)
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
             // Header
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(p.foreground)
-                                    .child(cx.t("networksettings", "cropBackgroundTitle")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(cx.t("networksettings", "cropBackgroundHint")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("bg-crop-close")
-                            .size(px(28.0))
-                            .rounded(px(7.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
-                            .on_click(move |_, _, cx| {
-                                st_cancel_hdr.update(cx, |s, cx| s.cancel_background_crop(cx));
-                            })
-                            .child(lucide_icon("x", px(15.0), p.muted_foreground)),
-                    ),
-            )
+            .child(dialog_header(
+                dialog_title_block(
+                    &p,
+                    cx.t("networksettings", "cropBackgroundTitle"),
+                    Some(cx.t("networksettings", "cropBackgroundHint")),
+                ),
+                dialog_close_btn(&p, "bg-crop-close", move |cx| {
+                    st_cancel_hdr.update(cx, |s, cx| s.cancel_background_crop(cx));
+                }),
+            ))
             // Aspect presets + pixel readout
             .child(
                 div()
@@ -515,58 +465,33 @@ impl SettingsPageView {
                     ),
             )
             // Footer buttons
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("bg-crop-cancel")
-                            .h(px(32.0))
-                            .px(px(14.0))
-                            .rounded(px(8.0))
-                            .bg(p.muted.opacity(0.6))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .font_medium()
-                            .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
-                            .on_click(move |_, _, cx| {
-                                st_cancel_btn.update(cx, |s, cx| s.cancel_background_crop(cx));
-                            })
-                            .child(cx.t("networksettings", "cancel")),
+            .child(dialog_footer(
+                None,
+                [
+                    dialog_action_btn(
+                        &p,
+                        "bg-crop-cancel",
+                        cx.t("networksettings", "cancel"),
+                        DialogBtnTone::Secondary,
+                        move |_, _, cx| {
+                            st_cancel_btn.update(cx, |s, cx| s.cancel_background_crop(cx));
+                        },
                     )
-                    .child(
-                        div()
-                            .id("bg-crop-apply")
-                            .h(px(32.0))
-                            .px(px(16.0))
-                            .rounded(px(8.0))
-                            .bg(p.primary)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .font_medium()
-                            .text_color(p.primary_foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.primary.opacity(0.9)))
-                            .on_click(move |_, _, cx| {
-                                st_apply.update(cx, |s, cx| {
-                                    s.apply_cropped_background(crop_rect_px, cx);
-                                });
-                            })
-                            .child(lucide_icon("check", px(13.0), p.primary_foreground))
-                            .child(cx.t("networksettings", "cropApply")),
-                    ),
-            );
+                    .into_any_element(),
+                    dialog_action_btn(
+                        &p,
+                        "bg-crop-apply",
+                        cx.t("networksettings", "cropApply"),
+                        DialogBtnTone::Primary,
+                        move |_, _, cx| {
+                            st_apply.update(cx, |s, cx| {
+                                s.apply_cropped_background(crop_rect_px, cx);
+                            });
+                        },
+                    )
+                    .into_any_element(),
+                ],
+            ));
 
         modal_backdrop("bg-crop-backdrop", None, panel)
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {

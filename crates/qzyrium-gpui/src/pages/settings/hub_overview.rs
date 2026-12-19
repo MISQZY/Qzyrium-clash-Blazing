@@ -1,6 +1,7 @@
-use super::{SettingsPageView, update_icon};
+use super::SettingsPageView;
+use crate::components::toolbar::toolbar_btn;
 use crate::components::tour::{MascotPose, render_tour_mascot};
-use crate::components::{lucide_icon, tour_target_probe};
+use crate::components::{lucide_icon, spinning_icon, tour_target_probe};
 use crate::i18n::ActiveI18n;
 use crate::state::{NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
@@ -71,22 +72,9 @@ impl SettingsPageView {
                     ),
             )
             .child(
-                div()
-                    .id("overview-restart-tour")
-                    .flex_shrink_0()
-                    .h(px(32.0))
-                    .px(px(12.0))
-                    .rounded(px(8.0))
-                    .bg(p.card.opacity(0.88))
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .items_center()
-                    .text_xs()
+                toolbar_btn(&p, "overview-restart-tour", None, cx.t("app", "tourRestart"))
                     .font_medium()
                     .text_color(p.foreground)
-                    .cursor_pointer()
-                    .hover(move |st| st.bg(p.muted))
                     .on_click(move |_, _, cx| {
                         st_tour.update(cx, |s, cx| {
                             s.set_tab(NavTab::Dashboard, cx);
@@ -94,8 +82,7 @@ impl SettingsPageView {
                             s.tour_open = true;
                             cx.notify();
                         });
-                    })
-                    .child(cx.t("app", "tourRestart")),
+                    }),
             )
     }
 
@@ -273,7 +260,13 @@ impl SettingsPageView {
                             .on_click(move |_, _, cx| {
                                 st_upd_app.update(cx, |s, cx| s.check_for_app_updates(true, cx));
                             })
-                            .child(update_icon("app-update-spin", app_checking, &p))
+                            .child(spinning_icon(
+                                "app-update-spin",
+                                "refresh-cw",
+                                app_checking,
+                                px(14.0),
+                                p.muted_foreground,
+                            ))
                             .child(if app_checking {
                                 cx.t("networksettings", "checkingForUpdates")
                             } else {
@@ -388,33 +381,22 @@ impl SettingsPageView {
             .child({
                 let render_dir_btn = |key: &'static str, path: std::path::PathBuf, cx: &mut Context<Self>| {
                     let st_open = self.state.clone();
-                    let p_h = p.clone();
-                    div()
-                        .id(SharedString::from(format!("open-dir-{}", key)))
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .h(px(32.0))
-                        .px(px(10.0))
-                        .rounded(px(8.0))
-                        .bg(p.card.opacity(0.88))
-                        .border_1()
-                        .border_color(p.border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .text_xs()
-                        .text_color(p.muted_foreground)
-                        .cursor_pointer()
-                        .hover(move |st| st.bg(p_h.muted).text_color(p_h.foreground))
-                        .on_click(move |_, _, cx| {
-                            let _ = std::fs::create_dir_all(&path);
-                            if let Err(e) = st_open.read(cx).services.hooks.open_path(path.clone()) {
-                                st_open.update(cx, |s, cx| s.push_toast(e.to_string(), ToastKind::Error, cx));
-                            }
-                        })
-                        .child(lucide_icon("folder-open", px(13.0), p.muted_foreground))
-                        .child(div().truncate().child(cx.t("networksettings", key)))
+                    toolbar_btn(
+                        &p,
+                        SharedString::from(format!("open-dir-{}", key)),
+                        Some("folder-open"),
+                        cx.t("networksettings", key),
+                    )
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .justify_center()
+                    .on_click(move |_, _, cx| {
+                        let _ = std::fs::create_dir_all(&path);
+                        if let Err(e) = st_open.read(cx).services.hooks.open_path(path.clone()) {
+                            st_open.update(cx, |s, cx| s.push_toast(e.to_string(), ToastKind::Error, cx));
+                        }
+                    })
                 };
                 div()
                     .w_full()
@@ -446,80 +428,50 @@ impl SettingsPageView {
                     .flex_wrap()
                     .gap(px(8.0))
                     .child(
-                        div()
-                            .id("btn-export-backup")
-                            .flex_1()
-                            .min_w(px(185.0))
-                            .h(px(32.0))
-                            .px(px(12.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.88))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .font_medium()
-                            .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
-                            .on_click(move |_, _, cx| {
-                                st_exp_bak.update(cx, |s, cx| s.export_backup(cx));
-                            })
-                            .child(lucide_icon("download", px(13.0), p.muted_foreground))
-                            .child(div().truncate().child(cx.t("networksettings", "exportBackup"))),
+                        toolbar_btn(
+                            &p,
+                            "btn-export-backup",
+                            Some("download"),
+                            cx.t("networksettings", "exportBackup"),
+                        )
+                        .flex_1()
+                        .min_w(px(185.0))
+                        .justify_center()
+                        .font_medium()
+                        .text_color(p.foreground)
+                        .on_click(move |_, _, cx| {
+                            st_exp_bak.update(cx, |s, cx| s.export_backup(cx));
+                        }),
                     )
                     .child(
-                        div()
-                            .id("btn-import-backup")
-                            .flex_1()
-                            .min_w(px(185.0))
-                            .h(px(32.0))
-                            .px(px(12.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.88))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
-                            .on_click(move |_, _, cx| {
-                                st_imp_bak.update(cx, |s, cx| s.import_backup(appearance, cx));
-                            })
-                            .child(lucide_icon("upload", px(13.0), p.muted_foreground))
-                            .child(div().truncate().child(cx.t("networksettings", "importBackup"))),
+                        toolbar_btn(
+                            &p,
+                            "btn-import-backup",
+                            Some("upload"),
+                            cx.t("networksettings", "importBackup"),
+                        )
+                        .flex_1()
+                        .min_w(px(185.0))
+                        .justify_center()
+                        .text_color(p.foreground)
+                        .on_click(move |_, _, cx| {
+                            st_imp_bak.update(cx, |s, cx| s.import_backup(appearance, cx));
+                        }),
                     )
                     .child(
-                        div()
-                            .id("btn-export-diag")
-                            .flex_1()
-                            .min_w(px(185.0))
-                            .h(px(32.0))
-                            .px(px(12.0))
-                            .rounded(px(8.0))
-                            .bg(p.card.opacity(0.88))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
-                            .on_click(move |_, _, cx| {
-                                st_diag.update(cx, |s, cx| s.export_diagnostics(cx));
-                            })
-                            .child(lucide_icon("bug", px(13.0), p.muted_foreground))
-                            .child(div().truncate().child(cx.t("networksettings", "exportDiagnostics"))),
+                        toolbar_btn(
+                            &p,
+                            "btn-export-diag",
+                            Some("bug"),
+                            cx.t("networksettings", "exportDiagnostics"),
+                        )
+                        .flex_1()
+                        .min_w(px(185.0))
+                        .justify_center()
+                        .text_color(p.foreground)
+                        .on_click(move |_, _, cx| {
+                            st_diag.update(cx, |s, cx| s.export_diagnostics(cx));
+                        }),
                     ),
             )
     }

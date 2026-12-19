@@ -1,5 +1,5 @@
 use super::SettingsPageView;
-use crate::components::lucide_icon;
+use crate::components::{lucide_icon, maybe_scroll_box};
 use crate::i18n::ActiveI18n;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
@@ -7,7 +7,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
 
 impl SettingsPageView {
@@ -281,24 +280,13 @@ impl SettingsPageView {
                 let is_active = active_theme_id == theme.id;
                 list = list.child(row(&theme.id, &theme.name, is_active, None, preview));
             }
-            if item_count > 6 {
-                let list_h = px(220.);
-                body = body.child(
-                    div()
-                        .id(SharedString::from(format!("{key}-list-wrap")))
-                        .w_full()
-                        .h(list_h)
-                        .occlude()
-                        .child(
-                            list.h(list_h)
-                                .pr(px(10.))
-                                .overflow_y_scrollbar()
-                                .id(SharedString::from(format!("{key}-list"))),
-                        ),
-                );
-            } else {
-                body = body.child(list);
-            }
+            body = body.child(maybe_scroll_box(
+                SharedString::from(format!("{key}-list-wrap")),
+                SharedString::from(format!("{key}-list")),
+                item_count > 6,
+                px(220.),
+                list,
+            ));
         } else if !themes && !state.custom_localizations.is_empty() {
             let item_count = state.custom_localizations.len();
             for loc in &state.custom_localizations {
@@ -316,24 +304,13 @@ impl SettingsPageView {
                     div().text_size(px(10.)).child(locale.clone()),
                 ));
             }
-            if item_count > 6 {
-                let list_h = px(220.);
-                body = body.child(
-                    div()
-                        .id(SharedString::from(format!("{key}-list-wrap")))
-                        .w_full()
-                        .h(list_h)
-                        .occlude()
-                        .child(
-                            list.h(list_h)
-                                .pr(px(10.))
-                                .overflow_y_scrollbar()
-                                .id(SharedString::from(format!("{key}-list"))),
-                        ),
-                );
-            } else {
-                body = body.child(list);
-            }
+            body = body.child(maybe_scroll_box(
+                SharedString::from(format!("{key}-list-wrap")),
+                SharedString::from(format!("{key}-list")),
+                item_count > 6,
+                px(220.),
+                list,
+            ));
         }
         container.child(body)
     }

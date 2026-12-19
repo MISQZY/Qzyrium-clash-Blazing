@@ -1,13 +1,11 @@
-use super::{SHORTCUT_ACTIONS, SettingsPageView};
+use super::{SHORTCUT_ACTIONS, SettingsPageView, inline_save_btn};
 use crate::components::app_tooltip;
 use crate::i18n::ActiveI18n;
-use crate::state::ToastKind;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::StyledExt;
 use serde_json::json;
 
 impl SettingsPageView {
@@ -187,40 +185,27 @@ impl SettingsPageView {
                         div()
                             .flex()
                             .justify_end()
-                            .child(
-                                div()
-                                    .id("save-shortcuts")
-                                    .px(px(14.0))
-                                    .py(px(6.0))
-                                    .rounded(px(7.0))
-                                    .bg(p.primary)
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.primary_foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.recording_shortcut = None;
-                                        let mut map = serde_json::Map::new();
-                                        for (k, inp) in &this.shortcut_inputs {
-                                            let v = inp.read(cx).value().trim().to_string();
-                                            if !v.is_empty() {
-                                                map.insert((*k).to_string(), json!(v));
-                                            }
+                            .child(inline_save_btn(
+                                &p,
+                                "save-shortcuts",
+                                cx.t("common", "save"),
+                                cx.listener(|this, _, _, cx| {
+                                    this.recording_shortcut = None;
+                                    let mut map = serde_json::Map::new();
+                                    for (k, inp) in &this.shortcut_inputs {
+                                        let v = inp.read(cx).value().trim().to_string();
+                                        if !v.is_empty() {
+                                            map.insert((*k).to_string(), json!(v));
                                         }
-                                        this.state.update(cx, |s, cx| {
-                                            s.save_settings_patch_then(
-                                                json!({ "general": { "shortcuts": map } }),
-                                                cx,
-                                                |saved, s, cx| {
-                                                    if saved {
-                                                        s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
-                                                    }
-                                                },
-                                            );
-                                        });
-                                    }))
-                                    .child(cx.t("common", "save")),
-                            ),
+                                    }
+                                    this.state.update(cx, |s, cx| {
+                                        s.save_settings_with_toast(
+                                            json!({ "general": { "shortcuts": map } }),
+                                            cx,
+                                        );
+                                    });
+                                }),
+                            )),
                     )
             },
         )

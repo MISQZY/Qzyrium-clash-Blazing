@@ -1,14 +1,15 @@
-use super::{SettingsPageView, persist_proxy_settings, subpage_header};
-use crate::components::form::{field_block, multiline_field, setting_row, settings_select};
+use super::{SettingsPageView, persist_proxy_settings, subpage_footer_bar, subpage_header};
+use crate::components::form::{
+    field_block, multiline_field, parse_string_list, setting_row, settings_select,
+};
 use crate::components::{page_spacing, render_switch_visual};
 use crate::i18n::ActiveI18n;
-use crate::state::{NavTab, ToastKind};
+use crate::state::NavTab;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
 
@@ -93,86 +94,35 @@ impl SettingsPageView {
                     ),
             )
             // Sticky footer Save/Reset bar
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(pad)
-                    .py(px(10.0))
-                    .border_t_1()
-                    .border_color(p.border)
-                    .bg(p.card)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .id("sp-reset-btn")
-                            .px(px(12.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(p.muted)
-                            .text_xs()
-                            .text_color(p.muted_foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.text_color(p.foreground))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let page_e = cx.entity().downgrade();
-                                let def_sp = qzyrium_core::settings::default_app_config_json()["sysProxy"].clone();
-                                this.state.update(cx, |s, cx| {
-                                    let was_sp = s.sys_proxy_enabled;
-                                    s.save_settings_patch_then(json!({ "sysProxy": def_sp }), cx, move |saved, s, cx| {
-                                        if saved {
-                                            let snapshot = s.settings.clone();
-                                            s.apply_settings_snapshot(&snapshot, appearance, cx);
-                                            if was_sp && !s.sys_proxy_enabled && s.core_status == crate::state::CoreState::Running {
-                                                let services = s.services.clone();
-                                                cx.spawn(async move |_, _| {
-                                                    let _ = services.tokio.clone().spawn(async move {
-                                                        services.hooks.set_sys_proxy(false).await
-                                                    }).await;
-                                                }).detach();
-                                            } else {
-                                                s.reapply_sys_proxy_if_active(cx);
-                                            }
-                                            let _ = page_e.update(cx, |page, cx| { page.loaded_tab = None; cx.notify(); });
-                                            s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
-                                        }
-                                    });
-                                });
-                            }))
-                            .child(cx.t("networksettings", "resetSection")),
-                    )
-                    .child(
-                        div()
-                            .id("sp-save-btn")
-                            .px(px(16.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(p.primary)
-                            .text_xs()
-                            .font_medium()
-                            .text_color(p.primary_foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.primary.opacity(0.9)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let host = this.sp_host_input.read(cx).value().trim().to_string();
-                                let bypass: Vec<String> = this
-                                    .sp_bypass_input
-                                    .read(cx)
-                                    .value()
-                                    .split([',', ';', '\n'])
-                                    .map(|x| x.trim().to_string())
-                                    .filter(|x| !x.is_empty())
-                                    .collect();
-                                let pac = this.sp_pac_input.read(cx).value().to_string();
-                                this.state.update(cx, |s, cx| {
-                                    persist_proxy_settings(s, json!({
-                                        "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
-                                    }), cx);
-                                });
-                            }))
-                            .child(cx.t("networksettings", "saveChanges")),
-                    ),
-            )
+            .child(subpage_footer_bar(
+                &p,
+                pad,
+                None,
+                "sp-reset-btn",
+                cx.t("networksettings", "resetSection"),
+                cx.listener(move |this, _, _, cx| {
+                    let was_sp = this.state.read(cx).sys_proxy_enabled;
+                    let def_sp = qzyrium_core::settings::default_app_config_json()["sysProxy"].clone();
+                    this.reset_settings_section(json!({ "sysProxy": def_sp }), appearance, cx, move |s, cx| {
+                        if was_sp && !s.sys_proxy_enabled && s.core_status == crate::state::CoreState::Running {
+                            s.disable_sys_proxy_now(cx);
+                        } else {
+                            s.reapply_sys_proxy_if_active(cx);
+                        }
+                    });
+                }),
+                "sp-save-btn",
+                cx.t("networksettings", "saveChanges"),
+                cx.listener(|this, _, _, cx| {
+                    let host = this.sp_host_input.read(cx).value().trim().to_string();
+                    let bypass = parse_string_list(&this.sp_bypass_input.read(cx).value());
+                    let pac = this.sp_pac_input.read(cx).value().to_string();
+                    this.state.update(cx, |s, cx| {
+                        persist_proxy_settings(s, json!({
+                            "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
+                        }), cx);
+                    });
+                }),
+            ))
     }
 }

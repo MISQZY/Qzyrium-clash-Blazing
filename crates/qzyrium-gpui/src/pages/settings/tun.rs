@@ -1,10 +1,11 @@
-use super::{SettingsPageView, persist_capture_settings, subpage_header};
+use super::{SettingsPageView, persist_capture_settings, subpage_footer_bar, subpage_header};
 use crate::components::form::{
-    field_block, multiline_field, setting_row, settings_select, toggle_pill,
+    field_block, multiline_field, parse_clamped_u64, parse_string_list, setting_row,
+    settings_select, toggle_pill,
 };
 use crate::components::{lucide_icon, page_spacing, render_switch_visual};
 use crate::i18n::ActiveI18n;
-use crate::state::{NavTab, ToastKind};
+use crate::state::NavTab;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
@@ -238,78 +239,39 @@ impl SettingsPageView {
                 ),
             )
             // Sticky footer Save/Reset bar
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .px(pad)
-                    .py(px(10.0))
-                    .border_t_1()
-                    .border_color(p.border)
-                    .bg(p.card)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .id("tun-reset-btn")
-                            .px(px(12.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(p.muted)
-                            .text_xs()
-                            .text_color(p.muted_foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.text_color(p.foreground))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let page_e = cx.entity().downgrade();
-                                let def_tun = qzyrium_core::settings::default_app_config_json()["kernel"]["tun"].clone();
-                                this.state.update(cx, |s, cx| {
-                                    s.save_settings_patch_then(json!({ "kernel": { "tun": def_tun } }), cx, move |saved, s, cx| {
-                                        if saved {
-                                            let snapshot = s.settings.clone();
-                                            s.apply_settings_snapshot(&snapshot, appearance, cx);
-                                            s.reload_core_if_running(cx);
-                                            let _ = page_e.update(cx, |page, cx| { page.loaded_tab = None; cx.notify(); });
-                                            s.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
-                                        }
-                                    });
-                                });
-                            }))
-                            .child(cx.t("networksettings", "resetSection")),
-                    )
-                    .child(
-                        div()
-                            .id("tun-save-btn")
-                            .px(px(16.0))
-                            .py(px(7.0))
-                            .rounded(px(8.0))
-                            .bg(p.primary)
-                            .text_xs()
-                            .font_medium()
-                            .text_color(p.primary_foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.primary.opacity(0.9)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let mtu = this.tun_mtu_input.read(cx).value().trim().parse::<u64>().unwrap_or(9000).clamp(1280, 65535);
-                                let hijack: Vec<String> = this.tun_hijack_input.read(cx).value().split([',', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                                let mut opts = this.state.read(cx).settings["kernel"]["tun"]["options"]
-                                    .as_object()
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let dev = this.tun_device_input.read(cx).value().trim().to_string();
-                                if dev.is_empty() { opts.remove("device"); } else { opts.insert("device".into(), json!(dev)); }
-                                let udp_to = this.tun_udp_timeout_input.read(cx).value().trim().to_string();
-                                if let Ok(v) = udp_to.parse::<u64>() { opts.insert("udp-timeout".into(), json!(v)); } else if udp_to.is_empty() { opts.remove("udp-timeout"); }
-                                let ra: Vec<String> = this.tun_route_addr_input.read(cx).value().split([',', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                                if ra.is_empty() { opts.remove("route-address"); } else { opts.insert("route-address".into(), json!(ra)); }
-                                let rx: Vec<String> = this.tun_route_excl_input.read(cx).value().split([',', '\n']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-                                if rx.is_empty() { opts.remove("route-exclude-address"); } else { opts.insert("route-exclude-address".into(), json!(rx)); }
-                                this.state.update(cx, |s, cx| {
-                                    s.save_and_reload(json!({ "kernel": { "tun": { "mtu": mtu, "dnsHijack": hijack, "options": opts } } }), cx);
-                                });
-                            }))
-                            .child(cx.t("networksettings", "saveChanges")),
-                    ),
-            )
+            .child(subpage_footer_bar(
+                &p,
+                pad,
+                None,
+                "tun-reset-btn",
+                cx.t("networksettings", "resetSection"),
+                cx.listener(move |this, _, _, cx| {
+                    let def_tun = qzyrium_core::settings::default_app_config_json()["kernel"]["tun"].clone();
+                    this.reset_settings_section(json!({ "kernel": { "tun": def_tun } }), appearance, cx, |s, cx| {
+                        s.reload_core_if_running(cx);
+                    });
+                }),
+                "tun-save-btn",
+                cx.t("networksettings", "saveChanges"),
+                cx.listener(|this, _, _, cx| {
+                    let mtu = parse_clamped_u64(&this.tun_mtu_input, 9000, 1280, 65535, cx);
+                    let hijack = parse_string_list(&this.tun_hijack_input.read(cx).value());
+                    let mut opts = this.state.read(cx).settings["kernel"]["tun"]["options"]
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    let dev = this.tun_device_input.read(cx).value().trim().to_string();
+                    if dev.is_empty() { opts.remove("device"); } else { opts.insert("device".into(), json!(dev)); }
+                    let udp_to = this.tun_udp_timeout_input.read(cx).value().trim().to_string();
+                    if let Ok(v) = udp_to.parse::<u64>() { opts.insert("udp-timeout".into(), json!(v)); } else if udp_to.is_empty() { opts.remove("udp-timeout"); }
+                    let ra = parse_string_list(&this.tun_route_addr_input.read(cx).value());
+                    if ra.is_empty() { opts.remove("route-address"); } else { opts.insert("route-address".into(), json!(ra)); }
+                    let rx = parse_string_list(&this.tun_route_excl_input.read(cx).value());
+                    if rx.is_empty() { opts.remove("route-exclude-address"); } else { opts.insert("route-exclude-address".into(), json!(rx)); }
+                    this.state.update(cx, |s, cx| {
+                        s.save_and_reload(json!({ "kernel": { "tun": { "mtu": mtu, "dnsHijack": hijack, "options": opts } } }), cx);
+                    });
+                }),
+            ))
     }
 }
