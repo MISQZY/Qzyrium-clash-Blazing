@@ -129,8 +129,10 @@ def _fetch_checksum_fallback(assets, repo, asset_name):
             continue
         for line in raw.decode("utf-8", "ignore").splitlines():
             parts = line.strip().split()
-            if len(parts) >= 2 and len(parts[0]) == 64 and parts[-1].lstrip("*") == asset_name:
-                return parts[0].lower()
+            if len(parts) >= 2 and len(parts[0]) == 64:
+                fname = parts[-1].lstrip("*").removeprefix("./")
+                if fname.lower() == asset_name.lower():
+                    return parts[0].lower()
     return None
 
 
@@ -190,6 +192,8 @@ def prepare_core(dest, source, core_spec=None, explicit_core_spec=False):
     target = dest / "sidecar" / CORE
     target.parent.mkdir(parents=True, exist_ok=True)
     local = source or (None if explicit_core_spec else ROOT / "resources/sidecar" / CORE)
+    if explicit_core_spec and source is None and target.exists():
+        target.unlink()
     if not target.exists():
         data = local.read_bytes() if (local is not None and (source or local.is_file())) else latest_core(core_spec)
         with target.open("xb") as stream:

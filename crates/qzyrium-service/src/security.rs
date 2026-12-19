@@ -224,21 +224,27 @@ pub fn reject_reparse_point(_path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Create directory (if missing) and apply a protected admin-only NTFS DACL:
+/// Create directory (if missing), verify on the open handle that it is NOT an NTFS reparse point
+/// (eliminating path-based TOCTOU), transfer NTFS ownership to `Administrators` (`O:BA`) so a
+/// pre-creating standard user loses implicit `WRITE_DAC`, and apply a protected admin-only DACL:
 /// `SYSTEM: Full`, `Administrators: Full`, inheritance disabled.
-/// Built-in Users (`BU`) are denied read/write so runtime controller secrets and VPN
-/// configs inside `run\` cannot be read by unprivileged local accounts.
 #[cfg(windows)]
 pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
-    use windows::core::{HSTRING, PWSTR};
-    use windows::Win32::Foundation::{LocalFree, BOOL, HLOCAL};
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{CloseHandle, LocalFree, BOOL, HLOCAL};
     use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
-        SDDL_REVISION_1, SE_FILE_OBJECT,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetSecurityInfo, SDDL_REVISION_1,
+        SE_FILE_OBJECT,
     };
     use windows::Win32::Security::{
-        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, ACL, DACL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        PSID,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
 
     if let Some(parent) = path.parent() {
@@ -247,10 +253,9 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
     reject_reparse_point(path)?;
     std::fs::create_dir_all(path)
         .with_context(|| format!("Failed to create directory {}", path.display()))?;
-    reject_reparse_point(path)?;
 
-    // Protected DACL: SYSTEM Full, Built-in Admins Full (no BU read access to runtime secrets/configs)
-    let sddl = HSTRING::from("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+    // Owner: Built-in Administrators (BA); Protected DACL: SYSTEM Full, Built-in Admins Full
+    let sddl = HSTRING::from("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
     let mut sd = PSECURITY_DESCRIPTOR::default();
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -261,37 +266,77 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
         )
         .context("ConvertStringSecurityDescriptorToSecurityDescriptorW failed")?;
 
+        let mut owner_sid = PSID::default();
+        let mut owner_defaulted = BOOL(0);
+        let owner_res = GetSecurityDescriptorOwner(sd, &mut owner_sid, &mut owner_defaulted);
         let mut dacl_present = BOOL(0);
         let mut dacl_defaulted = BOOL(0);
         let mut dacl: *mut ACL = std::ptr::null_mut();
-        let dacl_res = GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted);
-        if dacl_res.is_err() || !dacl_present.as_bool() || dacl.is_null() {
+        let dacl_res =
+            GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted);
+        if owner_res.is_err()
+            || owner_sid.0.is_null()
+            || dacl_res.is_err()
+            || !dacl_present.as_bool()
+            || dacl.is_null()
+        {
             let _ = LocalFree(HLOCAL(sd.0));
-            bail!("Failed to extract DACL from SDDL");
+            bail!("Failed to extract owner SID or DACL from SDDL");
         }
 
-        let mut wide_path: Vec<u16> = path
-            .as_os_str()
-            .to_string_lossy()
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let err = SetNamedSecurityInfoW(
-            PWSTR(wide_path.as_mut_ptr()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+        // Open directory handle without following reparse points (READ_CONTROL | WRITE_DAC | WRITE_OWNER)
+        const ACCESS_RIGHTS: u32 = 0x0002_0000 | 0x0004_0000 | 0x0008_0000;
+        let path_h = HSTRING::from(path.as_os_str());
+        let handle = match CreateFileW(
+            &path_h,
+            ACCESS_RIGHTS,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                let _ = LocalFree(HLOCAL(sd.0));
+                bail!("CreateFileW failed on {}: {}", path.display(), e);
+            }
+        };
+
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        if let Err(e) = GetFileInformationByHandle(handle, &mut info) {
+            let _ = CloseHandle(handle);
+            let _ = LocalFree(HLOCAL(sd.0));
+            bail!(
+                "GetFileInformationByHandle failed on {}: {}",
+                path.display(),
+                e
+            );
+        }
+        if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+            let _ = CloseHandle(handle);
+            let _ = LocalFree(HLOCAL(sd.0));
+            bail!(
+                "Refusing to lock reparse point / junction at {}",
+                path.display()
+            );
+        }
+
+        let err = SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION,
+            owner_sid,
             None,
             Some(dacl),
             None,
         );
+        let _ = CloseHandle(handle);
         let _ = LocalFree(HLOCAL(sd.0));
         if err.is_err() {
-            bail!(
-                "SetNamedSecurityInfoW failed on {}: {:?}",
-                path.display(),
-                err
-            );
+            bail!("SetSecurityInfo failed on {}: {:?}", path.display(), err);
         }
     }
     Ok(())

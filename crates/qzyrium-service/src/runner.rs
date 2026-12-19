@@ -22,7 +22,7 @@ mod imp {
     use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
     use tokio::net::windows::named_pipe::ServerOptions;
     use tokio::process::Child;
-    use tokio::sync::{oneshot, watch, Mutex, Semaphore};
+    use tokio::sync::{watch, Mutex, Semaphore};
     use tracing::{error, info, warn};
     use windows::core::{HSTRING, PWSTR};
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
@@ -629,7 +629,7 @@ mod imp {
         root: PathBuf,
         pipe_name: &str,
         mut shutdown_rx: watch::Receiver<bool>,
-        ready_tx: Option<oneshot::Sender<()>>,
+        on_ready: Option<Box<dyn FnOnce() + Send>>,
     ) -> Result<()> {
         let manifest = load_manifest(&root).context("Failed to load service-manifest.json")?;
         let sddl = pipe_sddl_for_owner(manifest.owner_sid.as_deref());
@@ -653,8 +653,8 @@ mod imp {
 
         let mut server = create_secured_pipe(pipe_name, &sddl, true)?;
         info!("Qzyrium TUN Service listening on {}", pipe_name);
-        if let Some(tx) = ready_tx {
-            let _ = tx.send(());
+        if let Some(cb) = on_ready {
+            cb();
         }
 
         let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_IPC_CLIENTS));
@@ -728,9 +728,9 @@ mod imp {
 
     async fn run_ipc_loop(
         shutdown_rx: watch::Receiver<bool>,
-        ready_tx: Option<oneshot::Sender<()>>,
+        on_ready: Option<Box<dyn FnOnce() + Send>>,
     ) -> Result<()> {
-        run_ipc_server_with_ready(service_root_dir(), SERVICE_PIPE_NAME, shutdown_rx, ready_tx)
+        run_ipc_server_with_ready(service_root_dir(), SERVICE_PIPE_NAME, shutdown_rx, on_ready)
             .await
     }
 
@@ -817,18 +817,16 @@ mod imp {
             }
         };
 
-        let (ready_tx, ready_rx) = oneshot::channel::<()>();
-        // Only advertise SERVICE_RUNNING to SCM once manifest loading and initial pipe creation succeed.
-        rt.spawn(async move {
-            if ready_rx.await.is_ok() {
-                set_scm_state(
-                    SERVICE_RUNNING,
-                    SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
-                    0,
-                );
-            }
+        // Invoke set_scm_state(SERVICE_RUNNING) synchronously right after initial pipe creation
+        // so it can never race with set_scm_state(SERVICE_STOPPED) on an immediate stop.
+        let on_ready: Box<dyn FnOnce() + Send> = Box::new(|| {
+            set_scm_state(
+                SERVICE_RUNNING,
+                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
+                0,
+            );
         });
-        let exit_code = match rt.block_on(run_ipc_loop(rx, Some(ready_tx))) {
+        let exit_code = match rt.block_on(run_ipc_loop(rx, Some(on_ready))) {
             Ok(()) => 0,
             Err(e) => {
                 error!("Qzyrium TUN Service exited with error: {:#}", e);

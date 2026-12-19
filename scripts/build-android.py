@@ -163,10 +163,13 @@ def fetch_mihomo_android(
         for line in txt.splitlines():
             parts = line.strip().split()
             if len(parts) >= 2 and len(parts[0]) == 64:
-                checksums[parts[-1].lstrip("*")] = parts[0].lower()
+                fname = parts[-1].lstrip("*").removeprefix("./")
+                checksums[fname.lower()] = parts[0].lower()
 
     esc = re.escape(asset_prefix)
-    ver_pat = r"(?:v[\d.A-Za-z+-]+|alpha-[0-9A-Za-z._+-]+|beta-[0-9A-Za-z._+-]+)"
+    # Require `v<digits>.` for semver tags so `v2-`, `v3-`, `go1xx`, `compressed` never match as version tags
+    ver_pat = r"(?:v\d+\.[0-9A-Za-z._+-]+|alpha-[0-9A-Za-z._+-]+|beta-[0-9A-Za-z._+-]+)"
+    go_legacy_re = re.compile(r"-go1\d", re.IGNORECASE)
     patterns = {
         "arm64-v8a": re.compile(rf"^{esc}-android-arm64-v8-{ver_pat}\.gz$", re.IGNORECASE),
         "armeabi-v7a": re.compile(rf"^{esc}-android-armv7-{ver_pat}\.gz$", re.IGNORECASE),
@@ -176,11 +179,23 @@ def fetch_mihomo_android(
         ),
     }
 
+    def is_clean_variant(name: str) -> bool:
+        nl = name.lower()
+        return (
+            not go_legacy_re.search(nl)
+            and "-compressed-" not in nl
+            and "-v2-" not in nl
+            and "-v3-" not in nl
+        )
+
     for abi in abis:
         pat = patterns.get(abi)
         if not pat:
             continue
-        asset = next((a for a in assets if pat.match(a.get("name", ""))), None)
+        asset = next(
+            (a for a in assets if pat.match(a.get("name", "")) and is_clean_variant(a.get("name", ""))),
+            None,
+        )
         if not asset:
             # Relaxed fallback excluding go1xx, v2/v3 AVX, and UPX -compressed- variants
             prefix = {
@@ -194,10 +209,7 @@ def fetch_mihomo_android(
                     for a in assets
                     if a.get("name", "").lower().startswith(prefix)
                     and a.get("name", "").lower().endswith(".gz")
-                    and "-go1" not in a.get("name", "").lower()
-                    and "-v2-" not in a.get("name", "").lower()
-                    and "-v3-" not in a.get("name", "").lower()
-                    and "-compressed-" not in a.get("name", "").lower()
+                    and is_clean_variant(a.get("name", ""))
                 ),
                 None,
             )
@@ -207,7 +219,7 @@ def fetch_mihomo_android(
         name = asset["name"]
         print(f"Downloading {name} -> jniLibs/{abi}/libmihomo.so")
         raw = http_get_bytes(asset["browser_download_url"])
-        expected = asset.get("digest") or checksums.get(name)
+        expected = asset.get("digest") or checksums.get(name.lower())
         verify_sha256(raw, expected, name)
 
         dest_dir = JNI_LIBS / abi

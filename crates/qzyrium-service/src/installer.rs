@@ -194,7 +194,11 @@ mod imp {
         // 1. Stop running service so binaries unlock cleanly
         stop_existing_service(scm)?;
 
-        // 2. Create & lock admin-only directories (prevents non-admin tampering)
+        // 2. Create & lock admin-only directories (including parent C:\ProgramData\Qzyrium so
+        // a standard user who pre-created it cannot rename/replace the service directory).
+        if let Some(parent) = root.parent() {
+            lock_admin_only_dir(parent)?;
+        }
         lock_admin_only_dir(&root)?;
         lock_admin_only_dir(&run_dir)?;
 
@@ -305,7 +309,11 @@ mod imp {
             .context("OpenSCManagerW failed")?;
 
         stop_existing_service(scm)?;
+        if let Some(parent) = root.parent() {
+            lock_admin_only_dir(parent)?;
+        }
         lock_admin_only_dir(&root)?;
+        lock_admin_only_dir(&service_run_dir())?;
         let dst_mihomo = service_mihomo_path();
         copy_with_retry(source_mihomo, &dst_mihomo)?;
         write_service_manifest(&dst_mihomo, existing_manifest.and_then(|m| m.owner_sid))?;
