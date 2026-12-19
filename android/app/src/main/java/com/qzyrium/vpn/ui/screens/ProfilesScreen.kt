@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -34,6 +33,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.SubscriptionUsage
+import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.isHttpUrl
 import com.qzyrium.vpn.ui.QzyriumUiState
@@ -97,9 +98,77 @@ private val LAN_IMPORT_URL_REGEX = Regex(
     """^http://(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}):\d+/?(?:\?.*)?$""",
 )
 
+@Immutable
+private data class ProfilesUiSlice(
+    val isConnected: Boolean,
+    val profiles: List<ProfileItem>,
+    val activeProfileId: String?,
+    val importingProfile: Boolean,
+    val tvImportUrl: String?,
+    val pendingDeepLinkUrl: String?,
+    val pendingDeepLinkName: String?,
+    val mixedPort: Int,
+) {
+    val activeProfile: ProfileItem?
+        get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
+}
+
 @Composable
 fun ProfilesScreen(
     state: QzyriumUiState,
+    onSelectProfile: (String) -> Unit,
+    onRefreshProfile: (ProfileItem) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onReadProfileYaml: suspend (String) -> String,
+    onSaveProfileYaml: suspend (id: String, yaml: String) -> String?,
+    onImportUrl: (url: String, name: String?, sendHwid: Boolean) -> Unit,
+    onImportYaml: (name: String, yaml: String) -> Unit,
+    onDismissDeepLink: () -> Unit,
+    onStartTvImport: () -> Unit,
+    onStopTvImport: () -> Unit,
+) {
+    // Isolate ProfilesScreenContent from 1-second VPN traffic/connection/log ticks in QzyriumUiState.
+    val isConnected = state.vpn.state == VpnConnectionState.CONNECTED
+    val slice = remember(
+        isConnected,
+        state.profiles,
+        state.activeProfileId,
+        state.importingProfile,
+        state.tvImportUrl,
+        state.pendingDeepLinkUrl,
+        state.pendingDeepLinkName,
+        state.settings.mixedPort,
+    ) {
+        ProfilesUiSlice(
+            isConnected = isConnected,
+            profiles = state.profiles,
+            activeProfileId = state.activeProfileId,
+            importingProfile = state.importingProfile,
+            tvImportUrl = state.tvImportUrl,
+            pendingDeepLinkUrl = state.pendingDeepLinkUrl,
+            pendingDeepLinkName = state.pendingDeepLinkName,
+            mixedPort = state.settings.mixedPort,
+        )
+    }
+
+    ProfilesScreenContent(
+        slice = slice,
+        onSelectProfile = onSelectProfile,
+        onRefreshProfile = onRefreshProfile,
+        onDeleteProfile = onDeleteProfile,
+        onReadProfileYaml = onReadProfileYaml,
+        onSaveProfileYaml = onSaveProfileYaml,
+        onImportUrl = onImportUrl,
+        onImportYaml = onImportYaml,
+        onDismissDeepLink = onDismissDeepLink,
+        onStartTvImport = onStartTvImport,
+        onStopTvImport = onStopTvImport,
+    )
+}
+
+@Composable
+private fun ProfilesScreenContent(
+    slice: ProfilesUiSlice,
     onSelectProfile: (String) -> Unit,
     onRefreshProfile: (ProfileItem) -> Unit,
     onDeleteProfile: (String) -> Unit,
@@ -135,17 +204,18 @@ fun ProfilesScreen(
     var yamlInput by remember { mutableStateOf("") }
     var sendHwid by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.pendingDeepLinkUrl) {
-        val dl = state.pendingDeepLinkUrl
+    LaunchedEffect(slice.pendingDeepLinkUrl) {
+        val dl = slice.pendingDeepLinkUrl
         if (!dl.isNullOrBlank()) {
             urlInput = dl
-            nameInput = state.pendingDeepLinkName.orEmpty()
+            nameInput = slice.pendingDeepLinkName.orEmpty()
             isLocalYamlMode = false
             showAddDialog = true
         }
     }
 
-    val subtitle = trCount(state.profiles.size, "профиль", "профиля", "профилей", "profile", "profiles")
+    val activeProfileId = slice.activeProfile?.id
+    val subtitle = trCount(slice.profiles.size, "профиль", "профиля", "профилей", "profile", "profiles")
 
     Column(
         modifier = Modifier
@@ -179,9 +249,9 @@ fun ProfilesScreen(
                     QzyriumIconButton(
                         icon = Icons.Rounded.QrCode2,
                         contentDescription = "Wi-Fi",
-                        active = state.tvImportUrl != null,
+                        active = slice.tvImportUrl != null,
                         onClick = {
-                            if (state.tvImportUrl == null) onStartTvImport() else onStopTvImport()
+                            if (slice.tvImportUrl == null) onStartTvImport() else onStopTvImport()
                         },
                     )
                 } else {
@@ -196,14 +266,14 @@ fun ProfilesScreen(
                     QzyriumFocusableChip(
                         label = tr("Wi-Fi импорт", "Wi-Fi Import"),
                         icon = Icons.Rounded.QrCode2,
-                        active = state.tvImportUrl != null,
+                        active = slice.tvImportUrl != null,
                         onClick = {
-                            if (state.tvImportUrl == null) onStartTvImport() else onStopTvImport()
+                            if (slice.tvImportUrl == null) onStartTvImport() else onStopTvImport()
                         },
                     )
                 }
                 QzyriumFocusableChip(
-                    label = if (state.importingProfile) tr("Загрузка…", "Importing…") else tr("Добавить", "Add"),
+                    label = if (slice.importingProfile) tr("Загрузка…", "Importing…") else tr("Добавить", "Add"),
                     icon = Icons.Rounded.Add,
                     active = true,
                     onClick = { showAddDialog = true },
@@ -217,8 +287,8 @@ fun ProfilesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Android TV & LAN QR Web Import Card (scrollable with the list so phones never lose list space)
-            state.tvImportUrl?.let { lanUrl ->
-                item(key = "tv-web-import-card") {
+            slice.tvImportUrl?.let { lanUrl ->
+                item(key = "tv-web-import-card", contentType = "tv-web-import-card") {
                     QzyriumFocusableCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp, contentPadding = 16.dp) {
                         if (isPhone) {
                             Column(
@@ -294,8 +364,8 @@ fun ProfilesScreen(
                 }
             }
 
-            if (state.profiles.isEmpty()) {
-                item(key = "profiles-empty") {
+            if (slice.profiles.isEmpty()) {
+                item(key = "profiles-empty", contentType = "profiles-empty") {
                     QzyriumEmptyState(
                         icon = Icons.Rounded.Description,
                         title = tr("Нет профилей", "No profiles yet"),
@@ -306,13 +376,17 @@ fun ProfilesScreen(
                     )
                 }
             } else {
-                items(state.profiles, key = { it.id }) { profile ->
-                    val isActive = profile.id == state.activeProfile?.id
+                items(
+                    items = slice.profiles,
+                    key = { it.id },
+                    contentType = { "profile-card" },
+                ) { profile ->
+                    val isActive = profile.id == activeProfileId
                     CleanProfileCard(
                         profile = profile,
                         isActive = isActive,
                         isTv = isTv,
-                        isBusy = state.importingProfile,
+                        isBusy = slice.importingProfile,
                         onSelect = { onSelectProfile(profile.id) },
                         onRefresh = { onRefreshProfile(profile) },
                         onEditYaml = {
@@ -333,7 +407,7 @@ fun ProfilesScreen(
 
     // Android TV D-pad Profile Actions Modal
     tvActionsProfile?.let { prof ->
-        val isActive = prof.id == state.activeProfile?.id
+        val isActive = prof.id == activeProfileId
         QzyriumModalDialog(
             title = prof.name,
             onDismiss = { tvActionsProfile = null },

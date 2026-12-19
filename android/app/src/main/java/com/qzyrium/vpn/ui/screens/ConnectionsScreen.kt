@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.data.ConnectionEntry
+import com.qzyrium.vpn.data.ProxyGroup
+import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
@@ -48,9 +52,58 @@ import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 
+private val ConnectionsListShape = RoundedCornerShape(14.dp)
+
+@Immutable
+private data class ConnectionsUiSlice(
+    val isConnected: Boolean,
+    val connections: List<ConnectionEntry>,
+    val connectionsDownloadTotal: Long,
+    val connectionsUploadTotal: Long,
+    val proxyGroups: List<ProxyGroup>,
+    val routingMode: RoutingMode,
+)
+
 @Composable
 fun ConnectionsScreen(
     state: QzyriumUiState,
+    onRefresh: () -> Unit,
+    onCloseConnection: (String) -> Unit,
+    onCloseAll: () -> Unit,
+    onAddQuickRule: (action: String, ruleType: String, payload: String, target: String) -> Boolean,
+) {
+    // Isolate ConnectionsScreenContent from unrelated 1-second VPN traffic/log ticks in QzyriumUiState.
+    val isConnected = state.vpn.state == VpnConnectionState.CONNECTED
+    val slice = remember(
+        isConnected,
+        state.connections,
+        state.connectionsDownloadTotal,
+        state.connectionsUploadTotal,
+        state.proxyGroups,
+        state.settings.mode,
+    ) {
+        ConnectionsUiSlice(
+            isConnected = isConnected,
+            connections = state.connections,
+            connectionsDownloadTotal = state.connectionsDownloadTotal,
+            connectionsUploadTotal = state.connectionsUploadTotal,
+            proxyGroups = state.proxyGroups,
+            routingMode = state.settings.mode,
+        )
+    }
+
+    ConnectionsScreenContent(
+        slice = slice,
+        onRefresh = onRefresh,
+        onCloseConnection = onCloseConnection,
+        onCloseAll = onCloseAll,
+        onAddQuickRule = onAddQuickRule,
+    )
+}
+
+@Composable
+private fun ConnectionsScreenContent(
+    slice: ConnectionsUiSlice,
     onRefresh: () -> Unit,
     onCloseConnection: (String) -> Unit,
     onCloseAll: () -> Unit,
@@ -66,7 +119,11 @@ fun ConnectionsScreen(
     var quickRuleAction by remember { mutableStateOf(RuleActionChoice.DIRECT) }
     var showConfirmCloseAll by remember { mutableStateOf(false) }
 
-    val primaryProxyTarget = remember(state.proxyGroups) { state.primaryProxyTarget }
+    val primaryProxyTarget = remember(slice.proxyGroups) {
+        slice.proxyGroups.firstOrNull { g ->
+            !g.hidden && g.name != "DIRECT" && g.name != "REJECT" && g.name != "GLOBAL"
+        }?.name ?: "PROXY"
+    }
 
     val protoFilter = when (protoIdx) {
         1 -> "tcp"
@@ -74,9 +131,9 @@ fun ConnectionsScreen(
         else -> "all"
     }
 
-    val filtered = remember(state.connections, query, protoFilter) {
+    val filtered = remember(slice.connections, query, protoFilter) {
         val q = query.trim().lowercase()
-        state.connections.filter { conn ->
+        slice.connections.filter { conn ->
             val protoOk = protoFilter == "all" || conn.network.equals(protoFilter, ignoreCase = true)
             val textOk = q.isEmpty() ||
                 conn.host.lowercase().contains(q) ||
@@ -100,7 +157,7 @@ fun ConnectionsScreen(
         ) {
             if (isPhone) {
                 Text(
-                    text = "${filtered.size} · ↓ ${formatBytes(state.connectionsDownloadTotal)}  ↑ ${formatBytes(state.connectionsUploadTotal)}",
+                    text = "${filtered.size} · ↓ ${formatBytes(slice.connectionsDownloadTotal)}  ↑ ${formatBytes(slice.connectionsUploadTotal)}",
                     fontSize = 14.sp,
                     fontFamily = FontFamily.Monospace,
                     color = c.mutedForeground,
@@ -111,7 +168,7 @@ fun ConnectionsScreen(
             } else {
                 SectionTitle(
                     title = tr("Подключения", "Connections"),
-                    subtitle = "${filtered.size} · ↓ ${formatBytes(state.connectionsDownloadTotal)}  ↑ ${formatBytes(state.connectionsUploadTotal)}",
+                    subtitle = "${filtered.size} · ↓ ${formatBytes(slice.connectionsDownloadTotal)}  ↑ ${formatBytes(slice.connectionsUploadTotal)}",
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
             }
@@ -124,14 +181,14 @@ fun ConnectionsScreen(
                 QzyriumIconButton(
                     icon = Icons.Rounded.DeleteSweep,
                     contentDescription = tr("Закрыть все", "Close All"),
-                    tint = if (state.connections.isNotEmpty()) c.destructive else c.mutedForeground.copy(alpha = 0.4f),
-                    enabled = isTv || state.connections.isNotEmpty(),
-                    onClick = { if (state.connections.isNotEmpty()) showConfirmCloseAll = true },
+                    tint = if (slice.connections.isNotEmpty()) c.destructive else c.mutedForeground.copy(alpha = 0.4f),
+                    enabled = isTv || slice.connections.isNotEmpty(),
+                    onClick = { if (slice.connections.isNotEmpty()) showConfirmCloseAll = true },
                 )
             }
         }
 
-        if (!isTv && state.connections.isNotEmpty()) {
+        if (!isTv && slice.connections.isNotEmpty()) {
             QzyriumSearchBar(
                 value = query,
                 onValueChange = { query = it },
@@ -148,7 +205,7 @@ fun ConnectionsScreen(
         )
 
         if (filtered.isEmpty()) {
-            val hasUnfiltered = state.connections.isNotEmpty()
+            val hasUnfiltered = slice.connections.isNotEmpty()
             QzyriumEmptyState(
                 icon = Icons.Rounded.Hub,
                 title = if (hasUnfiltered) {
@@ -169,12 +226,16 @@ fun ConnectionsScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(ConnectionsListShape)
                     .background(c.card),
                 contentPadding = PaddingValues(vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                itemsIndexed(filtered, key = { idx, conn -> "${conn.id}:$idx" }) { _, conn ->
+                itemsIndexed(
+                    items = filtered,
+                    key = { idx, conn -> "${conn.id}:$idx" },
+                    contentType = { _, _ -> "connection-row" },
+                ) { _, conn ->
                     val endpoint = if (conn.destinationPort.isNotBlank()) "${conn.host}:${conn.destinationPort}" else conn.host
                     val chainText = remember(conn.chains, conn.network) {
                         "${conn.network.uppercase()} · ${conn.chains.reversed().joinToString(" → ")}"
@@ -243,8 +304,8 @@ fun ConnectionsScreen(
         ) {
             Text(
                 text = tr(
-                    "Все текущие активные сессии (${state.connections.size}) будут разорваны.",
-                    "All ${state.connections.size} active connections will be terminated.",
+                    "Все текущие активные сессии (${slice.connections.size}) будут разорваны.",
+                    "All ${slice.connections.size} active connections will be terminated.",
                 ),
                 fontSize = 15.sp,
                 color = c.mutedForeground,

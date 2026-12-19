@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +27,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -34,6 +37,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.ParsedMihomoLog
+import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
@@ -42,13 +47,78 @@ import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.QzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
 
+private val LogsListShape = RoundedCornerShape(14.dp)
+
+@Immutable
+private data class LogsUiSlice(
+    val logs: List<LogEntry>,
+    val logsPaused: Boolean,
+)
+
+@Immutable
+private data class PreparedLogRow(
+    val id: Long,
+    val time: String,
+    val levelBadge: String,
+    val levelColor: Color,
+    val highlightedPayload: AnnotatedString,
+)
+
+private fun buildHighlightedLogPayload(
+    parsed: ParsedMihomoLog,
+    rawPayload: String,
+    c: QzyriumColors,
+): AnnotatedString = buildAnnotatedString {
+    if (parsed.parts.isEmpty()) {
+        append(parsed.message.ifEmpty { rawPayload })
+    } else {
+        for (part in parsed.parts) {
+            if (part.text.isEmpty()) continue
+            val partColor = when (part.kind) {
+                "source" -> c.logInfo
+                "arrow" -> c.mutedForeground
+                "destination" -> c.logDestination
+                "rule" -> c.logRule
+                "proxy" -> c.logProxy
+                "node" -> c.logNode
+                else -> c.foreground
+            }
+            withStyle(SpanStyle(color = partColor)) {
+                append(part.text)
+            }
+        }
+    }
+}
+
 @Composable
 fun LogsScreen(
     state: QzyriumUiState,
+    onTogglePause: () -> Unit,
+    onClear: () -> Unit,
+) {
+    // Isolate LogsScreenContent from 1-second VPN traffic/connection ticks in QzyriumUiState.
+    val slice = remember(state.logs, state.logsPaused) {
+        LogsUiSlice(
+            logs = state.logs,
+            logsPaused = state.logsPaused,
+        )
+    }
+
+    LogsScreenContent(
+        slice = slice,
+        onTogglePause = onTogglePause,
+        onClear = onClear,
+    )
+}
+
+@Composable
+private fun LogsScreenContent(
+    slice: LogsUiSlice,
     onTogglePause: () -> Unit,
     onClear: () -> Unit,
 ) {
@@ -66,17 +136,56 @@ fun LogsScreen(
         else -> "all"
     }
 
-    val filtered = remember(state.logs, levelFilter) {
-        val base = if (levelFilter == "all") {
-            state.logs
-        } else {
-            state.logs.filter { it.level.equals(levelFilter, ignoreCase = true) }
+    // Cache JNI-parsed lines & styled payloads by LogEntry.id so scrolling never invokes NativeCore.
+    val parseCache = remember { HashMap<Long, ParsedMihomoLog>() }
+    val annotatedCache = remember(c) { HashMap<Long, AnnotatedString>() }
+
+    val preparedLogs = remember(slice.logs, levelFilter, c) {
+        if (slice.logs.isEmpty()) {
+            parseCache.clear()
+            annotatedCache.clear()
+            return@remember emptyList<PreparedLogRow>()
         }
-        base.asReversed()
+        if (parseCache.size > slice.logs.size + 256) {
+            val activeIds = slice.logs.mapTo(HashSet(slice.logs.size)) { it.id }
+            parseCache.keys.retainAll(activeIds)
+            annotatedCache.keys.retainAll(activeIds)
+        }
+        val base = if (levelFilter == "all") {
+            slice.logs
+        } else {
+            slice.logs.filter { it.level.equals(levelFilter, ignoreCase = true) }
+        }
+        val result = ArrayList<PreparedLogRow>(base.size)
+        for (i in base.lastIndex downTo 0) {
+            val entry = base[i]
+            val parsed = parseCache.getOrPut(entry.id) {
+                NativeCore.safeParseMihomoLogLine(entry.payload)
+            }
+            val highlighted = annotatedCache.getOrPut(entry.id) {
+                buildHighlightedLogPayload(parsed, entry.payload, c)
+            }
+            val (lvlBadge, lvlColor) = when (entry.level.lowercase()) {
+                "error" -> "ERROR" to c.logError
+                "warning" -> "WARN" to c.logWarning
+                "debug" -> "DEBUG" to c.logDebug
+                else -> "INFO" to c.logInfo
+            }
+            result.add(
+                PreparedLogRow(
+                    id = entry.id,
+                    time = entry.time,
+                    levelBadge = lvlBadge,
+                    levelColor = lvlColor,
+                    highlightedPayload = highlighted,
+                ),
+            )
+        }
+        result
     }
 
-    val countText = trCount(filtered.size, "запись", "записи", "записей", "entry", "entries")
-    val pausedSuffix = if (state.logsPaused) " · ${tr("пауза", "paused")}" else ""
+    val countText = trCount(preparedLogs.size, "запись", "записи", "записей", "entry", "entries")
+    val pausedSuffix = if (slice.logsPaused) " · ${tr("пауза", "paused")}" else ""
     val subtitleText = "$countText$pausedSuffix"
 
     val allLabel = tr("Все", "All")
@@ -109,17 +218,17 @@ fun LogsScreen(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 QzyriumIconButton(
-                    icon = if (state.logsPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                    contentDescription = if (state.logsPaused) tr("Продолжить", "Resume") else tr("Пауза", "Pause"),
-                    active = state.logsPaused,
+                    icon = if (slice.logsPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    contentDescription = if (slice.logsPaused) tr("Продолжить", "Resume") else tr("Пауза", "Pause"),
+                    active = slice.logsPaused,
                     onClick = onTogglePause,
                 )
                 QzyriumIconButton(
                     icon = Icons.Rounded.DeleteSweep,
                     contentDescription = tr("Очистить", "Clear"),
-                    tint = if (state.logs.isNotEmpty()) c.mutedForeground else c.mutedForeground.copy(alpha = 0.4f),
-                    enabled = isTv || state.logs.isNotEmpty(),
-                    onClick = { if (state.logs.isNotEmpty()) onClear() },
+                    tint = if (slice.logs.isNotEmpty()) c.mutedForeground else c.mutedForeground.copy(alpha = 0.4f),
+                    enabled = isTv || slice.logs.isNotEmpty(),
+                    onClick = { if (slice.logs.isNotEmpty()) onClear() },
                 )
             }
         }
@@ -130,8 +239,8 @@ fun LogsScreen(
             onSelect = { levelIdx = it },
         )
 
-        if (filtered.isEmpty()) {
-            val hasUnfiltered = state.logs.isNotEmpty()
+        if (preparedLogs.isEmpty()) {
+            val hasUnfiltered = slice.logs.isNotEmpty()
             QzyriumEmptyState(
                 icon = Icons.Rounded.Terminal,
                 title = if (hasUnfiltered) tr("Совпадений не найдено", "No matches") else tr("Логи пусты", "No log entries"),
@@ -146,18 +255,16 @@ fun LogsScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(LogsListShape)
                         .background(c.card),
                     contentPadding = PaddingValues(vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    itemsIndexed(filtered, key = { _, e -> e.id }) { _, entry ->
-                        val (lvlBadge, lvlColor) = when (entry.level.lowercase()) {
-                            "error" -> "ERROR" to c.logError
-                            "warning" -> "WARN" to c.logWarning
-                            "debug" -> "DEBUG" to c.logDebug
-                            else -> "INFO" to c.logInfo
-                        }
+                    items(
+                        items = preparedLogs,
+                        key = { it.id },
+                        contentType = { "log-row" },
+                    ) { row ->
                         Row(
                             modifier = Modifier
                                 .tvFocusableListRow(
@@ -170,46 +277,20 @@ fun LogsScreen(
                             verticalAlignment = Alignment.Top,
                         ) {
                             Text(
-                                text = entry.time,
+                                text = row.time,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 13.sp,
                                 color = c.mutedForeground,
                             )
                             Text(
-                                text = lvlBadge,
+                                text = row.levelBadge,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = lvlColor,
+                                color = row.levelColor,
                             )
-                            val parsed = remember(entry.payload) {
-                                NativeCore.safeParseMihomoLogLine(entry.payload)
-                            }
-                            val highlightedPayload = remember(parsed, c) {
-                                buildAnnotatedString {
-                                    if (parsed.parts.isEmpty()) {
-                                        append(parsed.message.ifEmpty { entry.payload })
-                                    } else {
-                                        for (part in parsed.parts) {
-                                            if (part.text.isEmpty()) continue
-                                            val partColor = when (part.kind) {
-                                                "source" -> c.logInfo
-                                                "arrow" -> c.mutedForeground
-                                                "destination" -> c.logDestination
-                                                "rule" -> c.logRule
-                                                "proxy" -> c.logProxy
-                                                "node" -> c.logNode
-                                                else -> c.foreground
-                                            }
-                                            withStyle(SpanStyle(color = partColor)) {
-                                                append(part.text)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
                             Text(
-                                text = highlightedPayload,
+                                text = row.highlightedPayload,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 13.sp,
                                 lineHeight = 18.sp,

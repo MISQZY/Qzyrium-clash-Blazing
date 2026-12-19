@@ -51,6 +51,8 @@ import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tr
 
+private val LiveRulesListShape = RoundedCornerShape(14.dp)
+
 internal enum class RuleActionChoice {
     VPN,
     DIRECT,
@@ -111,21 +113,21 @@ internal fun SplitTunnelModeSelector(
             modifier = modifier,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            item(key = "split-off") {
+            item(key = "split-off", contentType = "split-chip") {
                 QzyriumFocusableChip(
                     label = tr("Выкл", "Off"),
                     active = mode == SplitTunnelMode.DISABLED,
                     onClick = { onSelect(SplitTunnelMode.DISABLED) },
                 )
             }
-            item(key = "split-bypass") {
+            item(key = "split-bypass", contentType = "split-chip") {
                 QzyriumFocusableChip(
                     label = tr("Исключить", "Bypass"),
                     active = mode == SplitTunnelMode.BYPASS_SELECTED,
                     onClick = { onSelect(SplitTunnelMode.BYPASS_SELECTED) },
                 )
             }
-            item(key = "split-only") {
+            item(key = "split-only", contentType = "split-chip") {
                 QzyriumFocusableChip(
                     label = tr("Только выбранные", "Proxy Only"),
                     active = mode == SplitTunnelMode.PROXY_ONLY_SELECTED,
@@ -291,16 +293,25 @@ internal fun LiveRulesInspectorTab(
     isTv: Boolean,
 ) {
     val c = LocalQzyriumColors.current
-    val filteredLiveRules = remember(liveRules, liveSearch) {
+    val (filteredLiveRules, totalMatching) = remember(liveRules, liveSearch) {
         val q = liveSearch.trim().lowercase()
-        val base = if (q.isEmpty()) liveRules else {
-            liveRules.filter { r ->
-                r.payload.lowercase().contains(q) ||
+        if (q.isEmpty()) {
+            liveRules.take(250) to liveRules.size
+        } else {
+            val matched = ArrayList<RuleEntry>(minOf(liveRules.size, 250))
+            var count = 0
+            for (r in liveRules) {
+                if (
+                    r.payload.lowercase().contains(q) ||
                     r.proxy.lowercase().contains(q) ||
                     r.type.lowercase().contains(q)
+                ) {
+                    if (matched.size < 250) matched.add(r)
+                    count++
+                }
             }
+            matched to count
         }
-        base.take(250)
     }
 
     if (!isTv && liveRules.isNotEmpty()) {
@@ -325,26 +336,17 @@ internal fun LiveRulesInspectorTab(
             },
         )
     } else {
-        val totalMatching = remember(liveRules, liveSearch) {
-            val q = liveSearch.trim().lowercase()
-            if (q.isEmpty()) liveRules.size else {
-                liveRules.count { r ->
-                    r.payload.lowercase().contains(q) ||
-                        r.proxy.lowercase().contains(q) ||
-                        r.type.lowercase().contains(q)
-                }
-            }
-        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(LiveRulesListShape)
                 .background(c.card),
             contentPadding = PaddingValues(vertical = 4.dp),
         ) {
             itemsIndexed(
                 items = filteredLiveRules,
                 key = { idx, r -> "$idx:${r.type}:${r.payload}:${r.proxy}" },
+                contentType = { _, _ -> "live-rule-row" },
             ) { _, r ->
                 Row(
                     modifier = Modifier
@@ -381,7 +383,7 @@ internal fun LiveRulesInspectorTab(
                 }
             }
             if (totalMatching > filteredLiveRules.size) {
-                item(key = "live-rules-truncated") {
+                item(key = "live-rules-truncated", contentType = "live-rules-truncated") {
                     Text(
                         text = tr(
                             "Показаны первые ${filteredLiveRules.size} из $totalMatching правил",

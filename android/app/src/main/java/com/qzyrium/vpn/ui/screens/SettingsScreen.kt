@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -12,13 +13,40 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.qzyrium.vpn.BuildConfig
+import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.data.CustomThemePack
+import com.qzyrium.vpn.data.ProfileItem
+import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.SplitTunnelMode
+import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.vpn.HevTunBridge
+
+@Immutable
+private data class SettingsUiSlice(
+    val vpnState: VpnConnectionState,
+    val vpnError: String?,
+    val settings: AppSettings,
+    val customThemes: List<CustomThemePack>,
+    val activeProfile: ProfileItem?,
+    val downloadingGeoTarget: String?,
+    val coreVersion: String,
+    val mihomoVersion: String?,
+    val checkingAppUpdate: Boolean,
+    val downloadingAppUpdate: Boolean,
+    val appUpdateDownloadProgress: Int?,
+    val appUpdateVersion: String?,
+    val appUpdateUrl: String?,
+    val appUpdateNotes: String?,
+    val proxyGroups: List<ProxyGroup>,
+    val hasInstalledApps: Boolean,
+) {
+    val downloadingGeo: Boolean get() = downloadingGeoTarget != null
+}
 
 /**
  * Settings Hub ported 1-to-1 from Desktop `crates/qzyrium-gpui/src/pages/settings.rs`:
@@ -56,12 +84,122 @@ fun SettingsScreen(
     onCheckAppUpdate: () -> Unit,
     onDownloadAppUpdate: () -> Unit,
 ) {
+    var showAppPicker by remember { mutableStateOf(false) }
+
+    // Isolate SettingsScreenContent from 1-second VPN traffic/connection/log ticks in QzyriumUiState.
+    val activeProfile = state.activeProfile
+    val hasInstalledApps = state.installedApps.isNotEmpty()
+    val slice = remember(
+        state.vpn.state,
+        state.vpn.errorMessage,
+        state.settings,
+        state.customThemes,
+        activeProfile,
+        state.downloadingGeoTarget,
+        state.coreVersion,
+        state.mihomoVersion,
+        state.checkingAppUpdate,
+        state.downloadingAppUpdate,
+        state.appUpdateDownloadProgress,
+        state.appUpdateVersion,
+        state.appUpdateUrl,
+        state.appUpdateNotes,
+        state.proxyGroups,
+        hasInstalledApps,
+    ) {
+        SettingsUiSlice(
+            vpnState = state.vpn.state,
+            vpnError = state.vpn.errorMessage,
+            settings = state.settings,
+            customThemes = state.customThemes,
+            activeProfile = activeProfile,
+            downloadingGeoTarget = state.downloadingGeoTarget,
+            coreVersion = state.coreVersion,
+            mihomoVersion = state.mihomoVersion,
+            checkingAppUpdate = state.checkingAppUpdate,
+            downloadingAppUpdate = state.downloadingAppUpdate,
+            appUpdateDownloadProgress = state.appUpdateDownloadProgress,
+            appUpdateVersion = state.appUpdateVersion,
+            appUpdateUrl = state.appUpdateUrl,
+            appUpdateNotes = state.appUpdateNotes,
+            proxyGroups = state.proxyGroups,
+            hasInstalledApps = hasInstalledApps,
+        )
+    }
+
+    SettingsScreenContent(
+        slice = slice,
+        onSetLanguage = onSetLanguage,
+        onSelectThemeId = onSelectThemeId,
+        onSelectAppIcon = onSelectAppIcon,
+        onImportThemeJson = onImportThemeJson,
+        onImportThemeFile = onImportThemeFile,
+        onExportThemeTemplate = onExportThemeTemplate,
+        onDeleteCustomTheme = onDeleteCustomTheme,
+        onSetTun = onSetTun,
+        onSetIpv6 = onSetIpv6,
+        onSetAllowLan = onSetAllowLan,
+        onSetAutoConnectBoot = onSetAutoConnectBoot,
+        onSetTvOverscan = onSetTvOverscan,
+        onSetSplitMode = onSetSplitMode,
+        onLoadInstalledApps = onLoadInstalledApps,
+        onSetDnsOverride = onSetDnsOverride,
+        onSetDnsFakeIp = onSetDnsFakeIp,
+        onSetSnifferOverride = onSetSnifferOverride,
+        onSetSnifferEnabled = onSetSnifferEnabled,
+        onSaveNetworkPorts = onSaveNetworkPorts,
+        onDownloadGeo = onDownloadGeo,
+        onExportBackup = onExportBackup,
+        onImportBackup = onImportBackup,
+        onCheckAppUpdate = onCheckAppUpdate,
+        onDownloadAppUpdate = onDownloadAppUpdate,
+        onOpenAppPicker = { showAppPicker = true },
+    )
+
+    if (showAppPicker && state.settings.splitTunnelMode != SplitTunnelMode.DISABLED) {
+        SplitTunnelAppsDialog(
+            state = state,
+            onTogglePackage = onToggleSplitPackage,
+            onReloadApps = onLoadInstalledApps,
+            onDismiss = { showAppPicker = false },
+        )
+    }
+}
+
+@Composable
+private fun SettingsScreenContent(
+    slice: SettingsUiSlice,
+    onSetLanguage: (String) -> Unit,
+    onSelectThemeId: (String) -> Unit,
+    onSelectAppIcon: (String) -> Unit,
+    onImportThemeJson: (String) -> Unit,
+    onImportThemeFile: () -> Unit,
+    onExportThemeTemplate: () -> Unit,
+    onDeleteCustomTheme: (String) -> Unit,
+    onSetTun: (Boolean) -> Unit,
+    onSetIpv6: (Boolean) -> Unit,
+    onSetAllowLan: (Boolean) -> Unit,
+    onSetAutoConnectBoot: (Boolean) -> Unit,
+    onSetTvOverscan: (Boolean) -> Unit,
+    onSetSplitMode: (SplitTunnelMode) -> Unit,
+    onLoadInstalledApps: () -> Unit,
+    onSetDnsOverride: (Boolean) -> Unit,
+    onSetDnsFakeIp: (Boolean) -> Unit,
+    onSetSnifferOverride: (Boolean) -> Unit,
+    onSetSnifferEnabled: (Boolean) -> Unit,
+    onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
+    onDownloadGeo: (String) -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onCheckAppUpdate: () -> Unit,
+    onDownloadAppUpdate: () -> Unit,
+    onOpenAppPicker: () -> Unit,
+) {
     val deviceClass = LocalDeviceClass.current
     val isTv = deviceClass == UiDeviceClass.TV
-    val s = state.settings
+    val s = slice.settings
     val hevAvailable = remember { HevTunBridge.isLibraryAvailable() }
 
-    var showAppPicker by remember { mutableStateOf(false) }
     var customThemesExpanded by remember { mutableStateOf(false) }
     var networkExpanded by remember { mutableStateOf(false) }
     var dnsSnifferExpanded by remember { mutableStateOf(false) }
@@ -76,6 +214,14 @@ fun SettingsScreen(
     var delayUrlText by remember(s.delayTestUrl) { mutableStateOf(s.delayTestUrl) }
     var uaText by remember(s.userAgent) { mutableStateOf(s.userAgent) }
 
+    val mihomoCardState = remember(s, slice.coreVersion, slice.mihomoVersion) {
+        QzyriumUiState(
+            settings = s,
+            coreVersion = slice.coreVersion,
+            mihomoVersion = slice.mihomoVersion,
+        )
+    }
+
     val languageOptions = remember {
         listOf("ru" to "Русский", "en" to "English")
     }
@@ -83,12 +229,12 @@ fun SettingsScreen(
     val darkLbl = tr("Тёмная", "Dark")
     val lightLbl = tr("Светлая", "Light")
     val systemLbl = tr("Системная", "System")
-    val themeOptions = remember(state.customThemes, darkLbl, lightLbl, systemLbl) {
+    val themeOptions = remember(slice.customThemes, darkLbl, lightLbl, systemLbl) {
         buildList {
             add("dark" to darkLbl)
             add("light" to lightLbl)
             add("system" to systemLbl)
-            for (pack in state.customThemes) {
+            for (pack in slice.customThemes) {
                 add(pack.id to pack.name)
             }
         }
@@ -100,19 +246,19 @@ fun SettingsScreen(
             .padding(horizontal = if (isTv) 24.dp else 14.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(key = "settings-title") {
+        item(key = "settings-title", contentType = "settings-title") {
             SectionTitle(title = tr("Настройки", "Settings"))
         }
 
         // 0. App Version Banner (clean for everyday users; technical core details live in the collapsible Core group below)
-        item(key = "settings-version") {
+        item(key = "settings-version", contentType = "settings-version") {
             AppVersionBannerCard(
                 appVersion = BuildConfig.VERSION_NAME,
-                checking = state.checkingAppUpdate,
-                downloading = state.downloadingAppUpdate,
-                downloadProgress = state.appUpdateDownloadProgress,
-                updateVersion = state.appUpdateVersion,
-                updateUrl = state.appUpdateUrl,
+                checking = slice.checkingAppUpdate,
+                downloading = slice.downloadingAppUpdate,
+                downloadProgress = slice.appUpdateDownloadProgress,
+                updateVersion = slice.appUpdateVersion,
+                updateUrl = slice.appUpdateUrl,
                 onOpenWhatsNew = { showWhatsNewDialog = true },
                 onCheckUpdate = onCheckAppUpdate,
                 onDownloadUpdate = onDownloadAppUpdate,
@@ -120,10 +266,10 @@ fun SettingsScreen(
         }
 
         // 1. Interface Card (always expanded like Desktop `interface` group)
-        item(key = "settings-interface") {
+        item(key = "settings-interface", contentType = "settings-interface") {
             SettingsInterfaceCard(
                 settings = s,
-                customThemes = state.customThemes,
+                customThemes = slice.customThemes,
                 isTv = isTv,
                 customThemesExpanded = customThemesExpanded,
                 onToggleCustomThemesExpanded = { customThemesExpanded = !customThemesExpanded },
@@ -140,7 +286,7 @@ fun SettingsScreen(
         }
 
         // 2. Startup Card (always expanded like Desktop `startup` group)
-        item(key = "settings-startup") {
+        item(key = "settings-startup", contentType = "settings-startup") {
             SettingsStartupCard(
                 settings = s,
                 isTv = isTv,
@@ -150,15 +296,15 @@ fun SettingsScreen(
         }
 
         // 3. Split Tunneling (everyday user feature)
-        item(key = "settings-split-tunnel") {
+        item(key = "settings-split-tunnel", contentType = "settings-split-tunnel") {
             SettingsSplitTunnelCard(
                 settings = s,
                 onSetSplitMode = onSetSplitMode,
                 onOpenAppPicker = {
-                    if (state.installedApps.isEmpty()) {
+                    if (!slice.hasInstalledApps) {
                         onLoadInstalledApps()
                     }
-                    showAppPicker = true
+                    onOpenAppPicker()
                 },
             )
         }
@@ -166,7 +312,7 @@ fun SettingsScreen(
         // --- Collapsible Technical Groups (collapsed by default like Desktop `settings.rs`) ---
 
         // 4. Collapsible: Connection Mode & Network
-        item(key = "settings-network-collapsible") {
+        item(key = "settings-network-collapsible", contentType = "settings-network") {
             SettingsNetworkCard(
                 settings = s,
                 expanded = networkExpanded,
@@ -178,7 +324,7 @@ fun SettingsScreen(
         }
 
         // 5. Collapsible: DNS & Sniffer
-        item(key = "settings-dns-sniffer") {
+        item(key = "settings-dns-sniffer", contentType = "settings-dns-sniffer") {
             SettingsDnsSnifferCard(
                 settings = s,
                 expanded = dnsSnifferExpanded,
@@ -191,9 +337,9 @@ fun SettingsScreen(
         }
 
         // 6. Collapsible: Mihomo Core Info, Ports & Latency Test
-        item(key = "settings-ports") {
+        item(key = "settings-ports", contentType = "settings-ports") {
             SettingsMihomoCoreCard(
-                state = state,
+                state = mihomoCardState,
                 hevAvailable = hevAvailable,
                 isTv = isTv,
                 expanded = corePortsExpanded,
@@ -218,10 +364,10 @@ fun SettingsScreen(
         }
 
         // 7. Collapsible: Resources (GeoIP / GeoSite) & Backup
-        item(key = "settings-resources") {
+        item(key = "settings-resources", contentType = "settings-resources") {
             SettingsResourcesBackupCard(
-                downloadingGeo = state.downloadingGeo,
-                downloadingGeoTarget = state.downloadingGeoTarget,
+                downloadingGeo = slice.downloadingGeo,
+                downloadingGeoTarget = slice.downloadingGeoTarget,
                 isTv = isTv,
                 expanded = resourcesExpanded,
                 onToggleExpanded = { resourcesExpanded = !resourcesExpanded },
@@ -230,15 +376,6 @@ fun SettingsScreen(
                 onImportBackup = onImportBackup,
             )
         }
-    }
-
-    if (showAppPicker && s.splitTunnelMode != SplitTunnelMode.DISABLED) {
-        SplitTunnelAppsDialog(
-            state = state,
-            onTogglePackage = onToggleSplitPackage,
-            onReloadApps = onLoadInstalledApps,
-            onDismiss = { showAppPicker = false },
-        )
     }
 
     if (showTvPortsDialog) {
@@ -268,8 +405,8 @@ fun SettingsScreen(
 
     if (showWhatsNewDialog) {
         WhatsNewDialog(
-            updateVersion = state.appUpdateVersion,
-            updateNotes = state.appUpdateNotes,
+            updateVersion = slice.appUpdateVersion,
+            updateNotes = slice.appUpdateNotes,
             onDismiss = { showWhatsNewDialog = false },
         )
     }

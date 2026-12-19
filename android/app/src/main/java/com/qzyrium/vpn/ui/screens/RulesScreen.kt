@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,8 +23,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.qzyrium.vpn.data.InstalledAppItem
+import com.qzyrium.vpn.data.ProfileItem
+import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.RuleEntry
 import com.qzyrium.vpn.data.SplitTunnelMode
+import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumGroupedSurface
@@ -34,6 +40,20 @@ import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
+
+@Immutable
+private data class RulesUiSlice(
+    val isConnected: Boolean,
+    val routingMode: RoutingMode,
+    val splitTunnelMode: SplitTunnelMode,
+    val splitTunnelPackages: Set<String>,
+    val activeProfile: ProfileItem?,
+    val proxyGroups: List<ProxyGroup>,
+    val liveRules: List<RuleEntry>,
+    val installedApps: List<InstalledAppItem>,
+    val loadingInstalledApps: Boolean,
+    val isRu: Boolean,
+)
 
 @Composable
 fun RulesScreen(
@@ -47,20 +67,107 @@ fun RulesScreen(
     onToggleRule: (String) -> Unit,
     onRemoveRule: (String) -> Unit,
 ) {
+    var showAddSiteDialog by remember { mutableStateOf(false) }
+    var showAppsDialog by remember { mutableStateOf(false) }
+    var siteInput by remember { mutableStateOf("") }
+    var siteError by remember { mutableStateOf<String?>(null) }
+    var siteAction by remember { mutableStateOf(RuleActionChoice.DIRECT) }
+
+    // Isolate RulesScreenContent from 1-second VPN traffic/connection/log ticks in QzyriumUiState.
+    val isConnected = state.vpn.state == VpnConnectionState.CONNECTED
+    val activeProfile = state.activeProfile
+    val isRu = state.settings.language.equals("ru", ignoreCase = true)
+    val slice = remember(
+        isConnected,
+        state.settings.mode,
+        state.settings.splitTunnelMode,
+        state.settings.splitTunnelPackages,
+        activeProfile,
+        state.proxyGroups,
+        state.liveRules,
+        state.installedApps,
+        state.loadingInstalledApps,
+        isRu,
+    ) {
+        RulesUiSlice(
+            isConnected = isConnected,
+            routingMode = state.settings.mode,
+            splitTunnelMode = state.settings.splitTunnelMode,
+            splitTunnelPackages = state.settings.splitTunnelPackages,
+            activeProfile = activeProfile,
+            proxyGroups = state.proxyGroups,
+            liveRules = state.liveRules,
+            installedApps = state.installedApps,
+            loadingInstalledApps = state.loadingInstalledApps,
+            isRu = isRu,
+        )
+    }
+
+    RulesScreenContent(
+        slice = slice,
+        onSelectMode = onSelectMode,
+        onTogglePreset = onTogglePreset,
+        onSetSplitMode = onSetSplitMode,
+        onLoadInstalledApps = onLoadInstalledApps,
+        onToggleRule = onToggleRule,
+        onRemoveRule = onRemoveRule,
+        onOpenAddSiteDialog = { showAddSiteDialog = true },
+        onOpenAppsDialog = { showAppsDialog = true },
+    )
+
+    // Simple Mobile/TV "Add Site" Dialog
+    if (showAddSiteDialog) {
+        val primaryProxyTarget = remember(state.proxyGroups) { state.primaryProxyTarget }
+        AddSiteRuleDialog(
+            state = state,
+            primaryProxyTarget = primaryProxyTarget,
+            siteInput = siteInput,
+            siteError = siteError,
+            siteAction = siteAction,
+            onSiteInputChange = { siteInput = it },
+            onSiteErrorChange = { siteError = it },
+            onSiteActionChange = { siteAction = it },
+            onAddRule = onAddRule,
+            onDismiss = {
+                showAddSiteDialog = false
+                siteInput = ""
+                siteError = null
+            },
+        )
+    }
+
+    // Per-App Split Tunneling Picker Modal
+    if (showAppsDialog) {
+        SplitTunnelAppsDialog(
+            state = state,
+            onTogglePackage = onToggleSplitPackage,
+            onReloadApps = onLoadInstalledApps,
+            onDismiss = { showAppsDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun RulesScreenContent(
+    slice: RulesUiSlice,
+    onSelectMode: (RoutingMode) -> Unit,
+    onTogglePreset: (presetId: String, rules: List<Triple<String, String, String>>) -> Unit,
+    onSetSplitMode: (SplitTunnelMode) -> Unit,
+    onLoadInstalledApps: () -> Unit,
+    onToggleRule: (String) -> Unit,
+    onRemoveRule: (String) -> Unit,
+    onOpenAddSiteDialog: () -> Unit,
+    onOpenAppsDialog: () -> Unit,
+) {
     val c = LocalQzyriumColors.current
     val deviceClass = LocalDeviceClass.current
     val isTv = deviceClass == UiDeviceClass.TV
     val isPhone = deviceClass == UiDeviceClass.PHONE
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Smart, 1 = Active Profile Rules
-    var showAddSiteDialog by remember { mutableStateOf(false) }
-    var showAppsDialog by remember { mutableStateOf(false) }
-    var siteInput by remember { mutableStateOf("") }
-    var siteError by remember { mutableStateOf<String?>(null) }
-    var siteAction by remember { mutableStateOf(RuleActionChoice.DIRECT) }
     var liveSearch by remember { mutableStateOf("") }
 
-    val customRules = state.activeProfile?.customRules.orEmpty()
+    val customRules = slice.activeProfile?.customRules.orEmpty()
     val userSiteRules = remember(customRules) {
         customRules.filterNot { it.id.startsWith("preset:") }
     }
@@ -71,10 +178,14 @@ fun RulesScreen(
             .toSet()
     }
 
-    val primaryProxyTarget = remember(state.proxyGroups) { state.primaryProxyTarget }
+    val primaryProxyTarget = remember(slice.proxyGroups) {
+        slice.proxyGroups.firstOrNull { g ->
+            !g.hidden && g.name != "DIRECT" && g.name != "REJECT" && g.name != "GLOBAL"
+        }?.name ?: "PROXY"
+    }
 
-    val splitMode = state.settings.splitTunnelMode
-    val selectedPkgCount = state.settings.splitTunnelPackages.size
+    val splitMode = slice.splitTunnelMode
+    val selectedPkgCount = slice.splitTunnelPackages.size
 
     Column(
         modifier = Modifier
@@ -87,7 +198,7 @@ fun RulesScreen(
             QzyriumSegmentedControl(
                 options = listOf(
                     tr("Умные правила", "Smart Rules"),
-                    tr("Из профиля (${state.liveRules.size})", "Profile (${state.liveRules.size})"),
+                    tr("Из профиля (${slice.liveRules.size})", "Profile (${slice.liveRules.size})"),
                 ),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
@@ -109,7 +220,7 @@ fun RulesScreen(
                 QzyriumSegmentedControl(
                     options = listOf(
                         tr("Умные", "Smart"),
-                        tr("Профиль (${state.liveRules.size})", "Profile (${state.liveRules.size})"),
+                        tr("Профиль (${slice.liveRules.size})", "Profile (${slice.liveRules.size})"),
                     ),
                     selectedIndex = activeTab,
                     onSelect = { activeTab = it },
@@ -125,7 +236,7 @@ fun RulesScreen(
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 // 1. Routing Mode — clean segmented control directly on canvas (no outer box!)
-                item(key = "routing_mode") {
+                item(key = "routing_mode", contentType = "routing-mode") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         QzyriumSectionLabel(title = tr("РЕЖИМ МАРШРУТИЗАЦИИ", "ROUTING MODE"))
                         QzyriumSegmentedControl(
@@ -134,7 +245,7 @@ fun RulesScreen(
                                 tr("Весь VPN", "Global"),
                                 tr("Напрямую", "Direct"),
                             ),
-                            selectedIndex = when (state.settings.mode) {
+                            selectedIndex = when (slice.routingMode) {
                                 RoutingMode.RULE -> 0
                                 RoutingMode.GLOBAL -> 1
                                 RoutingMode.DIRECT -> 2
@@ -151,7 +262,7 @@ fun RulesScreen(
                             accentSelected = true,
                         )
                         Text(
-                            text = when (state.settings.mode) {
+                            text = when (slice.routingMode) {
                                 RoutingMode.RULE -> tr(
                                     "Трафик распределяется по правилам профиля, пресетам и вашим сайтам.",
                                     "Traffic follows profile rules, presets, and your custom sites.",
@@ -173,7 +284,7 @@ fun RulesScreen(
                 }
 
                 // 2. Per-App Split Tunneling — clean segmented control + quiet action link
-                item(key = "app_routing") {
+                item(key = "app_routing", contentType = "app-routing") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         QzyriumSectionLabel(
                             title = tr("ПРИЛОЖЕНИЯ (SPLIT-TUNNEL)", "PER-APP ROUTING"),
@@ -184,10 +295,10 @@ fun RulesScreen(
                                         active = true,
                                         ghost = true,
                                         onClick = {
-                                            if (state.installedApps.isEmpty()) {
+                                            if (slice.installedApps.isEmpty()) {
                                                 onLoadInstalledApps()
                                             }
-                                            showAppsDialog = true
+                                            onOpenAppsDialog()
                                         },
                                     )
                                 }
@@ -223,7 +334,7 @@ fun RulesScreen(
                 }
 
                 // 3. Quick Presets — ONE unified grouped surface (2 grouped columns on TV/Tablet)
-                item(key = "presets_group") {
+                item(key = "presets_group", contentType = "presets-group") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         QzyriumSectionLabel(title = tr("БЫСТРЫЕ ПРАВИЛА", "QUICK PRESETS"))
                         if (isPhone) {
@@ -260,7 +371,7 @@ fun RulesScreen(
                 }
 
                 // 4. Custom Sites — ONE unified grouped surface with quiet header action
-                item(key = "custom_sites") {
+                item(key = "custom_sites", contentType = "custom-sites") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         QzyriumSectionLabel(
                             title = tr("СВОИ САЙТЫ (${userSiteRules.size})", "CUSTOM SITES (${userSiteRules.size})"),
@@ -270,7 +381,7 @@ fun RulesScreen(
                                     icon = Icons.Rounded.Add,
                                     active = true,
                                     ghost = true,
-                                    onClick = { showAddSiteDialog = true },
+                                    onClick = onOpenAddSiteDialog,
                                 )
                             },
                         )
@@ -290,11 +401,10 @@ fun RulesScreen(
                                     modifier = Modifier.padding(vertical = 4.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    val isRu = state.settings.language.equals("ru", ignoreCase = true)
                                     userSiteRules.forEach { item ->
                                         CustomSiteListRow(
                                             item = item,
-                                            isRu = isRu,
+                                            isRu = slice.isRu,
                                             onToggle = { onToggleRule(item.id) },
                                             onRemove = { onRemoveRule(item.id) },
                                         )
@@ -307,42 +417,12 @@ fun RulesScreen(
             }
         } else {
             LiveRulesInspectorTab(
-                liveRules = state.liveRules,
+                liveRules = slice.liveRules,
                 liveSearch = liveSearch,
                 onLiveSearchChange = { liveSearch = it },
                 isTv = isTv,
             )
         }
-    }
-
-    // Simple Mobile/TV "Add Site" Dialog
-    if (showAddSiteDialog) {
-        AddSiteRuleDialog(
-            state = state,
-            primaryProxyTarget = primaryProxyTarget,
-            siteInput = siteInput,
-            siteError = siteError,
-            siteAction = siteAction,
-            onSiteInputChange = { siteInput = it },
-            onSiteErrorChange = { siteError = it },
-            onSiteActionChange = { siteAction = it },
-            onAddRule = onAddRule,
-            onDismiss = {
-                showAddSiteDialog = false
-                siteInput = ""
-                siteError = null
-            },
-        )
-    }
-
-    // Per-App Split Tunneling Picker Modal
-    if (showAppsDialog) {
-        SplitTunnelAppsDialog(
-            state = state,
-            onTogglePackage = onToggleSplitPackage,
-            onReloadApps = onLoadInstalledApps,
-            onDismiss = { showAppsDialog = false },
-        )
     }
 }
 
