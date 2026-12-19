@@ -73,9 +73,6 @@ class NativeCore {
         external fun convertSubscription(content: String): String?
 
         @JvmStatic
-        external fun buildConfig(profileYaml: String, mixedPort: Int, controllerPort: Int): String?
-
-        @JvmStatic
         external fun buildConfigWithSettings(
             profileYaml: String,
             settingsJson: String,
@@ -100,43 +97,13 @@ class NativeCore {
         external fun parseClashDeepLink(uri: String): String?
 
         @JvmStatic
+        external fun parseSubscriptionMetadata(headersJson: String, yamlContent: String): String?
+
+        @JvmStatic
+        external fun serviceCheckPresets(): String?
+
+        @JvmStatic
         external fun validateRule(ruleType: String, payload: String): String?
-
-        @JvmStatic
-        external fun resolveEffectiveRules(
-            baseRulesJson: String,
-            customRulesJson: String,
-        ): String?
-
-        @JvmStatic
-        external fun resolveEffectiveRulesChecked(
-            baseRulesJson: String,
-            customRulesJson: String,
-        ): String?
-
-        @JvmStatic
-        external fun parseBaseRulesFromYaml(profileYaml: String): String?
-
-        @JvmStatic
-        external fun mergeRuleOverrides(
-            baseRulesJson: String,
-            customRulesJson: String,
-        ): String?
-
-        @JvmStatic
-        external fun toCustomRules(visualRulesJson: String): String?
-
-        @JvmStatic
-        external fun serializeRulesToYaml(visualRulesJson: String): String?
-
-        @JvmStatic
-        external fun parseYamlToVisualRules(
-            yamlText: String,
-            baseRulesJson: String,
-        ): String?
-
-        @JvmStatic
-        external fun collectProxyGroupsFromYaml(profileYaml: String): String?
 
         @JvmStatic
         external fun coreVersion(): String?
@@ -225,81 +192,40 @@ class NativeCore {
             return buildFallbackConfig(profileYaml, mixedPort, controllerPort)
         }
 
-        fun safeResolveEffectiveRulesChecked(
-            baseRulesJson: String,
-            customRulesJson: String,
-        ): Result<List<String>> {
-            if (!isLoaded) {
-                return Result.failure(IllegalStateException("Native core library not loaded"))
-            }
+        fun safeParseSubscriptionMetadata(
+            headers: Map<String, String>,
+            yamlContent: String,
+        ): SubscriptionMetadataDto? {
+            if (!isLoaded) return null
             val raw = try {
-                resolveEffectiveRulesChecked(baseRulesJson, customRulesJson)
-            } catch (e: UnsatisfiedLinkError) {
-                return runCatching {
-                    val legacy = resolveEffectiveRules(baseRulesJson, customRulesJson) ?: "[]"
-                    json.decodeFromString<List<String>>(legacy)
-                }
+                val headersJson = json.encodeToString(headers)
+                parseSubscriptionMetadata(headersJson, yamlContent)
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "parseSubscriptionMetadata failed: ${t.message}")
+                return null
             }
-            if (raw.isNullOrBlank()) {
-                return Result.failure(IllegalStateException("Failed to resolve effective rules"))
-            }
+            if (raw.isNullOrBlank()) return null
             return runCatching {
-                val parsed = json.decodeFromString<RulesCheckedResultDto>(raw)
-                if (parsed.ok) {
-                    parsed.rules
-                } else {
-                    throw IllegalStateException(parsed.error ?: "Failed to resolve effective rules")
-                }
-            }
+                json.decodeFromString<SubscriptionMetadataDto>(raw)
+            }.getOrNull()
         }
 
-        fun safeParseBaseRulesFromYaml(profileYaml: String): String {
-            if (!isLoaded) return "[]"
-            return runCatching { parseBaseRulesFromYaml(profileYaml) }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: "[]"
-        }
-
-        fun safeSerializeRulesToYaml(visualRulesJson: String): Result<String> {
-            if (!isLoaded) {
-                return Result.failure(IllegalStateException("Native core library not loaded"))
+        fun safeServiceCheckPresets(): ServiceCheckPresetsDto? {
+            if (!isLoaded) return null
+            val raw = try {
+                serviceCheckPresets()
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "serviceCheckPresets failed: ${t.message}")
+                return null
             }
-            val raw = runCatching { serializeRulesToYaml(visualRulesJson) }.getOrNull()
-                ?: return Result.failure(IllegalStateException("Failed to serialize rules to YAML"))
+            if (raw.isNullOrBlank()) return null
             return runCatching {
-                val parsed = json.decodeFromString<ConfigBuildResultDto>(raw)
-                if (parsed.ok && parsed.yaml != null) {
-                    parsed.yaml
-                } else {
-                    throw IllegalStateException(parsed.error ?: "Failed to serialize rules to YAML")
-                }
-            }
-        }
-
-        fun safeParseYamlToVisualRules(yamlText: String, baseRulesJson: String): Result<String> {
-            if (!isLoaded) {
-                return Result.failure(IllegalStateException("Native core library not loaded"))
-            }
-            val raw = runCatching { parseYamlToVisualRules(yamlText, baseRulesJson) }.getOrNull()
-                ?: return Result.failure(IllegalStateException("Failed to parse rules YAML"))
-            return runCatching {
-                val obj = json.decodeFromString<JsonObject>(raw)
-                if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                    obj["rules"]?.toString() ?: "[]"
-                } else {
-                    val err = obj["error"]?.jsonPrimitive?.contentOrNull ?: "Invalid YAML"
-                    throw IllegalStateException(err)
-                }
-            }
-        }
-
-        fun safeCollectProxyGroupsFromYaml(profileYaml: String): List<String> {
-            if (!isLoaded) return listOf("DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL")
-            val raw = runCatching { collectProxyGroupsFromYaml(profileYaml) }.getOrNull()
-            if (raw.isNullOrBlank()) return listOf("DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL")
-            return runCatching { json.decodeFromString<List<String>>(raw) }
-                .getOrDefault(listOf("DIRECT", "REJECT", "PASS", "COMPATIBLE", "GLOBAL"))
+                json.decodeFromString<ServiceCheckPresetsDto>(raw)
+            }.getOrNull()
         }
 
         fun safeParseOfflineProxies(
@@ -670,6 +596,49 @@ data class ParsedMihomoLog(
 )
 
 @Serializable
+data class SubscriptionMetadataDto(
+    val title: String? = null,
+    val commentTitle: String? = null,
+    val upload: Long? = null,
+    val download: Long? = null,
+    val total: Long? = null,
+    val expire: Long? = null,
+    val updateInterval: Int? = null,
+    val profileLogo: String? = null,
+    val profileBackground: String? = null,
+    val announce: String? = null,
+    val supportUrl: String? = null,
+    val displayMode: String? = null,
+    val protocolsHidden: Boolean? = null,
+    val deviceStatus: String? = null,
+)
+
+@Serializable
+data class ServiceCheckContentMatcherDto(
+    val source: String = "text",
+    val path: String? = null,
+    val available: String = "",
+    val blocked: String? = null,
+)
+
+@Serializable
+data class ServiceCheckTargetDto(
+    val id: String,
+    val name: String,
+    val url: String,
+    val expected: String = "200-399",
+    val kind: String? = null,
+    val preset: String? = null,
+    val content: ServiceCheckContentMatcherDto? = null,
+)
+
+@Serializable
+data class ServiceCheckPresetsDto(
+    val geocheck: List<ServiceCheckTargetDto> = emptyList(),
+    val default: List<ServiceCheckTargetDto> = emptyList(),
+)
+
+@Serializable
 private data class RuleValidationDto(
     val valid: Boolean = false,
     val error: String? = null,
@@ -679,12 +648,5 @@ private data class RuleValidationDto(
 private data class ConfigBuildResultDto(
     val ok: Boolean = false,
     val yaml: String? = null,
-    val error: String? = null,
-)
-
-@Serializable
-private data class RulesCheckedResultDto(
-    val ok: Boolean = false,
-    val rules: List<String> = emptyList(),
     val error: String? = null,
 )

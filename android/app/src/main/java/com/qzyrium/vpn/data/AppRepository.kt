@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.SubscriptionMetadataDto
 import com.qzyrium.vpn.core.FileIoUtils
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.NetworkClients
@@ -22,7 +23,6 @@ import okhttp3.Request
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.URI
-import java.net.URLDecoder
 import java.nio.channels.FileLock
 import java.security.MessageDigest
 import java.util.Locale
@@ -53,8 +53,6 @@ class AppRepository(private val context: Context) {
 
     companion object {
         private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
-        private val CONTENT_DISPOSITION_FILENAME_REGEX =
-            Regex("""filename\*?=([^;]+)""", RegexOption.IGNORE_CASE)
         private const val MAX_SUBSCRIPTION_BYTES = 15L * 1024L * 1024L
         private const val MAX_GEODATA_BYTES = 60L * 1024L * 1024L
         private const val MAX_BACKUP_BYTES = 20 * 1024 * 1024
@@ -432,22 +430,23 @@ class AppRepository(private val context: Context) {
                 val converted = NativeCore.safeConvertSubscription(raw)
                 require(converted.isNotBlank()) { "Converted profile is empty" }
 
-                val usage = parseSubscriptionUserInfo(resp.header("subscription-userinfo"))
-                val headerTitle = decodeHeaderTitle(
-                    resp.header("profile-title") ?: resp.header("x-profile-title"),
-                    resp.header("content-disposition"),
-                )
-                val announcement = decodeHeaderBase64(
-                    resp.header("announce")
-                        ?: resp.header("profile-announce")
-                        ?: resp.header("x-announce"),
-                )
-                val headerLogo = parseHeaderLogo(
-                    resp.header("profile-logo")
-                        ?: resp.header("x-profile-logo")
-                        ?: resp.header("profile-icon")
-                        ?: resp.header("x-profile-icon"),
-                ) ?: extractYamlCommentLogo(raw)
+                val headersMap = buildMap {
+                    for (i in 0 until resp.headers.size) {
+                        val name = resp.headers.name(i).lowercase(Locale.US)
+                        val value = resp.headers.value(i).trim()
+                        if (value.isNotEmpty() && name !in this) {
+                            put(name, value)
+                        }
+                    }
+                }
+                val meta = NativeCore.safeParseSubscriptionMetadata(headersMap, raw)
+                    ?: fallbackSubscriptionMetadata(headersMap)
+                val usage = meta.toSubscriptionUsage()
+                val headerTitle = meta.title?.trim()?.takeIf { it.isNotEmpty() }
+                val announcement = meta.announce?.trim()?.takeIf { it.isNotEmpty() }
+                val headerLogo = meta.profileLogo?.trim()?.takeIf { it.isValidLogoUrl() }
+                    ?: (headersMap["profile-icon"] ?: headersMap["x-profile-icon"])?.takeIf { it.isValidLogoUrl() }
+                    ?: extractYamlCommentLogo(raw)
 
                 // Pre-fetch and cache the provider logo on disk (non-fatal if unavailable).
                 if (headerLogo != null) {
@@ -520,53 +519,49 @@ class AppRepository(private val context: Context) {
         return digest.take(16).joinToString("") { "%02x".format(it) }
     }
 
-    private fun parseSubscriptionUserInfo(header: String?): SubscriptionUsage? {
-        if (header.isNullOrBlank()) return null
-        var upload = 0L
-        var download = 0L
-        var total = 0L
+    private fun String.isValidLogoUrl(): Boolean =
+        isHttpUrl() || startsWith("data:image/", ignoreCase = true)
+
+    private fun SubscriptionMetadataDto.toSubscriptionUsage(): SubscriptionUsage? {
+        val up = (upload ?: 0L).coerceAtLeast(0L)
+        val down = (download ?: 0L).coerceAtLeast(0L)
+        val tot = (total ?: 0L).coerceAtLeast(0L)
+        val exp = expire?.takeIf { it > 0L }?.let { if (it > 10_000_000_000L) it / 1000L else it }
+        if (tot <= 0L && up <= 0L && down <= 0L && exp == null) return null
+        return SubscriptionUsage(upload = up, download = down, total = tot, expire = exp)
+    }
+
+    /** Minimal fallback used only when `libqzyrium_mobile.so` is unavailable or predates `parseSubscriptionMetadata`. */
+    private fun fallbackSubscriptionMetadata(headers: Map<String, String>): SubscriptionMetadataDto {
+        var upload: Long? = null
+        var download: Long? = null
+        var total: Long? = null
         var expire: Long? = null
-        header.split(";").forEach { part ->
-            val kv = part.trim().split("=", limit = 2)
+        headers["subscription-userinfo"]?.split(';')?.forEach { part ->
+            val kv = part.trim().split('=', limit = 2)
             if (kv.size == 2) {
-                val rawVal = kv[1].trim()
-                val value = rawVal.toLongOrNull() ?: rawVal.toDoubleOrNull()?.toLong() ?: return@forEach
-                val clamped = value.coerceAtLeast(0L)
-                when (kv[0].trim().lowercase()) {
-                    "upload" -> upload = clamped
-                    "download" -> download = clamped
-                    "total" -> total = clamped
-                    "expire" -> if (clamped > 0L) {
-                        expire = if (clamped > 10_000_000_000L) clamped / 1000L else clamped
-                    }
+                val value = kv[1].trim().toLongOrNull()?.coerceAtLeast(0L) ?: return@forEach
+                when (kv[0].trim().lowercase(Locale.US)) {
+                    "upload" -> upload = value
+                    "download" -> download = value
+                    "total" -> total = value
+                    "expire" -> if (value > 0L) expire = value
                 }
             }
         }
-        if (total <= 0L && upload <= 0L && download <= 0L && expire == null) return null
-        return SubscriptionUsage(upload = upload, download = download, total = total, expire = expire)
-    }
+        fun plainHeader(vararg names: String): String? = names
+            .firstNotNullOfOrNull { headers[it]?.trim()?.takeIf { v -> v.isNotEmpty() } }
+            ?.takeUnless { it.startsWith("base64:", ignoreCase = true) }
 
-    private fun decodeHeaderBase64(raw: String?): String? {
-        val cleaned = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        if (cleaned.startsWith("base64:", ignoreCase = true)) {
-            return runCatching {
-                val b64 = cleaned.substringAfter(":")
-                String(android.util.Base64.decode(b64, android.util.Base64.DEFAULT), Charsets.UTF_8)
-                    .trim()
-                    .takeIf { it.isNotBlank() }
-            }.getOrNull()
-        }
-        return cleaned
-    }
-
-    private fun parseHeaderLogo(raw: String?): String? {
-        val decoded = decodeHeaderBase64(raw) ?: return null
-        val trimmed = decoded.trim()
-        return if (trimmed.isHttpUrl() || trimmed.startsWith("data:image/", ignoreCase = true)) {
-            trimmed
-        } else {
-            null
-        }
+        return SubscriptionMetadataDto(
+            title = plainHeader("profile-title", "x-profile-title"),
+            upload = upload,
+            download = download,
+            total = total,
+            expire = expire,
+            profileLogo = plainHeader("profile-logo", "x-profile-logo")?.takeIf { it.isValidLogoUrl() },
+            announce = plainHeader("announce", "profile-announce", "x-announce"),
+        )
     }
 
     private fun extractYamlCommentLogo(content: String): String? {
@@ -580,20 +575,9 @@ class AppRepository(private val context: Context) {
             if (key.equals("profile-logo", ignoreCase = true) ||
                 key.equals("profile-icon", ignoreCase = true)
             ) {
-                parseHeaderLogo(rest.substring(idx + 1))?.let { return it }
+                val candidate = rest.substring(idx + 1).trim()
+                if (candidate.isValidLogoUrl()) return candidate
             }
-        }
-        return null
-    }
-
-    private fun decodeHeaderTitle(profileTitle: String?, contentDisposition: String?): String? {
-        decodeHeaderBase64(profileTitle)?.let { return it }
-        if (!contentDisposition.isNullOrBlank()) {
-            val match = CONTENT_DISPOSITION_FILENAME_REGEX.find(contentDisposition)
-            val raw = match?.groupValues?.getOrNull(1)?.trim()?.trim('"') ?: return null
-            val stripped = raw.removePrefix("UTF-8''").removePrefix("utf-8''")
-            val decoded = runCatching { URLDecoder.decode(stripped, "UTF-8") }.getOrDefault(stripped)
-            return decoded.trim().takeIf { it.isNotBlank() }
         }
         return null
     }

@@ -1,5 +1,7 @@
 package com.qzyrium.vpn.core
 
+import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.ServiceCheckTargetDto
 import com.qzyrium.vpn.data.ExitIpInfo
 import com.qzyrium.vpn.data.ServiceCheckResultItem
 import kotlinx.coroutines.Dispatchers
@@ -16,12 +18,40 @@ import okhttp3.Request
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
+enum class ServiceCheckPreset(val wireValue: String) {
+    NETFLIX("netflix"),
+    YOUTUBE_PREMIUM("youtube-premium"),
+    CHATGPT("chatgpt"),
+    GEMINI("gemini"),
+    CLAUDE("claude"),
+    GOOGLE_SEARCH("google-search"),
+    TIKTOK("tiktok"),
+    SPOTIFY("spotify"),
+    DISNEY("disney"),
+    GENERIC("generic");
+
+    companion object {
+        fun fromWire(value: String?): ServiceCheckPreset =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) } ?: GENERIC
+    }
+}
+
+data class ServiceCheckTarget(
+    val id: String,
+    val name: String,
+    val url: String,
+    val expected: String = "200-399",
+    val kind: String = "http",
+    val preset: ServiceCheckPreset? = null,
+)
+
 /**
  * Checks exit IP & streaming/AI service availability through Mihomo's local proxy
- * (`127.0.0.1:<mixedPort>`), matching Qzyrium Desktop GeoCheck presets and region parsing.
+ * (`127.0.0.1:<mixedPort>`), synchronized with `crates/qzyrium-core/src/service_check.rs`.
  */
 object ServiceCheckRunner {
-    private const val MAX_SNIPPET_BYTES = 65_536L
+    private const val MAX_SNIPPET_BYTES = 262_144L
+    private const val NETFLIX_ORIGINALS_PROBE_URL = "https://www.netflix.com/title/80197526"
 
     private val checkBaseClient by lazy {
         NetworkClients.sharedHttpClient.newBuilder()
@@ -31,11 +61,19 @@ object ServiceCheckRunner {
             .followRedirects(true)
             .build()
     }
+
+    private val checkNoRedirectClient by lazy {
+        checkBaseClient.newBuilder()
+            .followRedirects(false)
+            .build()
+    }
+
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val TRACE_LOC_REGEX = Regex("""(?m)^loc=([A-Za-z]{2})\s*$""")
     private val COUNTRY_CODE_JSON_REGEX = Regex(""""(?:countryCode|country_code|country)"\s*:\s*"([A-Za-z]{2})"""")
+    private val NETFLIX_URL_REGION_REGEX = Regex("""netflix\.com/([a-z]{2})(?:-[a-z]{2})?/""", RegexOption.IGNORE_CASE)
     private val CHALLENGE_MARKERS = listOf(
         "captcha",
         "cf-challenge",
@@ -47,31 +85,76 @@ object ServiceCheckRunner {
         "unusual traffic",
     )
 
-    private data class Target(
-        val id: String,
-        val name: String,
-        val url: String,
-        val blockedMarkers: List<String> = emptyList(),
+    /** Synchronized 10-target fallback matching `qzyrium_core::service_check::remnawave_geocheck_targets()`. */
+    private val FALLBACK_GEOCHECK_TARGETS: List<ServiceCheckTarget> = listOf(
+        regionalTarget("netflix", "Netflix", "https://www.netflix.com/title/70143836", "200"),
+        regionalTarget("youtube-premium", "YouTube Premium", "https://www.youtube.com/premium", "200"),
+        regionalTarget("chatgpt", "ChatGPT", "https://api.openai.com/compliance/cookie_requirements", "200"),
+        regionalTarget("gemini", "Google Gemini", "https://gemini.google.com/", "200-399"),
+        regionalTarget("claude", "Claude", "https://claude.ai/login", "200-399"),
+        regionalTarget("google-search", "Google Search", "https://www.google.com/search?q=google", "200"),
+        regionalTarget("tiktok", "TikTok", "https://www.tiktok.com/", "200-399"),
+        regionalTarget("spotify", "Spotify", "https://open.spotify.com/", "200-399"),
+        regionalTarget("disney", "Disney+", "https://www.disneyplus.com/", "200-399"),
+        httpTarget("telegram", "Telegram", "https://web.telegram.org/", "200-399"),
     )
 
-    private val PRESET_TARGETS = listOf(
-        Target("netflix", "Netflix", "https://www.netflix.com/title/80018499", listOf("not available")),
-        Target("youtube", "YouTube", "https://www.youtube.com/premium", listOf("is not available in your country", "not available in your country")),
-        Target("chatgpt", "ChatGPT", "https://chatgpt.com/cdn-cgi/trace", listOf("loc=RU", "loc=CN", "loc=BY", "loc=IR")),
-        Target("claude", "Claude AI", "https://claude.ai/login", listOf("app-unavailable-in-region", "app unavailable")),
-        Target("gemini", "Google Gemini", "https://gemini.google.com/", listOf("not currently supported", "isn't supported in your country")),
-        Target("tiktok", "TikTok", "https://www.tiktok.com/api/v1/web-cookie-privacy/config", emptyList()),
-        Target("disney", "Disney+", "https://www.disneyplus.com/", listOf("not available in your region")),
-    )
+    private fun regionalTarget(id: String, name: String, url: String, expected: String) =
+        ServiceCheckTarget(
+            id = id,
+            name = name,
+            url = url,
+            expected = expected,
+            kind = "regional",
+            preset = ServiceCheckPreset.fromWire(id),
+        )
+
+    private fun httpTarget(id: String, name: String, url: String, expected: String) =
+        ServiceCheckTarget(
+            id = id,
+            name = name,
+            url = url,
+            expected = expected,
+            kind = "http",
+            preset = null,
+        )
+
+    private fun ServiceCheckTargetDto.toTarget(): ServiceCheckTarget {
+        val resolvedKind = kind?.lowercase(Locale.US) ?: "http"
+        val resolvedPreset = if (resolvedKind == "regional") {
+            ServiceCheckPreset.fromWire(preset ?: id)
+        } else {
+            null
+        }
+        return ServiceCheckTarget(
+            id = id,
+            name = name,
+            url = url,
+            expected = expected.ifBlank { "200-399" },
+            kind = resolvedKind,
+            preset = resolvedPreset,
+        )
+    }
+
+    private fun loadGeocheckTargets(): List<ServiceCheckTarget> {
+        val nativeTargets = NativeCore.safeServiceCheckPresets()?.geocheck
+        if (!nativeTargets.isNullOrEmpty()) {
+            return nativeTargets.map { it.toTarget() }
+        }
+        return FALLBACK_GEOCHECK_TARGETS
+    }
 
     suspend fun runChecks(mixedPort: Int): Pair<ExitIpInfo?, List<ServiceCheckResultItem>> =
         withContext(Dispatchers.IO) {
-            val client = NetworkClients.withLocalProxy(checkBaseClient, mixedPort)
+            val followClient = NetworkClients.withLocalProxy(checkBaseClient, mixedPort)
+            val noRedirectClient = NetworkClients.withLocalProxy(checkNoRedirectClient, mixedPort)
+            val targets = loadGeocheckTargets()
 
             coroutineScope {
-                val ipDeferred = async { fetchExitIp(client) }
-                val checksDeferred = PRESET_TARGETS.map { target ->
-                    async { checkTarget(client, target) }
+                val ipDeferred = async { fetchExitIp(followClient) }
+                val checksDeferred = targets.map { target ->
+                    val client = if (target.kind == "http") noRedirectClient else followClient
+                    async { checkTarget(client, followClient, target) }
                 }
                 val ipInfo = ipDeferred.await()
                 val fallbackRegion = ipInfo?.countryCode?.trim()?.uppercase(Locale.US).orEmpty()
@@ -109,8 +192,8 @@ object ServiceCheckRunner {
         }
     }.getOrNull()
 
-    private fun detectRegionFromResponse(targetId: String, snippet: String, finalUrl: String): String {
-        if (targetId == "chatgpt") {
+    private fun detectRegionFromResponse(target: ServiceCheckTarget, snippet: String, finalUrl: String): String {
+        if (target.preset == ServiceCheckPreset.CHATGPT) {
             TRACE_LOC_REGEX.find(snippet)?.groupValues?.getOrNull(1)?.let {
                 return it.uppercase(Locale.US)
             }
@@ -118,19 +201,159 @@ object ServiceCheckRunner {
         COUNTRY_CODE_JSON_REGEX.find(snippet)?.groupValues?.getOrNull(1)?.let {
             return it.uppercase(Locale.US)
         }
-        if (targetId == "netflix") {
-            val urlRegion = Regex("""netflix\.com/([a-z]{2})(?:-[a-z]{2})?/""", RegexOption.IGNORE_CASE)
-                .find(finalUrl)
-                ?.groupValues
-                ?.getOrNull(1)
-            if (!urlRegion.isNullOrBlank()) {
-                return urlRegion.uppercase(Locale.US)
+        if (target.preset == ServiceCheckPreset.NETFLIX) {
+            NETFLIX_URL_REGION_REGEX.find(finalUrl)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+                return it.uppercase(Locale.US)
             }
         }
         return ""
     }
 
-    private fun checkTarget(client: OkHttpClient, target: Target): ServiceCheckResultItem {
+    private fun matchesExpectedStatus(expected: String, code: Int): Boolean =
+        expected.split('/', ',').any { raw ->
+            val part = raw.trim()
+            val dash = part.indexOf('-')
+            if (dash > 0) {
+                val min = part.substring(0, dash).trim().toIntOrNull()
+                val max = part.substring(dash + 1).trim().toIntOrNull()
+                min != null && max != null && code in min..max
+            } else {
+                part.toIntOrNull() == code
+            }
+        }
+
+    private fun classifyResponse(
+        followClient: OkHttpClient,
+        target: ServiceCheckTarget,
+        code: Int,
+        snippet: String,
+        lower: String,
+        finalUrl: String,
+    ): Triple<String, Boolean, String> {
+        val challenged = code == 429 || CHALLENGE_MARKERS.any { lower.contains(it) }
+        if (target.kind != "regional") {
+            return when {
+                matchesExpectedStatus(target.expected, code) -> Triple("available", true, "HTTP $code")
+                challenged -> Triple("challenged", false, "CAPTCHA")
+                else -> Triple("blocked", false, "HTTP $code")
+            }
+        }
+        if (challenged) {
+            return Triple("challenged", false, "CAPTCHA")
+        }
+        return when (target.preset ?: ServiceCheckPreset.GENERIC) {
+            ServiceCheckPreset.NETFLIX -> {
+                if (code == 404) {
+                    val originalsOk = runCatching {
+                        val origReq = Request.Builder()
+                            .url(NETFLIX_ORIGINALS_PROBE_URL)
+                            .header("User-Agent", UA)
+                            .build()
+                        followClient.newCall(origReq).execute().use { it.code == 200 }
+                    }.getOrDefault(false)
+                    if (originalsOk) {
+                        Triple("restricted", false, "Originals only")
+                    } else {
+                        Triple("blocked", false, "HTTP 404")
+                    }
+                } else if (code == 200 && lower.contains("netflix")) {
+                    Triple("available", true, "Full")
+                } else {
+                    Triple("blocked", false, "HTTP $code")
+                }
+            }
+            ServiceCheckPreset.YOUTUBE_PREMIUM -> {
+                if (code == 200 &&
+                    !lower.contains("not available in your country") &&
+                    (lower.contains("ad-free") || lower.contains("youtube premium"))
+                ) {
+                    Triple("available", true, "Full")
+                } else {
+                    Triple("blocked", false, "Not available")
+                }
+            }
+            ServiceCheckPreset.CHATGPT -> {
+                if (code == 200) {
+                    val hasConsentFlag = runCatching {
+                        val obj = JsonFormats.Default.decodeFromString<JsonObject>(snippet)
+                        (obj["cookie_consent_required"] as? JsonPrimitive)?.booleanOrNull != null
+                    }.getOrDefault(false)
+                    if (hasConsentFlag ||
+                        (!lower.contains("unsupported_country") && !lower.contains("access denied"))
+                    ) {
+                        Triple("available", true, "Clean")
+                    } else {
+                        Triple("blocked", false, "Unsupported country")
+                    }
+                } else {
+                    Triple("blocked", false, "HTTP $code")
+                }
+            }
+            ServiceCheckPreset.GEMINI -> {
+                if (code == 403 ||
+                    code == 451 ||
+                    lower.contains("isn't supported in your country") ||
+                    lower.contains("not available in your country") ||
+                    finalUrl.contains("unsupported", ignoreCase = true)
+                ) {
+                    Triple("blocked", false, "Unsupported region")
+                } else if (matchesExpectedStatus(target.expected, code)) {
+                    Triple("available", true, "Clean")
+                } else {
+                    Triple("blocked", false, "HTTP $code")
+                }
+            }
+            ServiceCheckPreset.CLAUDE -> {
+                if (code == 403 ||
+                    code == 451 ||
+                    lower.contains("app unavailable") ||
+                    lower.contains("app-unavailable-in-region") ||
+                    lower.contains("not available in your region")
+                ) {
+                    Triple("blocked", false, "Unsupported region")
+                } else if (matchesExpectedStatus(target.expected, code)) {
+                    Triple("available", true, "Clean")
+                } else {
+                    Triple("blocked", false, "HTTP $code")
+                }
+            }
+            ServiceCheckPreset.GOOGLE_SEARCH -> {
+                if (code == 200 && !lower.contains("unusual traffic")) {
+                    Triple("available", true, "Clean")
+                } else {
+                    Triple("challenged", false, "CAPTCHA")
+                }
+            }
+            ServiceCheckPreset.DISNEY, ServiceCheckPreset.TIKTOK -> {
+                if (code == 403 ||
+                    code == 451 ||
+                    lower.contains("not available in your region") ||
+                    lower.contains("unavailable in your country")
+                ) {
+                    Triple("blocked", false, "Geo-blocked")
+                } else if (matchesExpectedStatus(target.expected, code)) {
+                    Triple("available", true, "Full")
+                } else {
+                    Triple("blocked", false, "HTTP $code")
+                }
+            }
+            ServiceCheckPreset.SPOTIFY, ServiceCheckPreset.GENERIC -> {
+                if (code == 403 || code == 451 || lower.contains("not available in your country")) {
+                    Triple("blocked", false, "HTTP $code")
+                } else if (matchesExpectedStatus(target.expected, code)) {
+                    Triple("available", true, "HTTP $code")
+                } else {
+                    Triple("blocked", false, "HTTP $code")
+                }
+            }
+        }
+    }
+
+    private fun checkTarget(
+        client: OkHttpClient,
+        followClient: OkHttpClient,
+        target: ServiceCheckTarget,
+    ): ServiceCheckResultItem {
         val start = System.currentTimeMillis()
         return runCatching {
             val req = Request.Builder()
@@ -143,17 +366,15 @@ object ServiceCheckRunner {
                 val finalUrl = resp.request.url.toString()
                 val snippet = runCatching { resp.peekBody(MAX_SNIPPET_BYTES).string() }.getOrDefault("")
                 val lower = snippet.lowercase(Locale.US)
-                val detectedRegion = detectRegionFromResponse(target.id, snippet, finalUrl)
-                val blockedByText = target.blockedMarkers.any { m ->
-                    lower.contains(m.lowercase(Locale.US))
-                }
-                val challenged = code == 429 || CHALLENGE_MARKERS.any { lower.contains(it) }
-                val (kind, ok, statusText) = when {
-                    challenged -> Triple("challenged", false, "CAPTCHA")
-                    blockedByText || code == 403 || code == 451 -> Triple("blocked", false, "HTTP $code")
-                    code in 200..399 -> Triple("available", true, "HTTP $code")
-                    else -> Triple("blocked", false, "HTTP $code")
-                }
+                val detectedRegion = detectRegionFromResponse(target, snippet, finalUrl)
+                val (kind, ok, statusText) = classifyResponse(
+                    followClient = followClient,
+                    target = target,
+                    code = code,
+                    snippet = snippet,
+                    lower = lower,
+                    finalUrl = finalUrl,
+                )
                 ServiceCheckResultItem(
                     id = target.id,
                     name = target.name,
