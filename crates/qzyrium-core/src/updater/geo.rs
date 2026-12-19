@@ -1,7 +1,8 @@
 use super::http::apply_mirror;
 use crate::atomic::write_atomic;
 use crate::net::{
-    fetch_external_safe, read_response_capped, validate_external_url, SafeFetchOpts, APP_USER_AGENT,
+    fetch_external_safe, read_response_capped, validate_external_url, with_proxy_fallback,
+    SafeFetchOpts, APP_USER_AGENT,
 };
 use anyhow::{bail, Context, Result};
 use reqwest::header::HeaderMap;
@@ -11,25 +12,42 @@ use std::time::Duration;
 const MAX_GEO_FILE_BYTES: usize = 80 * 1024 * 1024;
 const MIN_GEO_FILE_BYTES: usize = 16 * 1024;
 
-/// Download a GeoIP/GeoSite resource file atomically.
+/// Download a GeoIP/GeoSite resource file atomically without a fallback proxy.
 pub async fn download_geo_file(url: &str, mirror: &str, dest_path: &Path) -> Result<usize> {
+    download_geo_file_with_proxy(url, mirror, dest_path, None).await
+}
+
+/// Download a GeoIP/GeoSite resource file atomically, falling back to `fallback_proxy`
+/// on transient network errors (never on SSRF / security policy rejections).
+pub async fn download_geo_file_with_proxy(
+    url: &str,
+    mirror: &str,
+    dest_path: &Path,
+    fallback_proxy: Option<&str>,
+) -> Result<usize> {
     let final_url = apply_mirror(url, mirror);
     let parsed = reqwest::Url::parse(&final_url).context("Invalid geodata URL")?;
-    let resp = fetch_external_safe(
-        &parsed,
-        SafeFetchOpts {
-            allow_http: false,
-            max_redirects: 8,
-            timeout: Duration::from_secs(90),
-            proxy_url: None,
-            user_agent: Some(APP_USER_AGENT),
-        },
-        |u| validate_external_url(u, false),
-        |_| HeaderMap::new(),
-    )
-    .await?
-    .error_for_status()?;
-    let bytes = read_response_capped(resp, MAX_GEO_FILE_BYTES).await?;
+    let bytes = with_proxy_fallback(fallback_proxy, |proxy| {
+        let parsed = parsed.clone();
+        async move {
+            let resp = fetch_external_safe(
+                &parsed,
+                SafeFetchOpts {
+                    allow_http: false,
+                    max_redirects: 8,
+                    timeout: Duration::from_secs(90),
+                    proxy_url: proxy.as_deref(),
+                    user_agent: Some(APP_USER_AGENT),
+                },
+                |u| validate_external_url(u, false),
+                |_| HeaderMap::new(),
+            )
+            .await?
+            .error_for_status()?;
+            read_response_capped(resp, MAX_GEO_FILE_BYTES).await
+        }
+    })
+    .await?;
     if bytes.len() < MIN_GEO_FILE_BYTES {
         bail!(
             "Downloaded geodata file is suspiciously small ({} bytes)",

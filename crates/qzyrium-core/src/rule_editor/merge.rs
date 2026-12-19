@@ -88,11 +88,16 @@ pub fn merge_rule_overrides(
             merged.position = ov.position.clone().or_else(|| Some("top".to_string()));
             merged.offset = ov.offset;
             merged.is_custom = false;
-            merged.is_moved = true;
             merged.is_deleted = ov.is_deleted;
             merged.enabled = ov.enabled;
             merged.validation_error = ov.validation_error.clone();
-            inserts.push(merged);
+            if ov.offset.is_some() {
+                merged.is_moved = true;
+                inserts.push(merged);
+            } else {
+                merged.is_moved = false;
+                base.push(merged);
+            }
         } else {
             let mut cloned = rule.clone();
             cloned.offset = None;
@@ -489,5 +494,36 @@ rules:
         assert_eq!(overrides.len(), 1, "only one override is needed for a single swap");
         let merged = merge_rule_overrides(&base, &overrides);
         assert_eq!(rendered_seq(&merged), rendered_seq(&rules));
+    }
+
+    #[test]
+    fn in_place_source_rule_override_without_offset_preserves_order() {
+        let base = parse_base_rules_from_yaml(SAMPLE_YAML);
+        let match_override = CustomRuleItem {
+            id: "ov-match".to_string(),
+            rule_type: "MATCH".to_string(),
+            payload: String::new(),
+            proxy: "DIRECT".to_string(),
+            additional_params: Vec::new(),
+            position: Some("top".to_string()),
+            offset: None,
+            source_rule: Some("MATCH,PROXY".to_string()),
+            source_occurrence: Some(0),
+            replacement_rule: Some("MATCH,DIRECT".to_string()),
+            is_deleted: false,
+            enabled: true,
+            validation_error: None,
+        };
+
+        let merged = merge_rule_overrides(&base, &[match_override]);
+        assert_eq!(
+            rendered_seq(&merged),
+            vec![
+                "DOMAIN-SUFFIX,google.com,DIRECT",
+                "RULE-SET,private,DIRECT,no-resolve",
+                "MATCH,DIRECT",
+            ]
+        );
+        assert!(!merged[2].is_moved);
     }
 }

@@ -7,7 +7,7 @@ use gpui::Context;
 use qzyrium_core::geo::LocalGeoIp;
 use qzyrium_core::updater::{
     AppReleaseTarget, check_app_update_with_proxy, check_core_release_for_source_with_proxy,
-    download_app_installer_with_progress, download_geo_file, fetch_whats_new_releases,
+    download_app_installer_with_progress, download_geo_file_with_proxy, fetch_whats_new_releases,
     resolve_core_source_from_settings,
 };
 use serde_json::{Value, json};
@@ -117,13 +117,16 @@ impl AppState {
             .unwrap_or("")
             .to_string();
         let dest = self.services.data_dir.join("run").join(filename);
+        let fallback_proxy = self.local_proxy_url();
         let dl_msg = cx.t_args("networksettings", "geoDownloading", &[("file", filename)]);
         self.push_toast(dl_msg, ToastKind::Info, cx);
 
         LocalGeoIp::clear_cache();
         self.spawn_tokio(
             cx,
-            move |_| async move { download_geo_file(url, &mirror, &dest).await },
+            move |_| async move {
+                download_geo_file_with_proxy(url, &mirror, &dest, fallback_proxy.as_deref()).await
+            },
             move |res, s, cx| {
                 s.geodata_downloading.remove(kind);
                 s.geodata_version = s.geodata_version.wrapping_add(1);

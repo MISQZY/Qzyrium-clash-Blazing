@@ -131,7 +131,7 @@ Section
       Sleep 500
       Goto wait_unlock_loop
     lock_abort:
-      MessageBox MB_OK|MB_ICONSTOP "Qzyrium VPN is currently running. Please close it completely and retry installation."
+      MessageBox MB_OK|MB_ICONSTOP "Qzyrium VPN is currently running. Please close it completely and retry installation." /SD IDOK
       Abort
     extract_payload:
   !endif
