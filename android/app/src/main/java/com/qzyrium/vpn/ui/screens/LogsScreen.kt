@@ -249,7 +249,7 @@ private fun LogsScreenContent(
                 subtitle = if (hasUnfiltered) {
                     tr("Нет записей выбранного уровня.", "No log entries match the selected level.")
                 } else {
-                    tr("События ядра Mihomo появятся здесь после запуска VPN.", "Mihomo core events will appear here once connected.")
+                    tr("События ядра появятся здесь после запуска VPN.", "Core events will appear here once connected.")
                 },
             )
         } else {

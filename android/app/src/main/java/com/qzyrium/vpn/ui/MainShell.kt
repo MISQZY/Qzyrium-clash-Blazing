@@ -203,7 +203,7 @@ internal fun AdaptiveQzyriumShell(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(c.sidebar)
-                                .padding(horizontal = 12.dp),
+                                .padding(horizontal = 6.dp),
                         ) {
                             val phoneSubTabs = remember {
                                 listOf(
@@ -218,12 +218,12 @@ internal fun AdaptiveQzyriumShell(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clickable { viewModel.selectDestination(dest) }
-                                        .padding(top = 10.dp),
+                                        .padding(top = 10.dp, start = 2.dp, end = 2.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
                                     Text(
                                         text = tr(ru, en),
-                                        fontSize = 15.sp,
+                                        fontSize = 14.sp,
                                         fontWeight = if (activeSub) FontWeight.SemiBold else FontWeight.Medium,
                                         color = if (activeSub) c.foreground else c.mutedForeground,
                                         maxLines = 1,

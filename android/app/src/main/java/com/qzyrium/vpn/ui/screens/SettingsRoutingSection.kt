@@ -155,7 +155,7 @@ internal fun SettingsDnsSnifferCard(
     ) {
         SettingsToggleRow(
             title = tr("Переопределять DNS (127.0.0.1:1053)", "Override DNS (127.0.0.1:1053)"),
-            description = tr("Использовать встроенный DNS Mihomo.", "Use Mihomo built-in DNS resolver."),
+            description = tr("Использовать встроенный DNS ядра.", "Use built-in core DNS resolver."),
             checked = settings.dnsOverrideEnabled,
             onToggle = { onSetDnsOverride(!settings.dnsOverrideEnabled) },
         )

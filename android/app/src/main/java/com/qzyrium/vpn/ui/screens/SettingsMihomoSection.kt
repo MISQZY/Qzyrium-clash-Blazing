@@ -56,9 +56,11 @@ import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.trCount
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -86,7 +88,8 @@ internal fun SettingsMihomoCoreCard(
 ) {
     val c = LocalQzyriumColors.current
     val s = settings
-    val coreLabel = mihomoVersion ?: "Mihomo · ${if (hevAvailable) "hev-socks5" else "TUN"}"
+    val coreLabel = mihomoVersion?.takeIf { it.isNotBlank() }
+        ?: "${tr("Ядро VPN", "VPN Core")} · ${if (hevAvailable) "hev-socks5" else "TUN"}"
     val currentLogLevel = sanitizeLogLevel(s.logLevel)
     val logLevelOptions = remember {
         listOf(
@@ -100,7 +103,7 @@ internal fun SettingsMihomoCoreCard(
 
     CollapsibleSettingsGroupCard(
         iconRes = R.drawable.ic_tabler_cpu,
-        title = tr("Ядро Mihomo и порты", "Mihomo Core & Ports"),
+        title = tr("Ядро и порты", "Core & Ports"),
         summary = "Mixed :${s.mixedPort} · API :${s.controllerPort} · $currentLogLevel",
         expanded = expanded,
         onToggle = onToggleExpanded,
@@ -352,6 +355,8 @@ internal fun RenderedConfigPreviewDialog(
 ) {
     val c = LocalQzyriumColors.current
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
+    val isRu = LocalIsRussian.current
+    val fallbackRenderError = tr("Не удалось собрать конфигурацию", "Failed to render configuration")
     val clipboard = LocalClipboardManager.current
     var loading by remember { mutableStateOf(true) }
     var yamlText by remember { mutableStateOf<String?>(null) }
@@ -360,7 +365,7 @@ internal fun RenderedConfigPreviewDialog(
     var errorText by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isTv) {
+    LaunchedEffect(isTv, isRu) {
         loading = true
         onLoadConfig()
             .onSuccess { yaml ->
@@ -378,7 +383,12 @@ internal fun RenderedConfigPreviewDialog(
                 yamlText = null
                 lineCount = 0
                 yamlChunks = emptyList()
-                errorText = err.message ?: "Failed to render configuration"
+                val msg = err.message?.takeIf { it.isNotBlank() }
+                errorText = if (msg != null) {
+                    NativeCore.localizeCoreError(msg, isRu)
+                } else {
+                    fallbackRenderError
+                }
             }
         loading = false
     }
@@ -412,10 +422,7 @@ internal fun RenderedConfigPreviewDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = tr(
-                            "$lineCount строк",
-                            "$lineCount lines",
-                        ),
+                        text = trCount(lineCount, "строка", "строки", "строк", "line", "lines"),
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         color = c.mutedForeground,
@@ -494,7 +501,7 @@ private fun NetworkPortsFormFields(
                     onMixedPortTextChange(it.filter(Char::isDigit).take(5))
                     onAnyFieldChanged()
                 },
-                label = tr("Порт прокси (Mixed)", "Mixed Port"),
+                label = tr("Mixed порт", "Mixed Port"),
                 monospace = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f),
@@ -505,7 +512,7 @@ private fun NetworkPortsFormFields(
                     onCtrlPortTextChange(it.filter(Char::isDigit).take(5))
                     onAnyFieldChanged()
                 },
-                label = tr("Порт API (Controller)", "Controller Port"),
+                label = tr("API порт", "Controller Port"),
                 monospace = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f),
@@ -553,7 +560,7 @@ internal fun TvPortsEditDialog(
         "Check ports (1024–65535, distinct), delay URL, and User-Agent",
     )
     QzyriumModalDialog(
-        title = tr("Ядро Mihomo и порты", "Mihomo Core & Ports"),
+        title = tr("Ядро и порты", "Core & Ports"),
         onDismiss = {
             onMixedPortTextChange(settings.mixedPort.toString())
             onCtrlPortTextChange(settings.controllerPort.toString())

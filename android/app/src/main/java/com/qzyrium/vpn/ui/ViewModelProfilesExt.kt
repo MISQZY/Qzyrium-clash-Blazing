@@ -210,12 +210,14 @@ internal fun QzyriumViewModel.performStartTvWebImport() {
                         importSubscription(trimmed, name, sendHwid = false)
                     } else {
                         // Support pasting vless://, ss://, trojan://, vmess:// share links in URL box
-                        importLocalYaml(name?.ifBlank { "TV Import" } ?: "TV Import", trimmed)
+                        val defaultName = msg("Импорт с ТВ", "TV Import")
+                        importLocalYaml(name?.ifBlank { defaultName } ?: defaultName, trimmed)
                     }
                 },
                 onImportYaml = { name, yaml ->
                     importLocalYaml(name, yaml)
                 },
+                isRu = ::isRu,
             )
             val url = server.start()
             if (url != null) {

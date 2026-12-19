@@ -671,10 +671,12 @@ private fun ProxyGroupHeaderRow(
                         )
                     }
                     Text(
-                        text = "${item.visibleCount} ${tr("узл.", "nodes")}",
+                        text = trCount(item.visibleCount, "узел", "узла", "узлов", "node", "nodes"),
                         fontSize = 13.sp,
                         color = c.mutedForeground,
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

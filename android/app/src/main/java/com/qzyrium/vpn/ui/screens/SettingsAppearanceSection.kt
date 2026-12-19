@@ -573,7 +573,7 @@ internal fun PasteThemeJsonDialog(
     QzyriumModalDialog(
         title = tr("Импорт кастомной темы (JSON)", "Import Custom Theme (JSON)"),
         onDismiss = onDismiss,
-        primaryActionLabel = tr("Применить", "Import"),
+        primaryActionLabel = tr("Импортировать", "Import"),
         onPrimaryAction = {
             if (pasteThemeJson.isBlank()) {
                 pasteThemeError = emptyThemeErr

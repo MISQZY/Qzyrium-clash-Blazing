@@ -258,7 +258,7 @@ object ServiceCheckRunner {
         null
     }
 
-    private fun detectRegionFromResponse(target: ServiceCheckTarget, snippet: String, finalUrl: String): String {
+    internal fun detectRegionFromResponse(target: ServiceCheckTarget, snippet: String, finalUrl: String): String {
         if (target.preset == ServiceCheckPreset.CHATGPT) {
             TRACE_LOC_REGEX.find(snippet)?.groupValues?.getOrNull(1)?.let {
                 return it.uppercase(Locale.US)
@@ -275,7 +275,7 @@ object ServiceCheckRunner {
         return ""
     }
 
-    private fun matchesExpectedStatus(expected: String, code: Int): Boolean =
+    internal fun matchesExpectedStatus(expected: String, code: Int): Boolean =
         expected.split('/', ',').any { raw ->
             val part = raw.trim()
             val dash = part.indexOf('-')
@@ -405,7 +405,7 @@ object ServiceCheckRunner {
         }
     }
 
-    private fun classifyNetworkError(err: Throwable): String = when (err) {
+    internal fun classifyNetworkError(err: Throwable): String = when (err) {
         is SocketTimeoutException -> "Timeout"
         is UnknownHostException -> "DNS Error"
         is SSLException -> "TLS Error"

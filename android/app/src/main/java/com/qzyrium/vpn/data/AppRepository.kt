@@ -76,6 +76,155 @@ class AppRepository(private val context: Context) {
         private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         private val storageLock = Any()
         private var storageLockDepth = 0
+
+        internal fun isSafeId(id: String): Boolean = SAFE_ID_REGEX.matches(id)
+
+        internal fun sanitizeAsciiHeaderValue(raw: String?, fallback: String, maxLen: Int): String {
+            val cleaned = raw.orEmpty()
+                .filter { ch -> ch.code in 0x20..0x7E }
+                .trim()
+                .take(maxLen)
+            return cleaned.ifEmpty { fallback }
+        }
+
+        internal fun sanitizeUserAgent(raw: String): String =
+            sanitizeAsciiHeaderValue(raw, DEFAULT_USER_AGENT, 256)
+
+        internal fun sanitizeDelayTestUrl(raw: String): String {
+            val trimmed = raw.trim()
+            val parsed = trimmed.toHttpUrlOrNull() ?: return DEFAULT_DELAY_TEST_URL
+            val schemeOk = parsed.scheme.equals("https", ignoreCase = true) ||
+                parsed.scheme.equals("http", ignoreCase = true)
+            if (!schemeOk) return DEFAULT_DELAY_TEST_URL
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return DEFAULT_DELAY_TEST_URL
+            if (SafeImageLoader.isBlockedHostSyntax(parsed.host)) return DEFAULT_DELAY_TEST_URL
+            return trimmed
+        }
+
+        internal fun sanitizeSettings(
+            settings: AppSettings,
+            resolveBackgroundPath: (String) -> String? = { null },
+        ): AppSettings {
+            val mixed = settings.mixedPort.coerceIn(1024, 65535)
+            var ctrl = settings.controllerPort.coerceIn(1024, 65535)
+            if (ctrl == mixed) {
+                ctrl = if (mixed < 65535) mixed + 1 else mixed - 1
+            }
+            val safeSelected = if (settings.selectedGroupProxies.size > MAX_SELECTED_GROUP_PROXIES) {
+                settings.selectedGroupProxies.entries
+                    .take(MAX_SELECTED_GROUP_PROXIES)
+                    .associate { it.key to it.value }
+            } else {
+                settings.selectedGroupProxies
+            }
+            val confinedBgPath = settings.customBackgroundPath
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(resolveBackgroundPath)
+            return settings.copy(
+                mixedPort = mixed,
+                controllerPort = ctrl,
+                logLevel = sanitizeLogLevel(settings.logLevel),
+                userAgent = sanitizeUserAgent(settings.userAgent),
+                delayTestUrl = sanitizeDelayTestUrl(settings.delayTestUrl),
+                delayTestTimeoutMs = settings.delayTestTimeoutMs.coerceIn(500, 30_000),
+                backgroundBlur = settings.backgroundBlur.coerceIn(0, MAX_BACKGROUND_BLUR),
+                selectedGroupProxies = safeSelected,
+                customBackgroundPath = confinedBgPath,
+            )
+        }
+
+        internal fun fallbackParseThemePackJson(rawJson: String): CustomThemePack {
+            val obj = JsonFormats.Pretty.decodeFromString<JsonObject>(rawJson)
+            val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val mode = ((obj["mode"] ?: obj["base"]) as? JsonPrimitive)
+                ?.contentOrNull?.trim()?.lowercase(Locale.US)?.takeIf { it == "light" || it == "dark" } ?: "dark"
+            val mapEl = (obj["colors"] ?: obj["tokens"]) as? JsonObject
+                ?: error("Theme pack must contain 'colors' or 'tokens' object")
+
+            require(isSafeId(id)) { "Invalid theme id: $id" }
+            require(id.lowercase(Locale.US) !in setOf("system", "dark", "light")) { "Theme ID conflicts with built-in theme" }
+            require(name.length in 1..80) { "Theme name must be 1-80 characters" }
+
+            val colors = linkedMapOf<String, String>()
+            for ((k, v) in mapEl) {
+                val str = (v as? JsonPrimitive)?.contentOrNull?.trim() ?: continue
+                val validKey = k.startsWith("--") && k.length in 3..64 &&
+                    k.drop(2).all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }
+                require(validKey) { "Invalid theme token key: $k" }
+                require(str.isNotEmpty() && str.length <= 256 && str.none { it.isISOControl() }) {
+                    "Invalid value for token $k"
+                }
+                colors[k] = str
+            }
+            require(colors.size in 1..200) { "Theme pack must contain between 1 and 200 color tokens" }
+            return CustomThemePack(id = id, name = name, mode = mode, colors = colors, builtIn = false)
+        }
+
+        private fun String.isValidLogoUrl(): Boolean =
+            SafeImageLoader.isValidHttpsExternalUrl(this) || startsWith("data:image/", ignoreCase = true)
+
+        internal fun SubscriptionMetadataDto.toSubscriptionUsage(): SubscriptionUsage? {
+            val up = (upload ?: 0L).coerceAtLeast(0L)
+            val down = (download ?: 0L).coerceAtLeast(0L)
+            val tot = (total ?: 0L).coerceAtLeast(0L)
+            val exp = expire?.takeIf { it > 0L }?.let { if (it > 10_000_000_000L) it / 1000L else it }
+            if (tot <= 0L && up <= 0L && down <= 0L && exp == null) return null
+            return SubscriptionUsage(upload = up, download = down, total = tot, expire = exp)
+        }
+
+        /** Minimal fallback used only when `libqzyrium_mobile.so` is unavailable or predates `parseSubscriptionMetadata`. */
+        internal fun fallbackSubscriptionMetadata(headers: Map<String, String>): SubscriptionMetadataDto {
+            var upload: Long? = null
+            var download: Long? = null
+            var total: Long? = null
+            var expire: Long? = null
+            headers["subscription-userinfo"]?.split(';')?.forEach { part ->
+                val kv = part.trim().split('=', limit = 2)
+                if (kv.size == 2) {
+                    val value = kv[1].trim().toLongOrNull()?.coerceAtLeast(0L) ?: return@forEach
+                    when (kv[0].trim().lowercase(Locale.US)) {
+                        "upload" -> upload = value
+                        "download" -> download = value
+                        "total" -> total = value
+                        "expire" -> if (value > 0L) expire = value
+                    }
+                }
+            }
+            fun plainHeader(vararg names: String): String? = names
+                .firstNotNullOfOrNull { headers[it]?.trim()?.takeIf { v -> v.isNotEmpty() } }
+                ?.takeUnless { it.startsWith("base64:", ignoreCase = true) }
+
+            return SubscriptionMetadataDto(
+                title = plainHeader("profile-title", "x-profile-title"),
+                upload = upload,
+                download = download,
+                total = total,
+                expire = expire,
+                profileLogo = plainHeader("profile-logo", "x-profile-logo")?.takeIf { it.isValidLogoUrl() },
+                profileBackground = plainHeader("profile-background", "x-profile-background")?.takeIf { it.isValidLogoUrl() },
+                announce = plainHeader("announce", "profile-announce", "x-announce"),
+            )
+        }
+
+        internal fun extractYamlCommentLogo(content: String): String? {
+            for (line in content.lineSequence().take(16)) {
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("#")) continue
+                val rest = trimmed.removePrefix("#").trim()
+                val idx = rest.indexOf(':')
+                if (idx <= 0) continue
+                val key = rest.substring(0, idx).trim()
+                if (key.equals("profile-logo", ignoreCase = true) ||
+                    key.equals("profile-icon", ignoreCase = true)
+                ) {
+                    val candidate = rest.substring(idx + 1).trim()
+                    if (candidate.isValidLogoUrl()) return candidate
+                }
+            }
+            return null
+        }
     }
 
     private sealed class SubscriptionFetchOutcome {
@@ -128,8 +277,6 @@ class AppRepository(private val context: Context) {
             storageLockDepth = 0
         }
     }
-
-    private fun isSafeId(id: String): Boolean = SAFE_ID_REGEX.matches(id)
 
     private fun requireSafeId(id: String): String {
         require(isSafeId(id)) { "Invalid identifier: $id" }
@@ -185,34 +332,6 @@ class AppRepository(private val context: Context) {
         return fallbackParseThemePackJson(rawJson)
     }
 
-    private fun fallbackParseThemePackJson(rawJson: String): CustomThemePack {
-        val obj = json.decodeFromString<JsonObject>(rawJson)
-        val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        val mode = ((obj["mode"] ?: obj["base"]) as? JsonPrimitive)
-            ?.contentOrNull?.trim()?.lowercase(Locale.US)?.takeIf { it == "light" || it == "dark" } ?: "dark"
-        val mapEl = (obj["colors"] ?: obj["tokens"]) as? JsonObject
-            ?: error("Theme pack must contain 'colors' or 'tokens' object")
-
-        require(isSafeId(id)) { "Invalid theme id: $id" }
-        require(id.lowercase(Locale.US) !in setOf("system", "dark", "light")) { "Theme ID conflicts with built-in theme" }
-        require(name.length in 1..80) { "Theme name must be 1-80 characters" }
-
-        val colors = linkedMapOf<String, String>()
-        for ((k, v) in mapEl) {
-            val str = (v as? JsonPrimitive)?.contentOrNull?.trim() ?: continue
-            val validKey = k.startsWith("--") && k.length in 3..64 &&
-                k.drop(2).all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }
-            require(validKey) { "Invalid theme token key: $k" }
-            require(str.isNotEmpty() && str.length <= 256 && str.none { it.isISOControl() }) {
-                "Invalid value for token $k"
-            }
-            colors[k] = str
-        }
-        require(colors.size in 1..200) { "Theme pack must contain between 1 and 200 color tokens" }
-        return CustomThemePack(id = id, name = name, mode = mode, colors = colors, builtIn = false)
-    }
-
     fun loadSettings(): AppSettings = withStorageLock {
         if (!settingsFile.exists()) return AppSettings()
         runCatching {
@@ -224,59 +343,10 @@ class AppRepository(private val context: Context) {
         writeAtomic(settingsFile, json.encodeToString(sanitizeSettings(settings)))
     }
 
-    private fun sanitizeSettings(settings: AppSettings): AppSettings {
-        val mixed = settings.mixedPort.coerceIn(1024, 65535)
-        var ctrl = settings.controllerPort.coerceIn(1024, 65535)
-        if (ctrl == mixed) {
-            ctrl = if (mixed < 65535) mixed + 1 else mixed - 1
+    private fun sanitizeSettings(settings: AppSettings): AppSettings =
+        Companion.sanitizeSettings(settings) { path ->
+            BackgroundImageManager.resolveConfinedBackgroundFile(context.applicationContext, path)?.absolutePath
         }
-        val safeSelected = if (settings.selectedGroupProxies.size > MAX_SELECTED_GROUP_PROXIES) {
-            settings.selectedGroupProxies.entries
-                .take(MAX_SELECTED_GROUP_PROXIES)
-                .associate { it.key to it.value }
-        } else {
-            settings.selectedGroupProxies
-        }
-        val confinedBgPath = settings.customBackgroundPath
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { path ->
-                BackgroundImageManager.resolveConfinedBackgroundFile(context.applicationContext, path)?.absolutePath
-            }
-        return settings.copy(
-            mixedPort = mixed,
-            controllerPort = ctrl,
-            logLevel = sanitizeLogLevel(settings.logLevel),
-            userAgent = sanitizeUserAgent(settings.userAgent),
-            delayTestUrl = sanitizeDelayTestUrl(settings.delayTestUrl),
-            delayTestTimeoutMs = settings.delayTestTimeoutMs.coerceIn(500, 30_000),
-            backgroundBlur = settings.backgroundBlur.coerceIn(0, MAX_BACKGROUND_BLUR),
-            selectedGroupProxies = safeSelected,
-            customBackgroundPath = confinedBgPath,
-        )
-    }
-
-    private fun sanitizeAsciiHeaderValue(raw: String?, fallback: String, maxLen: Int): String {
-        val cleaned = raw.orEmpty()
-            .filter { ch -> ch.code in 0x20..0x7E }
-            .trim()
-            .take(maxLen)
-        return cleaned.ifEmpty { fallback }
-    }
-
-    private fun sanitizeUserAgent(raw: String): String =
-        sanitizeAsciiHeaderValue(raw, DEFAULT_USER_AGENT, 256)
-
-    private fun sanitizeDelayTestUrl(raw: String): String {
-        val trimmed = raw.trim()
-        val parsed = trimmed.toHttpUrlOrNull() ?: return DEFAULT_DELAY_TEST_URL
-        val schemeOk = parsed.scheme.equals("https", ignoreCase = true) ||
-            parsed.scheme.equals("http", ignoreCase = true)
-        if (!schemeOk) return DEFAULT_DELAY_TEST_URL
-        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return DEFAULT_DELAY_TEST_URL
-        if (SafeImageLoader.isBlockedHostSyntax(parsed.host)) return DEFAULT_DELAY_TEST_URL
-        return trimmed
-    }
 
     fun loadProfiles(): Pair<String?, List<ProfileItem>> = withStorageLock {
         if (!indexFile.exists()) return null to emptyList()
@@ -736,70 +806,6 @@ class AppRepository(private val context: Context) {
         mac.init(SecretKeySpec(keySeed.toByteArray(Charsets.UTF_8), "HmacSHA256"))
         val digest = mac.doFinal(origin.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(Locale.US, it) }
-    }
-
-    private fun String.isValidLogoUrl(): Boolean =
-        SafeImageLoader.isValidHttpsExternalUrl(this) || startsWith("data:image/", ignoreCase = true)
-
-    private fun SubscriptionMetadataDto.toSubscriptionUsage(): SubscriptionUsage? {
-        val up = (upload ?: 0L).coerceAtLeast(0L)
-        val down = (download ?: 0L).coerceAtLeast(0L)
-        val tot = (total ?: 0L).coerceAtLeast(0L)
-        val exp = expire?.takeIf { it > 0L }?.let { if (it > 10_000_000_000L) it / 1000L else it }
-        if (tot <= 0L && up <= 0L && down <= 0L && exp == null) return null
-        return SubscriptionUsage(upload = up, download = down, total = tot, expire = exp)
-    }
-
-    /** Minimal fallback used only when `libqzyrium_mobile.so` is unavailable or predates `parseSubscriptionMetadata`. */
-    private fun fallbackSubscriptionMetadata(headers: Map<String, String>): SubscriptionMetadataDto {
-        var upload: Long? = null
-        var download: Long? = null
-        var total: Long? = null
-        var expire: Long? = null
-        headers["subscription-userinfo"]?.split(';')?.forEach { part ->
-            val kv = part.trim().split('=', limit = 2)
-            if (kv.size == 2) {
-                val value = kv[1].trim().toLongOrNull()?.coerceAtLeast(0L) ?: return@forEach
-                when (kv[0].trim().lowercase(Locale.US)) {
-                    "upload" -> upload = value
-                    "download" -> download = value
-                    "total" -> total = value
-                    "expire" -> if (value > 0L) expire = value
-                }
-            }
-        }
-        fun plainHeader(vararg names: String): String? = names
-            .firstNotNullOfOrNull { headers[it]?.trim()?.takeIf { v -> v.isNotEmpty() } }
-            ?.takeUnless { it.startsWith("base64:", ignoreCase = true) }
-
-        return SubscriptionMetadataDto(
-            title = plainHeader("profile-title", "x-profile-title"),
-            upload = upload,
-            download = download,
-            total = total,
-            expire = expire,
-            profileLogo = plainHeader("profile-logo", "x-profile-logo")?.takeIf { it.isValidLogoUrl() },
-            profileBackground = plainHeader("profile-background", "x-profile-background")?.takeIf { it.isValidLogoUrl() },
-            announce = plainHeader("announce", "profile-announce", "x-announce"),
-        )
-    }
-
-    private fun extractYamlCommentLogo(content: String): String? {
-        for (line in content.lineSequence().take(16)) {
-            val trimmed = line.trim()
-            if (!trimmed.startsWith("#")) continue
-            val rest = trimmed.removePrefix("#").trim()
-            val idx = rest.indexOf(':')
-            if (idx <= 0) continue
-            val key = rest.substring(0, idx).trim()
-            if (key.equals("profile-logo", ignoreCase = true) ||
-                key.equals("profile-icon", ignoreCase = true)
-            ) {
-                val candidate = rest.substring(idx + 1).trim()
-                if (candidate.isValidLogoUrl()) return candidate
-            }
-        }
-        return null
     }
 
     private fun writeAtomic(target: File, content: String) {

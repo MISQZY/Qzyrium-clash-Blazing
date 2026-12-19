@@ -219,11 +219,11 @@ internal fun WhatsNewDialog(
                 "• Обновлённый интерфейс Qzyrium Clash Blaze для Android и Android TV\n" +
                     "• Сворачиваемые категории прокси с точным порядком групп профиля\n" +
                     "• Быстрые правила маршрутизации, Split-Tunnel приложений и пресеты\n" +
-                    "• Нативное ядро Mihomo + hev-socks5-tunnel и поддержка тем десктопа",
+                    "• Нативное ядро VPN + hev-socks5-tunnel и поддержка тем десктопа",
                 "• Redesigned Qzyrium Clash Blaze UI for Android & Android TV\n" +
                     "• Collapsible proxy categories matching desktop group ordering\n" +
                     "• One-tap routing presets, per-app split tunneling & simple site rules\n" +
-                    "• Native Mihomo + hev-socks5-tunnel core and Desktop JSON themes",
+                    "• Native VPN core + hev-socks5-tunnel and Desktop JSON themes",
             )
         }
         Text(

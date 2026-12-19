@@ -1,6 +1,7 @@
 package com.qzyrium.vpn.ui
 
 import androidx.lifecycle.viewModelScope
+import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.core.GeoDatabaseUpdater
 import com.qzyrium.vpn.core.GeoUpdateResult
@@ -65,18 +66,20 @@ internal fun QzyriumViewModel.performUpdateGeoDatabase(kind: GeoDatabaseKind) {
                     )
                 }
                 is GeoUpdateResult.BlockedByPolicy -> {
+                    val localizedReason = NativeCore.localizeCoreError(result.reason, isRu())
                     showToast(
                         msg(
-                            "Обновление ${kind.displayName} заблокировано политикой безопасности: ${result.reason}",
-                            "Update of ${kind.displayName} blocked by security policy: ${result.reason}",
+                            "Обновление ${kind.displayName} заблокировано политикой безопасности: $localizedReason",
+                            "Update of ${kind.displayName} blocked by security policy: $localizedReason",
                         ),
                     )
                 }
                 is GeoUpdateResult.Error -> {
+                    val localizedReason = NativeCore.localizeCoreError(result.reason, isRu())
                     showToast(
                         msg(
-                            "Ошибка обновления ${kind.displayName}: ${result.reason}",
-                            "Failed to update ${kind.displayName}: ${result.reason}",
+                            "Ошибка обновления ${kind.displayName}: $localizedReason",
+                            "Failed to update ${kind.displayName}: $localizedReason",
                         ),
                     )
                 }

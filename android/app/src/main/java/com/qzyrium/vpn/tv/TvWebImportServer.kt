@@ -28,6 +28,7 @@ import kotlin.concurrent.thread
 class TvWebImportServer(
     private val onImportUrl: (url: String, name: String?) -> Unit,
     private val onImportYaml: (name: String, yaml: String) -> Unit,
+    private val isRu: () -> Boolean = { false },
 ) {
     companion object {
         private const val MAX_HEADERS = 64
@@ -99,6 +100,8 @@ class TvWebImportServer(
         workerPool = null
     }
 
+    private fun t(ru: String, en: String): String = if (isRu()) ru else en
+
     private fun handleClient(socket: Socket) {
         runCatching {
             socket.use { sock ->
@@ -108,7 +111,11 @@ class TvWebImportServer(
                 val requestLine = try {
                     readAsciiLine(sock, input, deadlineNanos) ?: return
                 } catch (_: HeaderLineTooLongException) {
-                    writeHtmlResponse(sock, 431, renderFormHtml(null, "Request header is too large."))
+                    writeHtmlResponse(
+                        sock,
+                        431,
+                        renderFormHtml(null, t("Заголовок запроса слишком большой.", "Request header is too large.")),
+                    )
                     return
                 }
                 val parts = requestLine.split(" ")
@@ -123,7 +130,11 @@ class TvWebImportServer(
                     val header = try {
                         readAsciiLine(sock, input, deadlineNanos) ?: break
                     } catch (_: HeaderLineTooLongException) {
-                        writeHtmlResponse(sock, 431, renderFormHtml(null, "Request header is too large."))
+                        writeHtmlResponse(
+                            sock,
+                            431,
+                            renderFormHtml(null, t("Заголовок запроса слишком большой.", "Request header is too large.")),
+                        )
                         return
                     }
                     if (header.isEmpty()) {
@@ -136,7 +147,11 @@ class TvWebImportServer(
                     }
                 }
                 if (!sawHeadersEnd) {
-                    writeHtmlResponse(sock, 431, renderFormHtml(null, "Too many request headers."))
+                    writeHtmlResponse(
+                        sock,
+                        431,
+                        renderFormHtml(null, t("Слишком много заголовков запроса.", "Too many request headers.")),
+                    )
                     return
                 }
 
@@ -145,22 +160,56 @@ class TvWebImportServer(
 
                 if (method.equals("POST", ignoreCase = true)) {
                     if (queryToken != null && !constantTimeEquals(queryToken, expectedToken)) {
-                        writeHtmlResponse(sock, 403, renderFormHtml(null, "Invalid or expired import session. Re-scan the QR code on your TV."))
+                        writeHtmlResponse(
+                            sock,
+                            403,
+                            renderFormHtml(
+                                null,
+                                t(
+                                    "Сессия импорта недействительна или истекла. Отсканируйте QR-код на ТВ повторно.",
+                                    "Invalid or expired import session. Re-scan the QR code on your TV.",
+                                ),
+                            ),
+                        )
                         return
                     }
                     if (contentLength !in 1..MAX_BODY_BYTES) {
-                        writeHtmlResponse(sock, 413, renderFormHtml(null, "Payload is empty or exceeds 2 MB limit"))
+                        writeHtmlResponse(
+                            sock,
+                            413,
+                            renderFormHtml(
+                                null,
+                                t(
+                                    "Данные пусты или превышают лимит 2 МБ.",
+                                    "Payload is empty or exceeds 2 MB limit.",
+                                ),
+                            ),
+                        )
                         return
                     }
                     val bodyBytes = readExactBytes(sock, input, contentLength, deadlineNanos)
                     if (bodyBytes == null) {
-                        writeHtmlResponse(sock, 400, renderFormHtml(null, "Incomplete request payload."))
+                        writeHtmlResponse(
+                            sock,
+                            400,
+                            renderFormHtml(null, t("Неполное тело запроса.", "Incomplete request payload.")),
+                        )
                         return
                     }
                     val form = parseForm(String(bodyBytes, Charsets.UTF_8))
                     val suppliedToken = form["token"] ?: queryToken
                     if (!constantTimeEquals(suppliedToken, expectedToken)) {
-                        writeHtmlResponse(sock, 403, renderFormHtml(null, "Invalid or expired import session. Re-scan the QR code on your TV."))
+                        writeHtmlResponse(
+                            sock,
+                            403,
+                            renderFormHtml(
+                                null,
+                                t(
+                                    "Сессия импорта недействительна или истекла. Отсканируйте QR-код на ТВ повторно.",
+                                    "Invalid or expired import session. Re-scan the QR code on your TV.",
+                                ),
+                            ),
+                        )
                         return
                     }
                     val name = form["name"]?.trim()?.takeIf { it.isNotBlank() }
@@ -173,7 +222,7 @@ class TvWebImportServer(
                             true
                         }
                         yaml != null -> {
-                            onImportYaml(name ?: "TV Import", yaml)
+                            onImportYaml(name ?: t("Импорт с ТВ", "TV Import"), yaml)
                             true
                         }
                         else -> false
@@ -181,11 +230,28 @@ class TvWebImportServer(
                     writeHtmlResponse(
                         sock,
                         200,
-                        if (ok) renderSuccessHtml() else renderFormHtml(expectedToken, "Enter a subscription URL or YAML"),
+                        if (ok) {
+                            renderSuccessHtml()
+                        } else {
+                            renderFormHtml(
+                                expectedToken,
+                                t("Введите URL подписки или YAML.", "Enter a subscription URL or YAML."),
+                            )
+                        },
                     )
                 } else {
                     if (!constantTimeEquals(queryToken, expectedToken)) {
-                        writeHtmlResponse(sock, 403, renderFormHtml(null, "Please open this page by scanning the QR code on your TV."))
+                        writeHtmlResponse(
+                            sock,
+                            403,
+                            renderFormHtml(
+                                null,
+                                t(
+                                    "Откройте эту страницу, отсканировав QR-код на вашем ТВ.",
+                                    "Please open this page by scanning the QR code on your TV.",
+                                ),
+                            ),
+                        )
                     } else {
                         writeHtmlResponse(sock, 200, renderFormHtml(expectedToken, null))
                     }
@@ -194,7 +260,7 @@ class TvWebImportServer(
         }
     }
 
-    private fun constantTimeEquals(supplied: String?, expected: String): Boolean {
+    internal fun constantTimeEquals(supplied: String?, expected: String): Boolean {
         if (supplied.isNullOrEmpty() || expected.isEmpty()) return false
         return MessageDigest.isEqual(
             supplied.toByteArray(Charsets.UTF_8),
@@ -306,26 +372,28 @@ class TvWebImportServer(
         out.flush()
     }
 
-    private fun escapeHtml(raw: String): String = raw
+    internal fun escapeHtml(raw: String): String = raw
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
         .replace("'", "&#39;")
 
-    private fun renderFormHtml(token: String?, error: String?): String {
+    internal fun renderFormHtml(token: String?, error: String?): String {
+        val ru = isRu()
+        val lang = if (ru) "ru" else "en"
         val errHtml = if (error != null) "<div class='err'>${escapeHtml(error)}</div>" else ""
         val formHtml = if (token != null) {
             """
             <form method="POST" action="/">
               <input type="hidden" name="token" value="${escapeHtml(token)}" />
-              <label>Profile Name (optional)</label>
-              <input name="name" placeholder="My Subscription" />
-              <label>Subscription URL (https://... or vless://...)</label>
+              <label>${escapeHtml(t("Название профиля (необязательно)", "Profile Name (optional)"))}</label>
+              <input name="name" placeholder="${escapeHtml(t("Моя подписка", "My Subscription"))}" />
+              <label>${escapeHtml(t("URL подписки (https://... или vless://...)", "Subscription URL (https://... or vless://...)"))}</label>
               <input name="url" placeholder="https://example.com/sub" />
-              <label>Or paste YAML / share links</label>
+              <label>${escapeHtml(t("Или вставьте YAML / ссылки узлов", "Or paste YAML / share links"))}</label>
               <textarea name="yaml" rows="6" placeholder="proxies: ..."></textarea>
-              <button type="submit">Send to TV</button>
+              <button type="submit">${escapeHtml(t("Отправить на ТВ", "Send to TV"))}</button>
             </form>
             """.trimIndent()
         } else {
@@ -333,11 +401,11 @@ class TvWebImportServer(
         }
         return """
             <!doctype html>
-            <html lang="en">
+            <html lang="$lang">
             <head>
               <meta charset="utf-8"/>
               <meta name="viewport" content="width=device-width,initial-scale=1"/>
-              <title>Qzyrium TV Import</title>
+              <title>${escapeHtml(t("Qzyrium · Импорт на ТВ", "Qzyrium TV Import"))}</title>
               <style>
                 body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:#0a0a0c; color:#f4f4f8; padding:24px; }
                 .card { max-width:520px; margin:0 auto; background:#121216; border:1px solid #27272f; border-radius:16px; padding:22px; }
@@ -351,8 +419,8 @@ class TvWebImportServer(
             </head>
             <body>
               <div class="card">
-                <h1>Qzyrium Clash · TV Import</h1>
-                <p>Send a subscription URL or Clash YAML directly to your Android TV.</p>
+                <h1>${escapeHtml(t("Qzyrium Clash · Импорт на ТВ", "Qzyrium Clash · TV Import"))}</h1>
+                <p>${escapeHtml(t("Отправьте ссылку подписки или Clash YAML напрямую на ваш Android TV.", "Send a subscription URL or Clash YAML directly to your Android TV."))}</p>
                 $errHtml
                 $formHtml
               </div>
@@ -361,28 +429,31 @@ class TvWebImportServer(
         """.trimIndent()
     }
 
-    private fun renderSuccessHtml(): String = """
-        <!doctype html>
-        <html>
-        <head>
-          <meta charset="utf-8"/>
-          <meta name="viewport" content="width=device-width,initial-scale=1"/>
-          <title>Sent to TV</title>
-          <style>
-            body { margin:0; font-family: system-ui, sans-serif; background:#0a0a0c; color:#f4f4f8; display:flex; align-items:center; justify-content:center; min-height:100vh; }
-            .card { background:#121216; border:1px solid #23a55a; border-radius:16px; padding:28px; text-align:center; max-width:380px; }
-            h2 { color:#4ade80; margin:0 0 8px; }
-            p { color:#a1a1aa; font-size:14px; }
-          </style>
-        </head>
-        <body>
-          <div class="card">
-            <h2>Sent to Android TV</h2>
-            <p>Qzyrium Clash is importing your profile now. You can close this page.</p>
-          </div>
-        </body>
-        </html>
-    """.trimIndent()
+    internal fun renderSuccessHtml(): String {
+        val lang = if (isRu()) "ru" else "en"
+        return """
+            <!doctype html>
+            <html lang="$lang">
+            <head>
+              <meta charset="utf-8"/>
+              <meta name="viewport" content="width=device-width,initial-scale=1"/>
+              <title>${escapeHtml(t("Отправлено на ТВ", "Sent to TV"))}</title>
+              <style>
+                body { margin:0; font-family: system-ui, sans-serif; background:#0a0a0c; color:#f4f4f8; display:flex; align-items:center; justify-content:center; min-height:100vh; }
+                .card { background:#121216; border:1px solid #23a55a; border-radius:16px; padding:28px; text-align:center; max-width:380px; }
+                h2 { color:#4ade80; margin:0 0 8px; }
+                p { color:#a1a1aa; font-size:14px; }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <h2>${escapeHtml(t("Отправлено на Android TV", "Sent to Android TV"))}</h2>
+                <p>${escapeHtml(t("Qzyrium Clash уже импортирует ваш профиль. Эту страницу можно закрыть.", "Qzyrium Clash is importing your profile now. You can close this page."))}</p>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+    }
 
     private fun findLanIpv4(): String? = runCatching {
         val candidates = mutableListOf<Pair<Int, String>>()

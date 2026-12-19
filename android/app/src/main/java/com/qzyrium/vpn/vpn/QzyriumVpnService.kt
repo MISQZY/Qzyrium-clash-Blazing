@@ -567,7 +567,7 @@ class QzyriumVpnService : VpnService() {
                     lifecycleMutex.withLock {
                         val cur = _snapshot.value
                         if (cur.state == VpnConnectionState.CONNECTED && transitionGen.get() == expectedGen) {
-                            val msg = "Mihomo core exited unexpectedly (code $code)"
+                            val msg = "VPN core exited unexpectedly (code $code)"
                             appendLog("error", msg, "app")
                             teardownMediaLocked()
                             publishSnapshot(
@@ -611,12 +611,12 @@ class QzyriumVpnService : VpnService() {
         }
 
         if (!processManager.isRunning()) {
-            failAndStopLocked("Mihomo core exited during startup. Check Logs for details.", settings, profile.name, expectedGen)
+            failAndStopLocked("VPN core exited during startup. Check Logs for details.", settings, profile.name, expectedGen)
             return
         }
 
         if (!ready) {
-            appendLog("warning", "Mihomo controller did not respond in time; continuing monitor", "app")
+            appendLog("warning", "VPN core controller did not respond in time; continuing monitor", "app")
         } else {
             for ((group, node) in settings.selectedGroupProxies) {
                 if (node.isNotBlank()) {

@@ -44,6 +44,7 @@ import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.trCount
 
 @Immutable
 private data class RulesUiSlice(
@@ -260,12 +261,25 @@ private fun RulesScreenContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val presetsLabel = trCount(
+                    activePresetIds.size,
+                    "пресет",
+                    "пресета",
+                    "пресетов",
+                    "preset",
+                    "presets",
+                )
+                val sitesLabel = trCount(
+                    userSiteRules.size,
+                    "сайт",
+                    "сайта",
+                    "сайтов",
+                    "site",
+                    "sites",
+                )
                 SectionTitle(
                     title = tr("Правила", "Rules"),
-                    subtitle = tr(
-                        "${activePresetIds.size} пресетов · ${userSiteRules.size} сайтов",
-                        "${activePresetIds.size} presets · ${userSiteRules.size} sites",
-                    ),
+                    subtitle = "$presetsLabel · $sitesLabel",
                     modifier = Modifier.weight(1f).padding(end = 16.dp),
                 )
                 QzyriumSegmentedControl(

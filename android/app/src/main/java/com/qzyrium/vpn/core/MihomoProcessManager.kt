@@ -188,7 +188,7 @@ class MihomoProcessManager(private val context: Context) {
             val binary = resolveCoreBinary()
             if (!binary.exists() || !binary.canExecute()) {
                 error(
-                    "Mihomo executable (libmihomo.so) not found or not executable in ${binary.parent}. " +
+                    "VPN core executable (libmihomo.so) not found or not executable in ${binary.parent}. " +
                         "Build with scripts/build-android.py.",
                 )
             }

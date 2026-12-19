@@ -1,6 +1,5 @@
 package com.qzyrium.vpn
 
-import android.net.Uri
 import android.util.Log
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.MihomoProcessManager
@@ -23,6 +22,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.net.URI
+import java.net.URLDecoder
 import java.util.Locale
 
 /**
@@ -241,7 +242,7 @@ class NativeCore {
                             return parsed.yaml
                         }
                         val errMsg = parsed.error?.takeIf { it.isNotBlank() }
-                            ?: "Failed to build Mihomo configuration from profile YAML."
+                            ?: "Failed to build VPN configuration from profile YAML."
                         Log.e(TAG, "buildConfigWithSettingsResult failed: $errMsg")
                         throw IllegalStateException(errMsg)
                     }
@@ -258,7 +259,7 @@ class NativeCore {
                 val cause = result.exceptionOrNull()
                 Log.e(TAG, "buildConfigWithSettings failed; failing closed", cause)
                 throw IllegalStateException(
-                    "Failed to build Mihomo configuration from profile YAML. Check profile syntax and custom rules.",
+                    "Failed to build VPN configuration from profile YAML. Check profile syntax and custom rules.",
                     cause,
                 )
             }
@@ -406,7 +407,7 @@ class NativeCore {
             return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
         }
 
-        private fun fallbackParseBaseRulesFromYaml(profileYaml: String): List<VisualRuleItem> {
+        internal fun fallbackParseBaseRulesFromYaml(profileYaml: String): List<VisualRuleItem> {
             val out = mutableListOf<VisualRuleItem>()
             var inRules = false
             val seenCounts = mutableMapOf<String, Int>()
@@ -524,14 +525,27 @@ class NativeCore {
             return fallbackParseDeepLink(rawUri)
         }
 
-        private fun fallbackParseDeepLink(rawUri: String): Pair<String, String?>? = runCatching {
-            val parsed = Uri.parse(rawUri.trim())
+        internal fun fallbackParseDeepLink(rawUri: String): Pair<String, String?>? = runCatching {
+            val trimmed = rawUri.trim()
+            if (trimmed.isEmpty()) return null
+            val parsed = URI(trimmed)
             val scheme = parsed.scheme?.lowercase(Locale.US) ?: return null
             if (scheme !in ALLOWED_DEEP_LINK_SCHEMES) return null
-            if (!parsed.userInfo.isNullOrEmpty()) return null
-            val url = parsed.getQueryParameter("url")?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            if (!parsed.rawUserInfo.isNullOrEmpty()) return null
+            val rawQuery = parsed.rawQuery?.takeIf { it.isNotBlank() } ?: return null
+            val params = mutableMapOf<String, String>()
+            for (pair in rawQuery.split('&')) {
+                if (pair.isEmpty()) continue
+                val eqIdx = pair.indexOf('=')
+                if (eqIdx <= 0) continue
+                val key = URLDecoder.decode(pair.substring(0, eqIdx), "UTF-8")
+                if (key !in params) {
+                    params[key] = URLDecoder.decode(pair.substring(eqIdx + 1), "UTF-8")
+                }
+            }
+            val url = params["url"]?.trim()?.takeIf { it.isNotBlank() } ?: return null
             if (!SafeImageLoader.isValidHttpsExternalUrl(url)) return null
-            val name = parsed.getQueryParameter("name")?.trim()?.takeIf { it.isNotBlank() }
+            val name = params["name"]?.trim()?.takeIf { it.isNotBlank() }
             url to name
         }.getOrNull()
 
@@ -731,6 +745,170 @@ class NativeCore {
                     val tok = trimmed.removePrefix("Unsafe or invalid CSS value for token ").trim()
                     "Небезопасное или некорректное CSS-значение для токена $tok"
                 }
+                trimmed == "Theme pack must contain 'colors' or 'tokens' object" ->
+                    "JSON темы должен содержать объект 'colors' или 'tokens'"
+                trimmed.startsWith("Invalid theme id:") ->
+                    "Недопустимый ID темы: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Invalid value for token ") -> {
+                    val tok = trimmed.removePrefix("Invalid value for token ").trim()
+                    "Некорректное значение для токена $tok"
+                }
+                trimmed.startsWith("Invalid identifier:") ->
+                    "Недопустимый идентификатор: ${trimmed.substringAfter(':').trim()}"
+
+                // BackgroundImageManager errors
+                trimmed == "Image exceeds 15 MiB size limit" ->
+                    "Размер изображения превышает лимит 15 МБ"
+                trimmed.startsWith("SVG and HTML files are not supported") ->
+                    "Файлы SVG и HTML не поддерживаются в качестве фона"
+                trimmed.startsWith("Image dimensions exceed") ->
+                    "Разрешение изображения превышает допустимый лимит"
+                trimmed == "Unable to open selected image" ->
+                    "Не удалось открыть выбранное изображение"
+                trimmed == "Unable to decode image" ->
+                    "Не удалось декодировать изображение"
+                trimmed == "Unsupported or corrupt image format" ->
+                    "Неподдерживаемый или повреждённый формат изображения"
+                trimmed == "Failed to encode background image" ->
+                    "Не удалось сохранить фоновое изображение"
+
+                // AppRepository backup / profile / subscription errors
+                trimmed == "Backup file exceeds 20 MiB limit" ->
+                    "Файл резервной копии превышает лимит 20 МБ"
+                trimmed == "No active profile configured" || trimmed == "No active profile selected" ->
+                    "Активный профиль не выбран"
+                trimmed == "Only https:// subscription URLs are supported" ||
+                    trimmed == "Subscription URL must start with https://" ||
+                    trimmed == "Subscription URL must use https://" ->
+                    "Поддерживаются только ссылки подписки https://"
+                trimmed.startsWith("Subscription blocked by security policy:") -> {
+                    val reason = localizeCoreError(trimmed.substringAfter(':').trim(), true)
+                    "Подписка заблокирована политикой безопасности: $reason"
+                }
+                trimmed == "Subscription blocked by security policy" ->
+                    "Подписка заблокирована политикой безопасности"
+                trimmed == "Invalid subscription URL" ->
+                    "Некорректный URL подписки"
+                trimmed == "Subscription URL must not contain embedded credentials" ->
+                    "URL подписки не должен содержать логин или пароль"
+                trimmed.startsWith("Blocked subscription host:") ->
+                    "Хост подписки заблокирован политикой безопасности: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "Blocked HTTPS to HTTP redirect downgrade" ->
+                    "Заблокирован небезопасный редирект с HTTPS на HTTP"
+                trimmed == "Subscription exceeds 15 MiB limit" ->
+                    "Размер подписки превышает лимит 15 МБ"
+                trimmed == "Converted profile is empty" ->
+                    "Преобразованный профиль пуст"
+                trimmed == "Configuration content is empty" ->
+                    "Содержимое конфигурации пусто"
+                trimmed == "YAML content cannot be empty" ->
+                    "YAML-содержимое не может быть пустым"
+                trimmed.startsWith("HTTP ") && trimmed.endsWith(" while downloading subscription") -> {
+                    val code = trimmed.removePrefix("HTTP ").removeSuffix(" while downloading subscription").trim()
+                    "Ошибка HTTP $code при загрузке подписки"
+                }
+                trimmed == "Failed reading subscription body" ->
+                    "Не удалось прочитать ответ подписки"
+
+                // QzyriumVpnService / Core lifecycle / Config build errors
+                trimmed == "Failed to establish Android TUN interface" ->
+                    "Не удалось создать интерфейс Android TUN"
+                trimmed.startsWith("TUN bridge (libhev-socks5-tunnel.so) failed to start") ->
+                    "Не удалось запустить TUN-мост (libhev-socks5-tunnel.so). Переключитесь в режим Прокси в Настройках или переустановите приложение."
+                trimmed.startsWith("Failed to enter foreground service state") ->
+                    "Не удалось запустить фоновый сервис VPN"
+                trimmed.startsWith("VPN core exited unexpectedly (code ") ||
+                    trimmed.startsWith("Mihomo core exited unexpectedly (code ") -> {
+                    val code = trimmed.substringAfter("(code ").substringBefore(")").trim()
+                    "Ядро VPN неожиданно завершило работу (код $code)"
+                }
+                trimmed.startsWith("VPN core exited during startup") ||
+                    trimmed.startsWith("Mihomo core exited during startup") ->
+                    "Ядро VPN завершило работу при запуске. Подробности смотрите в Логах."
+                trimmed == "Core failed to start" ->
+                    "Не удалось запустить ядро VPN"
+                trimmed.startsWith("VPN core executable (libmihomo.so) not found") ||
+                    trimmed.startsWith("Mihomo executable (libmihomo.so) not found") ->
+                    "Исполняемый файл ядра VPN (libmihomo.so) не найден или недоступен для запуска"
+                trimmed.startsWith("Failed to build VPN configuration from profile YAML") ||
+                    trimmed.startsWith("Failed to build Mihomo configuration from profile YAML") ->
+                    "Не удалось собрать конфигурацию VPN из YAML профиля. Проверьте синтаксис профиля и пользовательские правила."
+                trimmed == "Flow/JSON root YAML mappings are not supported in fallback config builder" ->
+                    "Корневые JSON/flow-объекты YAML не поддерживаются в резервном сборщике конфигурации"
+                trimmed == "Session controller secret is empty" ->
+                    "Секрет контроллера сессии пуст"
+                trimmed == "Native core library not loaded" ->
+                    "Нативная библиотека ядра не загружена"
+                trimmed == "Empty update check response" ->
+                    "Пустой ответ при проверке обновлений"
+                trimmed == "Update check failed" ->
+                    "Не удалось проверить обновления"
+
+                // ViewModelUpdaterExt errors
+                trimmed == "SHA-256 mismatch" ->
+                    "Контрольная сумма SHA-256 не совпадает"
+                trimmed == "Missing or invalid SHA-256 checksum" ->
+                    "Отсутствует или некорректна контрольная сумма SHA-256"
+                trimmed == "APK exceeds 250 MiB size limit" ->
+                    "Размер APK превышает лимит 250 МБ"
+                trimmed == "Untrusted installer download host" ->
+                    "Недоверенный источник загрузки установщика"
+                trimmed.startsWith("Blocked update redirect to untrusted host:") ->
+                    "Заблокирован редирект обновления на недоверенный хост: ${trimmed.substringAfter(':').trim()}"
+                trimmed == "Empty installer body" ->
+                    "Пустой файл установщика"
+
+                // GeoDatabaseUpdater / SafeImageLoader / FileIoUtils errors
+                trimmed == "Only https:// URLs are allowed" || trimmed == "Only https scheme is allowed" ->
+                    "Разрешены только URL со схемой https://"
+                trimmed == "Malformed URL" ->
+                    "Некорректный URL"
+                trimmed == "URL must not contain embedded credentials" ->
+                    "URL не должен содержать логин или пароль"
+                trimmed.startsWith("Blocked host:") ->
+                    "Хост заблокирован политикой безопасности: ${trimmed.substringAfter(':').trim()}"
+                trimmed.startsWith("Blocked resolved address for ") ->
+                    "IP-адрес хоста ${trimmed.removePrefix("Blocked resolved address for ").trim()} заблокирован политикой безопасности"
+                trimmed == "Blocked by DNS SSRF policy" ->
+                    "Заблокировано политикой защиты DNS (SSRF)"
+                trimmed == "DNS lookup failed" ->
+                    "Ошибка разрешения DNS"
+                trimmed.startsWith("Empty DNS response for ") ->
+                    "Пустой ответ DNS для ${trimmed.removePrefix("Empty DNS response for ").trim()}"
+                trimmed == "Too many redirects" ->
+                    "Слишком много перенаправлений"
+                trimmed == "Missing redirect location" || trimmed == "Missing redirect target" ->
+                    "Отсутствует адрес перенаправления"
+                trimmed == "Invalid redirect URL" ->
+                    "Некорректный URL перенаправления"
+                trimmed == "Empty response body" ->
+                    "Пустое тело ответа"
+                trimmed == "Response exceeds size limit" ||
+                    (trimmed.startsWith("Response exceeds ") && (trimmed.endsWith(" byte limit") || trimmed.endsWith(" MiB limit"))) ->
+                    "Размер ответа превышает допустимый лимит"
+                trimmed.startsWith("Downloaded geodata file is too small") ||
+                    trimmed.startsWith("Downloaded file is unexpectedly small") ->
+                    "Загруженный файл геоданных слишком мал или повреждён"
+                trimmed.startsWith("Downloaded file exceeds ") && trimmed.endsWith(" MiB limit") ->
+                    "Загруженный файл превышает допустимый лимит размера"
+                trimmed == "Blocked or invalid base URL" ->
+                    "Базовый URL заблокирован или некорректен"
+                trimmed == "Mirror must use https://" ->
+                    "Зеркало должно использовать https://"
+                trimmed == "Blocked or invalid mirror URL" || trimmed == "Blocked mirror URL" ->
+                    "URL зеркала заблокирован или некорректен"
+                trimmed == "Blocked or invalid mirrored URL" ->
+                    "Итоговый URL зеркала заблокирован или некорректен"
+                trimmed == "Network error" ->
+                    "Сетевая ошибка"
+                trimmed.startsWith("Failed to create temporary file for ") ->
+                    "Не удалось создать временный файл для ${trimmed.removePrefix("Failed to create temporary file for ").trim()}"
+                trimmed.startsWith("Failed to save ") ->
+                    "Не удалось сохранить ${trimmed.removePrefix("Failed to save ").trim()}"
+                trimmed.startsWith("Failed to atomically replace ") ->
+                    "Не удалось сохранить файл ${trimmed.removePrefix("Failed to atomically replace ").trim()}"
+                trimmed.matches(Regex("^HTTP \\d{3}$")) ->
+                    "Ошибка $trimmed"
                 else -> raw
             }
         }

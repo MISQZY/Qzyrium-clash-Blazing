@@ -928,6 +928,9 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
                     text = tr("Осталось", "Remaining"),
                     fontSize = 13.sp,
                     color = c.mutedForeground,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = if (hasTotal) formatBytes(remainingBytes) else tr("Безлимит", "Unlimited"),
@@ -935,6 +938,8 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
                     fontWeight = FontWeight.SemiBold,
                     color = if (hasTotal) c.foreground else c.primary,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -946,6 +951,9 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
                     text = tr("Срок", "Expires"),
                     fontSize = 13.sp,
                     color = c.mutedForeground,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = daysText,
@@ -953,6 +961,8 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
                     fontWeight = FontWeight.SemiBold,
                     color = daysColor,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -965,6 +975,9 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
                     text = tr("Использовано", "Used"),
                     fontSize = 13.sp,
                     color = c.mutedForeground,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = if (usage != null && usage.used > 0L) {
@@ -977,6 +990,8 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
                     fontWeight = FontWeight.Medium,
                     color = c.foreground,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

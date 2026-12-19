@@ -149,7 +149,9 @@ internal fun QzyriumViewModel.performCheckAppUpdate(silent: Boolean) {
             }.onFailure { err ->
                 Log.w(TAG, "Android app update check failed: ${err.message}")
                 if (!silent) {
-                    showToast(msg("Не удалось проверить обновления: ${err.message}", "Update check failed: ${err.message}"))
+                    val localizedErr = NativeCore.localizeCoreError(err.message.orEmpty(), isRu())
+                        .ifBlank { msg("неизвестная ошибка", "unknown error") }
+                    showToast(msg("Не удалось проверить обновления: $localizedErr", "Update check failed: $localizedErr"))
                 }
             }
         } finally {
@@ -206,10 +208,12 @@ internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate(
             throw e
         } catch (err: Throwable) {
             Log.w(TAG, "APK download failed: ${err.message}", err)
+            val localizedErr = NativeCore.localizeCoreError(err.message.orEmpty(), isRu())
+                .ifBlank { msg("неизвестная ошибка", "unknown error") }
             showToast(
                 msg(
-                    "Ошибка загрузки обновления: ${err.message}",
-                    "Update download failed: ${err.message}",
+                    "Ошибка загрузки обновления: $localizedErr",
+                    "Update download failed: $localizedErr",
                 ),
             )
         } finally {
