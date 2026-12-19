@@ -63,6 +63,13 @@ impl NavTab {
         matches!(self, Self::Dns | Self::Sniffer | Self::Resources)
     }
 
+    pub fn is_settings_family(self) -> bool {
+        matches!(
+            self,
+            Self::Settings | Self::SysProxy | Self::Tun | Self::Mihomo
+        )
+    }
+
     pub fn sidebar_workspace_tabs() -> &'static [NavTab] {
         &[
             NavTab::Dashboard,
@@ -431,6 +438,21 @@ pub struct QuickRuleTarget {
     pub process: String,
     pub process_path: String,
     pub dest_ip: String,
+}
+
+impl QuickRuleTarget {
+    pub fn from_connection(conn: &ConnectionItem) -> Self {
+        Self {
+            host: if !conn.host.is_empty() {
+                conn.host.clone()
+            } else {
+                conn.sniff_host.clone()
+            },
+            process: conn.process.clone(),
+            process_path: conn.process_path.clone(),
+            dest_ip: conn.destination_ip.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

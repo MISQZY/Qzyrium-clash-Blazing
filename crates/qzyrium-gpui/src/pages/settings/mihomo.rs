@@ -5,7 +5,7 @@ use crate::components::form::{
 };
 use crate::components::{app_tooltip, lucide_icon, page_spacing, spinning_icon};
 use crate::i18n::ActiveI18n;
-use crate::state::{CoreState, NavTab, ToastKind};
+use crate::state::{CoreState, NavTab, ToastKind, normalized_core_channel};
 use crate::theme::{ActiveQzyriumPalette, mix_hsla};
 use gpui::{
     App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -20,11 +20,7 @@ impl SettingsPageView {
         let p = cx.palette().clone();
         let appearance = window.appearance();
         let s = self.state.read(cx);
-        let channel = s.settings["kernel"]["channel"]
-            .as_str()
-            .unwrap_or("stable")
-            .trim()
-            .to_ascii_lowercase();
+        let channel = normalized_core_channel(&s.settings);
         let log_level = s.settings["kernel"]["logLevel"].as_str().unwrap_or("info").to_string();
         let allow_lan = s.settings["kernel"]["allowLan"].as_bool().unwrap_or(false);
         let ipv6 = s.settings["kernel"]["ipv6"].as_bool().unwrap_or(false);
@@ -176,9 +172,7 @@ impl SettingsPageView {
                         }
                     });
                     this.reset_settings_section(scoped, appearance, cx, |s, cx| {
-                        s.core_update_info = None;
-                        s.core_checking = false;
-                        s.core_check_gen = s.core_check_gen.wrapping_add(1);
+                        s.invalidate_core_update_check();
                         s.reload_core_if_running(cx);
                     });
                 }),
@@ -298,11 +292,8 @@ impl SettingsPageView {
                                                     let prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
                                                     let tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
                                                     this.state.update(cx, |s, cx| {
-                                                        let active_ch = s.settings["kernel"]["channel"]
-                                                            .as_str()
-                                                            .unwrap_or("stable")
-                                                            .trim()
-                                                            .to_ascii_lowercase();
+                                                        let active_ch =
+                                                            normalized_core_channel(&s.settings);
                                                         if active_ch == "custom" {
                                                             if let Err(err) = qzyrium_core::updater::resolve_core_source(
                                                                 "custom",
@@ -313,7 +304,7 @@ impl SettingsPageView {
                                                                 s.push_toast(err.to_string(), ToastKind::Error, cx);
                                                                 return;
                                                             }
-                                                            s.core_update_info = None;
+                                                            s.invalidate_core_update_check();
                                                             s.save_settings_patch_then(
                                                                 json!({
                                                                     "kernel": {
@@ -959,12 +950,8 @@ impl SettingsPageView {
                         let custom_prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
                         let custom_tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
                         this.state.update(cx, |s, cx| {
+                            let active_ch = normalized_core_channel(&s.settings);
                             let cur_k = &s.settings["kernel"];
-                            let active_ch = cur_k["channel"]
-                                .as_str()
-                                .unwrap_or("stable")
-                                .trim()
-                                .to_ascii_lowercase();
                             let runtime_changed = cur_k["mixedPort"].as_u64() != Some(mp as u64)
                                 || cur_k["controllerPort"].as_u64() != Some(cp as u64)
                                 || cur_k["controllerSecret"].as_str().unwrap_or("") != sec
@@ -997,9 +984,7 @@ impl SettingsPageView {
                                     return;
                                 }
                                 if source_changed {
-                                    s.core_update_info = None;
-                                    s.core_checking = false;
-                                    s.core_check_gen = s.core_check_gen.wrapping_add(1);
+                                    s.invalidate_core_update_check();
                                 }
                                 if runtime_changed {
                                     s.reload_core_if_running(cx);

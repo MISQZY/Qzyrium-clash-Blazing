@@ -1,6 +1,6 @@
 //! Settings persistence, appearance/themes, custom localizations, backup/restore, diagnostics, and config preview.
 
-use super::{AppState, CoreState, NavTab, SidebarPosition, ToastKind, TunnelMode};
+use super::{AppState, SidebarPosition, ToastKind, TunnelMode};
 use crate::i18n::{ActiveI18n, I18n};
 use crate::theme::{CustomThemePack, QzyriumPalette};
 use gpui::{BorrowAppContext, Context, Window};
@@ -82,11 +82,7 @@ impl AppState {
             .unwrap_or(true);
 
         // Update effective core summary & cached service check targets without re-parsing YAML
-        self.effective_core = ActiveConfigBuilder::from_settings(settings.clone())
-            .resolve_effective_core_from_header(
-                self.cached_profile_header.mixed_port,
-                self.cached_profile_header.log_level.as_deref(),
-            );
+        self.refresh_effective_core();
         self.refresh_service_check_targets();
 
         // Apply language + custom localization overrides
@@ -224,12 +220,8 @@ impl AppState {
                 if let Some(v) = res {
                     if gen > s.settings_applied_gen {
                         s.settings_applied_gen = gen;
-                        s.settings = v.clone();
-                        s.effective_core = ActiveConfigBuilder::from_settings(v)
-                            .resolve_effective_core_from_header(
-                                s.cached_profile_header.mixed_port,
-                                s.cached_profile_header.log_level.as_deref(),
-                            );
+                        s.settings = v;
+                        s.refresh_effective_core();
                         s.refresh_service_check_targets();
                     }
                 }
@@ -253,12 +245,7 @@ impl AppState {
                 Ok((raw, rendered))
             },
             move |res, s, cx| {
-                if s.modal_open_gen != gen
-                    || !matches!(
-                        s.active_tab,
-                        NavTab::Settings | NavTab::SysProxy | NavTab::Tun | NavTab::Mihomo
-                    )
-                {
+                if s.modal_open_gen != gen || !s.active_tab.is_settings_family() {
                     return;
                 }
                 match res {
@@ -279,11 +266,7 @@ impl AppState {
     }
 
     pub fn export_backup(&mut self, cx: &mut Context<Self>) {
-        if self.file_dialog_open {
-            return;
-        }
-        self.file_dialog_open = true;
-        self.spawn_tokio_ok(
+        self.spawn_file_dialog_async(
             cx,
             |services| async move {
                 let json = export_backup_json(
@@ -308,22 +291,16 @@ impl AppState {
                 .await?
             },
             |res, s, cx| {
-                s.file_dialog_open = false;
                 if res.flatten().is_some() {
                     let msg = cx.t("networksettings", "backupSaved");
                     s.push_toast(msg, ToastKind::Success, cx);
                 }
-                cx.notify();
             },
         );
     }
 
     pub fn import_backup(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
-        if self.file_dialog_open {
-            return;
-        }
-        self.file_dialog_open = true;
-        self.spawn_tokio_ok(
+        self.spawn_file_dialog_async(
             cx,
             |services| async move {
                 let picked = tokio::task::spawn_blocking(|| {
@@ -362,51 +339,44 @@ impl AppState {
                 ))
             },
             move |res, s, cx| {
-                s.file_dialog_open = false;
                 if let Some((settings, profs, active, active_yaml)) = res.flatten() {
                     s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
-                    s.profiles_ui.info_dialog_id = None;
-                    s.finish_close("file-editor-backdrop");
-                    s.finish_close("prof-rule-ed-backdrop");
-                    s.finish_close("diff-backdrop");
-                    s.profiles_ui.delete_confirm_id = None;
-                    s.connections_ui.selected_id = None;
-                    s.connections_ui.selected_snapshot = None;
-                    s.connections_ui.quick_rule_target = None;
+                    for id in [
+                        "prof-settings-backdrop",
+                        "file-editor-backdrop",
+                        "prof-rule-ed-backdrop",
+                        "diff-backdrop",
+                        "del-prof-backdrop",
+                        "conn-details-backdrop",
+                        "quick-rule-backdrop",
+                    ] {
+                        s.finish_close(id);
+                    }
                     s.reload_custom_themes();
                     s.reload_custom_localizations();
                     s.apply_settings_snapshot(&settings, appearance, cx);
                     s.settings_snapshot_gen = s.settings_snapshot_gen.wrapping_add(1);
                     s.profiles_ui.items = profs;
                     s.profiles_ui.active_id = active;
-                    s.set_active_profile_yaml(&active_yaml);
-                    if s.core_status != CoreState::Running {
-                        s.load_offline_proxies_from_yaml(&active_yaml);
-                    }
+                    s.apply_active_profile_yaml(active_yaml, cx);
                     s.ensure_profile_logos_cached(cx);
                     s.ensure_backgrounds_cached(cx);
                     s.ensure_proxy_icons_and_emojis_cached(cx);
                     let msg = cx.t("networksettings", "backupRestored");
                     s.push_toast(msg, ToastKind::Success, cx);
-                    s.reload_core_if_running(cx);
                 }
-                cx.notify();
             },
         );
     }
 
     pub fn export_diagnostics(&mut self, cx: &mut Context<Self>) {
-        if self.file_dialog_open {
-            return;
-        }
-        self.file_dialog_open = true;
         let settings = self.settings.clone();
         let core_ver = self.core_version.clone();
         let elevated = self.is_elevated;
         let mihomo_logs: Vec<LogMessage> = self.logs.iter().map(|msg| (**msg).clone()).collect();
         let app_logs: Vec<LogMessage> = self.app_logs.iter().map(|msg| (**msg).clone()).collect();
 
-        self.spawn_tokio_blocking_ok(
+        self.spawn_file_dialog_blocking(
             cx,
             move |services| {
                 let chosen = rfd::FileDialog::new()
@@ -428,12 +398,10 @@ impl AppState {
                 Ok(Some(path))
             },
             |res, s, cx| {
-                s.file_dialog_open = false;
                 if res.flatten().is_some() {
                     let msg = cx.t("networksettings", "diagnosticsSaved");
                     s.push_toast(msg, ToastKind::Success, cx);
                 }
-                cx.notify();
             },
         );
     }
@@ -443,10 +411,6 @@ impl AppState {
         appearance: gpui::WindowAppearance,
         cx: &mut Context<Self>,
     ) {
-        if self.file_dialog_open {
-            return;
-        }
-        self.file_dialog_open = true;
         let data_dir = self.services.data_dir.clone();
         let title = cx.t("networksettings", "themeImportConflictTitle");
         let description = cx.t("networksettings", "themeImportConflictDescription");
@@ -454,7 +418,7 @@ impl AppState {
         let copy = cx.t("networksettings", "themeImportCopy");
         let copy_name = cx.t("networksettings", "themeCopyName");
         let cancel = cx.t("networksettings", "cancel");
-        self.spawn_tokio_blocking_ok(
+        self.spawn_file_dialog_blocking(
             cx,
             move |_| {
                 const MAX_THEME_BYTES: u64 = 256 * 1024;
@@ -505,7 +469,6 @@ impl AppState {
                 Ok(Some(pack))
             },
             move |res, s, cx| {
-                s.file_dialog_open = false;
                 if let Some(pack) = res.flatten() {
                     s.reload_custom_themes();
                     if s.settings["general"]["theme"].as_str() == Some(&pack.id) {
@@ -515,7 +478,6 @@ impl AppState {
                         cx.t_args("networksettings", "themeImported", &[("name", &pack.name)]);
                     s.push_toast(msg, ToastKind::Success, cx);
                 }
-                cx.notify();
             },
         );
     }
@@ -541,34 +503,43 @@ impl AppState {
         cx.notify();
     }
 
-    pub fn download_theme_example(&mut self, cx: &mut Context<Self>) {
-        if self.file_dialog_open {
-            return;
-        }
-        self.file_dialog_open = true;
-        self.spawn_tokio_blocking_ok(
+    fn save_example_json(
+        &mut self,
+        file_name: &'static str,
+        filter_name: &'static str,
+        build_sample: impl FnOnce() -> String + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.spawn_file_dialog_blocking(
             cx,
-            |_| {
+            move |_| {
                 let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("qzyrium-theme-example.json")
-                    .add_filter("Theme JSON", &["json"])
+                    .set_file_name(file_name)
+                    .add_filter(filter_name, &["json"])
                     .save_file()
                 else {
                     return Ok(None);
                 };
-                let sample = ThemeStore::sample_template_json();
+                let sample = build_sample();
                 qzyrium_core::atomic::write_atomic(&path, sample.as_bytes(), false)?;
                 Ok(Some(path))
             },
             |res, s, cx| {
-                s.file_dialog_open = false;
                 if let Some(p) = res.flatten() {
                     let path_s = p.display().to_string();
                     let msg = cx.t_args("networksettings", "exampleSaved", &[("path", &path_s)]);
                     s.push_toast(msg, ToastKind::Success, cx);
                 }
-                cx.notify();
             },
+        );
+    }
+
+    pub fn download_theme_example(&mut self, cx: &mut Context<Self>) {
+        self.save_example_json(
+            "qzyrium-theme-example.json",
+            "Theme JSON",
+            ThemeStore::sample_template_json,
+            cx,
         );
     }
 
@@ -577,12 +548,8 @@ impl AppState {
         appearance: gpui::WindowAppearance,
         cx: &mut Context<Self>,
     ) {
-        if self.file_dialog_open {
-            return;
-        }
-        self.file_dialog_open = true;
         let data_dir = self.services.data_dir.clone();
-        self.spawn_tokio_blocking_ok(
+        self.spawn_file_dialog_blocking(
             cx,
             move |_| -> anyhow::Result<Option<CustomLocalizationPack>> {
                 const MAX_LOCALIZATION_BYTES: u64 = 2 * 1024 * 1024;
@@ -601,7 +568,6 @@ impl AppState {
                 Ok(Some(pack))
             },
             move |res, s, cx| {
-                s.file_dialog_open = false;
                 if let Some(pack) = res.flatten() {
                     s.reload_custom_localizations();
                     if s.settings["general"]["customLocalization"].as_str() == Some(&pack.id) {
@@ -620,7 +586,6 @@ impl AppState {
                     );
                     s.push_toast(msg, ToastKind::Success, cx);
                 }
-                cx.notify();
             },
         );
     }
@@ -648,37 +613,15 @@ impl AppState {
     }
 
     pub fn download_localization_example(&mut self, cx: &mut Context<Self>) {
-        if self.file_dialog_open {
-            return;
-        }
-        self.file_dialog_open = true;
         let language = self.settings["general"]["language"]
             .as_str()
             .unwrap_or("en")
             .to_owned();
-        self.spawn_tokio_blocking_ok(
+        self.save_example_json(
+            "qzyrium-localization-example.json",
+            "Localization JSON",
+            move || crate::i18n::localization_example(&language),
             cx,
-            move |_| {
-                let Some(path) = rfd::FileDialog::new()
-                    .set_file_name("qzyrium-localization-example.json")
-                    .add_filter("Localization JSON", &["json"])
-                    .save_file()
-                else {
-                    return Ok(None);
-                };
-                let sample = crate::i18n::localization_example(&language);
-                qzyrium_core::atomic::write_atomic(&path, sample.as_bytes(), false)?;
-                Ok(Some(path))
-            },
-            |res, s, cx| {
-                s.file_dialog_open = false;
-                if let Some(p) = res.flatten() {
-                    let path_s = p.display().to_string();
-                    let msg = cx.t_args("networksettings", "exampleSaved", &[("path", &path_s)]);
-                    s.push_toast(msg, ToastKind::Success, cx);
-                }
-                cx.notify();
-            },
         );
     }
 }

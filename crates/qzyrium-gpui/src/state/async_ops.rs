@@ -128,6 +128,56 @@ impl AppState {
         .detach();
     }
 
+    /// Guard against concurrent OS dialogs, run a blocking dialog task on Tokio's blocking pool,
+    /// push an error toast on `Err`, clear `file_dialog_open`, and notify.
+    pub(crate) fn spawn_file_dialog_blocking<T, F, OnDone>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: F,
+        on_done: OnDone,
+    ) -> bool
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<CoreServices>) -> Result<T> + Send + 'static,
+        OnDone: FnOnce(Option<T>, &mut Self, &mut Context<Self>) + 'static,
+    {
+        if self.file_dialog_open {
+            return false;
+        }
+        self.file_dialog_open = true;
+        self.spawn_tokio_blocking_ok(cx, work, move |res, s, cx| {
+            s.file_dialog_open = false;
+            on_done(res, s, cx);
+            cx.notify();
+        });
+        true
+    }
+
+    /// Guard against concurrent OS dialogs for tasks combining async service calls with a blocking dialog.
+    pub(super) fn spawn_file_dialog_async<T, F, Fut, OnDone>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: F,
+        on_done: OnDone,
+    ) -> bool
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<CoreServices>) -> Fut,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+        OnDone: FnOnce(Option<T>, &mut Self, &mut Context<Self>) + 'static,
+    {
+        if self.file_dialog_open {
+            return false;
+        }
+        self.file_dialog_open = true;
+        self.spawn_tokio_ok(cx, work, move |res, s, cx| {
+            s.file_dialog_open = false;
+            on_done(res, s, cx);
+            cx.notify();
+        });
+        true
+    }
+
     /// Schedule a one-shot callback on `AppState` after `delay`.
     pub(super) fn spawn_after<F>(&self, cx: &mut Context<Self>, delay: Duration, on_fire: F)
     where

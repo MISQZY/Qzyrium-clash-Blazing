@@ -7,12 +7,13 @@ mod core;
 mod modals;
 mod profiles;
 mod proxies;
-mod rules;
+pub mod rules;
 mod settings;
 mod types;
 mod updates;
 
 pub use types::*;
+pub use updates::normalized_core_channel;
 
 use crate::theme::CustomThemePack;
 use gpui::{Context, EventEmitter};
@@ -55,7 +56,7 @@ pub struct AppState {
     pub core_update_info: Option<CoreVersionInfo>,
     pub core_checking: bool,
     pub core_installing: bool,
-    pub(crate) core_check_gen: u64,
+    core_check_gen: u64,
     pub core_restart_attempts: u32,
     pub app_update_version: Option<String>,
     pub app_update_url: Option<String>,
@@ -164,7 +165,7 @@ pub struct AppState {
         tokio::sync::oneshot::Sender<anyhow::Result<Value>>,
     )>,
     session_gen: u64,
-    pub(crate) file_dialog_open: bool,
+    file_dialog_open: bool,
     geodata_downloading: HashSet<String>,
 }
 

@@ -1,11 +1,12 @@
 //! Rule editor interaction, drag-scroll, inline edit animation, and dirty-state helpers.
 
 use super::ProfilesPageView;
+use crate::state::rules::validate_rule_pair;
 use crate::state::{AppState, ToastKind};
 use gpui::{App, Context, Focusable, Window, px};
 use qzyrium_core::rule_editor::{
     RULE_DEFINITIONS, VisualRuleItem, convert_visual_rule_to_string, supports_no_resolve,
-    supports_src, validate_rule_payload, validate_rule_proxy,
+    supports_src, validate_rule_proxy,
 };
 
 impl ProfilesPageView {
@@ -75,16 +76,12 @@ impl ProfilesPageView {
         } else {
             self.rule_payload_input.read(cx).value().trim().to_string()
         };
-        if let Err(err) = validate_rule_payload(def.name, &payload) {
-            self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
-            return;
-        }
         let targets = self.state.read(cx).rule_editor_targets.clone();
         let proxy = targets
             .get(self.rule_target_idx % targets.len().max(1))
             .cloned()
             .unwrap_or_else(|| "DIRECT".to_string());
-        if let Err(err) = validate_rule_proxy(&proxy) {
+        if let Err(err) = validate_rule_pair(def.name, &payload, &proxy) {
             self.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
             return;
         }
@@ -374,15 +371,13 @@ impl ProfilesPageView {
                 .trim()
                 .to_string()
         };
-        if is_known_type {
-            if let Err(err) = validate_rule_payload(&rule_type_name, &payload) {
-                self.state
-                    .update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
-                return false;
-            }
-        }
         let proxy = self.edit_rule_proxy.trim().to_string();
-        if let Err(err) = validate_rule_proxy(&proxy) {
+        let validation = if is_known_type {
+            validate_rule_pair(&rule_type_name, &payload, &proxy)
+        } else {
+            validate_rule_proxy(&proxy)
+        };
+        if let Err(err) = validation {
             self.state
                 .update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
             return false;

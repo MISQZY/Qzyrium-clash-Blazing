@@ -1,6 +1,5 @@
 //! Proxy node card, delay badge, and region label helpers.
 
-use super::ProxiesPageView;
 use crate::components::{app_tooltip, lucide_icon, render_emoji_text, render_latency_spinner};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ServiceCheckTab};
@@ -25,9 +24,6 @@ pub(super) fn render_proxy_node_card(
     timeout_lbl: &str,
     cx: &App,
     result_opacity: &HashMap<String, f32>,
-    page: Entity<ProxiesPageView>,
-    hovered: Option<&SharedString>,
-    leaving: Option<&(SharedString, f32)>,
     spin_phase: f32,
     border_pulse: f32,
 ) -> impl IntoElement {
@@ -81,7 +77,6 @@ pub(super) fn render_proxy_node_card(
 
     let id = SharedString::from(format!("proxy-node-{}:{}", group_name, node_name));
     let show_services = running && node_meta.is_some() && !is_builtin && !is_nested_group;
-    let _ = (page, hovered, leaving);
     div()
         .id(id)
         .group("proxy-node")

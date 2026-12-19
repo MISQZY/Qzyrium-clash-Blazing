@@ -3,7 +3,7 @@ use crate::components::toolbar::toolbar_btn;
 use crate::components::tour::{MascotPose, render_tour_mascot};
 use crate::components::{app_tooltip, lucide_icon, spinning_icon, tour_target_probe};
 use crate::i18n::ActiveI18n;
-use crate::state::{NavTab, ToastKind};
+use crate::state::{NavTab, ToastKind, normalized_core_channel};
 use crate::theme::{ActiveQzyriumPalette, mix_hsla};
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -104,10 +104,7 @@ impl SettingsPageView {
                 s.services.app_version.clone(),
             )
         };
-        let core_channel = settings["kernel"]["channel"]
-            .as_str()
-            .unwrap_or("stable")
-            .to_string();
+        let core_channel = normalized_core_channel(settings);
         let st_wnew = self.state.clone();
         let st_upd_app = self.state.clone();
         let st_core_nav = self.state.clone();
@@ -301,9 +298,8 @@ impl SettingsPageView {
                                     .child(cx.t("networksettings", "mihomoCoreVersion")),
                             )
                             .child({
-                                let ch_norm = core_channel.trim().to_ascii_lowercase();
-                                let is_alpha = ch_norm == "alpha";
-                                let channel_label = match ch_norm.as_str() {
+                                let is_alpha = core_channel == "alpha";
+                                let channel_label = match core_channel.as_str() {
                                     "alpha" => format!(
                                         "{} · {}",
                                         cx.t("networksettings", "coreTypeMihomo"),

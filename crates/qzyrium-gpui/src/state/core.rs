@@ -10,6 +10,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 impl AppState {
+    pub(super) fn refresh_running_core_state(&mut self, cx: &mut Context<Self>) {
+        if self.core_status != CoreState::Running {
+            return;
+        }
+        self.fetch_proxies(cx);
+        self.fetch_rules(cx);
+        self.fetch_connections(cx);
+        self.recompute_globe_locations();
+    }
+
     pub fn vpn_status_kind(&self) -> VpnStatusKind {
         resolve_vpn_status(
             self.core_status == CoreState::Running,
@@ -345,10 +355,7 @@ impl AppState {
                             s.session_upload = 0;
                             s.session_download = 0;
                             s.traffic_accounting.reset();
-                            s.fetch_proxies(cx);
-                            s.fetch_rules(cx);
-                            s.fetch_connections(cx);
-                            s.recompute_globe_locations();
+                            s.refresh_running_core_state(cx);
                             if !s.app_update_check_succeeded
                                 && s.settings["general"]["autoCheckUpdates"]
                                     .as_bool()
@@ -391,10 +398,7 @@ impl AppState {
                         s.session_started_at = Some(std::time::Instant::now());
                         s.error = None;
                         s.schedule_restart_counter_reset(cx);
-                        s.fetch_proxies(cx);
-                        s.fetch_rules(cx);
-                        s.fetch_connections(cx);
-                        s.recompute_globe_locations();
+                        s.refresh_running_core_state(cx);
                     }
                     Err(e) => {
                         s.handle_core_error(e, cx);
@@ -556,10 +560,7 @@ impl AppState {
                     if running && old.0 != tun {
                         s.traffic = TrafficSample::default();
                         s.traffic_accounting.reset();
-                        s.fetch_proxies(cx);
-                        s.fetch_rules(cx);
-                        s.fetch_connections(cx);
-                        s.recompute_globe_locations();
+                        s.refresh_running_core_state(cx);
                     }
                 }
                 s.drain_pending_reload(cx);

@@ -10,9 +10,17 @@ use qzyrium_core::updater::{
     download_app_installer_with_progress, download_geo_file, fetch_whats_new_releases,
     resolve_core_source_from_settings,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+pub fn normalized_core_channel(settings: &Value) -> String {
+    settings["kernel"]["channel"]
+        .as_str()
+        .unwrap_or("stable")
+        .trim()
+        .to_ascii_lowercase()
+}
 
 /// Spawn the downloaded platform installer off the UI thread.
 /// Returns `Ok(true)` when the current app should exit cleanly so the installer can
@@ -76,6 +84,16 @@ async fn launch_downloaded_installer(path: PathBuf) -> Result<bool> {
 }
 
 impl AppState {
+    fn cancel_core_update_check(&mut self) {
+        self.core_checking = false;
+        self.core_check_gen = self.core_check_gen.wrapping_add(1);
+    }
+
+    pub fn invalidate_core_update_check(&mut self) {
+        self.core_update_info = None;
+        self.cancel_core_update_check();
+    }
+
     pub fn download_geodata(&mut self, kind: &'static str, cx: &mut Context<Self>) {
         if !self.geodata_downloading.insert(kind.to_string()) {
             return;
@@ -165,11 +183,7 @@ impl AppState {
                 }
                 s.core_checking = false;
                 if let Some(info) = res {
-                    let active_ch = s.settings["kernel"]["channel"]
-                        .as_str()
-                        .unwrap_or("stable")
-                        .trim()
-                        .to_ascii_lowercase();
+                    let active_ch = normalized_core_channel(&s.settings);
                     if active_ch == "local" || !active_ch.eq_ignore_ascii_case(&info.channel) {
                         cx.notify();
                         return;
@@ -195,43 +209,30 @@ impl AppState {
     }
 
     pub fn import_local_core_binary(&mut self, cx: &mut Context<Self>) {
-        if self.file_dialog_open || self.busy || self.core_installing {
+        if self.busy || self.core_installing {
             return;
         }
-        self.file_dialog_open = true;
-        cx.notify();
-        self.spawn_tokio_ok(
+        if !self.spawn_file_dialog_blocking(
             cx,
-            |_| async move {
-                let picked = tokio::task::spawn_blocking(|| {
-                    #[allow(unused_mut)]
-                    let mut dlg = rfd::FileDialog::new();
-                    #[cfg(windows)]
-                    {
-                        dlg = dlg.add_filter("Executable", &["exe"]);
-                    }
-                    dlg.pick_file()
-                })
-                .await
-                .map_err(|e| anyhow::anyhow!("File picker task failed: {e}"))?;
-                Ok::<Option<PathBuf>, anyhow::Error>(picked)
+            |_| {
+                #[allow(unused_mut)]
+                let mut dlg = rfd::FileDialog::new();
+                #[cfg(windows)]
+                {
+                    dlg = dlg.add_filter("Executable", &["exe"]);
+                }
+                Ok::<Option<PathBuf>, anyhow::Error>(dlg.pick_file())
             },
             |picked_res, s, cx| {
-                s.file_dialog_open = false;
                 let Some(Some(path)) = picked_res else {
-                    cx.notify();
                     return;
                 };
                 if s.busy || s.core_installing {
-                    cx.notify();
                     return;
                 }
                 s.busy = true;
                 s.core_installing = true;
-                s.core_checking = false;
-                s.core_check_gen = s.core_check_gen.wrapping_add(1);
-                s.core_update_info = None;
-                cx.notify();
+                s.invalidate_core_update_check();
                 s.spawn_tokio_ok(
                     cx,
                     move |services| async move {
@@ -247,12 +248,7 @@ impl AppState {
                                 move |_, s, cx| {
                                     s.busy = false;
                                     s.core_installing = false;
-                                    if s.core_status == super::CoreState::Running {
-                                        s.fetch_proxies(cx);
-                                        s.fetch_rules(cx);
-                                        s.fetch_connections(cx);
-                                        s.recompute_globe_locations();
-                                    }
+                                    s.refresh_running_core_state(cx);
                                     let msg = cx.t_args(
                                         "networksettings",
                                         "coreUpdated",
@@ -272,15 +268,14 @@ impl AppState {
                     },
                 );
             },
-        );
+        ) {
+            return;
+        }
+        cx.notify();
     }
 
     pub fn install_core_update(&mut self, cx: &mut Context<Self>) {
-        let channel = self.settings["kernel"]["channel"]
-            .as_str()
-            .unwrap_or("stable")
-            .trim()
-            .to_ascii_lowercase();
+        let channel = normalized_core_channel(&self.settings);
         if channel == "local" {
             return;
         }
@@ -297,8 +292,7 @@ impl AppState {
         }
         self.busy = true;
         self.core_installing = true;
-        self.core_checking = false;
-        self.core_check_gen = self.core_check_gen.wrapping_add(1);
+        self.cancel_core_update_check();
         cx.notify();
 
         self.spawn_tokio_ok(
@@ -314,13 +308,8 @@ impl AppState {
                 s.core_installing = false;
                 if let Some(new_ver) = res {
                     s.core_version = new_ver.clone();
-                    s.core_update_info = None;
-                    if s.core_status == super::CoreState::Running {
-                        s.fetch_proxies(cx);
-                        s.fetch_rules(cx);
-                        s.fetch_connections(cx);
-                        s.recompute_globe_locations();
-                    }
+                    s.invalidate_core_update_check();
+                    s.refresh_running_core_state(cx);
                     let msg = cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
                     s.push_toast(msg, ToastKind::Success, cx);
                 }
@@ -342,19 +331,13 @@ impl AppState {
             _ => "stable",
         }
         .to_string();
-        let current_ch = self.settings["kernel"]["channel"]
-            .as_str()
-            .unwrap_or("stable")
-            .trim()
-            .to_ascii_lowercase();
+        let current_ch = normalized_core_channel(&self.settings);
         if current_ch == normalized && self.core_version != "not installed" {
             return;
         }
         self.busy = true;
         self.core_installing = true;
-        self.core_checking = false;
-        self.core_check_gen = self.core_check_gen.wrapping_add(1);
-        self.core_update_info = None;
+        self.invalidate_core_update_check();
         cx.notify();
 
         let ch_for_switch = normalized.clone();
@@ -385,12 +368,7 @@ impl AppState {
                             }
                             Ok(ver) if !ver.is_empty() => {
                                 s.core_version = ver;
-                                if s.core_status == super::CoreState::Running {
-                                    s.fetch_proxies(cx);
-                                    s.fetch_rules(cx);
-                                    s.fetch_connections(cx);
-                                    s.recompute_globe_locations();
-                                }
+                                s.refresh_running_core_state(cx);
                             }
                             Err(e) => s.push_toast(e.to_string(), ToastKind::Warning, cx),
                             _ => {}

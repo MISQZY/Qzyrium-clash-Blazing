@@ -3,12 +3,25 @@
 use super::{AppState, CoreState, NavTab, ToastKind};
 use crate::i18n::ActiveI18n;
 use gpui::Context;
-use qzyrium_core::ProfileItem;
 use qzyrium_core::rule_editor::{
     VisualRuleItem, collect_proxy_groups_from_yaml, merge_rule_overrides, normalize_moved_flags,
-    parse_base_rules_from_yaml, to_custom_rules,
+    parse_base_rules_from_yaml, to_custom_rules, validate_rule_payload, validate_rule_proxy,
 };
+use qzyrium_core::{CustomRuleItem, ProfileItem};
 use std::sync::Arc;
+
+pub fn is_managed_split_rule(r: &CustomRuleItem) -> bool {
+    r.source_rule.is_none()
+        && !r.is_deleted
+        && r.enabled
+        && r.position.as_deref() != Some("bottom")
+        && matches!(r.rule_type.as_str(), "PROCESS-NAME" | "PROCESS-PATH")
+}
+
+pub fn validate_rule_pair(rule_type: &str, payload: &str, proxy: &str) -> Result<(), String> {
+    validate_rule_payload(rule_type, payload)?;
+    validate_rule_proxy(proxy)
+}
 
 impl AppState {
     pub(super) fn release_rules(&mut self) {
@@ -155,13 +168,11 @@ impl AppState {
                     s.profiles_ui.rule_editor_profile_id.as_deref() == Some(saved_profile_id.as_str());
                 match res {
                     Ok((updated, quarantined_count)) => {
-                        if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id)
-                        {
-                            *p = updated.clone();
-                        }
+                        let updated_rules = updated.custom_rules.clone();
+                        s.upsert_profile_item(updated);
                         if same_editor_open {
                             let merged =
-                                merge_rule_overrides(&s.visual_base_rules, &updated.custom_rules);
+                                merge_rule_overrides(&s.visual_base_rules, &updated_rules);
                             s.visual_rules_initial_fingerprint =
                                 Self::visual_rules_fingerprint(&merged);
                             s.visual_rules = merged;
@@ -211,11 +222,7 @@ impl AppState {
             self.push_toast(msg, ToastKind::Warning, cx);
             return;
         };
-        if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload(&rule_type, &payload) {
-            self.push_toast(err, ToastKind::Error, cx);
-            return;
-        }
-        if let Err(err) = qzyrium_core::rule_editor::validate_rule_proxy(&proxy) {
+        if let Err(err) = validate_rule_pair(&rule_type, &payload, &proxy) {
             self.push_toast(err, ToastKind::Error, cx);
             return;
         }
@@ -258,9 +265,7 @@ impl AppState {
             },
             |res, s, cx| {
                 if let Some(updated) = res {
-                    if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id) {
-                        *p = updated;
-                    }
+                    s.upsert_profile_item(updated);
                     let msg = cx.t("connections", "ruleCreated");
                     s.push_toast(msg, ToastKind::Success, cx);
                     s.reload_core_if_running(cx);
@@ -282,11 +287,7 @@ impl AppState {
             return;
         };
         for (rt, payload, proxy) in &entries {
-            if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload(rt, payload) {
-                self.push_toast(err, ToastKind::Error, cx);
-                return;
-            }
-            if let Err(err) = qzyrium_core::rule_editor::validate_rule_proxy(proxy) {
+            if let Err(err) = validate_rule_pair(rt, payload, proxy) {
                 self.push_toast(err, ToastKind::Error, cx);
                 return;
             }
@@ -297,22 +298,12 @@ impl AppState {
                 services
                     .profiles
                     .mutate_custom_rules(&active_id, move |rules| {
-                        let is_managed_split = |r: &qzyrium_core::CustomRuleItem| {
-                            r.source_rule.is_none()
-                                && !r.is_deleted
-                                && r.enabled
-                                && r.position.as_deref() != Some("bottom")
-                                && matches!(
-                                    r.rule_type.as_str(),
-                                    "PROCESS-NAME" | "PROCESS-PATH"
-                                )
-                        };
                         let removed_offsets: Vec<Option<usize>> = rules
                             .iter()
-                            .filter(|r| is_managed_split(r))
+                            .filter(|r| is_managed_split_rule(r))
                             .map(|r| r.offset)
                             .collect();
-                        rules.retain(|r| !is_managed_split(r));
+                        rules.retain(|r| !is_managed_split_rule(r));
 
                         let new_count = entries.len();
                         for existing in rules.iter_mut() {
@@ -353,9 +344,7 @@ impl AppState {
             },
             |res, s, cx| {
                 if let Some(updated) = res {
-                    if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == updated.id) {
-                        *p = updated;
-                    }
+                    s.upsert_profile_item(updated);
                     let msg = cx.t("rules", "splitTunnelingSaved");
                     s.push_toast(msg, ToastKind::Success, cx);
                     s.reload_core_if_running(cx);

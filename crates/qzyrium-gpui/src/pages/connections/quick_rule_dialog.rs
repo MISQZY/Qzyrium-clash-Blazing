@@ -33,8 +33,7 @@ impl ConnectionsPageView {
         let live_validation_err = if payload_now.is_empty() {
             None
         } else {
-            qzyrium_core::rule_editor::validate_rule_payload(&cur_type, &payload_now)
-                .and_then(|()| qzyrium_core::rule_editor::validate_rule_proxy(&cur_proxy))
+            crate::state::rules::validate_rule_pair(&cur_type, &payload_now, &cur_proxy)
                 .err()
                 .map(|e| crate::error_i18n::localize_error_message(&e, cx.i18n()))
         };

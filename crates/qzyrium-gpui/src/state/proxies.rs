@@ -4,20 +4,29 @@ use super::{AppState, CoreState, NavTab, ProviderItem, ServiceCheckTab, ToastKin
 use crate::i18n::ActiveI18n;
 use gpui::Context;
 use qzyrium_core::converter::{
-    download_emoji_svg, download_profile_logo, emoji_cache_path, logo_cache_path,
-    parse_offline_proxies, split_emoji_segments,
+    download_emoji_svg, download_profile_logo, emoji_cache_path, parse_offline_proxies,
+    split_emoji_segments,
 };
 use qzyrium_core::geo::{LocalGeoIp, fetch_direct_origin, resolve_globe_chains};
 use qzyrium_core::service_check::{
     default_service_check_targets, remnawave_geocheck_targets, run_service_checks_for_node,
 };
-use qzyrium_core::ServiceCheckTarget;
+use qzyrium_core::{ProxyGroup, ServiceCheckTarget};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 impl AppState {
+    pub fn selectable_proxy_groups(&self) -> impl Iterator<Item = &ProxyGroup> {
+        self.proxies_ui.groups.iter().filter(|g| {
+            !g.hidden
+                && !g.name.eq_ignore_ascii_case("GLOBAL")
+                && !g.name.eq_ignore_ascii_case("DIRECT")
+                && !g.name.eq_ignore_ascii_case("REJECT")
+        })
+    }
+
     pub fn refresh_globe_origin(&mut self, cx: &mut Context<Self>) {
         self.spawn_tokio_default(
             cx,
@@ -53,16 +62,14 @@ impl AppState {
             .unwrap_or_default();
         let run_dir = self.services.data_dir.join("run");
         let (groups, nodes) = parse_offline_proxies(yaml, &run_dir, &selected);
-        if self.proxies_ui.expanded_groups.is_empty() {
-            if let Some(first) = groups
-                .iter()
-                .find(|g| !g.hidden && !g.name.eq_ignore_ascii_case("GLOBAL"))
-            {
-                self.proxies_ui.expanded_groups.insert(first.name.clone());
-            }
-        }
         self.proxies_ui.nodes = nodes.into_iter().map(|n| (n.name.clone(), n)).collect();
         self.proxies_ui.groups = groups;
+        if self.proxies_ui.expanded_groups.is_empty() {
+            let first = self.selectable_proxy_groups().next().map(|g| g.name.clone());
+            if let Some(name) = first {
+                self.proxies_ui.expanded_groups.insert(name);
+            }
+        }
         self.proxies_version = self.proxies_version.wrapping_add(1);
     }
 
@@ -72,24 +79,19 @@ impl AppState {
         let mut icons_to_dl: Vec<String> = Vec::new();
         let mut emojis_to_dl: Vec<String> = Vec::new();
 
-        let mut collect_icon = |url_opt: Option<&str>| {
-            let Some(url) = url_opt.map(str::trim).filter(|u| !u.is_empty()) else {
-                return;
-            };
-            if self.profiles_ui.logo_paths.contains_key(url) {
-                return;
-            }
-            let cached = logo_cache_path(url, &logos_dir);
-            if cached.exists()
-                && std::fs::metadata(&cached)
-                    .map(|m| m.len() > 0)
-                    .unwrap_or(false)
-            {
-                self.profiles_ui.logo_paths.insert(url.to_string(), cached);
-            } else if !icons_to_dl.iter().any(|x| x == url) {
-                icons_to_dl.push(url.to_string());
-            }
-        };
+        let icon_urls: Vec<String> = self
+            .proxies_ui
+            .groups
+            .iter()
+            .filter_map(|g| g.icon.as_deref())
+            .chain(self.proxies_ui.nodes.values().filter_map(|n| n.icon.as_deref()))
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for url in &icon_urls {
+            self.collect_uncached_logo(url, &logos_dir, &mut icons_to_dl);
+        }
 
         let mut collect_emojis = |text: &str| {
             for (is_emoji, seg) in split_emoji_segments(text) {
@@ -113,7 +115,6 @@ impl AppState {
         };
 
         for g in &self.proxies_ui.groups {
-            collect_icon(g.icon.as_deref());
             collect_emojis(&g.name);
             collect_emojis(&g.now);
             for m in &g.all {
@@ -121,7 +122,6 @@ impl AppState {
             }
         }
         for n in self.proxies_ui.nodes.values() {
-            collect_icon(n.icon.as_deref());
             collect_emojis(&n.name);
         }
         for prof in &self.profiles_ui.items {
@@ -219,14 +219,6 @@ impl AppState {
             |services| async move { services.api_client.get_proxies().await },
             |res, s, cx| {
                 if let Ok((groups, nodes)) = res {
-                    if s.proxies_ui.expanded_groups.is_empty() {
-                        if let Some(first) = groups
-                            .iter()
-                            .find(|g| !g.hidden && !g.name.eq_ignore_ascii_case("GLOBAL"))
-                        {
-                            s.proxies_ui.expanded_groups.insert(first.name.clone());
-                        }
-                    }
                     for node in &nodes {
                         if let Some(d) = node.delay {
                             s.proxies_ui.delays.insert(node.name.clone(), d as i64);
@@ -234,6 +226,12 @@ impl AppState {
                     }
                     s.proxies_ui.nodes = nodes.into_iter().map(|n| (n.name.clone(), n)).collect();
                     s.proxies_ui.groups = groups;
+                    if s.proxies_ui.expanded_groups.is_empty() {
+                        let first = s.selectable_proxy_groups().next().map(|g| g.name.clone());
+                        if let Some(name) = first {
+                            s.proxies_ui.expanded_groups.insert(name);
+                        }
+                    }
                     s.proxies_version = s.proxies_version.wrapping_add(1);
                     s.ensure_proxy_icons_and_emojis_cached(cx);
                     s.recompute_globe_locations();
@@ -327,18 +325,79 @@ impl AppState {
         );
     }
 
+    fn delay_test_config(&self) -> (String, u64, usize) {
+        let general = &self.settings["general"];
+        let test_url = general["delayTestUrl"]
+            .as_str()
+            .unwrap_or("https://www.gstatic.com/generate_204")
+            .to_string();
+        let timeout = general["delayTestTimeout"].as_u64().unwrap_or(5000);
+        let concurrency = general["delayTestConcurrency"].as_u64().unwrap_or(6) as usize;
+        (test_url, timeout, concurrency)
+    }
+
+    fn run_batch_delay_test(
+        &mut self,
+        nodes: Vec<String>,
+        group_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let session_gen = self.session_gen;
+        let requested_nodes = nodes.clone();
+        match &group_name {
+            Some(group) => {
+                self.proxies_ui.testing_groups.insert(group.clone());
+            }
+            None => {
+                self.proxies_ui.testing_all = true;
+            }
+        }
+        for n in &nodes {
+            self.proxies_ui.testing_nodes.insert(n.clone());
+        }
+        cx.notify();
+
+        let (test_url, timeout, concurrency) = self.delay_test_config();
+        self.spawn_tokio_default(
+            cx,
+            move |services| async move {
+                services
+                    .api_client
+                    .test_delays_concurrent(nodes, Some(test_url), Some(timeout), concurrency)
+                    .await
+            },
+            move |results, s, cx| {
+                if s.session_gen != session_gen {
+                    return;
+                }
+                match group_name {
+                    Some(ref group) => {
+                        s.proxies_ui.testing_groups.remove(group);
+                    }
+                    None => {
+                        s.proxies_ui.testing_all = false;
+                    }
+                }
+                for n in &requested_nodes {
+                    s.proxies_ui.testing_nodes.remove(n);
+                }
+                for (name, delay) in results {
+                    s.proxies_ui
+                        .delays
+                        .insert(name, if delay > 0 { delay as i64 } else { -1 });
+                }
+                s.recompute_globe_locations();
+                cx.notify();
+            },
+        );
+    }
+
     pub fn test_node_delay(&mut self, node: String, cx: &mut Context<Self>) {
         let session_gen = self.session_gen;
         self.proxies_ui.testing_nodes.insert(node.clone());
         cx.notify();
 
-        let test_url = self.settings["general"]["delayTestUrl"]
-            .as_str()
-            .unwrap_or("https://www.gstatic.com/generate_204")
-            .to_string();
-        let timeout = self.settings["general"]["delayTestTimeout"]
-            .as_u64()
-            .unwrap_or(5000);
+        let (test_url, timeout, _) = self.delay_test_config();
         let n = node.clone();
         self.spawn_tokio(
             cx,
@@ -365,54 +424,16 @@ impl AppState {
     }
 
     pub fn test_group_delay(&mut self, group_name: String, cx: &mut Context<Self>) {
-        let Some(group) = self.proxies_ui.groups.iter().find(|g| g.name == group_name) else {
+        let Some(nodes) = self
+            .proxies_ui
+            .groups
+            .iter()
+            .find(|g| g.name == group_name)
+            .map(|g| g.all.clone())
+        else {
             return;
         };
-        let session_gen = self.session_gen;
-        let nodes: Vec<String> = group.all.clone();
-        let requested_nodes = nodes.clone();
-        self.proxies_ui.testing_groups.insert(group_name.clone());
-        for n in &nodes {
-            self.proxies_ui.testing_nodes.insert(n.clone());
-        }
-        cx.notify();
-
-        let test_url = self.settings["general"]["delayTestUrl"]
-            .as_str()
-            .unwrap_or("https://www.gstatic.com/generate_204")
-            .to_string();
-        let timeout = self.settings["general"]["delayTestTimeout"]
-            .as_u64()
-            .unwrap_or(5000);
-        let concurrency = self.settings["general"]["delayTestConcurrency"]
-            .as_u64()
-            .unwrap_or(6) as usize;
-
-        self.spawn_tokio_default(
-            cx,
-            move |services| async move {
-                services
-                    .api_client
-                    .test_delays_concurrent(nodes, Some(test_url), Some(timeout), concurrency)
-                    .await
-            },
-            move |results, s, cx| {
-                if s.session_gen != session_gen {
-                    return;
-                }
-                s.proxies_ui.testing_groups.remove(&group_name);
-                for n in &requested_nodes {
-                    s.proxies_ui.testing_nodes.remove(n);
-                }
-                for (name, delay) in results {
-                    s.proxies_ui
-                        .delays
-                        .insert(name, if delay > 0 { delay as i64 } else { -1 });
-                }
-                s.recompute_globe_locations();
-                cx.notify();
-            },
-        );
+        self.run_batch_delay_test(nodes, Some(group_name), cx);
     }
 
     pub fn test_all_proxies_delay(&mut self, cx: &mut Context<Self>) {
@@ -424,10 +445,7 @@ impl AppState {
         }
         let mut unique = HashSet::new();
         let mut nodes = Vec::new();
-        for g in &self.proxies_ui.groups {
-            if g.hidden || g.name.eq_ignore_ascii_case("GLOBAL") {
-                continue;
-            }
+        for g in self.selectable_proxy_groups() {
             for n in &g.all {
                 let up = n.to_ascii_uppercase();
                 if !matches!(
@@ -442,50 +460,7 @@ impl AppState {
         if nodes.is_empty() {
             return;
         }
-        let session_gen = self.session_gen;
-        let requested_nodes = nodes.clone();
-        self.proxies_ui.testing_all = true;
-        for n in &nodes {
-            self.proxies_ui.testing_nodes.insert(n.clone());
-        }
-        cx.notify();
-
-        let test_url = self.settings["general"]["delayTestUrl"]
-            .as_str()
-            .unwrap_or("https://www.gstatic.com/generate_204")
-            .to_string();
-        let timeout = self.settings["general"]["delayTestTimeout"]
-            .as_u64()
-            .unwrap_or(5000);
-        let concurrency = self.settings["general"]["delayTestConcurrency"]
-            .as_u64()
-            .unwrap_or(6) as usize;
-
-        self.spawn_tokio_default(
-            cx,
-            move |services| async move {
-                services
-                    .api_client
-                    .test_delays_concurrent(nodes, Some(test_url), Some(timeout), concurrency)
-                    .await
-            },
-            move |results, s, cx| {
-                if s.session_gen != session_gen {
-                    return;
-                }
-                s.proxies_ui.testing_all = false;
-                for n in &requested_nodes {
-                    s.proxies_ui.testing_nodes.remove(n);
-                }
-                for (name, delay) in results {
-                    s.proxies_ui
-                        .delays
-                        .insert(name, if delay > 0 { delay as i64 } else { -1 });
-                }
-                s.recompute_globe_locations();
-                cx.notify();
-            },
-        );
+        self.run_batch_delay_test(nodes, None, cx);
     }
 
     pub fn open_providers_dialog(&mut self, is_proxy: bool, cx: &mut Context<Self>) {

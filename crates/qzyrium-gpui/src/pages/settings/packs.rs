@@ -247,44 +247,31 @@ impl SettingsPageView {
                         .hover(move |el| el.bg(p.destructive.opacity(0.15)))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
-                            let can_open = state_del.update(cx, |s, _| {
-                                if s.file_dialog_open {
-                                    false
-                                } else {
-                                    s.file_dialog_open = true;
-                                    true
-                                }
-                            });
-                            if !can_open {
-                                return;
-                            }
-                            let st = state_del.clone();
                             let id_for_del = id_del.clone();
                             let prompt_c = prompt.clone();
-                            let tokio_rt = st.read(cx).services.tokio.clone();
-                            cx.spawn(async move |cx| {
-                                let confirmed = tokio_rt
-                                    .spawn_blocking(move || {
-                                        rfd::MessageDialog::new()
+                            state_del.update(cx, |s, cx| {
+                                s.spawn_file_dialog_blocking(
+                                    cx,
+                                    move |_| {
+                                        Ok(rfd::MessageDialog::new()
                                             .set_description(&prompt_c)
                                             .set_buttons(rfd::MessageButtons::OkCancel)
                                             .show()
-                                            == rfd::MessageDialogResult::Ok
-                                    })
-                                    .await
-                                    .unwrap_or(false);
-                                st.update(cx, |s, cx| {
-                                    s.file_dialog_open = false;
-                                    if confirmed {
-                                        if themes {
-                                            s.delete_custom_theme(id_for_del, appearance, cx);
-                                        } else {
-                                            s.delete_custom_localization(id_for_del, appearance, cx);
+                                            == rfd::MessageDialogResult::Ok)
+                                    },
+                                    move |confirmed, s, cx| {
+                                        if confirmed == Some(true) {
+                                            if themes {
+                                                s.delete_custom_theme(id_for_del, appearance, cx);
+                                            } else {
+                                                s.delete_custom_localization(
+                                                    id_for_del, appearance, cx,
+                                                );
+                                            }
                                         }
-                                    }
-                                });
-                            })
-                            .detach();
+                                    },
+                                );
+                            });
                         })
                         .child(lucide_icon("trash", px(13.), p.destructive)),
                 )

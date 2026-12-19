@@ -28,16 +28,7 @@ pub(super) fn render_connection_details_dialog(
     let st_qr = state_entity.clone();
     let cid = conn.id.clone();
 
-    let qt = QuickRuleTarget {
-        host: if !conn.host.is_empty() {
-            conn.host.clone()
-        } else {
-            conn.sniff_host.clone()
-        },
-        process: conn.process.clone(),
-        process_path: conn.process_path.clone(),
-        dest_ip: conn.destination_ip.clone(),
-    };
+    let qt = QuickRuleTarget::from_connection(&conn);
 
     let render_kv = |label: String, value: String, key_id: String| {
         let copy_val = value.clone();

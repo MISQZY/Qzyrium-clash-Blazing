@@ -9,7 +9,7 @@ use qzyrium_core::converter::{
 use qzyrium_core::geo::parse_profile_header_fast;
 use qzyrium_core::{ActiveConfigBuilder, AddProfileDto, ProfileFetchOptions, ProfileItem};
 use serde_json::json;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 impl AppState {
     pub fn active_profile(&self) -> Option<&ProfileItem> {
@@ -20,31 +20,50 @@ impl AppState {
         }
     }
 
+    pub(super) fn upsert_profile_item(&mut self, item: ProfileItem) {
+        if let Some(existing) = self.profiles_ui.items.iter_mut().find(|p| p.id == item.id) {
+            *existing = item;
+        } else {
+            self.profiles_ui.items.push(item);
+        }
+    }
+
+    pub(super) fn collect_uncached_logo(
+        &mut self,
+        url: &str,
+        logos_dir: &Path,
+        queue: &mut Vec<String>,
+    ) {
+        let url = url.trim();
+        if url.is_empty() || self.profiles_ui.logo_paths.contains_key(url) {
+            return;
+        }
+        let cached = logo_cache_path(url, logos_dir);
+        if cached.exists()
+            && std::fs::metadata(&cached)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+        {
+            self.profiles_ui.logo_paths.insert(url.to_string(), cached);
+        } else if !queue.iter().any(|x| x == url) {
+            queue.push(url.to_string());
+        }
+    }
+
     pub fn ensure_profile_logos_cached(&mut self, cx: &mut Context<Self>) {
         let logos_dir = self.services.data_dir.join("logos");
         let mut to_download: Vec<String> = Vec::new();
-        for prof in &self.profiles_ui.items {
-            let Some(url) = prof
-                .logo
-                .as_deref()
-                .map(str::trim)
-                .filter(|u| !u.is_empty())
-            else {
-                continue;
-            };
-            if self.profiles_ui.logo_paths.contains_key(url) {
-                continue;
-            }
-            let cached = logo_cache_path(url, &logos_dir);
-            if cached.exists()
-                && std::fs::metadata(&cached)
-                    .map(|m| m.len() > 0)
-                    .unwrap_or(false)
-            {
-                self.profiles_ui.logo_paths.insert(url.to_string(), cached);
-            } else if !to_download.iter().any(|x| x == url) {
-                to_download.push(url.to_string());
-            }
+        let urls: Vec<String> = self
+            .profiles_ui
+            .items
+            .iter()
+            .filter_map(|p| p.logo.as_deref())
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned)
+            .collect();
+        for url in &urls {
+            self.collect_uncached_logo(url, &logos_dir, &mut to_download);
         }
         if to_download.is_empty() {
             return;
@@ -72,15 +91,28 @@ impl AppState {
         );
     }
 
-    pub fn set_active_profile_yaml(&mut self, yaml: &str) {
-        self.cached_profile_header = parse_profile_header_fast(yaml);
-        self.active_profile_yaml_cache.clear();
-        self.active_profile_yaml_cache.shrink_to_fit();
+    pub(super) fn refresh_effective_core(&mut self) {
         self.effective_core = ActiveConfigBuilder::from_settings(self.settings.clone())
             .resolve_effective_core_from_header(
                 self.cached_profile_header.mixed_port,
                 self.cached_profile_header.log_level.as_deref(),
             );
+    }
+
+    pub fn set_active_profile_yaml(&mut self, yaml: &str) {
+        self.cached_profile_header = parse_profile_header_fast(yaml);
+        self.active_profile_yaml_cache.clear();
+        self.active_profile_yaml_cache.shrink_to_fit();
+        self.refresh_effective_core();
+    }
+
+    pub(super) fn apply_active_profile_yaml(&mut self, yaml: String, cx: &mut Context<Self>) {
+        self.set_active_profile_yaml(&yaml);
+        if self.core_status == CoreState::Running {
+            self.reload_core_if_running(cx);
+        } else {
+            self.load_offline_proxies_from_yaml(&yaml);
+        }
     }
 
     pub fn check_clipboard(&mut self, cx: &mut Context<Self>) {
@@ -199,9 +231,7 @@ impl AppState {
                             if s.profiles_ui.active_id.as_deref() == Some(id.as_str()) {
                                 active_updated = true;
                             }
-                            if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == id) {
-                                *p = updated;
-                            }
+                            s.upsert_profile_item(updated);
                         }
                         Err(_) => err_count += 1,
                     }
@@ -227,12 +257,7 @@ impl AppState {
                 s.ensure_profile_logos_cached(cx);
                 s.ensure_proxy_icons_and_emojis_cached(cx);
                 if active_updated {
-                    s.set_active_profile_yaml(&active_yaml);
-                    if s.core_status == CoreState::Running {
-                        s.reload_core_if_running(cx);
-                    } else {
-                        s.load_offline_proxies_from_yaml(&active_yaml);
-                    }
+                    s.apply_active_profile_yaml(active_yaml, cx);
                 }
                 cx.notify();
             },
@@ -270,11 +295,10 @@ impl AppState {
                 s.profiles_ui.add_submitting = false;
                 match res {
                     Ok((item, active, active_yaml)) => {
-                        s.profiles_ui.items.push(item.clone());
+                        let added_name = item.name.clone();
+                        s.upsert_profile_item(item);
                         s.profiles_ui.active_id = active;
-                        s.profiles_ui.add_dialog_open = false;
-                        s.profiles_ui.add_prefill_url = None;
-                        s.profiles_ui.add_prefill_name = None;
+                        s.finish_close("add-prof-backdrop");
                         s.set_active_profile_yaml(&active_yaml);
                         if s.core_status != CoreState::Running {
                             s.load_offline_proxies_from_yaml(&active_yaml);
@@ -282,7 +306,7 @@ impl AppState {
                         s.ensure_profile_logos_cached(cx);
                         s.ensure_backgrounds_cached(cx);
                         s.ensure_proxy_icons_and_emojis_cached(cx);
-                        let msg = cx.t_args("profiles", "profileAdded", &[("name", &item.name)]);
+                        let msg = cx.t_args("profiles", "profileAdded", &[("name", &added_name)]);
                         s.push_toast(msg, ToastKind::Success, cx);
                     }
                     Err(e) => {
@@ -384,20 +408,14 @@ impl AppState {
                 s.profiles_ui.updating_ids.remove(&id);
                 if let Some((updated, yaml)) = res {
                     let is_active = s.profiles_ui.active_id.as_deref() == Some(id.as_str());
-                    if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == id) {
-                        *p = updated.clone();
-                    }
+                    let updated_name = updated.name.clone();
+                    s.upsert_profile_item(updated);
                     s.ensure_profile_logos_cached(cx);
                     s.ensure_backgrounds_cached(cx);
-                    let msg = cx.t_args("profiles", "profileUpdated", &[("name", &updated.name)]);
+                    let msg = cx.t_args("profiles", "profileUpdated", &[("name", &updated_name)]);
                     s.push_toast(msg, ToastKind::Success, cx);
                     if is_active {
-                        s.set_active_profile_yaml(&yaml);
-                        if s.core_status == CoreState::Running {
-                            s.reload_core_if_running(cx);
-                        } else {
-                            s.load_offline_proxies_from_yaml(&yaml);
-                        }
+                        s.apply_active_profile_yaml(yaml, cx);
                     }
                     s.ensure_proxy_icons_and_emojis_cached(cx);
                 }
@@ -444,15 +462,12 @@ impl AppState {
                         s.finish_close("diff-backdrop");
                     }
                     if was_active {
-                        s.set_active_profile_yaml(&active_yaml);
-                        if s.core_status == CoreState::Running {
-                            if s.profiles_ui.active_id.is_some() {
-                                s.reload_core_if_running(cx);
-                            } else {
-                                s.toggle_kernel(cx);
-                            }
+                        if s.core_status == CoreState::Running && s.profiles_ui.active_id.is_none()
+                        {
+                            s.set_active_profile_yaml(&active_yaml);
+                            s.toggle_kernel(cx);
                         } else {
-                            s.load_offline_proxies_from_yaml(&active_yaml);
+                            s.apply_active_profile_yaml(active_yaml, cx);
                         }
                     }
                     let msg = cx.t("profiles", "profileDeleted");
@@ -469,9 +484,7 @@ impl AppState {
             move |services| async move { services.profiles.update_profile_item(updated).await },
             |res, s, cx| {
                 if let Some(item) = res {
-                    if let Some(p) = s.profiles_ui.items.iter_mut().find(|p| p.id == item.id) {
-                        *p = item;
-                    }
+                    s.upsert_profile_item(item);
                     s.profiles_ui.info_dialog_id = None;
                     let msg = cx.t("profiles", "profileSettingsSaved");
                     s.push_toast(msg, ToastKind::Success, cx);
@@ -534,12 +547,7 @@ impl AppState {
                 if res.is_some() {
                     s.finish_close("file-editor-backdrop");
                     if is_active {
-                        s.set_active_profile_yaml(&content);
-                        if s.core_status == CoreState::Running {
-                            s.reload_core_if_running(cx);
-                        } else {
-                            s.load_offline_proxies_from_yaml(&content);
-                        }
+                        s.apply_active_profile_yaml(content, cx);
                     }
                     let msg = cx.t("profiles", "profileYamlSaved");
                     s.push_toast(msg, ToastKind::Success, cx);

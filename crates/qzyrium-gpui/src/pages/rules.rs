@@ -14,6 +14,7 @@ use crate::components::{
 };
 use crate::i18n::ActiveI18n;
 use crate::pages::proxies::render_providers_dialog;
+use crate::state::rules::{is_managed_split_rule, validate_rule_pair};
 use crate::state::{AppState, CoreState, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
@@ -163,16 +164,7 @@ impl Render for RulesPageView {
                                     let entries = prof
                                         .custom_rules
                                         .iter()
-                                        .filter(|r| {
-                                            r.source_rule.is_none()
-                                                && !r.is_deleted
-                                                && r.enabled
-                                                && r.position.as_deref() != Some("bottom")
-                                                && matches!(
-                                                    r.rule_type.as_str(),
-                                                    "PROCESS-NAME" | "PROCESS-PATH"
-                                                )
-                                        })
+                                        .filter(|r| is_managed_split_rule(r))
                                         .map(|r| {
                                             (
                                                 r.rule_type.clone(),
@@ -425,11 +417,8 @@ impl RulesPageView {
         let p = cx.palette().clone();
         let s = self.state.read(cx);
         let mut route_options = vec!["DIRECT".to_string(), "REJECT".to_string()];
-        for g in &s.proxies_ui.groups {
-            if !g.hidden
-                && !g.name.eq_ignore_ascii_case("GLOBAL")
-                && !route_options.iter().any(|existing| existing == &g.name)
-            {
+        for g in s.selectable_proxy_groups() {
+            if !route_options.iter().any(|existing| existing == &g.name) {
                 route_options.push(g.name.clone());
             }
         }
@@ -503,12 +492,12 @@ impl RulesPageView {
                                                 } else {
                                                     "PROCESS-NAME".to_string()
                                                 };
-                                                if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload(&rt, &val) {
-                                                    this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
-                                                    return;
-                                                }
-                                                if let Err(err) = qzyrium_core::rule_editor::validate_rule_proxy(&selected_route) {
-                                                    this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+                                                if let Err(err) =
+                                                    validate_rule_pair(&rt, &val, &selected_route)
+                                                {
+                                                    this.state.update(cx, |s, cx| {
+                                                        s.push_toast(err, ToastKind::Error, cx)
+                                                    });
                                                     return;
                                                 }
                                                 if !this.split_entries.iter().any(|(existing_rt, p, _)| {
@@ -594,12 +583,14 @@ impl RulesPageView {
                                                 .cursor_pointer()
                                                 .hover(move |st| st.bg(p.primary.opacity(0.16)).text_color(p.primary))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Err(err) = qzyrium_core::rule_editor::validate_rule_payload("PROCESS-NAME", &pn) {
-                                                        this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
-                                                        return;
-                                                    }
-                                                    if let Err(err) = qzyrium_core::rule_editor::validate_rule_proxy(&r_c) {
-                                                        this.state.update(cx, |s, cx| s.push_toast(err, ToastKind::Error, cx));
+                                                    if let Err(err) = validate_rule_pair(
+                                                        "PROCESS-NAME",
+                                                        &pn,
+                                                        &r_c,
+                                                    ) {
+                                                        this.state.update(cx, |s, cx| {
+                                                            s.push_toast(err, ToastKind::Error, cx)
+                                                        });
                                                         return;
                                                     }
                                                     if !this.split_entries.iter().any(|(existing_rt, p, _)| {

@@ -209,15 +209,12 @@ impl AppState {
     }
 
     pub fn pick_custom_background_file(&mut self, cx: &mut Context<Self>) {
-        if self.file_dialog_open || self.background_loading {
+        if self.background_loading {
             return;
         }
-        self.file_dialog_open = true;
-        self.background_loading = true;
         let open_gen = self.modal_open_gen;
-        cx.notify();
         let bg_dir = self.services.data_dir.join("backgrounds");
-        self.spawn_tokio_blocking_ok(
+        if !self.spawn_file_dialog_blocking(
             cx,
             move |_| -> anyhow::Result<Option<PreparedBackgroundCrop>> {
                 let Some(path) = rfd::FileDialog::new()
@@ -229,28 +226,23 @@ impl AppState {
                 let prepared = prepare_local_background_crop(&path, &bg_dir)?;
                 Ok(Some(prepared))
             },
-            move |res, s, cx| {
-                s.file_dialog_open = false;
+            move |res, s, _| {
                 s.background_loading = false;
                 if let Some(prepared) = res.flatten() {
                     // Discard if user navigated away from Settings while the OS file picker was open
                     // so an unmounted SettingsPageView never leaves an invisible modal locking the UI.
-                    let on_settings = matches!(
-                        s.active_tab,
-                        super::NavTab::Settings
-                            | super::NavTab::SysProxy
-                            | super::NavTab::Tun
-                            | super::NavTab::Mihomo
-                    );
-                    if s.modal_open_gen != open_gen || !on_settings {
+                    if s.modal_open_gen != open_gen || !s.active_tab.is_settings_family() {
                         let _ = std::fs::remove_file(prepared.preview_path);
                     } else if let Some(old) = s.bg_crop_session.replace(prepared) {
                         let _ = std::fs::remove_file(old.preview_path);
                     }
                 }
-                cx.notify();
             },
-        );
+        ) {
+            return;
+        }
+        self.background_loading = true;
+        cx.notify();
     }
 
     pub fn cancel_background_crop(&mut self, cx: &mut Context<Self>) {

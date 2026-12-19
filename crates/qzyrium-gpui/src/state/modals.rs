@@ -8,46 +8,32 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+const PAGE_DIALOG_IDS: &[&str] = &[
+    "bg-crop-backdrop",
+    "cfg-prev-backdrop",
+    "split-tunnel-backdrop",
+    "providers-dialog-backdrop",
+    "service-check-backdrop",
+    "quick-rule-backdrop",
+    "conn-details-backdrop",
+    "prof-rule-ed-backdrop",
+    "file-editor-backdrop",
+    "prof-settings-backdrop",
+    "diff-backdrop",
+    "del-prof-backdrop",
+    "add-prof-backdrop",
+];
+
 impl AppState {
     fn clear_page_modals_for_tab(&mut self, target_tab: NavTab) {
         self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
-        self.config_preview_open = false;
-        self.config_preview_raw = Default::default();
-        self.config_preview_yaml = Default::default();
-        if let Some(session) = self.bg_crop_session.take() {
-            let _ = std::fs::remove_file(session.preview_path);
-        }
-        self.split_tunnel_open = false;
-        self.proxies_ui.providers_open = false;
-        self.proxies_ui.providers_list = Default::default();
-        if self.proxies_ui.service_check_node.is_some() || self.proxies_ui.service_check_running {
-            self.proxies_ui.service_check_node = None;
-            self.proxies_ui.service_check_running = false;
-            self.proxies_ui.service_check_gen = self.proxies_ui.service_check_gen.wrapping_add(1);
-        }
-        self.connections_ui.quick_rule_target = None;
-        self.connections_ui.selected_id = None;
-        self.connections_ui.selected_snapshot = None;
-        self.profiles_ui.rule_editor_profile_id = None;
-        self.visual_base_rules = Default::default();
-        self.visual_rules = Default::default();
-        self.rule_editor_targets = Default::default();
-        self.rule_editor_dirty = false;
-        self.rule_editor_error = None;
-        self.profiles_ui.editor_dialog_id = None;
-        self.profiles_ui.editor_original = Default::default();
-        self.profiles_ui.info_dialog_id = None;
-        self.profiles_ui.diff_dialog_id = None;
-        self.profiles_ui.diff_raw = Default::default();
-        self.profiles_ui.diff_rendered = Default::default();
-        self.profiles_ui.delete_confirm_id = None;
         let preserve_deep_link_add =
             target_tab == NavTab::Profiles && self.profiles_ui.add_prefill_url.is_some();
-        if !preserve_deep_link_add {
-            self.profiles_ui.add_dialog_open = false;
-            self.profiles_ui.add_prefill_url = None;
-            self.profiles_ui.add_prefill_name = None;
-            self.profiles_ui.add_error = None;
+        for &id in PAGE_DIALOG_IDS {
+            if preserve_deep_link_add && id == "add-prof-backdrop" {
+                continue;
+            }
+            self.finish_close(id);
         }
         if !self.whats_new_open {
             self.closing_dialog = None;
@@ -265,9 +251,21 @@ impl AppState {
                 self.proxies_ui.providers_open = false;
                 self.proxies_ui.providers_list = Default::default();
             }
-            "service-check-backdrop" => self.proxies_ui.service_check_node = None,
+            "service-check-backdrop" => {
+                if self.proxies_ui.service_check_node.is_some()
+                    || self.proxies_ui.service_check_running
+                {
+                    self.proxies_ui.service_check_node = None;
+                    self.proxies_ui.service_check_running = false;
+                    self.proxies_ui.service_check_gen =
+                        self.proxies_ui.service_check_gen.wrapping_add(1);
+                }
+            }
             "quick-rule-backdrop" => self.connections_ui.quick_rule_target = None,
-            "conn-details-backdrop" => self.connections_ui.selected_id = None,
+            "conn-details-backdrop" => {
+                self.connections_ui.selected_id = None;
+                self.connections_ui.selected_snapshot = None;
+            }
             "prof-rule-ed-backdrop" => {
                 self.profiles_ui.rule_editor_profile_id = None;
                 self.visual_base_rules = Default::default();
@@ -288,7 +286,12 @@ impl AppState {
                 self.profiles_ui.diff_rendered = Default::default();
             }
             "del-prof-backdrop" => self.profiles_ui.delete_confirm_id = None,
-            "add-prof-backdrop" => self.profiles_ui.add_dialog_open = false,
+            "add-prof-backdrop" => {
+                self.profiles_ui.add_dialog_open = false;
+                self.profiles_ui.add_prefill_url = None;
+                self.profiles_ui.add_prefill_name = None;
+                self.profiles_ui.add_error = None;
+            }
             _ => {}
         }
     }

@@ -37,8 +37,6 @@ pub struct ProxiesPageView {
     layout: Vec<(bool, bool, usize)>,
     last_columns: usize,
     anim_start: Instant,
-    hovered_node: Option<SharedString>,
-    leaving_node: Option<(SharedString, Instant)>,
     expansion: HashMap<String, (bool, Instant)>,
     testing: HashSet<String>,
     results: HashMap<String, Instant>,
@@ -65,8 +63,6 @@ impl ProxiesPageView {
             layout: Vec::new(),
             last_columns: 0,
             anim_start: Instant::now(),
-            hovered_node: None,
-            leaving_node: None,
             expansion: HashMap::new(),
             testing: HashSet::new(),
             results: HashMap::new(),
@@ -101,23 +97,19 @@ impl Render for ProxiesPageView {
         let only_available = s.proxies_ui.only_available;
         let testing_all = s.proxies_ui.testing_all;
 
-        let mut visible_groups: Vec<&qzyrium_core::ProxyGroup> = s
-            .proxies_ui
-            .groups
-            .iter()
-            .filter(|g| {
-                if g.hidden {
-                    return false;
-                }
-                if g.name.eq_ignore_ascii_case("DIRECT") || g.name.eq_ignore_ascii_case("REJECT") {
-                    return false;
-                }
-                if g.name.eq_ignore_ascii_case("GLOBAL") && mode != TunnelMode::Global {
-                    return false;
-                }
-                true
-            })
-            .collect();
+        let mut visible_groups: Vec<&qzyrium_core::ProxyGroup> = if mode == TunnelMode::Global {
+            s.proxies_ui
+                .groups
+                .iter()
+                .filter(|g| {
+                    !g.hidden
+                        && !g.name.eq_ignore_ascii_case("DIRECT")
+                        && !g.name.eq_ignore_ascii_case("REJECT")
+                })
+                .collect()
+        } else {
+            s.selectable_proxy_groups().collect()
+        };
 
         if active_display_mode == "single" && visible_groups.len() > 1 {
             visible_groups.truncate(1);
@@ -339,17 +331,6 @@ impl Render for ProxiesPageView {
         let st_clear = self.state.clone();
         let clear_input = self.search_input.clone();
 
-        let page = cx.entity();
-        let hovered = self.hovered_node.clone();
-        let leaving = self.leaving_node.as_ref().and_then(|(id, start)| {
-            let t = now.duration_since(*start).as_secs_f32() / 0.2;
-            (animate && t < 1.).then(|| (id.clone(), t))
-        });
-        if leaving.is_some() {
-            window.request_animation_frame();
-        } else {
-            self.leaving_node = None;
-        }
         let no_matches = has_groups && rows.is_empty();
         let state_for_list = self.state.clone();
         let p_list = p.clone();
@@ -618,7 +599,6 @@ impl Render for ProxiesPageView {
                     .when(has_groups && !no_matches, |el| {
                         let render_ctx = ProxyListRenderCtx {
                             state: state_for_list,
-                            page,
                             palette: p_list,
                             columns,
                             running,
@@ -626,8 +606,6 @@ impl Render for ProxiesPageView {
                             protocols_hidden,
                             spin_phase,
                             border_pulse,
-                            hovered,
-                            leaving,
                             result_opacity,
                             timeout_lbl,
                             testing_lbl,

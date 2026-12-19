@@ -319,16 +319,7 @@ pub(super) fn render_flat_connection_row(
     let cid_det = conn.id.clone();
     let cid_close = conn.id.clone();
     let host_copy = host_disp.clone();
-    let qt = QuickRuleTarget {
-        host: if !conn.host.is_empty() {
-            conn.host.clone()
-        } else {
-            conn.sniff_host.clone()
-        },
-        process: conn.process.clone(),
-        process_path: conn.process_path.clone(),
-        dest_ip: conn.destination_ip.clone(),
-    };
+    let qt = QuickRuleTarget::from_connection(conn);
     let st_det = state.clone();
     let st_copy = state.clone();
     let st_qr = state.clone();

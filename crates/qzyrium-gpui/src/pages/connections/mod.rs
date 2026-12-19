@@ -106,12 +106,8 @@ impl Render for ConnectionsPageView {
         let all_items = s.connections_ui.items.clone();
         let emoji_rc = Rc::new(s.emoji_paths.clone());
         let available_groups: Vec<String> = s
-            .proxies_ui
-            .groups
-            .iter()
-            .filter(|g| !g.hidden)
+            .selectable_proxy_groups()
             .map(|g| g.name.clone())
-            .filter(|name| !matches!(name.as_str(), "DIRECT" | "REJECT" | "GLOBAL"))
             .collect();
 
         // Sync quick rule modal seed when target changes; reset on close (mirrors Electron QuickRuleDialog.tsx)
