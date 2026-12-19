@@ -4,7 +4,7 @@ use crate::components::dialog::{
 };
 use crate::components::form::mode_card;
 use crate::components::toolbar::segmented_tabs;
-use crate::components::{lucide_icon, modal_backdrop};
+use crate::components::{BadgeTone, badge_pill, lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::ToastKind;
 use crate::theme::ActiveQzyriumPalette;
@@ -109,30 +109,21 @@ impl ProfilesPageView {
                         )
                         .when(custom_count > 0, |r| {
                             r.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
+                                badge_pill(&p, format!("+{custom_count}"), BadgeTone::Success, true)
                                     .rounded(px(5.0))
-                                    .bg(p.success.opacity(0.15))
-                                    .text_size(px(10.5))
-                                    .font_family("Consolas")
-                                    .text_color(p.success)
-                                    .child(format!("+{}", custom_count)),
+                                    .text_size(px(10.5)),
                             )
                         })
                         .when(deleted_count > 0, |r| {
                             r.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(5.0))
-                                    .bg(p.destructive.opacity(0.15))
-                                    .text_size(px(10.5))
-                                    .font_family("Consolas")
-                                    .text_color(p.destructive)
-                                    .child(format!("-{}", deleted_count)),
+                                badge_pill(
+                                    &p,
+                                    format!("-{deleted_count}"),
+                                    BadgeTone::Destructive,
+                                    true,
+                                )
+                                .rounded(px(5.0))
+                                .text_size(px(10.5)),
                             )
                         }),
                     div()

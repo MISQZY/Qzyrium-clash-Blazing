@@ -1,5 +1,5 @@
 use super::SettingsPageView;
-use crate::components::{lucide_icon, maybe_scroll_box};
+use crate::components::{BadgeTone, badge_pill, lucide_icon, maybe_scroll_box};
 use crate::i18n::ActiveI18n;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
@@ -81,14 +81,8 @@ impl SettingsPageView {
                             .child(cx.t("networksettings", key))
                             .when(count > 0, |el| {
                                 el.child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(999.))
-                                        .bg(p.muted)
-                                        .text_size(px(10.))
-                                        .text_color(p.muted_foreground)
-                                        .child(count.to_string()),
+                                    badge_pill(&p, count.to_string(), BadgeTone::MutedSubtle, false)
+                                        .rounded(px(999.)),
                                 )
                             }),
                     )
@@ -317,14 +311,14 @@ impl SettingsPageView {
                             .child(group_label),
                     )
                     .child(
-                        div()
-                            .px(px(5.))
-                            .py(px(0.5))
-                            .rounded(px(4.))
-                            .bg(p.muted)
-                            .text_size(px(10.))
-                            .text_color(p.muted_foreground)
-                            .child(group_items.len().to_string()),
+                        badge_pill(
+                            &p,
+                            group_items.len().to_string(),
+                            BadgeTone::MutedSubtle,
+                            false,
+                        )
+                        .px(px(5.))
+                        .py(px(0.5)),
                     );
                 first_group = false;
                 list = list.child(header);

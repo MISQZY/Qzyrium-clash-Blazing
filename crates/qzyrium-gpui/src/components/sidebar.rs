@@ -294,10 +294,34 @@ pub fn render_sidebar(
 
     let toggle_entity = state_entity.clone();
     let rail_entity = state_entity.clone();
-    let rule_entity = state_entity.clone();
-    let global_entity = state_entity.clone();
     let collapse_tip = collapse_label.clone();
     let status_tip = status_text.clone();
+    let render_mode_btn = |id: &'static str,
+                           icon: &'static str,
+                           tip: String,
+                           active: bool,
+                           target_mode: TunnelMode| {
+        let mode_entity = state_entity.clone();
+        let hover_bg = p.muted;
+        let fg = if active { p.primary } else { p.muted_foreground };
+        div()
+            .id(id)
+            .when(busy, |b| b.opacity(0.5))
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(32.0))
+            .h(px(28.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .tooltip(app_tooltip(tip))
+            .text_color(fg)
+            .when(!busy && !active, |m| m.hover(move |s| s.bg(hover_bg)))
+            .on_click(move |_, _, cx| {
+                mode_entity.update(cx, |s, cx| s.update_mode(target_mode, cx));
+            })
+            .child(lucide_icon(icon, px(16.0), fg))
+    };
 
     div()
         .id("app-sidebar")
@@ -603,70 +627,20 @@ pub fn render_sidebar(
                                     .bg(p.sidebar_accent),
                             )
                         })
-                        .child(
-                            div()
-                                .id("mode-rule")
-                                .when(busy, |b| b.opacity(0.5))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(px(32.0))
-                                .h(px(28.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .tooltip(app_tooltip(rules_mode_tip))
-                                .when(rule_active, |m| m.text_color(p.primary))
-                                .when(!rule_active, |m| m.text_color(p.muted_foreground))
-                                .when(!busy && !rule_active, |m| {
-                                    let hover_bg = p.muted;
-                                    m.hover(move |s| s.bg(hover_bg))
-                                })
-                                .on_click(move |_, _, cx| {
-                                    rule_entity
-                                        .update(cx, |s, cx| s.update_mode(TunnelMode::Rule, cx));
-                                })
-                                .child(lucide_icon(
-                                    "tabler/route",
-                                    px(16.0),
-                                    if rule_active {
-                                        p.primary
-                                    } else {
-                                        p.muted_foreground
-                                    },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id("mode-global")
-                                .when(busy, |b| b.opacity(0.5))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(px(32.0))
-                                .h(px(28.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .tooltip(app_tooltip(global_mode_tip))
-                                .when(global_active, |m| m.text_color(p.primary))
-                                .when(!global_active, |m| m.text_color(p.muted_foreground))
-                                .when(!busy && !global_active, |m| {
-                                    let hover_bg = p.muted;
-                                    m.hover(move |s| s.bg(hover_bg))
-                                })
-                                .on_click(move |_, _, cx| {
-                                    global_entity
-                                        .update(cx, |s, cx| s.update_mode(TunnelMode::Global, cx));
-                                })
-                                .child(lucide_icon(
-                                    "tabler/world",
-                                    px(16.0),
-                                    if global_active {
-                                        p.primary
-                                    } else {
-                                        p.muted_foreground
-                                    },
-                                )),
-                        ),
+                        .child(render_mode_btn(
+                            "mode-rule",
+                            "tabler/route",
+                            rules_mode_tip,
+                            rule_active,
+                            TunnelMode::Rule,
+                        ))
+                        .child(render_mode_btn(
+                            "mode-global",
+                            "tabler/world",
+                            global_mode_tip,
+                            global_active,
+                            TunnelMode::Global,
+                        )),
                 ),
         )
         // Clickable edge rail (vertical only)

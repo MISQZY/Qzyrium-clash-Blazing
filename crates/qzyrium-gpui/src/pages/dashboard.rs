@@ -2,18 +2,135 @@
 
 use crate::components::globe::GlobeView;
 use crate::components::power_button::{PowerButtonVisual, neumorphic_power_button};
-use crate::components::{app_tooltip, lucide_icon, render_emoji_text, tour_target_probe};
+use crate::components::{
+    app_tooltip, lucide_icon, quota_health_color, quota_progress_bar, render_emoji_text,
+    tour_target_probe,
+};
 use crate::format::{format_bytes_locale, format_duration, format_speed_locale};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, NavTab};
-use crate::theme::{ActiveQzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla};
+use crate::theme::{
+    ActiveQzyriumPalette, QzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla,
+};
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder as _, px,
+    AnyView, App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
-use qzyrium_core::{QuotaHealth, compute_subscription_health};
+use qzyrium_core::compute_subscription_health;
+
+fn quick_capture_btn(
+    p: &QzyriumPalette,
+    id: &'static str,
+    label: String,
+    bordered: bool,
+    on_click: impl Fn(&mut App) + 'static,
+) -> Stateful<Div> {
+    let warn = p.warning;
+    div()
+        .id(id)
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .when(bordered, |el| {
+            el.border_1()
+                .border_color(warn.opacity(0.35))
+                .font_medium()
+                .hover(move |st| st.bg(warn.opacity(0.18)))
+        })
+        .when(!bordered, |el| {
+            el.hover(move |st| st.bg(warn.opacity(0.12)))
+        })
+        .text_color(warn)
+        .text_size(px(11.0))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .on_click(move |_, _, cx| on_click(cx))
+        .child(label)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_traffic_col(
+    p: &QzyriumPalette,
+    id: &'static str,
+    icon: &str,
+    label: String,
+    total: String,
+    font_sz: f32,
+    rate: String,
+    tip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .tooltip(tip)
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .child(lucide_icon(icon, px(16.0), p.muted_foreground))
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(px(16.0))
+                        .text_color(p.muted_foreground)
+                        .child(label),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(font_sz))
+                .mt(px(2.0))
+                .line_height(px(26.4))
+                .font_medium()
+                .text_color(p.foreground)
+                .whitespace_nowrap()
+                .child(total),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(p.muted_foreground)
+                .whitespace_nowrap()
+                .child(rate),
+        )
+}
+
+fn render_announce_box(
+    p: &QzyriumPalette,
+    id: &'static str,
+    msg: String,
+    max_w: f32,
+    max_h: f32,
+    centered_mb: Option<f32>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .max_w(px(max_w))
+        .max_h(px(max_h))
+        .line_height(px(15.525))
+        .when_some(centered_mb, |el, mb| {
+            el.flex_shrink_0().mb(px(mb)).text_center()
+        })
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(8.0))
+        .bg(p.card)
+        .border_1()
+        .border_color(p.border)
+        .text_size(px(11.5))
+        .text_color(p.foreground)
+        .child(msg)
+        .overflow_y_scrollbar()
+}
 
 // Match AutoFitTrafficText's thresholds, then fit the actual glyph advances.
 fn traffic_value_font_size(text: &str, width: f32, window: &Window) -> f32 {
@@ -311,66 +428,39 @@ pub fn render_dashboard(
                             .flex_wrap()
                             .items_center()
                             .gap(px(5.0))
-                            .child(
-                                div()
-                                    .id("enable-sysproxy-quick")
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(p.warning.opacity(0.35))
-                                    .text_color(p.warning)
-                                    .text_size(px(11.0))
-                                    .font_medium()
-                                    .whitespace_nowrap()
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.warning.opacity(0.18)))
-                                    .on_click(move |_, _, cx| {
-                                        sysproxy_entity.update(cx, |s, cx| {
-                                            s.set_connection_routing("sysproxy", cx);
-                                        });
-                                    })
-                                    .child(cx.t("dashboard", "systemProxy")),
-                            )
-                            .child(
-                                div()
-                                    .id("enable-tun-quick")
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(p.warning.opacity(0.35))
-                                    .text_color(p.warning)
-                                    .text_size(px(11.0))
-                                    .font_medium()
-                                    .whitespace_nowrap()
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.warning.opacity(0.18)))
-                                    .on_click(move |_, _, cx| {
-                                        tun_entity.update(cx, |s, cx| {
-                                            s.set_connection_routing("tun", cx);
-                                        });
-                                    })
-                                    .child("TUN"),
-                            )
-                            .child(
-                                div()
-                                    .id("open-settings-quick")
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .text_color(p.warning)
-                                    .text_size(px(11.0))
-                                    .whitespace_nowrap()
-                                    .cursor_pointer()
-                                    .hover(move |st| st.bg(p.warning.opacity(0.12)))
-                                    .on_click(move |_, _, cx| {
-                                        settings_entity.update(cx, |s, cx| {
-                                            s.set_tab(NavTab::Settings, cx);
-                                        });
-                                    })
-                                    .child(cx.t("dashboard", "connectionSettings")),
-                            ),
+                            .child(quick_capture_btn(
+                                &p,
+                                "enable-sysproxy-quick",
+                                cx.t("dashboard", "systemProxy"),
+                                true,
+                                move |cx| {
+                                    sysproxy_entity.update(cx, |s, cx| {
+                                        s.set_connection_routing("sysproxy", cx);
+                                    });
+                                },
+                            ))
+                            .child(quick_capture_btn(
+                                &p,
+                                "enable-tun-quick",
+                                "TUN".to_string(),
+                                true,
+                                move |cx| {
+                                    tun_entity.update(cx, |s, cx| {
+                                        s.set_connection_routing("tun", cx);
+                                    });
+                                },
+                            ))
+                            .child(quick_capture_btn(
+                                &p,
+                                "open-settings-quick",
+                                cx.t("dashboard", "connectionSettings"),
+                                false,
+                                move |cx| {
+                                    settings_entity.update(cx, |s, cx| {
+                                        s.set_tab(NavTab::Settings, cx);
+                                    });
+                                },
+                            )),
                     ),
             )
         })
@@ -419,108 +509,32 @@ pub fn render_dashboard(
                         .items_start()
                         .gap(px(traffic_gap))
                         // Download column (FIRST, centered)
-                        .child(
-                            div()
-                                .id("traffic-down").tooltip(down_tip)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(px(6.0))
-                                        .child(lucide_icon(
-                                            "arrow-down",
-                                            px(16.0),
-                                            p.muted_foreground,
-                                        ))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .line_height(px(16.0))
-                                                .text_color(p.muted_foreground)
-                                                .child(cx.t("dashboard", "download")),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(down_font_sz))
-                                        .mt(px(2.0))
-                                        .line_height(px(26.4))
-                                        .font_medium()
-                                        .text_color(p.foreground)
-                                        .whitespace_nowrap()
-                                        .child(total_down),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .whitespace_nowrap()
-                                        .child(traffic_down_rate),
-                                ),
-                        )
+                        .child(render_traffic_col(
+                            &p,
+                            "traffic-down",
+                            "arrow-down",
+                            cx.t("dashboard", "download"),
+                            total_down,
+                            down_font_sz,
+                            traffic_down_rate,
+                            down_tip,
+                        ))
                         // Upload column (SECOND, centered)
-                        .child(
-                            div()
-                                .id("traffic-up").tooltip(up_tip)
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(px(6.0))
-                                        .child(lucide_icon(
-                                            "arrow-up",
-                                            px(16.0),
-                                            p.muted_foreground,
-                                        ))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .line_height(px(16.0))
-                                                .text_color(p.muted_foreground)
-                                                .child(cx.t("dashboard", "upload")),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(up_font_sz))
-                                        .mt(px(2.0))
-                                        .line_height(px(26.4))
-                                        .font_medium()
-                                        .text_color(p.foreground)
-                                        .whitespace_nowrap()
-                                        .child(total_up),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .whitespace_nowrap()
-                                        .child(traffic_up_rate),
-                                ),
-                        ),
+                        .child(render_traffic_col(
+                            &p,
+                            "traffic-up",
+                            "arrow-up",
+                            cx.t("dashboard", "upload"),
+                            total_up,
+                            up_font_sz,
+                            traffic_up_rate,
+                            up_tip,
+                        )),
                 ),
         )
         // Subscription Usage Bar matching Electron's exact top row + 6px bar
         .when_some(sub_health, |el, health| {
-            let bar_color = match health.quota_state {
-                Some(QuotaHealth::Exhausted) => p.destructive,
-                Some(QuotaHealth::Near) => p.warning,
-                _ => p.primary,
-            };
+            let bar_color = quota_health_color(&p, health.quota_state);
             el.child(
                 div()
                     .px(px(section_padding))
@@ -571,23 +585,7 @@ pub fn render_dashboard(
                             ),
                     )
                     .when(health.total > 0, |col| {
-                        col.child(
-                            div()
-                                .w_full()
-                                .h(px(6.0))
-                                .rounded_full()
-                                .bg(p.muted)
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(gpui::relative(
-                                            (health.percent as f32 / 100.0).clamp(0.0, 1.0),
-                                        ))
-                                        .rounded_full()
-                                        .bg(bar_color),
-                                ),
-                        )
+                        col.child(quota_progress_bar(&p, health.percent, bar_color))
                     }),
             )
         })
@@ -653,26 +651,14 @@ pub fn render_dashboard(
         .items_center()
         .when(lite_mode, |col| {
             col.when_some(announce.clone(), |c, msg| {
-                c.child(
-                    div()
-                        .id("lite-announce")
-                        .max_w(px(panel_width))
-                        .max_h(px((f32::from(viewport.height) * 0.25).min(160.0)))
-                        .line_height(px(15.525))
-                        .flex_shrink_0()
-                        .mb(px(if tiny { 8.0 } else { 12.0 }))
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(8.0))
-                        .bg(p.card)
-                        .border_1()
-                        .border_color(p.border)
-                        .text_size(px(11.5))
-                        .text_color(p.foreground)
-                        .text_center()
-                        .child(msg)
-                        .overflow_y_scrollbar(),
-                )
+                c.child(render_announce_box(
+                    &p,
+                    "lite-announce",
+                    msg,
+                    panel_width,
+                    (f32::from(viewport.height) * 0.25).min(160.0),
+                    Some(if tiny { 8.0 } else { 12.0 }),
+                ))
             })
         })
         .child(control_panel)
@@ -721,23 +707,14 @@ pub fn render_dashboard(
                 ))
                 .when(!lite_mode, |hdr| {
                     hdr.when_some(announce, |h, msg| {
-                        h.child(
-                            div()
-                                .id("overview-announce")
-                                .max_w(px((page_width - 160.0).clamp(160.0, 560.0)))
-                                .max_h(px((f32::from(viewport.height) * 0.5).min(320.0)))
-                                .line_height(px(15.525))
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .rounded(px(8.0))
-                                .bg(p.card)
-                                .border_1()
-                                .border_color(p.border)
-                                .text_size(px(11.5))
-                                .text_color(p.foreground)
-                                .child(msg)
-                                .overflow_y_scrollbar(),
-                        )
+                        h.child(render_announce_box(
+                            &p,
+                            "overview-announce",
+                            msg,
+                            (page_width - 160.0).clamp(160.0, 560.0),
+                            (f32::from(viewport.height) * 0.5).min(320.0),
+                            None,
+                        ))
                     })
                 }),
         )

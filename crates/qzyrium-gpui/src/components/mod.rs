@@ -561,11 +561,46 @@ pub fn spinning_icon(
 #[derive(Clone, Copy, PartialEq)]
 pub enum BadgeTone {
     Muted,
+    MutedSubtle,
     Primary,
     Success,
     Warning,
     Destructive,
     Custom(Hsla, Hsla),
+}
+
+impl From<(Hsla, Hsla)> for BadgeTone {
+    fn from((bg, fg): (Hsla, Hsla)) -> Self {
+        Self::Custom(bg, fg)
+    }
+}
+
+/// Compact inline pill badge accepting any `IntoElement` child (e.g. `flag_text` or `render_emoji_text`).
+pub fn badge_pill_el(
+    p: &QzyriumPalette,
+    child: impl IntoElement,
+    tone: BadgeTone,
+    monospace: bool,
+) -> Div {
+    let (bg, fg) = match tone {
+        BadgeTone::Muted => (p.muted, p.foreground),
+        BadgeTone::MutedSubtle => (p.muted, p.muted_foreground),
+        BadgeTone::Primary => (p.primary.opacity(0.14), p.primary),
+        BadgeTone::Success => (p.success.opacity(0.15), p.success),
+        BadgeTone::Warning => (p.warning.opacity(0.15), p.warning),
+        BadgeTone::Destructive => (p.destructive.opacity(0.15), p.destructive),
+        BadgeTone::Custom(bg, fg) => (bg, fg),
+    };
+    div()
+        .flex_shrink_0()
+        .px(px(6.0))
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .bg(bg)
+        .text_size(px(10.0))
+        .text_color(fg)
+        .when(monospace, |el| el.font_family("Consolas"))
+        .child(child)
 }
 
 /// Compact inline pill badge with semantic tone and optional monospace font.
@@ -575,25 +610,49 @@ pub fn badge_pill(
     tone: BadgeTone,
     monospace: bool,
 ) -> Div {
-    let (bg, fg) = match tone {
-        BadgeTone::Muted => (p.muted, p.foreground),
-        BadgeTone::Primary => (p.primary.opacity(0.14), p.primary),
-        BadgeTone::Success => (p.success.opacity(0.14), p.success),
-        BadgeTone::Warning => (p.warning.opacity(0.16), p.warning),
-        BadgeTone::Destructive => (p.destructive.opacity(0.15), p.destructive),
-        BadgeTone::Custom(bg, fg) => (bg, fg),
-    };
+    badge_pill_el(p, label.into(), tone, monospace)
+}
+
+/// Standard rounded card frame (`rounded(12)`, `bg(p.card)`, `border_1`, `border_color(p.border)`, vertical flex column).
+pub fn card_frame(p: &QzyriumPalette) -> Div {
     div()
-        .flex_shrink_0()
-        .px(px(6.0))
-        .py(px(1.5))
-        .rounded(px(4.0))
-        .bg(bg)
-        .text_size(px(10.5))
-        .font_medium()
-        .text_color(fg)
-        .when(monospace, |el| el.font_family("Consolas"))
-        .child(label.into())
+        .rounded(px(12.0))
+        .bg(p.card)
+        .border_1()
+        .border_color(p.border)
+        .flex()
+        .flex_col()
+}
+
+/// Non-shrinking surface card (`card_frame` + `flex_shrink_0`, uniform padding `pad`, and vertical `gap`).
+pub fn surface_card(p: &QzyriumPalette, pad: f32, gap: f32) -> Div {
+    card_frame(p).flex_shrink_0().p(px(pad)).gap(px(gap))
+}
+
+/// Semantic accent color for a subscription's quota health state.
+pub fn quota_health_color(p: &QzyriumPalette, state: Option<qzyrium_core::QuotaHealth>) -> Hsla {
+    match state {
+        Some(qzyrium_core::QuotaHealth::Exhausted) => p.destructive,
+        Some(qzyrium_core::QuotaHealth::Near) => p.warning,
+        _ => p.primary,
+    }
+}
+
+/// 6px rounded subscription quota progress bar.
+pub fn quota_progress_bar(p: &QzyriumPalette, pct: f64, bar_color: Hsla) -> Div {
+    div()
+        .w_full()
+        .h(px(6.0))
+        .rounded_full()
+        .bg(p.muted)
+        .overflow_hidden()
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative((pct as f32 / 100.0).clamp(0.0, 1.0)))
+                .rounded_full()
+                .bg(bar_color),
+        )
 }
 
 /// Semantic `(background, foreground)` colors for a Mihomo routing target (`DIRECT` / `REJECT` / proxy group).

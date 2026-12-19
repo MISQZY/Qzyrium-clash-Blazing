@@ -1,9 +1,11 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
-    dialog_footer, dialog_header, dialog_title_block,
+    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_close_btn, dialog_footer,
+    dialog_header, dialog_title_block, large_dialog_card,
 };
-use crate::components::diff_viewer::{DiffPaneIds, render_diff_pane};
+use crate::components::diff_viewer::{
+    DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
+};
 use crate::components::form::switch_toggle;
 use crate::components::{lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
@@ -11,7 +13,6 @@ use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use gpui_component::StyledExt;
 use gpui_component::input::Editor;
 
 impl ProfilesPageView {
@@ -38,19 +39,7 @@ impl ProfilesPageView {
         modal_backdrop(
             "file-editor-backdrop",
             self.state.read(cx).closing_dialog,
-            dialog_card(
-                &p,
-                (window.viewport_size().width * 0.96).min(px(1152.0)),
-                12.0,
-                px(if window.viewport_size().width < px(640.) {
-                    16.
-                } else {
-                    20.
-                }),
-                px(12.0),
-            )
-            .h(window.viewport_size().height * 0.92)
-            .max_h_full()
+            large_dialog_card(&p, window)
             .child(
                 dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "editProfileFile"), None),
@@ -85,31 +74,11 @@ impl ProfilesPageView {
                         )
                     })
                     .when(show_diff && side_by_side, |dlg| {
-                        dlg.child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.0))
-                                .px(px(4.0))
-                                .text_xs()
-                                .font_medium()
-                                .text_color(p.muted_foreground)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .child(cx.t("networksettings", "configPreviewOriginal")),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .truncate()
-                                        .child(cx.t("networksettings", "configPreviewYaml")),
-                                ),
-                        )
+                        dlg.child(render_sbs_column_headers(
+                            &p,
+                            cx.t("networksettings", "configPreviewOriginal"),
+                            cx.t("networksettings", "configPreviewYaml"),
+                        ))
                     })
                     .child(
                         div()
@@ -122,15 +91,8 @@ impl ProfilesPageView {
                                 let current = self.file_editor_input.read(cx).value().to_string();
                                 self.file_diff_cache.sync(orig, &current);
                                 c.child(
-                                    div()
-                                        .relative()
+                                    diff_pane_frame(&p, 8.0, 8.0)
                                         .size_full()
-                                        .p(px(8.0))
-                                        .rounded(px(8.0))
-                                        .bg(p.background)
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .overflow_hidden()
                                         .child(render_diff_pane(
                                             DiffPaneIds {
                                                 list: if side_by_side { "file-ed-diff-sbs" } else { "file-ed-diff-list" },

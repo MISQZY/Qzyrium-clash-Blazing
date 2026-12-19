@@ -9,8 +9,9 @@ use crate::components::dialog::{
 use crate::components::form::{SelectConfig, plain_select};
 use crate::components::toolbar::{search_toolbar, toolbar_btn};
 use crate::components::{
-    copy_with_toast, empty_state, lucide_icon, maybe_scroll_box, modal_backdrop, page_heading,
-    page_spacing, proxy_target_colors, render_emoji_text,
+    BadgeTone, badge_pill, badge_pill_el, card_frame, copy_with_toast, empty_state, lucide_icon,
+    maybe_scroll_box, modal_backdrop, page_heading, page_spacing, proxy_target_colors,
+    render_emoji_text,
 };
 use crate::i18n::ActiveI18n;
 use crate::pages::proxies::render_providers_dialog;
@@ -222,15 +223,9 @@ impl Render for RulesPageView {
             ))
             // Virtualized 4-Column Rules Table (88px | 22% | 1fr | 24%)
             .child(
-                div()
+                card_frame(&p)
                     .flex_1()
                     .min_h(px(0.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.card)
-                    .flex()
-                    .flex_col()
                     .overflow_hidden()
                     // Sticky Table Header
                     .child(
@@ -341,15 +336,14 @@ impl Render for RulesPageView {
                                                     .items_center()
                                                     .overflow_hidden()
                                                     .child(
-                                                        div()
-                                                            .px(px(8.0))
-                                                            .py(px(0.0))
-                                                            .rounded(px(4.0))
-                                                            .bg(p_c.muted)
-                                                            .text_size(px(10.0))
-                                                            .font_family("Consolas")
-                                                            .text_color(p_c.foreground)
-                                                            .child(r.rule_type.clone()),
+                                                        badge_pill(
+                                                            &p_c,
+                                                            r.rule_type.clone(),
+                                                            BadgeTone::Muted,
+                                                            true,
+                                                        )
+                                                        .px(px(8.0))
+                                                        .py(px(0.0)),
                                                     ),
                                             )
                                             .child(
@@ -670,17 +664,18 @@ impl RulesPageView {
                                             .flex()
                                             .items_center()
                                             .gap(px(8.0))
-                                            .child({
-                                                let (r_bg, r_fg) = proxy_target_colors(&p, &route);
-                                                div()
-                                                    .px(px(7.0))
-                                                    .py(px(2.0))
-                                                    .rounded(px(5.0))
-                                                    .bg(r_bg)
-                                                    .text_size(px(11.0))
-                                                    .text_color(r_fg)
-                                                    .child(crate::components::flag_text(&route))
-                                            })
+                                            .child(
+                                                badge_pill_el(
+                                                    &p,
+                                                    crate::components::flag_text(&route),
+                                                    proxy_target_colors(&p, &route).into(),
+                                                    false,
+                                                )
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(5.0))
+                                                .text_size(px(11.0)),
+                                            )
                                             .child(
                                                 div()
                                                     .id(("split-rm", idx))

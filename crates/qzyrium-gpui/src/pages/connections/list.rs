@@ -8,7 +8,7 @@ use crate::components::toolbar::{
     search_toolbar, segmented_tabs, toolbar_btn, toolbar_switch_pill,
 };
 use crate::components::{
-    app_tooltip, empty_state, lucide_icon, page_heading, tour_target_probe,
+    app_tooltip, card_frame, empty_state, lucide_icon, page_heading, tour_target_probe,
 };
 use crate::format::format_bytes_locale;
 use crate::i18n::ActiveI18n;
@@ -312,15 +312,11 @@ impl ConnectionsPageView {
         let pname_qr = proc_name.clone();
         let ppath_qr = path_str.clone();
 
-        let hero = div()
+        let hero = card_frame(&p)
             .w_full()
             .overflow_hidden()
             .p(px(14.0))
-            .rounded(px(12.0))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.border)
-            .flex()
+            .flex_row()
             .flex_wrap()
             .items_center()
             .justify_between()
@@ -484,23 +480,23 @@ impl ConnectionsPageView {
             .flex()
             .flex_col()
             .when(filtered_count == 0, |col| {
-                col.min_h(px(160.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.card)
-                    .child(empty_state(
-                        &p,
-                        "tabler/plug-connected",
-                        true,
-                        if query.is_empty() {
-                            cx.t("connections", "noActiveConnections")
-                        } else {
-                            cx.t("connections", "noConnectionsMatchYourSearch")
-                        },
-                        None,
-                        None,
-                    ))
+                col.child(
+                    card_frame(&p)
+                        .flex_1()
+                        .min_h(px(160.0))
+                        .child(empty_state(
+                            &p,
+                            "tabler/plug-connected",
+                            true,
+                            if query.is_empty() {
+                                cx.t("connections", "noActiveConnections")
+                            } else {
+                                cx.t("connections", "noConnectionsMatchYourSearch")
+                            },
+                            None,
+                            None,
+                        )),
+                )
             })
             // Level 1: Virtualized Process Group Cards
             .when(filtered_count > 0 && group_by_process && no_selected_process, |col| {

@@ -3,7 +3,7 @@
 use crate::components::dialog::{
     dialog_card, dialog_close_btn, dialog_header, dialog_title_block,
 };
-use crate::components::modal_backdrop;
+use crate::components::{BadgeTone, badge_pill, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::ActiveQzyriumPalette;
@@ -150,17 +150,12 @@ pub fn render_providers_dialog(
                                                     .whitespace_nowrap()
                                                     .child(crate::components::flag_text(&item.name)),
                                             )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px(px(6.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(p.muted)
-                                                    .text_size(px(10.0))
-                                                    .text_color(p.muted_foreground)
-                                                    .child(v_label),
-                                            ),
+                                            .child(badge_pill(
+                                                &p,
+                                                v_label,
+                                                BadgeTone::MutedSubtle,
+                                                false,
+                                            )),
                                     )
                                     .child(
                                         div()

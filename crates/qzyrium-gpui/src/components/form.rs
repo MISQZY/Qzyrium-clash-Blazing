@@ -77,35 +77,54 @@ pub fn switch_toggle(
         .child(label.into())
 }
 
+/// Shared warning callout banner with `triangle-alert` icon and semantic warning tint.
+pub fn warning_callout(p: &QzyriumPalette, text: impl Into<String>, compact: bool) -> Div {
+    let icon_size = if compact { px(14.0) } else { px(15.0) };
+    let icon = div()
+        .flex_shrink_0()
+        .when(!compact, |el| el.pt(px(1.0)))
+        .child(lucide_icon("triangle-alert", icon_size, p.warning));
+    let label = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .font_medium()
+        .text_color(p.warning)
+        .when(compact, |el| el.text_size(px(11.5)))
+        .when(!compact, |el| el.text_xs())
+        .child(text.into());
+    let base = div()
+        .bg(crate::theme::mix_hsla(
+            p.warning,
+            if compact { 0.13 } else { 0.14 },
+            p.card,
+        ))
+        .border_1()
+        .border_color(p.warning.opacity(if compact { 0.38 } else { 0.42 }))
+        .flex()
+        .child(icon)
+        .child(label);
+    if compact {
+        base.flex_1()
+            .min_w(px(200.0))
+            .px(px(10.0))
+            .py(px(6.0))
+            .rounded(px(7.0))
+            .items_center()
+            .gap(px(7.0))
+    } else {
+        base.flex_shrink_0()
+            .w_full()
+            .px(px(12.0))
+            .py(px(9.0))
+            .rounded(px(8.0))
+            .items_start()
+            .gap(px(8.0))
+    }
+}
+
 /// Highlighted warning callout banner with `triangle-alert` icon and semantic warning tint.
 pub fn warning_banner(p: &QzyriumPalette, text: impl Into<String>) -> Div {
-    div()
-        .flex_shrink_0()
-        .w_full()
-        .px(px(12.0))
-        .py(px(9.0))
-        .rounded(px(8.0))
-        .bg(crate::theme::mix_hsla(p.warning, 0.14, p.card))
-        .border_1()
-        .border_color(p.warning.opacity(0.42))
-        .flex()
-        .items_start()
-        .gap(px(8.0))
-        .child(
-            div()
-                .flex_shrink_0()
-                .pt(px(1.0))
-                .child(lucide_icon("triangle-alert", px(15.0), p.warning)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .text_xs()
-                .font_medium()
-                .text_color(p.warning)
-                .child(text.into()),
-        )
+    warning_callout(p, text, false)
 }
 
 /// Animated shadcn-style switch wrapper with click handler.
@@ -297,6 +316,47 @@ fn render_select_menu_row(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
+fn attach_select_menu<T: Clone + 'static>(
+    btn: Button,
+    row_prefix: &'static str,
+    items: Vec<(T, String, Option<&'static str>, bool)>,
+    menu_min_w: Pixels,
+    menu_max_h: Pixels,
+    scrollable: bool,
+    on_select: impl Fn(T, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_select = Rc::new(on_select);
+    btn.dropdown_menu(move |mut menu, _, _| {
+        menu = menu.min_w(menu_min_w).max_h(menu_max_h);
+        if scrollable {
+            menu = menu.scrollable(true);
+        }
+        for (idx, (value, label, icon, checked)) in items.iter().enumerate() {
+            let checked = *checked;
+            let value = value.clone();
+            let item_label = label.clone();
+            let item_icon = *icon;
+            let on_select = on_select.clone();
+            let row_group = gpui::SharedString::from(format!("{row_prefix}-item-{idx}"));
+            menu = menu.item(
+                PopupMenuItem::element(move |_, cx| {
+                    render_select_menu_row(
+                        row_group.clone(),
+                        item_label.clone(),
+                        item_icon,
+                        checked,
+                        cx,
+                    )
+                })
+                .checked(checked)
+                .on_click(move |_, _, cx| on_select(value.clone(), cx)),
+            );
+        }
+        menu
+    })
+}
+
 /// Dropdown select factory with optional leading icons per item, neutral trigger text,
 /// accent-highlighted selected item in the menu, and contrasting hover color.
 pub fn icon_select<T: AsRef<str> + Clone + 'static>(
@@ -311,10 +371,16 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
         .find(|(value, _, _)| value.as_ref() == selected)
         .map(|(_, label, icon)| (label.clone(), *icon))
         .unwrap_or_else(|| (selected.clone(), None));
-    let on_change = Rc::new(on_change);
     let fg_rest = p.foreground;
     let icon_rest = p.muted_foreground;
-    Button::new(id)
+    let menu_items = items
+        .into_iter()
+        .map(|(value, label, icon)| {
+            let checked = value.as_ref() == selected;
+            (value, label, icon, checked)
+        })
+        .collect();
+    let btn = Button::new(id)
         .xsmall()
         .w(px(220.))
         .h(px(32.))
@@ -347,32 +413,8 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
                         .text_color(fg_rest)
                         .child(trigger_label),
                 ),
-        )
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.min_w(px(240.)).max_h(px(340.)).scrollable(true);
-            for (idx, (value, label, icon)) in items.iter().enumerate() {
-                let checked = value.as_ref() == selected;
-                let value = value.clone();
-                let item_label = label.clone();
-                let item_icon = *icon;
-                let on_change = on_change.clone();
-                let row_group = gpui::SharedString::from(format!("{id}-item-{idx}"));
-                menu = menu.item(
-                    PopupMenuItem::element(move |_, cx| {
-                        render_select_menu_row(
-                            row_group.clone(),
-                            item_label.clone(),
-                            item_icon,
-                            checked,
-                            cx,
-                        )
-                    })
-                    .checked(checked)
-                    .on_click(move |_, _, cx| on_change(value.clone(), cx)),
-                );
-            }
-            menu
-        })
+        );
+    attach_select_menu(btn, id, menu_items, px(240.), px(340.), true, on_change)
 }
 
 /// Dropdown select factory for plain string labels.
@@ -382,44 +424,37 @@ pub fn settings_select<T: AsRef<str> + Clone + 'static>(
     items: Vec<(T, String)>,
     on_change: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
-    let label = items
-        .iter()
-        .find(|(value, _)| value.as_ref() == selected)
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| selected.clone());
-    let on_change = Rc::new(on_change);
-    Button::new(id)
-        .xsmall()
-        .w(px(220.))
-        .h(px(32.))
-        .px(px(10.))
-        .outline()
-        .dropdown_caret(true)
-        .label(label)
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.min_w(px(220.)).max_h(px(340.)).scrollable(true);
-            for (idx, (value, label)) in items.iter().enumerate() {
-                let checked = value.as_ref() == selected;
-                let value = value.clone();
-                let item_label = label.clone();
-                let on_change = on_change.clone();
-                let row_group = gpui::SharedString::from(format!("{id}-item-{idx}"));
-                menu = menu.item(
-                    PopupMenuItem::element(move |_, cx| {
-                        render_select_menu_row(
-                            row_group.clone(),
-                            item_label.clone(),
-                            None,
-                            checked,
-                            cx,
-                        )
-                    })
-                    .checked(checked)
-                    .on_click(move |_, _, cx| on_change(value.clone(), cx)),
-                );
+    let lookup: Rc<Vec<(String, T)>> = Rc::new(
+        items
+            .iter()
+            .map(|(value, _)| (value.as_ref().to_owned(), value.clone()))
+            .collect(),
+    );
+    let pairs: Vec<(String, String)> = items
+        .into_iter()
+        .map(|(value, label)| (value.as_ref().to_owned(), label))
+        .collect();
+    let fallback = selected.clone();
+    plain_select_inner(
+        id,
+        id,
+        selected,
+        Some(fallback),
+        pairs,
+        SelectConfig {
+            width: Some(px(220.0)),
+            height: px(32.0),
+            menu_min_w: px(220.0),
+            menu_max_h: px(340.0),
+            scrollable: true,
+            ..Default::default()
+        },
+        move |key, cx| {
+            if let Some((_, val)) = lookup.iter().find(|(k, _)| k == &key) {
+                on_change(val.clone(), cx);
             }
-            menu
-        })
+        },
+    )
 }
 
 /// Sizing and scroll configuration for `plain_select`.
@@ -454,12 +489,31 @@ pub fn plain_select<T: PartialEq + Clone + 'static>(
     cfg: SelectConfig,
     on_select: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
+    plain_select_inner(id, "plain-sel", selected, None, items, cfg, on_select)
+}
+
+fn plain_select_inner<T: PartialEq + Clone + 'static>(
+    id: impl Into<ElementId>,
+    row_prefix: &'static str,
+    selected: T,
+    fallback_label: Option<String>,
+    items: Vec<(T, String)>,
+    cfg: SelectConfig,
+    on_select: impl Fn(T, &mut App) + 'static,
+) -> impl IntoElement {
     let label = items
         .iter()
         .find(|(value, _)| value == &selected)
         .map(|(_, label)| label.clone())
+        .or(fallback_label)
         .unwrap_or_default();
-    let on_select = Rc::new(on_select);
+    let menu_items = items
+        .into_iter()
+        .map(|(value, label)| {
+            let checked = value == selected;
+            (value, label, None, checked)
+        })
+        .collect();
     let btn = Button::new(id)
         .h(cfg.height)
         .px(px(10.))
@@ -476,33 +530,15 @@ pub fn plain_select<T: PartialEq + Clone + 'static>(
         Some(mw) => btn.min_w(mw),
         None => btn,
     };
-    btn.dropdown_menu(move |mut menu, _, _| {
-        menu = menu.min_w(cfg.menu_min_w).max_h(cfg.menu_max_h);
-        if cfg.scrollable {
-            menu = menu.scrollable(true);
-        }
-        for (idx, (value, label)) in items.iter().enumerate() {
-            let checked = value == &selected;
-            let value = value.clone();
-            let item_label = label.clone();
-            let on_select = on_select.clone();
-            let row_group = gpui::SharedString::from(format!("plain-sel-item-{idx}"));
-            menu = menu.item(
-                PopupMenuItem::element(move |_, cx| {
-                    render_select_menu_row(
-                        row_group.clone(),
-                        item_label.clone(),
-                        None,
-                        checked,
-                        cx,
-                    )
-                })
-                .checked(checked)
-                .on_click(move |_, _, cx| on_select(value.clone(), cx)),
-            );
-        }
-        menu
-    })
+    attach_select_menu(
+        btn,
+        row_prefix,
+        menu_items,
+        cfg.menu_min_w,
+        cfg.menu_max_h,
+        cfg.scrollable,
+        on_select,
+    )
 }
 
 /// Dropdown select factory for `(value, label)` pairs that renders Twemoji SVG flags/emojis.
@@ -703,6 +739,72 @@ pub fn accent_chip(
             el.hover(move |st| st.bg(hover_bg).text_color(hover_fg))
         })
         .on_click(on_click)
+        .child(label.into())
+}
+
+/// Labeled horizontal row of mutually-exclusive solid pill buttons.
+pub fn pill_choice_row(
+    p: &QzyriumPalette,
+    id_prefix: &'static str,
+    label: String,
+    selected: &str,
+    options: Vec<(&'static str, String)>,
+    on_select: impl Fn(&'static str, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_select = Rc::new(on_select);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_xs()
+                .text_color(p.muted_foreground)
+                .child(format!("{label}:")),
+        )
+        .children(options.into_iter().map(|(val, opt_label)| {
+            let active = selected == val;
+            let on_select = on_select.clone();
+            div()
+                .id(gpui::SharedString::from(format!("{id_prefix}-{val}")))
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(if active { p.primary } else { p.muted })
+                .text_xs()
+                .text_color(if active {
+                    p.primary_foreground
+                } else {
+                    p.foreground
+                })
+                .cursor_pointer()
+                .on_click(move |_, window, cx| on_select(val, window, cx))
+                .child(opt_label)
+        }))
+}
+
+/// Compact chevron disclosure toggle (`chevron-right` / `chevron-down` + muted label).
+pub fn disclosure_toggle(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    open: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .text_xs()
+        .text_color(p.muted_foreground)
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(lucide_icon(
+            if open { "chevron-down" } else { "chevron-right" },
+            px(13.0),
+            p.muted_foreground,
+        ))
         .child(label.into())
 }
 

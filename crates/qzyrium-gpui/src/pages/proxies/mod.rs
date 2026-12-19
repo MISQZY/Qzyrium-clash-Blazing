@@ -11,8 +11,8 @@ pub use providers_dialog::render_providers_dialog;
 
 use crate::components::toolbar::{icon_btn, search_toolbar, toolbar_btn, toolbar_switch_pill};
 use crate::components::{
-    app_tooltip, cubic_bezier, empty_state, lucide_icon, page_heading, page_spacing, pulse_alpha,
-    reduced_motion, tour_target_probe,
+    app_tooltip, card_frame, cubic_bezier, empty_state, lucide_icon, page_heading, page_spacing,
+    pulse_alpha, reduced_motion, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, ProxySortMode, TunnelMode};
@@ -566,35 +566,27 @@ impl Render for ProxiesPageView {
                                 cx.t("profiles", "addSubscription")
                             })
                             .into_any_element();
-                        el.rounded(px(12.0))
-                            .bg(p.card)
-                            .border_1()
-                            .border_color(p.border)
-                            .child(empty_state(
-                                &p,
-                                "tabler/server-2",
-                                true,
-                                cx.t("proxies", "noProxyNodesAvailable"),
-                                Some(cx.t(
-                                    "proxies",
-                                    "importASubscriptionInTheProfilesTabToPopulateProxyNodes",
-                                )),
-                                Some(action),
-                            ))
+                        el.child(card_frame(&p).flex_1().child(empty_state(
+                            &p,
+                            "tabler/server-2",
+                            true,
+                            cx.t("proxies", "noProxyNodesAvailable"),
+                            Some(cx.t(
+                                "proxies",
+                                "importASubscriptionInTheProfilesTabToPopulateProxyNodes",
+                            )),
+                            Some(action),
+                        )))
                     })
                     .when(no_matches, |el| {
-                        el.bg(p.card)
-                            .rounded(px(12.0))
-                            .border_1()
-                            .border_color(p.border)
-                            .child(empty_state(
-                                &p,
-                                "tabler/server-2",
-                                true,
-                                cx.t("proxies", "noProxyNodesMatchYourSearch"),
-                                None,
-                                None,
-                            ))
+                        el.child(card_frame(&p).flex_1().child(empty_state(
+                            &p,
+                            "tabler/server-2",
+                            true,
+                            cx.t("proxies", "noProxyNodesMatchYourSearch"),
+                            None,
+                            None,
+                        )))
                     })
                     .when(has_groups && !no_matches, |el| {
                         let render_ctx = ProxyListRenderCtx {

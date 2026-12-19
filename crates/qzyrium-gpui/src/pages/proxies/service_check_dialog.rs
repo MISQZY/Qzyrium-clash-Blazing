@@ -7,7 +7,8 @@ use crate::components::dialog::{
 use crate::components::form::mode_card;
 use crate::components::toolbar::segmented_tabs;
 use crate::components::{
-    copy_with_toast, lucide_icon, modal_backdrop, reduced_motion, render_emoji_text, rotating_icon,
+    BadgeTone, badge_pill, copy_with_toast, lucide_icon, modal_backdrop, reduced_motion,
+    render_emoji_text, rotating_icon,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ServiceCheckTab};
@@ -220,10 +221,10 @@ pub(super) fn render_service_check_dialog(
                             )
                     })
                     .children(results.into_iter().map(|res| {
-                        let badge_color = match res.status.as_str() {
-                            "available" => p.success,
-                            "restricted" | "challenged" => p.warning,
-                            _ => p.destructive,
+                        let badge_tone = match res.status.as_str() {
+                            "available" => BadgeTone::Success,
+                            "restricted" | "challenged" => BadgeTone::Warning,
+                            _ => BadgeTone::Destructive,
                         };
                         let status_key = format!("serviceStatus_{}", res.status);
                         let status_lbl = cx.t("proxies", &status_key);
@@ -283,15 +284,12 @@ pub(super) fn render_service_check_dialog(
                                         )
                                     })
                                     .child(
-                                        div()
+                                        badge_pill(&p, status_lbl, badge_tone, false)
                                             .px(px(8.0))
                                             .py(px(2.0))
                                             .rounded(px(5.0))
-                                            .bg(badge_color.opacity(0.15))
                                             .text_size(px(11.0))
-                                            .font_medium()
-                                            .text_color(badge_color)
-                                            .child(status_lbl),
+                                            .font_medium(),
                                     ),
                             )
                     })),

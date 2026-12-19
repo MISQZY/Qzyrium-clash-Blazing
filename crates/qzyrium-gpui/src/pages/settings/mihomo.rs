@@ -1,9 +1,14 @@
-use super::{SettingsPageView, persist_capture_settings, subpage_footer_bar, subpage_header_with_reset};
+use super::{
+    SettingsPageView, format_core_channel_label, persist_capture_settings, subpage_footer_bar,
+    subpage_header_with_reset, subpage_shell,
+};
 use crate::components::form::{
     accent_chip, setting_input_row, setting_row, settings_input, settings_select, toggle_pill,
     warning_banner,
 };
-use crate::components::{app_tooltip, lucide_icon, page_spacing, spinning_icon};
+use crate::components::{
+    BadgeTone, app_tooltip, badge_pill, lucide_icon, page_spacing, spinning_icon, surface_card,
+};
 use crate::i18n::ActiveI18n;
 use crate::state::{CoreState, NavTab, ToastKind, normalized_core_channel};
 use crate::theme::{ActiveQzyriumPalette, mix_hsla};
@@ -12,7 +17,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
-use gpui_component::scroll::ScrollableElement as _;
 use serde_json::{Value, json};
 
 impl SettingsPageView {
@@ -32,7 +36,6 @@ impl SettingsPageView {
         let k_unified_delay = kopts["unified-delay"].as_bool().unwrap_or(false);
         let k_tcp_conc = kopts["tcp-concurrent"].as_bool().unwrap_or(false);
         let k_find_proc = kopts["find-process-mode"].as_str().unwrap_or("strict").to_string();
-        let adv_core_open = self.expanded_groups.contains("adv_core");
         let core_running = s.core_status == CoreState::Running;
         let core_ver_raw = s.core_version.clone();
         let core_not_installed = core_ver_raw == "not installed";
@@ -56,21 +59,7 @@ impl SettingsPageView {
         } else {
             "stable"
         };
-        let core_badge_label = match channel.as_str() {
-            "alpha" => format!(
-                "{} · {}",
-                cx.t("networksettings", "coreTypeMihomo"),
-                cx.t("networksettings", "coreVariantAlpha")
-            ),
-            "prizrak" => cx.t("networksettings", "coreTypePrizrak"),
-            "custom" => cx.t("networksettings", "coreTypeCustom"),
-            "local" => cx.t("networksettings", "coreTypeLocal"),
-            _ => format!(
-                "{} · {}",
-                cx.t("networksettings", "coreTypeMihomo"),
-                cx.t("networksettings", "coreVariantStable")
-            ),
-        };
+        let core_badge_label = format_core_channel_label(&channel, cx);
         let is_alpha = channel == "alpha";
         let core_info = s.core_update_info.clone();
         let checking = s.core_checking;
@@ -126,23 +115,168 @@ impl SettingsPageView {
         let kopts_fp = kopts.clone();
 
         let (pad, _gap) = page_spacing(window);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id("mihomo-sub-scroll")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .p(pad)
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .when_some(crate::components::page_content_max_width(window), |el, mw| {
-                        el.w_full().max_w(mw).mx_auto()
-                    })
-                    .overflow_y_scrollbar()
+        let footer = mihomo_dirty.then(|| {
+            subpage_footer_bar(
+                &p,
+                pad,
+                Some(cx.t(
+                    "networksettings",
+                    "savingCoreSettingsRestartsMihomoExistingSessionsWillReconnect",
+                )),
+                "core-discard-btn",
+                cx.t("networksettings", "discard"),
+                cx.listener(|this, _, window, cx| {
+                    this.sync_inputs_from_settings(window, cx);
+                    cx.notify();
+                }),
+                "core-save-btn",
+                cx.t("networksettings", "saveChanges"),
+                cx.listener(|this, _, _, cx| {
+                    let mp_raw = this.mixed_port_input.read(cx).value().trim().to_string();
+                    let Some(mp) = mp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "mixedPortInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    };
+                    let cp_raw = this.ctrl_port_input.read(cx).value().trim().to_string();
+                    let Some(cp) = cp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "controllerPortInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    };
+                    if mp == cp {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "mixedAndControllerPortsMustBeDifferent"), ToastKind::Error, cx);
+                        });
+                        return;
+                    }
+                    let sec = this.ctrl_secret_input.read(cx).value().to_string();
+                    let mir = this.mirror_input.read(cx).value().trim().to_string();
+                    let to_raw = this.sub_timeout_input.read(cx).value().trim().to_string();
+                    let to = if to_raw.is_empty() {
+                        60
+                    } else if let Ok(v) = to_raw.parse::<u64>() {
+                        v.clamp(5, 300)
+                    } else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "subscriptionTimeoutInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    };
+                    let mut opts = this.state.read(cx).settings["kernel"]["options"]
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default();
+                    let set_opt_str = |map: &mut serde_json::Map<String, Value>, k: &str, v: String| {
+                        if v.is_empty() { map.remove(k); } else { map.insert(k.into(), json!(v)); }
+                    };
+                    let http_port_raw = this.core_http_port_input.read(cx).value().trim().to_string();
+                    if http_port_raw.is_empty() {
+                        opts.remove("port");
+                    } else if let Ok(p) = http_port_raw.parse::<u16>() {
+                        opts.insert("port".into(), json!(p));
+                    } else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "httpPortInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    }
+                    let socks_port_raw = this.core_socks_port_input.read(cx).value().trim().to_string();
+                    if socks_port_raw.is_empty() {
+                        opts.remove("socks-port");
+                    } else if let Ok(p) = socks_port_raw.parse::<u16>() {
+                        opts.insert("socks-port".into(), json!(p));
+                    } else {
+                        this.state.update(cx, |s, cx| {
+                            s.push_toast(cx.t("networksettings", "socksPortInvalid"), ToastKind::Error, cx);
+                        });
+                        return;
+                    }
+                    let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &'static str, raw: String| -> Result<(), &'static str> {
+                        if raw.is_empty() {
+                            map.remove(k);
+                            Ok(())
+                        } else if let Ok(n) = raw.parse::<u64>() {
+                            map.insert(k.into(), json!(n));
+                            Ok(())
+                        } else {
+                            Err(k)
+                        }
+                    };
+                    if let Err(field) = set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string())
+                        .and_then(|_| set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string()))
+                    {
+                        this.state.update(cx, |s, cx| {
+                            let msg = cx.t_args("networksettings", "invalidNumericOption", &[("field", field)]);
+                            s.push_toast(msg, ToastKind::Error, cx);
+                        });
+                        return;
+                    }
+                    set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
+                    set_opt_str(&mut opts, "global-client-fingerprint", this.core_fp_input.read(cx).value().trim().to_string());
+                    set_opt_str(&mut opts, "bind-address", this.core_bind_addr_input.read(cx).value().trim().to_string());
+                    let custom_repo = this.core_custom_repo_input.read(cx).value().trim().to_string();
+                    let custom_prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
+                    let custom_tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
+                    this.state.update(cx, |s, cx| {
+                        let active_ch = normalized_core_channel(&s.settings);
+                        let cur_k = &s.settings["kernel"];
+                        let runtime_changed = cur_k["mixedPort"].as_u64() != Some(mp as u64)
+                            || cur_k["controllerPort"].as_u64() != Some(cp as u64)
+                            || cur_k["controllerSecret"].as_str().unwrap_or("") != sec
+                            || cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir
+                            || cur_k["subscriptionTimeoutSeconds"].as_u64() != Some(to)
+                            || cur_k["options"] != json!(opts);
+                        let mut kernel_patch = serde_json::Map::new();
+                        kernel_patch.insert("mixedPort".into(), json!(mp));
+                        kernel_patch.insert("controllerPort".into(), json!(cp));
+                        kernel_patch.insert("controllerSecret".into(), json!(sec));
+                        kernel_patch.insert("coreDownloadMirror".into(), json!(mir));
+                        kernel_patch.insert("subscriptionTimeoutSeconds".into(), json!(to));
+                        kernel_patch.insert("options".into(), json!(opts));
+                        let mut source_changed =
+                            cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir;
+                        if active_ch == "custom" {
+                            if cur_k["coreCustomRepo"].as_str().unwrap_or("") != custom_repo
+                                || cur_k["coreCustomAssetPrefix"].as_str().unwrap_or("") != custom_prefix
+                                || cur_k["coreCustomTag"].as_str().unwrap_or("") != custom_tag
+                            {
+                                source_changed = true;
+                            }
+                            kernel_patch.insert("coreCustomRepo".into(), json!(custom_repo));
+                            kernel_patch.insert("coreCustomAssetPrefix".into(), json!(custom_prefix));
+                            kernel_patch.insert("coreCustomTag".into(), json!(custom_tag));
+                        }
+                        let patch = json!({ "kernel": Value::Object(kernel_patch) });
+                        s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
+                            if !saved {
+                                return;
+                            }
+                            if source_changed {
+                                s.invalidate_core_update_check();
+                            }
+                            if runtime_changed {
+                                s.reload_core_if_running(cx);
+                            }
+                            if !runtime_changed || s.core_status != CoreState::Running {
+                                s.push_toast(
+                                    cx.t("networksettings", "changesSaved"),
+                                    ToastKind::Success,
+                                    cx,
+                                );
+                            }
+                        });
+                    });
+                }),
+            )
+        });
+        subpage_shell(
+            "mihomo-sub-scroll",
+            window,
+            |body| {
+                body
             .child(subpage_header_with_reset(
                 &p,
                 cx.t("networksettings", "mihomoCore"),
@@ -183,16 +317,7 @@ impl SettingsPageView {
             ))
             // CoreVersionSection Card
             .child(
-                div()
-                    .flex_shrink_0()
-                    .p(px(16.0))
-                    .rounded(px(12.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
+                surface_card(&p, 16.0, 10.0)
                     // Header row: title + badge + subtitle on left, action buttons on right
                     .child(
                         div()
@@ -221,17 +346,19 @@ impl SettingsPageView {
                                                     .text_color(p.foreground)
                                                     .child(cx.t("networksettings", "coreChannelTitle")),
                                             )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
+                                            .child({
+                                                let tone = if is_alpha {
+                                                    BadgeTone::Custom(
+                                                        mix_hsla(p.warning, 0.16, p.card),
+                                                        p.warning,
+                                                    )
+                                                } else {
+                                                    BadgeTone::Primary
+                                                };
+                                                badge_pill(&p, core_badge_label, tone, false)
                                                     .px(px(7.0))
                                                     .py(px(1.5))
                                                     .rounded(px(5.0))
-                                                    .bg(if is_alpha {
-                                                        mix_hsla(p.warning, 0.16, p.card)
-                                                    } else {
-                                                        p.primary.opacity(0.14)
-                                                    })
                                                     .border_1()
                                                     .border_color(if is_alpha {
                                                         p.warning.opacity(0.38)
@@ -240,9 +367,7 @@ impl SettingsPageView {
                                                     })
                                                     .text_size(px(10.5))
                                                     .font_semibold()
-                                                    .text_color(if is_alpha { p.warning } else { p.primary })
-                                                    .child(core_badge_label),
-                                            ),
+                                            }),
                                     )
                                     .child(
                                         div()
@@ -584,18 +709,11 @@ impl SettingsPageView {
                 };
                 let mp_src_lbl = fmt_source(&eff.mixed_port_source, cx);
                 let ll_src_lbl = fmt_source(&eff.log_level_source, cx);
-                div()
-                    .flex_shrink_0()
-                    .p(px(16.0))
-                    .rounded(px(12.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
+                surface_card(&p, 16.0, 12.0)
+                    .flex_row()
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
                     .child(
                         div()
                             .flex_1()
@@ -647,16 +765,7 @@ impl SettingsPageView {
             })
             // Core Ports, Secret, Log Level, Mirrors
             .child(
-                div()
-                    .flex_shrink_0()
-                    .p(px(18.0))
-                    .rounded(px(12.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
+                surface_card(&p, 18.0, 12.0)
                     .child(
                         div()
                             .when(inherit_mp, |el| el.opacity(0.5))
@@ -771,235 +880,53 @@ impl SettingsPageView {
                         220.0,
                     ))
                     // Collapsible Advanced Core (kernel.options)
-                    .child(
-                        div()
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(p.border.opacity(0.7))
-                            .bg(p.muted.opacity(0.2))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .id("toggle-adv-core")
-                                    .px(px(12.0))
-                                    .py(px(10.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if !this.expanded_groups.remove("adv_core") {
-                                            this.expanded_groups.insert("adv_core");
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(div().text_xs().font_semibold().text_color(p.foreground).child(cx.t("networksettings", "advancedCore")))
-                                    .child(lucide_icon(if adv_core_open { "chevron-down" } else { "chevron-right" }, px(14.0), p.muted_foreground)),
-                            )
-                            .when(adv_core_open, |box_el| {
-                                box_el.child(
-                                    div()
-                                        .px(px(12.0))
-                                        .pb(px(12.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(10.0))
-                                        .child(setting_row(&p, cx.t("networksettings", "coreUnifiedDelay"), String::new(), toggle_pill(&p, "kopt-ud", k_unified_delay, move |cx| {
-                                            let mut opts = kopts_ud.as_object().cloned().unwrap_or_default();
-                                            opts.insert("unified-delay".into(), json!(!k_unified_delay));
-                                            st_ud.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "options": opts } }), cx));
-                                        })))
-                                        .child(setting_row(&p, cx.t("networksettings", "coreTcpConcurrent"), String::new(), toggle_pill(&p, "kopt-tc", k_tcp_conc, move |cx| {
-                                            let mut opts = kopts_tc.as_object().cloned().unwrap_or_default();
-                                            opts.insert("tcp-concurrent".into(), json!(!k_tcp_conc));
-                                            st_tc.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "options": opts } }), cx));
-                                        })))
-                                        .child(setting_row(
-                                            &p,
-                                            cx.t("networksettings", "coreFindProcessMode"),
-                                            String::new(),
-                                            settings_select(
-                                                "kopt-fp",
-                                                k_find_proc.clone(),
-                                                vec![
-                                                    ("strict", cx.t("networksettings", "optionStrict")),
-                                                    ("always", cx.t("networksettings", "optionAlways")),
-                                                    ("off", cx.t("networksettings", "optionOff")),
-                                                ],
-                                                move |val, cx| {
-                                                    let mut opts = kopts_fp.as_object().cloned().unwrap_or_default();
-                                                    opts.insert("find-process-mode".into(), json!(val));
-                                                    st_fp.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "options": opts } }), cx));
-                                                },
-                                            ),
-                                        ))
-                                        .child(setting_input_row(&p, cx.t("networksettings", "coreInterfaceName"), String::new(), &self.core_iface_input, 220.0))
-                                        .child(setting_input_row(&p, cx.t("networksettings", "coreClientFingerprint"), String::new(), &self.core_fp_input, 220.0))
-                                        .child(setting_input_row(&p, cx.t("networksettings", "coreBindAddress"), String::new(), &self.core_bind_addr_input, 220.0))
-                                        .child(setting_input_row(&p, cx.t("networksettings", "coreHttpPort"), String::new(), &self.core_http_port_input, 220.0))
-                                        .child(setting_input_row(&p, cx.t("networksettings", "coreSocksPort"), String::new(), &self.core_socks_port_input, 220.0))
-                                        .child(setting_input_row(&p, cx.t("networksettings", "coreKeepAliveIdle"), String::new(), &self.core_ka_idle_input, 220.0))
-                                        .child(setting_input_row(&p, cx.t("networksettings", "coreKeepAliveInterval"), String::new(), &self.core_ka_interval_input, 220.0)),
-                                )
-                            }),
-                    ),
+                    .child(self.render_advanced_box(
+                        "adv_core",
+                        cx.t("networksettings", "advancedCore"),
+                        cx,
+                        |box_body| {
+                            box_body
+                                .child(setting_row(&p, cx.t("networksettings", "coreUnifiedDelay"), String::new(), toggle_pill(&p, "kopt-ud", k_unified_delay, move |cx| {
+                                    let mut opts = kopts_ud.as_object().cloned().unwrap_or_default();
+                                    opts.insert("unified-delay".into(), json!(!k_unified_delay));
+                                    st_ud.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "options": opts } }), cx));
+                                })))
+                                .child(setting_row(&p, cx.t("networksettings", "coreTcpConcurrent"), String::new(), toggle_pill(&p, "kopt-tc", k_tcp_conc, move |cx| {
+                                    let mut opts = kopts_tc.as_object().cloned().unwrap_or_default();
+                                    opts.insert("tcp-concurrent".into(), json!(!k_tcp_conc));
+                                    st_tc.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "options": opts } }), cx));
+                                })))
+                                .child(setting_row(
+                                    &p,
+                                    cx.t("networksettings", "coreFindProcessMode"),
+                                    String::new(),
+                                    settings_select(
+                                        "kopt-fp",
+                                        k_find_proc.clone(),
+                                        vec![
+                                            ("strict", cx.t("networksettings", "optionStrict")),
+                                            ("always", cx.t("networksettings", "optionAlways")),
+                                            ("off", cx.t("networksettings", "optionOff")),
+                                        ],
+                                        move |val, cx| {
+                                            let mut opts = kopts_fp.as_object().cloned().unwrap_or_default();
+                                            opts.insert("find-process-mode".into(), json!(val));
+                                            st_fp.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "options": opts } }), cx));
+                                        },
+                                    ),
+                                ))
+                                .child(setting_input_row(&p, cx.t("networksettings", "coreInterfaceName"), String::new(), &self.core_iface_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "coreClientFingerprint"), String::new(), &self.core_fp_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "coreBindAddress"), String::new(), &self.core_bind_addr_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "coreHttpPort"), String::new(), &self.core_http_port_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "coreSocksPort"), String::new(), &self.core_socks_port_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "coreKeepAliveIdle"), String::new(), &self.core_ka_idle_input, 220.0))
+                                .child(setting_input_row(&p, cx.t("networksettings", "coreKeepAliveInterval"), String::new(), &self.core_ka_interval_input, 220.0))
+                        },
+                    )),
             )
-            )
-            // Sticky footer Save/Discard bar — shown only when there are unapplied changes
-            .when(mihomo_dirty, |page| {
-                page.child(subpage_footer_bar(
-                    &p,
-                    pad,
-                    Some(cx.t("networksettings", "savingCoreSettingsRestartsMihomoExistingSessionsWillReconnect")),
-                    "core-discard-btn",
-                    cx.t("networksettings", "discard"),
-                    cx.listener(|this, _, window, cx| {
-                        this.sync_inputs_from_settings(window, cx);
-                        cx.notify();
-                    }),
-                    "core-save-btn",
-                    cx.t("networksettings", "saveChanges"),
-                    cx.listener(|this, _, _, cx| {
-                        let mp_raw = this.mixed_port_input.read(cx).value().trim().to_string();
-                        let Some(mp) = mp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
-                            this.state.update(cx, |s, cx| {
-                                s.push_toast(cx.t("networksettings", "mixedPortInvalid"), ToastKind::Error, cx);
-                            });
-                            return;
-                        };
-                        let cp_raw = this.ctrl_port_input.read(cx).value().trim().to_string();
-                        let Some(cp) = cp_raw.parse::<u16>().ok().filter(|&p| p >= 1) else {
-                            this.state.update(cx, |s, cx| {
-                                s.push_toast(cx.t("networksettings", "controllerPortInvalid"), ToastKind::Error, cx);
-                            });
-                            return;
-                        };
-                        if mp == cp {
-                            this.state.update(cx, |s, cx| {
-                                s.push_toast(cx.t("networksettings", "mixedAndControllerPortsMustBeDifferent"), ToastKind::Error, cx);
-                            });
-                            return;
-                        }
-                        let sec = this.ctrl_secret_input.read(cx).value().to_string();
-                        let mir = this.mirror_input.read(cx).value().trim().to_string();
-                        let to_raw = this.sub_timeout_input.read(cx).value().trim().to_string();
-                        let to = if to_raw.is_empty() {
-                            60
-                        } else if let Ok(v) = to_raw.parse::<u64>() {
-                            v.clamp(5, 300)
-                        } else {
-                            this.state.update(cx, |s, cx| {
-                                s.push_toast(cx.t("networksettings", "subscriptionTimeoutInvalid"), ToastKind::Error, cx);
-                            });
-                            return;
-                        };
-                        let mut opts = this.state.read(cx).settings["kernel"]["options"]
-                            .as_object()
-                            .cloned()
-                            .unwrap_or_default();
-                        let set_opt_str = |map: &mut serde_json::Map<String, Value>, k: &str, v: String| {
-                            if v.is_empty() { map.remove(k); } else { map.insert(k.into(), json!(v)); }
-                        };
-                        let http_port_raw = this.core_http_port_input.read(cx).value().trim().to_string();
-                        if http_port_raw.is_empty() {
-                            opts.remove("port");
-                        } else if let Ok(p) = http_port_raw.parse::<u16>() {
-                            opts.insert("port".into(), json!(p));
-                        } else {
-                            this.state.update(cx, |s, cx| {
-                                s.push_toast(cx.t("networksettings", "httpPortInvalid"), ToastKind::Error, cx);
-                            });
-                            return;
-                        }
-                        let socks_port_raw = this.core_socks_port_input.read(cx).value().trim().to_string();
-                        if socks_port_raw.is_empty() {
-                            opts.remove("socks-port");
-                        } else if let Ok(p) = socks_port_raw.parse::<u16>() {
-                            opts.insert("socks-port".into(), json!(p));
-                        } else {
-                            this.state.update(cx, |s, cx| {
-                                s.push_toast(cx.t("networksettings", "socksPortInvalid"), ToastKind::Error, cx);
-                            });
-                            return;
-                        }
-                        let set_opt_u64 = |map: &mut serde_json::Map<String, Value>, k: &'static str, raw: String| -> Result<(), &'static str> {
-                            if raw.is_empty() {
-                                map.remove(k);
-                                Ok(())
-                            } else if let Ok(n) = raw.parse::<u64>() {
-                                map.insert(k.into(), json!(n));
-                                Ok(())
-                            } else {
-                                Err(k)
-                            }
-                        };
-                        if let Err(field) = set_opt_u64(&mut opts, "keep-alive-idle", this.core_ka_idle_input.read(cx).value().trim().to_string())
-                            .and_then(|_| set_opt_u64(&mut opts, "keep-alive-interval", this.core_ka_interval_input.read(cx).value().trim().to_string()))
-                        {
-                            this.state.update(cx, |s, cx| {
-                                let msg = cx.t_args("networksettings", "invalidNumericOption", &[("field", field)]);
-                                s.push_toast(msg, ToastKind::Error, cx);
-                            });
-                            return;
-                        }
-                        set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
-                        set_opt_str(&mut opts, "global-client-fingerprint", this.core_fp_input.read(cx).value().trim().to_string());
-                        set_opt_str(&mut opts, "bind-address", this.core_bind_addr_input.read(cx).value().trim().to_string());
-                        let custom_repo = this.core_custom_repo_input.read(cx).value().trim().to_string();
-                        let custom_prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
-                        let custom_tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
-                        this.state.update(cx, |s, cx| {
-                            let active_ch = normalized_core_channel(&s.settings);
-                            let cur_k = &s.settings["kernel"];
-                            let runtime_changed = cur_k["mixedPort"].as_u64() != Some(mp as u64)
-                                || cur_k["controllerPort"].as_u64() != Some(cp as u64)
-                                || cur_k["controllerSecret"].as_str().unwrap_or("") != sec
-                                || cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir
-                                || cur_k["subscriptionTimeoutSeconds"].as_u64() != Some(to)
-                                || cur_k["options"] != json!(opts);
-                            let mut kernel_patch = serde_json::Map::new();
-                            kernel_patch.insert("mixedPort".into(), json!(mp));
-                            kernel_patch.insert("controllerPort".into(), json!(cp));
-                            kernel_patch.insert("controllerSecret".into(), json!(sec));
-                            kernel_patch.insert("coreDownloadMirror".into(), json!(mir));
-                            kernel_patch.insert("subscriptionTimeoutSeconds".into(), json!(to));
-                            kernel_patch.insert("options".into(), json!(opts));
-                            let mut source_changed =
-                                cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir;
-                            if active_ch == "custom" {
-                                if cur_k["coreCustomRepo"].as_str().unwrap_or("") != custom_repo
-                                    || cur_k["coreCustomAssetPrefix"].as_str().unwrap_or("") != custom_prefix
-                                    || cur_k["coreCustomTag"].as_str().unwrap_or("") != custom_tag
-                                {
-                                    source_changed = true;
-                                }
-                                kernel_patch.insert("coreCustomRepo".into(), json!(custom_repo));
-                                kernel_patch.insert("coreCustomAssetPrefix".into(), json!(custom_prefix));
-                                kernel_patch.insert("coreCustomTag".into(), json!(custom_tag));
-                            }
-                            let patch = json!({ "kernel": Value::Object(kernel_patch) });
-                            s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
-                                if !saved {
-                                    return;
-                                }
-                                if source_changed {
-                                    s.invalidate_core_update_check();
-                                }
-                                if runtime_changed {
-                                    s.reload_core_if_running(cx);
-                                }
-                                if !runtime_changed || s.core_status != CoreState::Running {
-                                    s.push_toast(
-                                        cx.t("networksettings", "changesSaved"),
-                                        ToastKind::Success,
-                                        cx,
-                                    );
-                                }
-                            });
-                        });
-                    }),
-                ))
-            })
+            },
+            footer,
+        )
     }
 }

@@ -1,7 +1,8 @@
-use super::{SettingsPageView, persist_capture_settings};
+use super::{SettingsPageView, admin_elevation_banner, persist_capture_settings};
 use crate::components::form::mode_card;
 use crate::components::{
-    app_tooltip, lucide_icon, page_heading, page_spacing, render_switch_visual, tour_target_probe,
+    app_tooltip, card_frame, lucide_icon, page_heading, page_spacing, render_switch_visual,
+    surface_card, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::NavTab;
@@ -269,17 +270,8 @@ impl SettingsPageView {
                             )
                             // 1. Compact single-row Connection Modes Card (NO extra subtitle) + conditional AdminElevationNotice
                             .child(
-                                div()
-                                    .flex_shrink_0()
+                                surface_card(&p, 16.0, 12.0)
                                     .relative()
-                                    .p(px(16.0))
-                                    .rounded(px(12.0))
-                                    .bg(p.card)
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(12.0))
                                     .child(tour_target_probe("capture", tour_open))
                                     .child(
                                         div()
@@ -354,74 +346,19 @@ impl SettingsPageView {
                                             ),
                                     )
                                     .when(!can_use_tun && (tun_en || self.tun_admin_prompt), |card| {
-                                        card.child(
-                                            div()
-                                                .w_full()
-                                                .px(px(12.0))
-                                                .py(px(10.0))
-                                                .rounded(px(9.0))
-                                                .bg(crate::theme::mix_hsla(p.warning, 0.15, p.card))
-                                                .border_1()
-                                                .border_color(p.warning.opacity(0.38))
-                                                .flex()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap(px(10.0))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w(px(220.0))
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(8.0))
-                                                        .text_xs()
-                                                        .text_color(p.warning)
-                                                        .child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .child(lucide_icon("shield-alert", px(15.0), p.warning)),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w(px(0.0))
-                                                                .child(cx.t("networksettings", "tunRequiresAdmin")),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .id("settings-restart-admin")
-                                                        .flex_shrink_0()
-                                                        .px(px(10.0))
-                                                        .py(px(5.0))
-                                                        .rounded(px(6.0))
-                                                        .bg(p.warning)
-                                                        .text_xs()
-                                                        .font_medium()
-                                                        .whitespace_nowrap()
-                                                        .text_color(p.warning_foreground)
-                                                        .cursor_pointer()
-                                                        .hover(move |st| st.bg(p.warning.opacity(0.86)))
-                                                        .on_click(move |_, _, cx| {
-                                                            st_admin.update(cx, |s, cx| s.restart_as_admin(cx));
-                                                        })
-                                                        .child(cx.t("common", "restartAsAdministrator")),
-                                                ),
-                                        )
+                                        card.child(admin_elevation_banner(
+                                            &p,
+                                            st_admin,
+                                            "settings-restart-admin",
+                                            cx,
+                                        ))
                                     }),
                             )
                             // 2. Unified Network Links Card with Header + Live Status + Inline Override Switches + Configure > (exact SettingsNetworkLinks.tsx)
                             .child(
-                                div()
+                                card_frame(&p)
                                     .flex_shrink_0()
-                                    .rounded(px(12.0))
-                                    .bg(p.card)
-                                    .border_1()
-                                    .border_color(p.border)
                                     .overflow_hidden()
-                                    .flex()
-                                    .flex_col()
                                     .child(
                                         div()
                                             .px(px(16.0))

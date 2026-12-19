@@ -1,18 +1,19 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
-    dialog_card, dialog_close_btn, dialog_footer, dialog_header, dialog_title_block,
+    dialog_close_btn, dialog_footer, dialog_header, dialog_title_block, large_dialog_card,
 };
-use crate::components::diff_viewer::{DiffPaneIds, render_diff_pane};
+use crate::components::diff_viewer::{
+    DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
+};
 use crate::components::form::switch_toggle;
 use crate::components::toolbar::toolbar_btn;
 use crate::components::{copy_with_toast, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div,
+    Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::StyledExt;
 
 impl ProfilesPageView {
     pub(super) fn render_config_diff_dialog(
@@ -40,19 +41,7 @@ impl ProfilesPageView {
         modal_backdrop(
             "diff-backdrop",
             self.state.read(cx).closing_dialog,
-            dialog_card(
-                &p,
-                (window.viewport_size().width * 0.96).min(px(1152.0)),
-                12.0,
-                px(if window.viewport_size().width < px(640.) {
-                    16.
-                } else {
-                    20.
-                }),
-                px(12.0),
-            )
-            .h(window.viewport_size().height * 0.92)
-            .max_h_full()
+            large_dialog_card(&p, window)
             .child(
                 dialog_header(
                     dialog_title_block(&p, cx.t("networksettings", "configPreviewDiff"), None),
@@ -68,43 +57,14 @@ impl ProfilesPageView {
                 .border_color(p.border.opacity(0.6)),
             )
             .when(side_by_side, |dlg| {
-                dlg.child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .px(px(4.0))
-                        .text_xs()
-                        .font_medium()
-                        .text_color(p.muted_foreground)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .child(cx.t("networksettings", "configPreviewOriginal")),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .child(cx.t("networksettings", "configPreviewYaml")),
-                        ),
-                )
+                dlg.child(render_sbs_column_headers(
+                    &p,
+                    cx.t("networksettings", "configPreviewOriginal"),
+                    cx.t("networksettings", "configPreviewYaml"),
+                ))
             })
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .p(px(8.0))
-                    .rounded(px(8.0))
-                    .bg(p.background)
-                    .border_1()
-                    .border_color(p.border)
-                    .overflow_hidden()
+                diff_pane_frame(&p, 8.0, 8.0)
                     .child(render_diff_pane(
                         DiffPaneIds {
                             list: if side_by_side {

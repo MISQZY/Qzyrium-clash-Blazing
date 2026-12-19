@@ -1,11 +1,16 @@
 use super::{DraggedRule, DraggedRulePreview, ProfilesPageView};
-use crate::components::form::{SelectConfig, emoji_select, plain_select};
-use crate::components::{app_tooltip, lucide_icon, proxy_target_colors, render_emoji_text};
+use crate::components::form::{SelectConfig, accent_chip, emoji_select, plain_select};
+use crate::components::{
+    BadgeTone, app_tooltip, badge_pill, badge_pill_el, lucide_icon, proxy_target_colors,
+    render_emoji_text,
+};
 use crate::i18n::ActiveI18n;
-use crate::theme::ActiveQzyriumPalette;
+use crate::state::AppState;
+use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    AppContext, Context, DragMoveEvent, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, list, prelude::FluentBuilder as _, px,
+    App, AppContext, Context, Div, DragMoveEvent, Entity, Hsla, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, list,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::input::Input;
@@ -17,6 +22,41 @@ use qzyrium_core::rule_editor::{
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+
+fn rule_row_action_btn(
+    p: &QzyriumPalette,
+    id: (&'static str, usize),
+    icon: &str,
+    color: Hsla,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let hover_bg = p.muted;
+    div()
+        .id(id)
+        .p(px(4.0))
+        .rounded(px(4.0))
+        .cursor_pointer()
+        .hover(move |st| st.bg(hover_bg))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            on_click(window, cx);
+        })
+        .child(lucide_icon(icon, px(12.0), color))
+}
+
+fn swap_visual_rules(state: &Entity<AppState>, from: usize, to: usize, cx: &mut App) {
+    state.update(cx, |s, cx| {
+        if from < s.visual_rules.len() && to < s.visual_rules.len() {
+            s.visual_rules.swap(from, to);
+            s.visual_rules[to].is_moved = true;
+            if from.abs_diff(to) > 1 {
+                s.visual_rules[from].is_moved = true;
+            }
+            s.sync_rule_editor_dirty();
+            cx.notify();
+        }
+    });
+}
 
 impl ProfilesPageView {
     pub(super) fn render_rule_editor_list(
@@ -139,16 +179,8 @@ impl ProfilesPageView {
                                             .items_center()
                                             .gap(px(6.0))
                                             .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px(px(5.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(p_c.muted)
-                                                    .text_size(px(10.0))
-                                                    .font_family("Consolas")
-                                                    .text_color(p_c.foreground)
-                                                    .child(r.rule_type.clone()),
+                                                badge_pill(&p_c, r.rule_type.clone(), BadgeTone::Muted, true)
+                                                    .px(px(5.0)),
                                             )
                                             .child(
                                                 div()
@@ -165,18 +197,16 @@ impl ProfilesPageView {
                                                         r.payload.clone()
                                                     }),
                                             )
-                                            .child({
-                                                let (bg, fg) = proxy_target_colors(&p_c, &r.proxy);
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px(px(5.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(bg)
-                                                    .text_size(px(10.5))
-                                                    .text_color(fg)
-                                                    .child(render_emoji_text(&r.proxy, &em_row, 11.5))
-                                            }),
+                                            .child(
+                                                badge_pill_el(
+                                                    &p_c,
+                                                    render_emoji_text(&r.proxy, &em_row, 11.5),
+                                                    proxy_target_colors(&p_c, &r.proxy).into(),
+                                                    false,
+                                                )
+                                                .px(px(5.0))
+                                                .text_size(px(10.5)),
+                                            ),
                                     ),
                             )
                             .into_any_element();
@@ -311,46 +341,48 @@ impl ProfilesPageView {
                                                     .gap(px(6.0))
                                                     .when(show_nr, |bar| {
                                                         bar.child(
-                                                            div()
-                                                                .id(("re-ed-nr", orig_idx))
-                                                                .px(px(8.0))
-                                                                .py(px(3.0))
-                                                                .rounded(px(5.0))
-                                                                .bg(if edit_nr_snap { p_c.primary.opacity(0.16) } else { p_c.card })
-                                                                .border_1()
-                                                                .border_color(if edit_nr_snap { p_c.primary } else { p_c.border })
-                                                                .text_size(px(10.5))
-                                                                .text_color(if edit_nr_snap { p_c.primary } else { p_c.muted_foreground })
-                                                                .cursor_pointer()
-                                                                .on_click(move |_, _, cx| {
+                                                            accent_chip(
+                                                                &p_c,
+                                                                ("re-ed-nr", orig_idx),
+                                                                no_resolve_lbl.clone(),
+                                                                edit_nr_snap,
+                                                                move |_, _, cx| {
                                                                     view_nr.update(cx, |this, cx| {
-                                                                        this.edit_rule_no_resolve = !this.edit_rule_no_resolve;
+                                                                        this.edit_rule_no_resolve =
+                                                                            !this.edit_rule_no_resolve;
                                                                         cx.notify();
                                                                     });
-                                                                })
-                                                                .child(no_resolve_lbl.clone()),
+                                                                },
+                                                            )
+                                                            .px(px(8.0))
+                                                            .py(px(3.0))
+                                                            .rounded(px(5.0))
+                                                            .text_size(px(10.5))
+                                                            .font_normal()
+                                                            .when(!edit_nr_snap, |el| el.bg(p_c.card)),
                                                         )
                                                     })
                                                     .when(show_src, |bar| {
                                                         bar.child(
-                                                            div()
-                                                                .id(("re-ed-src", orig_idx))
-                                                                .px(px(8.0))
-                                                                .py(px(3.0))
-                                                                .rounded(px(5.0))
-                                                                .bg(if edit_src_snap { p_c.primary.opacity(0.16) } else { p_c.card })
-                                                                .border_1()
-                                                                .border_color(if edit_src_snap { p_c.primary } else { p_c.border })
-                                                                .text_size(px(10.5))
-                                                                .text_color(if edit_src_snap { p_c.primary } else { p_c.muted_foreground })
-                                                                .cursor_pointer()
-                                                                .on_click(move |_, _, cx| {
+                                                            accent_chip(
+                                                                &p_c,
+                                                                ("re-ed-src", orig_idx),
+                                                                src_lbl.clone(),
+                                                                edit_src_snap,
+                                                                move |_, _, cx| {
                                                                     view_sr.update(cx, |this, cx| {
-                                                                        this.edit_rule_src = !this.edit_rule_src;
+                                                                        this.edit_rule_src =
+                                                                            !this.edit_rule_src;
                                                                         cx.notify();
                                                                     });
-                                                                })
-                                                                .child(src_lbl.clone()),
+                                                                },
+                                                            )
+                                                            .px(px(8.0))
+                                                            .py(px(3.0))
+                                                            .rounded(px(5.0))
+                                                            .text_size(px(10.5))
+                                                            .font_normal()
+                                                            .when(!edit_src_snap, |el| el.bg(p_c.card)),
                                                         )
                                                     }),
                                             )
@@ -536,26 +568,15 @@ impl ProfilesPageView {
                                                 .text_color(p_c.muted_foreground.opacity(0.55))
                                                 .child("⋮⋮"),
                                         )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
+                                        .child({
+                                            let tone = if is_cust && val_err.is_none() && is_enabled {
+                                                BadgeTone::Custom(p_c.success.opacity(0.16), p_c.success)
+                                            } else {
+                                                BadgeTone::Muted
+                                            };
+                                            badge_pill(&p_c, r.rule_type.clone(), tone, true)
                                                 .px(px(5.0))
-                                                .py(px(1.0))
-                                                .rounded(px(4.0))
-                                                .bg(if is_cust && val_err.is_none() && is_enabled {
-                                                    p_c.success.opacity(0.16)
-                                                } else {
-                                                    p_c.muted
-                                                })
-                                                .text_size(px(10.0))
-                                                .font_family("Consolas")
-                                                .text_color(if is_cust && val_err.is_none() && is_enabled {
-                                                    p_c.success
-                                                } else {
-                                                    p_c.foreground
-                                                })
-                                                .child(r.rule_type.clone()),
-                                        )
+                                        })
                                         .child(
                                             div()
                                                 .id(("re-pl", orig_idx))
@@ -580,46 +601,46 @@ impl ProfilesPageView {
                                         .when_some(val_err, |row, err_txt| {
                                             let tip = format!("{inv_tip_c} ({err_txt})");
                                             row.child(
-                                                div()
-                                                    .id(("re-err", orig_idx))
-                                                    .flex_shrink_0()
-                                                    .px(px(5.0))
-                                                    .py(px(1.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(p_c.destructive.opacity(0.18))
-                                                    .text_size(px(10.0))
-                                                    .text_color(p_c.destructive)
-                                                    .tooltip(app_tooltip(tip))
-                                                    .child("!"),
+                                                badge_pill(
+                                                    &p_c,
+                                                    "!",
+                                                    BadgeTone::Custom(
+                                                        p_c.destructive.opacity(0.18),
+                                                        p_c.destructive,
+                                                    ),
+                                                    false,
+                                                )
+                                                .id(("re-err", orig_idx))
+                                                .px(px(5.0))
+                                                .tooltip(app_tooltip(tip)),
                                             )
                                         })
                                         .children(extra_params.into_iter().filter(|p| !p.is_empty()).map(|param| {
-                                            div()
-                                                .flex_shrink_0()
-                                                .px(px(4.0))
-                                                .py(px(1.0))
-                                                .rounded(px(4.0))
-                                                .bg(p_c.muted.opacity(0.85))
-                                                .text_size(px(9.5))
-                                                .font_family("Consolas")
-                                                .text_color(p_c.muted_foreground)
-                                                .child(param)
+                                            badge_pill(
+                                                &p_c,
+                                                param,
+                                                BadgeTone::Custom(
+                                                    p_c.muted.opacity(0.85),
+                                                    p_c.muted_foreground,
+                                                ),
+                                                true,
+                                            )
+                                            .px(px(4.0))
+                                            .text_size(px(9.5))
                                         }))
-                                        .child({
-                                            let (bg, fg) = proxy_target_colors(&p_c, &r.proxy);
-                                            div()
-                                                .flex_shrink_0()
-                                                .max_w(px(110.0))
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .px(px(5.0))
-                                                .py(px(1.0))
-                                                .rounded(px(4.0))
-                                                .bg(bg)
-                                                .text_size(px(10.5))
-                                                .text_color(fg)
-                                                .child(render_emoji_text(&r.proxy, &emoji_list, 11.5))
-                                        }),
+                                        .child(
+                                            badge_pill_el(
+                                                &p_c,
+                                                render_emoji_text(&r.proxy, &emoji_list, 11.5),
+                                                proxy_target_colors(&p_c, &r.proxy).into(),
+                                                false,
+                                            )
+                                            .max_w(px(110.0))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .px(px(5.0))
+                                            .text_size(px(10.5)),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -627,120 +648,72 @@ impl ProfilesPageView {
                                         .flex()
                                         .items_center()
                                         .gap(px(2.0))
-                                        .child({
-                                            let p_h = p_c.clone();
-                                            div()
-                                                .id(("re-tog", orig_idx))
-                                                .p(px(4.0))
-                                                .rounded(px(4.0))
-                                                .cursor_pointer()
-                                                .hover(move |st| st.bg(p_h.muted))
-                                                .on_click(move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    st_en.update(cx, |s, cx| {
-                                                        if let Some(item) = s.visual_rules.get_mut(orig_idx) {
-                                                            item.enabled = !item.enabled;
-                                                            s.sync_rule_editor_dirty();
-                                                            cx.notify();
-                                                        }
-                                                    });
-                                                })
-                                                .child(lucide_icon(
-                                                    if is_enabled { "eye" } else { "eye-off" },
-                                                    px(12.0),
-                                                    if is_enabled { p_c.muted_foreground } else { p_c.warning },
-                                                ))
-                                        })
+                                        .child(rule_row_action_btn(
+                                            &p_c,
+                                            ("re-tog", orig_idx),
+                                            if is_enabled { "eye" } else { "eye-off" },
+                                            if is_enabled { p_c.muted_foreground } else { p_c.warning },
+                                            move |_, cx| {
+                                                st_en.update(cx, |s, cx| {
+                                                    if let Some(item) = s.visual_rules.get_mut(orig_idx) {
+                                                        item.enabled = !item.enabled;
+                                                        s.sync_rule_editor_dirty();
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            },
+                                        ))
                                         .when_some(prev_orig_idx, |row, target_idx| {
-                                            let p_h = p_c.clone();
-                                            row.child(
-                                                div()
-                                                    .id(("re-up", orig_idx))
-                                                    .p(px(4.0))
-                                                    .rounded(px(4.0))
-                                                    .cursor_pointer()
-                                                    .hover(move |st| st.bg(p_h.muted))
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                        st_up.update(cx, |s, cx| {
-                                                            if orig_idx < s.visual_rules.len() && target_idx < s.visual_rules.len() {
-                                                                s.visual_rules.swap(orig_idx, target_idx);
-                                                                s.visual_rules[target_idx].is_moved = true;
-                                                                if orig_idx.abs_diff(target_idx) > 1 {
-                                                                    s.visual_rules[orig_idx].is_moved = true;
-                                                                }
-                                                                s.sync_rule_editor_dirty();
-                                                                cx.notify();
-                                                            }
-                                                        });
-                                                    })
-                                                    .child(lucide_icon("arrow-up", px(12.0), p_c.muted_foreground)),
-                                            )
+                                            row.child(rule_row_action_btn(
+                                                &p_c,
+                                                ("re-up", orig_idx),
+                                                "arrow-up",
+                                                p_c.muted_foreground,
+                                                move |_, cx| {
+                                                    swap_visual_rules(&st_up, orig_idx, target_idx, cx);
+                                                },
+                                            ))
                                         })
                                         .when_some(next_orig_idx, |row, target_idx| {
-                                            let p_h = p_c.clone();
-                                            row.child(
-                                                div()
-                                                    .id(("re-dn", orig_idx))
-                                                    .p(px(4.0))
-                                                    .rounded(px(4.0))
-                                                    .cursor_pointer()
-                                                    .hover(move |st| st.bg(p_h.muted))
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                        st_dn.update(cx, |s, cx| {
-                                                            if orig_idx < s.visual_rules.len() && target_idx < s.visual_rules.len() {
-                                                                s.visual_rules.swap(orig_idx, target_idx);
-                                                                s.visual_rules[target_idx].is_moved = true;
-                                                                if orig_idx.abs_diff(target_idx) > 1 {
-                                                                    s.visual_rules[orig_idx].is_moved = true;
-                                                                }
-                                                                s.sync_rule_editor_dirty();
-                                                                cx.notify();
-                                                            }
-                                                        });
-                                                    })
-                                                    .child(lucide_icon("arrow-down", px(12.0), p_c.muted_foreground)),
-                                            )
+                                            row.child(rule_row_action_btn(
+                                                &p_c,
+                                                ("re-dn", orig_idx),
+                                                "arrow-down",
+                                                p_c.muted_foreground,
+                                                move |_, cx| {
+                                                    swap_visual_rules(&st_dn, orig_idx, target_idx, cx);
+                                                },
+                                            ))
                                         })
-                                        .child({
-                                            let p_h = p_c.clone();
-                                            div()
-                                                .id(("re-del", orig_idx))
-                                                .p(px(4.0))
-                                                .rounded(px(4.0))
-                                                .cursor_pointer()
-                                                .hover(move |st| st.bg(p_h.muted))
-                                                .on_click(move |_, window, cx| {
-                                                    cx.stop_propagation();
-                                                    let mut removed_or_deleted = false;
-                                                    st_del.update(cx, |s, cx| {
-                                                        if let Some(p_idx) = s.visual_rules.iter().position(|x| x.id == rule_id_del) {
-                                                            if s.visual_rules[p_idx].is_custom && s.visual_rules[p_idx].source_rule.is_none() {
-                                                                s.visual_rules.remove(p_idx);
-                                                                removed_or_deleted = true;
-                                                            } else {
-                                                                s.visual_rules[p_idx].is_deleted = !s.visual_rules[p_idx].is_deleted;
-                                                                removed_or_deleted = s.visual_rules[p_idx].is_deleted;
-                                                            }
-                                                            s.sync_rule_editor_dirty();
-                                                            cx.notify();
+                                        .child(rule_row_action_btn(
+                                            &p_c,
+                                            ("re-del", orig_idx),
+                                            if is_del { "undo-2" } else { "trash" },
+                                            if is_del { p_c.primary } else { p_c.destructive },
+                                            move |window, cx| {
+                                                let mut removed_or_deleted = false;
+                                                st_del.update(cx, |s, cx| {
+                                                    if let Some(p_idx) = s.visual_rules.iter().position(|x| x.id == rule_id_del) {
+                                                        if s.visual_rules[p_idx].is_custom && s.visual_rules[p_idx].source_rule.is_none() {
+                                                            s.visual_rules.remove(p_idx);
+                                                            removed_or_deleted = true;
+                                                        } else {
+                                                            s.visual_rules[p_idx].is_deleted = !s.visual_rules[p_idx].is_deleted;
+                                                            removed_or_deleted = s.visual_rules[p_idx].is_deleted;
+                                                        }
+                                                        s.sync_rule_editor_dirty();
+                                                        cx.notify();
+                                                    }
+                                                });
+                                                if removed_or_deleted {
+                                                    let _ = page_del.update(cx, |page, cx| {
+                                                        if page.editing_rule_id.as_deref() == Some(rule_id_del.as_str()) {
+                                                            page.cancel_inline_rule_edit(pos, window, cx);
                                                         }
                                                     });
-                                                    if removed_or_deleted {
-                                                        let _ = page_del.update(cx, |page, cx| {
-                                                            if page.editing_rule_id.as_deref() == Some(rule_id_del.as_str()) {
-                                                                page.cancel_inline_rule_edit(pos, window, cx);
-                                                            }
-                                                        });
-                                                    }
-                                                })
-                                                .child(lucide_icon(
-                                                    if is_del { "undo-2" } else { "trash" },
-                                                    px(12.0),
-                                                    if is_del { p_c.primary } else { p_c.destructive },
-                                                ))
-                                        }),
+                                                }
+                                            },
+                                        )),
                                 ),
                         )
                         .into_any_element()

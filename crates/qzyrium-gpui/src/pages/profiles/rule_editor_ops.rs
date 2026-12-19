@@ -9,6 +9,33 @@ use qzyrium_core::rule_editor::{
     supports_src, validate_rule_proxy,
 };
 
+fn inline_edit_differs(
+    item: &VisualRuleItem,
+    rule_type: &str,
+    payload: &str,
+    proxy: &str,
+    no_resolve: bool,
+    src: bool,
+) -> bool {
+    let orig_no_resolve = item
+        .additional_params
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("no-resolve"))
+        && supports_no_resolve(&item.rule_type);
+    let orig_src = item
+        .additional_params
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("src"))
+        && supports_src(&item.rule_type);
+    let cur_no_resolve = no_resolve && supports_no_resolve(rule_type);
+    let cur_src = src && supports_src(rule_type);
+    !item.rule_type.eq_ignore_ascii_case(rule_type)
+        || item.payload.trim() != payload
+        || item.proxy.trim() != proxy
+        || orig_no_resolve != cur_no_resolve
+        || orig_src != cur_src
+}
+
 impl ProfilesPageView {
     pub(super) fn splice_rule_row(&mut self, pos: usize) {
         if pos < self.rule_list_state.item_count() {
@@ -146,25 +173,14 @@ impl ProfilesPageView {
                 } else {
                     self.edit_rule_payload_input.read(cx).value().trim().to_string()
                 };
-                let orig_no_resolve = r
-                    .additional_params
-                    .iter()
-                    .any(|p| p.eq_ignore_ascii_case("no-resolve"))
-                    && supports_no_resolve(&r.rule_type);
-                let orig_src = r
-                    .additional_params
-                    .iter()
-                    .any(|p| p.eq_ignore_ascii_case("src"))
-                    && supports_src(&r.rule_type);
-                let cur_no_resolve =
-                    self.edit_rule_no_resolve && supports_no_resolve(&self.edit_rule_type);
-                let cur_src = self.edit_rule_src && supports_src(&self.edit_rule_type);
-                if !r.rule_type.eq_ignore_ascii_case(self.edit_rule_type.trim())
-                    || r.payload.trim() != cur_payload
-                    || r.proxy.trim() != self.edit_rule_proxy.trim()
-                    || orig_no_resolve != cur_no_resolve
-                    || orig_src != cur_src
-                {
+                if inline_edit_differs(
+                    r,
+                    self.edit_rule_type.trim(),
+                    &cur_payload,
+                    self.edit_rule_proxy.trim(),
+                    self.edit_rule_no_resolve,
+                    self.edit_rule_src,
+                ) {
                     return true;
                 }
             }
@@ -392,25 +408,14 @@ impl ProfilesPageView {
 
         self.state.update(cx, |s, cx| {
             if let Some(item) = s.visual_rules.iter_mut().find(|r| r.id == rule_id) {
-                let orig_no_resolve = item
-                    .additional_params
-                    .iter()
-                    .any(|p| p.eq_ignore_ascii_case("no-resolve"))
-                    && supports_no_resolve(&item.rule_type);
-                let orig_src = item
-                    .additional_params
-                    .iter()
-                    .any(|p| p.eq_ignore_ascii_case("src"))
-                    && supports_src(&item.rule_type);
-                let new_no_resolve =
-                    self.edit_rule_no_resolve && supports_no_resolve(&rule_type_name);
-                let new_src = self.edit_rule_src && supports_src(&rule_type_name);
-                let changed = !item.rule_type.eq_ignore_ascii_case(&rule_type_name)
-                    || item.payload.trim() != payload
-                    || item.proxy.trim() != proxy
-                    || orig_no_resolve != new_no_resolve
-                    || orig_src != new_src
-                    || item.is_deleted
+                let changed = inline_edit_differs(
+                    item,
+                    &rule_type_name,
+                    &payload,
+                    &proxy,
+                    self.edit_rule_no_resolve,
+                    self.edit_rule_src,
+                ) || item.is_deleted
                     || !item.enabled;
                 if changed {
                     let mut preserved_extra: Vec<String> = item

@@ -1,10 +1,11 @@
 //! DNS section loading, patch serialization, and rendering for ProfileConfigPageView.
 
-use super::ProfileConfigPageView;
+use super::{ProfileConfigPageView, insert_non_empty_list};
 use crate::components::form::{
-    accent_chip, join_json_string_list, multiline_field, parse_string_list, setting_input_row,
+    accent_chip, join_json_string_list, multiline_field, parse_string_list, pill_choice_row,
+    setting_input_row,
 };
-use crate::components::render_switch_visual;
+use crate::components::{render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
@@ -116,30 +117,12 @@ impl ProfileConfigPageView {
             if let Ok(t) = self.dns_ipv6_timeout_input.read(cx).value().trim().parse::<u64>() {
                 obj["ipv6-timeout"] = json!(t);
             }
-            let def_ns = parse_string_list(&self.dns_default_ns_input.read(cx).value());
-            if !def_ns.is_empty() {
-                obj["default-nameserver"] = json!(def_ns);
-            }
-            let ns = parse_string_list(&self.dns_nameserver_input.read(cx).value());
-            if !ns.is_empty() {
-                obj["nameserver"] = json!(ns);
-            }
-            let ps_ns = parse_string_list(&self.dns_proxy_server_ns_input.read(cx).value());
-            if !ps_ns.is_empty() {
-                obj["proxy-server-nameserver"] = json!(ps_ns);
-            }
-            let dir_ns = parse_string_list(&self.dns_direct_ns_input.read(cx).value());
-            if !dir_ns.is_empty() {
-                obj["direct-nameserver"] = json!(dir_ns);
-            }
-            let fb = parse_string_list(&self.dns_fallback_input.read(cx).value());
-            if !fb.is_empty() {
-                obj["fallback"] = json!(fb);
-            }
-            let fip = parse_string_list(&self.dns_fakeip_filter_input.read(cx).value());
-            if !fip.is_empty() {
-                obj["fake-ip-filter"] = json!(fip);
-            }
+            insert_non_empty_list(&mut obj, "default-nameserver", &self.dns_default_ns_input, cx);
+            insert_non_empty_list(&mut obj, "nameserver", &self.dns_nameserver_input, cx);
+            insert_non_empty_list(&mut obj, "proxy-server-nameserver", &self.dns_proxy_server_ns_input, cx);
+            insert_non_empty_list(&mut obj, "direct-nameserver", &self.dns_direct_ns_input, cx);
+            insert_non_empty_list(&mut obj, "fallback", &self.dns_fallback_input, cx);
+            insert_non_empty_list(&mut obj, "fake-ip-filter", &self.dns_fakeip_filter_input, cx);
             obj
         } else {
             Value::Null
@@ -177,16 +160,9 @@ impl ProfileConfigPageView {
             // DoH Presets Card
             .when(override_on, |col| {
                 col.child(
-                    div()
-                        .flex_shrink_0()
-                        .p(px(16.0))
-                        .rounded(px(12.0))
+                    surface_card(&p, 16.0, 10.0)
                         .bg(p.card.opacity(0.88))
-                        .border_1()
                         .border_color(p.border.opacity(0.7))
-                        .flex()
-                        .flex_col()
-                        .gap(px(10.0))
                         .child(
                             div()
                                 .text_xs()
@@ -263,16 +239,9 @@ impl ProfileConfigPageView {
             })
             // Resilient DNS Fallback Card
             .child(
-                div()
-                    .flex_shrink_0()
-                    .p(px(16.0))
-                    .rounded(px(12.0))
+                surface_card(&p, 16.0, 10.0)
                     .bg(p.card.opacity(0.88))
-                    .border_1()
                     .border_color(p.border.opacity(0.7))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
                     .child(
                         div()
                             .flex()
@@ -347,17 +316,11 @@ impl ProfileConfigPageView {
                 let d_syshosts = self.dns_use_system_hosts;
                 let d_rules = self.dns_respect_rules;
 
+                let view_em = cx.entity().clone();
+                let view_ffm = cx.entity().clone();
+                let view_ca = cx.entity().clone();
                 col.child(
-                    div()
-                        .flex_shrink_0()
-                        .p(px(16.0))
-                        .rounded(px(12.0))
-                        .bg(p.card)
-                        .border_1()
-                        .border_color(p.border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
+                    surface_card(&p, 16.0, 12.0)
                         .child(
                             div()
                                 .flex()
@@ -430,44 +393,23 @@ impl ProfileConfigPageView {
                                     }),
                                 )),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.muted_foreground)
-                                        .child(format!(
-                                            "{}:",
-                                            cx.t("profileconfig", "dnsEnhancedMode")
-                                        )),
-                                )
-                                .children(["fake-ip", "redir-host"].iter().map(|m| {
-                                    let active = em == *m;
-                                    let m_s = (*m).to_string();
-                                    div()
-                                        .id(SharedString::from(format!("dns-em-{}", *m)))
-                                        .px(px(10.0))
-                                        .py(px(5.0))
-                                        .rounded(px(6.0))
-                                        .bg(if active { p.primary } else { p.muted })
-                                        .text_xs()
-                                        .text_color(if active {
-                                            p.primary_foreground
-                                        } else {
-                                            p.foreground
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.dns_enhanced_mode = m_s.clone();
-                                            this.dirty = true;
-                                            cx.notify();
-                                        }))
-                                        .child(*m)
-                                })),
-                        )
+                        .child(pill_choice_row(
+                            &p,
+                            "dns-em",
+                            cx.t("profileconfig", "dnsEnhancedMode"),
+                            &em,
+                            vec![
+                                ("fake-ip", "fake-ip".to_string()),
+                                ("redir-host", "redir-host".to_string()),
+                            ],
+                            move |m, _, cx| {
+                                view_em.update(cx, |this, cx| {
+                                    this.dns_enhanced_mode = m.to_string();
+                                    this.dirty = true;
+                                    cx.notify();
+                                });
+                            },
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -475,85 +417,41 @@ impl ProfileConfigPageView {
                                 .items_center()
                                 .gap(px(14.0))
                                 .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.muted_foreground)
-                                                .child(format!(
-                                                    "{}:",
-                                                    cx.t("profileconfig", "dnsFakeIpFilterMode")
-                                                )),
-                                        )
-                                        .children(["blacklist", "whitelist"].iter().map(|m| {
-                                            let active = self.dns_fakeip_filter_mode == *m;
-                                            let m_s = (*m).to_string();
-                                            let lbl = if *m == "blacklist" {
-                                                cx.t("networksettings", "optionBlacklist")
-                                            } else {
-                                                cx.t("networksettings", "optionWhitelist")
-                                            };
-                                            div()
-                                                .id(SharedString::from(format!("dns-ffm-{}", *m)))
-                                                .px(px(10.0))
-                                                .py(px(5.0))
-                                                .rounded(px(6.0))
-                                                .bg(if active { p.primary } else { p.muted })
-                                                .text_xs()
-                                                .text_color(if active {
-                                                    p.primary_foreground
-                                                } else {
-                                                    p.foreground
-                                                })
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.dns_fakeip_filter_mode = m_s.clone();
-                                                    this.dirty = true;
-                                                    cx.notify();
-                                                }))
-                                                .child(lbl)
-                                        })),
+                                    pill_choice_row(
+                                        &p,
+                                        "dns-ffm",
+                                        cx.t("profileconfig", "dnsFakeIpFilterMode"),
+                                        &self.dns_fakeip_filter_mode,
+                                        vec![
+                                            ("blacklist", cx.t("networksettings", "optionBlacklist")),
+                                            ("whitelist", cx.t("networksettings", "optionWhitelist")),
+                                        ],
+                                        move |m, _, cx| {
+                                            view_ffm.update(cx, |this, cx| {
+                                                this.dns_fakeip_filter_mode = m.to_string();
+                                                this.dirty = true;
+                                                cx.notify();
+                                            });
+                                        },
+                                    )
+                                    .gap(px(6.0)),
                                 )
                                 .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.muted_foreground)
-                                                .child(format!(
-                                                    "{}:",
-                                                    cx.t("profileconfig", "dnsCacheAlgorithm")
-                                                )),
-                                        )
-                                        .children(["lru", "arc"].iter().map(|a| {
-                                            let active = self.dns_cache_algorithm == *a;
-                                            let a_s = (*a).to_string();
-                                            div()
-                                                .id(SharedString::from(format!("dns-ca-{}", *a)))
-                                                .px(px(10.0))
-                                                .py(px(5.0))
-                                                .rounded(px(6.0))
-                                                .bg(if active { p.primary } else { p.muted })
-                                                .text_xs()
-                                                .text_color(if active {
-                                                    p.primary_foreground
-                                                } else {
-                                                    p.foreground
-                                                })
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.dns_cache_algorithm = a_s.clone();
-                                                    this.dirty = true;
-                                                    cx.notify();
-                                                }))
-                                                .child(a.to_ascii_uppercase())
-                                        })),
+                                    pill_choice_row(
+                                        &p,
+                                        "dns-ca",
+                                        cx.t("profileconfig", "dnsCacheAlgorithm"),
+                                        &self.dns_cache_algorithm,
+                                        vec![("lru", "LRU".to_string()), ("arc", "ARC".to_string())],
+                                        move |a, _, cx| {
+                                            view_ca.update(cx, |this, cx| {
+                                                this.dns_cache_algorithm = a.to_string();
+                                                this.dirty = true;
+                                                cx.notify();
+                                            });
+                                        },
+                                    )
+                                    .gap(px(6.0)),
                                 ),
                         )
                         .child(setting_input_row(

@@ -1,13 +1,15 @@
 //! Resources & GeoData section loading, patch serialization, and rendering for ProfileConfigPageView.
 
 use super::ProfileConfigPageView;
-use crate::components::form::{accent_chip, parse_clamped_u64, setting_input_row};
-use crate::components::lucide_icon;
+use crate::components::form::{
+    accent_chip, parse_clamped_u64, pill_choice_row, setting_input_row,
+};
+use crate::components::{lucide_icon, surface_card};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    Context, Div, Entity, InteractiveElement, ParentElement, SharedString, Stateful,
+    Context, Div, Entity, InteractiveElement, ParentElement, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
@@ -97,18 +99,10 @@ impl ProfileConfigPageView {
         let loader = self.res_geodata_loader.clone();
         let st_geoip = self.state.clone();
         let st_geosite = self.state.clone();
+        let view_ldr = cx.entity().clone();
         col.when(self.res_override, |c| {
             c.child(
-                div()
-                    .flex_shrink_0()
-                    .p(px(16.0))
-                    .rounded(px(12.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
+                surface_card(p, 16.0, 12.0)
                     .child(
                         div()
                             .flex()
@@ -159,49 +153,26 @@ impl ProfileConfigPageView {
                                 }),
                             )),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(format!(
-                                        "{}:",
-                                        cx.t("profileconfig", "resGeodataLoader")
-                                    )),
-                            )
-                            .children(["standard", "memconservative"].iter().map(|l| {
-                                let active = loader == *l;
-                                let ls = (*l).to_string();
-                                let lbl = if *l == "standard" {
-                                    cx.t("networksettings", "optionStandard")
-                                } else {
-                                    cx.t("networksettings", "optionMemoryConservative")
-                                };
-                                div()
-                                    .id(SharedString::from(format!("res-ldr-{}", *l)))
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(6.0))
-                                    .bg(if active { p.primary } else { p.muted })
-                                    .text_xs()
-                                    .text_color(if active {
-                                        p.primary_foreground
-                                    } else {
-                                        p.foreground
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.res_geodata_loader = ls.clone();
-                                        this.dirty = true;
-                                        cx.notify();
-                                    }))
-                                    .child(lbl)
-                            })),
-                    )
+                    .child(pill_choice_row(
+                        p,
+                        "res-ldr",
+                        cx.t("profileconfig", "resGeodataLoader"),
+                        &loader,
+                        vec![
+                            ("standard", cx.t("networksettings", "optionStandard")),
+                            (
+                                "memconservative",
+                                cx.t("networksettings", "optionMemoryConservative"),
+                            ),
+                        ],
+                        move |l, _, cx| {
+                            view_ldr.update(cx, |this, cx| {
+                                this.res_geodata_loader = l.to_string();
+                                this.dirty = true;
+                                cx.notify();
+                            });
+                        },
+                    ))
                     .child(setting_input_row(
                         p,
                         cx.t("profileconfig", "resGeoUpdateInterval"),
@@ -234,18 +205,11 @@ impl ProfileConfigPageView {
         })
         // Manual GeoIP / GeoSite database update card
         .child(
-            div()
-                .flex_shrink_0()
-                .p(px(16.0))
-                .rounded(px(12.0))
-                .bg(p.card)
-                .border_1()
-                .border_color(p.border)
-                .flex()
+            surface_card(p, 16.0, 12.0)
+                .flex_row()
                 .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
                 .child(
                     div()
                         .flex_1()

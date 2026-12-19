@@ -3,8 +3,8 @@ use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
     dialog_footer, dialog_header, dialog_title_block,
 };
-use crate::components::form::{accent_chip, field_block};
-use crate::components::{lucide_icon, modal_backdrop};
+use crate::components::form::{accent_chip, disclosure_toggle, field_block};
+use crate::components::modal_backdrop;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
@@ -130,26 +130,16 @@ impl ProfilesPageView {
                             ))
                         })
                         // Advanced toggle
-                        .child(
-                            div()
-                                .id("info-adv-toggle")
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .text_xs()
-                                .text_color(p.muted_foreground)
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.info_advanced_open = !this.info_advanced_open;
-                                    cx.notify();
-                                }))
-                                .child(lucide_icon(
-                                    if adv { "chevron-down" } else { "chevron-right" },
-                                    px(13.0),
-                                    p.muted_foreground,
-                                ))
-                                .child(cx.t("profiles", "advanced")),
-                        )
+                        .child(disclosure_toggle(
+                            &p,
+                            "info-adv-toggle",
+                            cx.t("profiles", "advanced"),
+                            adv,
+                            cx.listener(|this, _, _, cx| {
+                                this.info_advanced_open = !this.info_advanced_open;
+                                cx.notify();
+                            }),
+                        ))
                         .when(adv, |col| {
                             col.child(
                                 div()

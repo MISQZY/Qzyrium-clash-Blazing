@@ -453,105 +453,79 @@ impl Render for ProfilesPageView {
                     ),
             )
             // Profiles List (vertical scrollbar) or Cards (horizontal scrollbar carousel matching Electron)
-            .child(if is_cards {
+            .child(if items.is_empty() {
                 div()
-                    .id("profiles-scroll-cards")
+                    .id(if is_cards {
+                        "profiles-scroll-cards"
+                    } else {
+                        "profiles-scroll-list"
+                    })
                     .flex_1()
                     .min_h(px(0.0))
-                    .when(items.is_empty(), |col| {
-                        col.h_full()
-                            .flex()
-                            .flex_col()
-                            .rounded(px(14.0))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.card.opacity(0.86))
-                            .child(empty_state(
-                                &p,
-                                "globe",
-                                false,
-                                cx.t("profiles", "noSubscriptionsLoaded"),
-                                Some(cx.t(
-                                    "profiles",
-                                    "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML",
-                                )),
-                                None,
-                            ))
-                    })
-                    .when(!items.is_empty(), |container| {
-                        container
-                            .flex()
-                            .flex_row()
-                            .items_stretch()
-                            .gap(px(16.0))
-                            .pb(px(14.0))
-                            .children(items.iter().map(|prof| {
-                                self.render_profile_card(
-                                    prof,
-                                    active_id.as_deref() == Some(prof.id.as_str()),
-                                    activating_id.as_deref() == Some(prof.id.as_str()),
-                                    updating_ids.contains(&prof.id),
-                                    true, compact, animate,
-                                    if active_id.as_deref() == Some(prof.id.as_str()) {
-                                        runtime_delta
-                                    } else {
-                                        0
-                                    },
-                                    cx,
-                                )
-                            }))
-                    })
-                    .overflow_x_scrollbar()
+                    .when(is_cards, |col| col.h_full())
+                    .flex()
+                    .flex_col()
+                    .rounded(px(14.0))
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.card.opacity(0.86))
+                    .child(empty_state(
+                        &p,
+                        "globe",
+                        false,
+                        cx.t("profiles", "noSubscriptionsLoaded"),
+                        Some(cx.t(
+                            "profiles",
+                            "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML",
+                        )),
+                        None,
+                    ))
                     .into_any_element()
             } else {
-                div()
-                    .id("profiles-scroll-list")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .when(items.is_empty(), |col| {
-                        col.flex()
-                            .flex_col()
-                            .rounded(px(14.0))
-                            .border_1()
-                            .border_color(p.border)
-                            .bg(p.card.opacity(0.86))
-                            .child(empty_state(
-                                &p,
-                                "globe",
-                                false,
-                                cx.t("profiles", "noSubscriptionsLoaded"),
-                                Some(cx.t(
-                                    "profiles",
-                                    "clickAddSubscriptionToImportYourClashMihomoProviderURLOrLocalYAML",
-                                )),
-                                None,
-                            ))
+                let rendered_cards: Vec<_> = items
+                    .iter()
+                    .map(|prof| {
+                        let is_active = active_id.as_deref() == Some(prof.id.as_str());
+                        self.render_profile_card(
+                            prof,
+                            is_active,
+                            activating_id.as_deref() == Some(prof.id.as_str()),
+                            updating_ids.contains(&prof.id),
+                            is_cards,
+                            compact,
+                            animate,
+                            if is_active { runtime_delta } else { 0 },
+                            cx,
+                        )
                     })
-                    .when(!items.is_empty(), |container| {
-                        let max_w = crate::components::page_content_max_width(window);
-                        container
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
-                            .when_some(max_w, |c, mw| c.w_full().max_w(mw).mx_auto())
-                            .children(items.iter().map(|prof| {
-                                self.render_profile_card(
-                                    prof,
-                                    active_id.as_deref() == Some(prof.id.as_str()),
-                                    activating_id.as_deref() == Some(prof.id.as_str()),
-                                    updating_ids.contains(&prof.id),
-                                    false, compact, animate,
-                                    if active_id.as_deref() == Some(prof.id.as_str()) {
-                                        runtime_delta
-                                    } else {
-                                        0
-                                    },
-                                    cx,
-                                )
-                            }))
-                    })
-                    .overflow_y_scrollbar()
-                    .into_any_element()
+                    .collect();
+                if is_cards {
+                    div()
+                        .id("profiles-scroll-cards")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .flex()
+                        .flex_row()
+                        .items_stretch()
+                        .gap(px(16.0))
+                        .pb(px(14.0))
+                        .children(rendered_cards)
+                        .overflow_x_scrollbar()
+                        .into_any_element()
+                } else {
+                    let max_w = crate::components::page_content_max_width(window);
+                    div()
+                        .id("profiles-scroll-list")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .when_some(max_w, |c, mw| c.w_full().max_w(mw).mx_auto())
+                        .children(rendered_cards)
+                        .overflow_y_scrollbar()
+                        .into_any_element()
+                }
             })
             // Modals
             .when(add_open, |el| el.child(self.render_add_profile_dialog(cx)))

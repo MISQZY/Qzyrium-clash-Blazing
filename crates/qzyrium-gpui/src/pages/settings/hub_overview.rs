@@ -1,7 +1,10 @@
-use super::SettingsPageView;
+use super::{SettingsPageView, format_core_channel_label};
 use crate::components::toolbar::toolbar_btn;
 use crate::components::tour::{MascotPose, render_tour_mascot};
-use crate::components::{app_tooltip, lucide_icon, spinning_icon, tour_target_probe};
+use crate::components::{
+    BadgeTone, app_tooltip, badge_pill, card_frame, lucide_icon, spinning_icon, surface_card,
+    tour_target_probe,
+};
 use crate::i18n::ActiveI18n;
 use crate::state::{NavTab, ToastKind, normalized_core_channel};
 use crate::theme::{ActiveQzyriumPalette, mix_hsla};
@@ -22,19 +25,12 @@ impl SettingsPageView {
         let p = cx.palette().clone();
         let st_tour = self.state.clone();
 
-        div()
-            .flex_shrink_0()
+        surface_card(&p, 16.0, 14.0)
             .relative()
             .w_full()
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.border)
-            .flex()
+            .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(14.0))
             .child(tour_target_probe("restart-tour", tour_open))
             .child(
                 div()
@@ -117,16 +113,10 @@ impl SettingsPageView {
             .gap(px(12.0))
             // App Version Card (28px brand/druse.png + inline 26x26 sparkles + outline Check for updates on right — exact SettingsOverview.tsx)
             .child(
-                div()
+                card_frame(&p)
                     .flex_1()
                     .min_w(px(0.0))
                     .p(px(16.0))
-                    .rounded(px(12.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_col()
                     .justify_between()
                     .gap(px(10.0))
                     .child(
@@ -152,18 +142,7 @@ impl SettingsPageView {
                                             .child(cx.t("networksettings", "appVersionTitle")),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(p.primary.opacity(0.14))
-                                    .text_size(px(10.0))
-                                    .font_medium()
-                                    .text_color(p.primary)
-                                    .child("Blaze"),
-                            ),
+                            .child(badge_pill(&p, "Blaze", BadgeTone::Primary, false).font_medium()),
                     )
                     .child(
                         div()
@@ -274,16 +253,10 @@ impl SettingsPageView {
             )
             // Mihomo Core Version Card
             .child(
-                div()
+                card_frame(&p)
                     .flex_1()
                     .min_w(px(0.0))
                     .p(px(16.0))
-                    .rounded(px(12.0))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_col()
                     .gap(px(10.0))
                     .child(
                         div()
@@ -299,38 +272,12 @@ impl SettingsPageView {
                             )
                             .child({
                                 let is_alpha = core_channel == "alpha";
-                                let channel_label = match core_channel.as_str() {
-                                    "alpha" => format!(
-                                        "{} · {}",
-                                        cx.t("networksettings", "coreTypeMihomo"),
-                                        cx.t("networksettings", "coreVariantAlpha")
-                                    ),
-                                    "prizrak" => cx.t("networksettings", "coreTypePrizrak"),
-                                    "custom" => cx.t("networksettings", "coreTypeCustom"),
-                                    "local" => cx.t("networksettings", "coreTypeLocal"),
-                                    _ => format!(
-                                        "{} · {}",
-                                        cx.t("networksettings", "coreTypeMihomo"),
-                                        cx.t("networksettings", "coreVariantStable")
-                                    ),
+                                let tone = if is_alpha {
+                                    BadgeTone::Custom(mix_hsla(p.warning, 0.16, p.card), p.warning)
+                                } else {
+                                    BadgeTone::MutedSubtle
                                 };
-                                div()
-                                    .flex_shrink_0()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(if is_alpha {
-                                        mix_hsla(p.warning, 0.16, p.card)
-                                    } else {
-                                        p.muted
-                                    })
-                                    .text_size(px(10.0))
-                                    .text_color(if is_alpha {
-                                        p.warning
-                                    } else {
-                                        p.muted_foreground
-                                    })
-                                    .child(channel_label)
+                                badge_pill(&p, format_core_channel_label(&core_channel, cx), tone, false)
                             }),
                     )
                     .child({
@@ -425,16 +372,7 @@ impl SettingsPageView {
         let st_imp_bak = self.state.clone();
         let st_diag = self.state.clone();
 
-        div()
-            .flex_shrink_0()
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.border)
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
+        surface_card(&p, 16.0, 12.0)
             .child(
                 div()
                     .text_sm()

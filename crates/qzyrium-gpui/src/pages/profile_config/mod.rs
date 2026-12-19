@@ -23,6 +23,18 @@ use gpui_component::StyledExt;
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
 
+pub(super) fn insert_non_empty_list(
+    obj: &mut serde_json::Value,
+    key: &str,
+    input: &Entity<TextareaState>,
+    cx: &App,
+) {
+    let items = crate::components::form::parse_string_list(&input.read(cx).value());
+    if !items.is_empty() {
+        obj[key] = serde_json::json!(items);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SaveStatus {
     Idle,

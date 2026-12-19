@@ -1,9 +1,8 @@
 //! Sniffer section loading, patch serialization, and rendering for ProfileConfigPageView.
 
-use super::ProfileConfigPageView;
-use crate::components::form::{
-    accent_chip, join_json_string_list, multiline_field, parse_string_list,
-};
+use super::{ProfileConfigPageView, insert_non_empty_list};
+use crate::components::form::{accent_chip, join_json_string_list, multiline_field};
+use crate::components::card_frame;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{Context, Div, ParentElement, Stateful, Styled, Window, div, px};
@@ -44,22 +43,10 @@ impl ProfileConfigPageView {
                 "override-destination": self.sniffer_override_dest,
                 "force-dns-mapping": self.sniffer_force_dns_mapping,
             });
-            let fd = parse_string_list(&self.sniffer_force_domain_input.read(cx).value());
-            if !fd.is_empty() {
-                obj["force-domain"] = json!(fd);
-            }
-            let sd = parse_string_list(&self.sniffer_skip_domain_input.read(cx).value());
-            if !sd.is_empty() {
-                obj["skip-domain"] = json!(sd);
-            }
-            let ss = parse_string_list(&self.sniffer_skip_src_input.read(cx).value());
-            if !ss.is_empty() {
-                obj["skip-src-address"] = json!(ss);
-            }
-            let sd2 = parse_string_list(&self.sniffer_skip_dst_input.read(cx).value());
-            if !sd2.is_empty() {
-                obj["skip-dst-address"] = json!(sd2);
-            }
+            insert_non_empty_list(&mut obj, "force-domain", &self.sniffer_force_domain_input, cx);
+            insert_non_empty_list(&mut obj, "skip-domain", &self.sniffer_skip_domain_input, cx);
+            insert_non_empty_list(&mut obj, "skip-src-address", &self.sniffer_skip_src_input, cx);
+            insert_non_empty_list(&mut obj, "skip-dst-address", &self.sniffer_skip_dst_input, cx);
             obj
         } else {
             Value::Null
@@ -74,14 +61,8 @@ impl ProfileConfigPageView {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         col.child(
-            div()
+            card_frame(p)
                 .p(px(16.0))
-                .rounded(px(12.0))
-                .bg(p.card)
-                .border_1()
-                .border_color(p.border)
-                .flex()
-                .flex_col()
                 .gap(px(12.0))
                 .child(
                     div()

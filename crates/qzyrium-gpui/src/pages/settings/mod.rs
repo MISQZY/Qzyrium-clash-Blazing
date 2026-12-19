@@ -19,20 +19,21 @@ mod sysproxy;
 mod tun;
 
 use crate::components::diff_viewer::{DiffCache, YamlLinesCache};
-use crate::components::form::join_json_string_list;
+use crate::components::form::{join_json_string_list, warning_callout};
 use crate::components::toolbar::toolbar_btn;
-use crate::components::{lucide_icon, page_heading};
+use crate::components::{card_frame, lucide_icon, page_heading, page_spacing};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab, ToastKind};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Animation, AnimationExt as _, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    Animation, AnimationExt as _, AnyElement, App, AppContext, ClickEvent, Context, Div, Entity,
+    FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::input::{InputState, TextareaState};
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::slider::{SliderEvent, SliderState};
 use qzyrium_core::background::MAX_BACKGROUND_BLUR;
 use serde_json::Value;
@@ -323,18 +324,14 @@ impl SettingsPageView {
                 .update(cx, |sl, cx| sl.set_value(cur_blur, window, cx));
         }
         let s = self.state.read(cx).settings.clone();
-        self.sp_host_input.update(cx, |i, cx| {
-            i.set_value(s["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1"), window, cx);
-        });
+        set_input_str(&self.sp_host_input, &s["sysProxy"]["host"], "127.0.0.1", window, cx);
         let bypass_str = join_json_string_list(&s["sysProxy"]["bypass"]);
         self.sp_bypass_input.update(cx, |i, cx| i.set_value(bypass_str, window, cx));
         self.sp_pac_input.update(cx, |i, cx| {
             i.set_value(s["sysProxy"]["pacScript"].as_str().unwrap_or(""), window, cx);
         });
 
-        self.tun_mtu_input.update(cx, |i, cx| {
-            i.set_value(s["kernel"]["tun"]["mtu"].as_u64().unwrap_or(9000).to_string(), window, cx);
-        });
+        set_input_u64(&self.tun_mtu_input, &s["kernel"]["tun"]["mtu"], 9000, window, cx);
         let hijack_str = if s["kernel"]["tun"]["dnsHijack"].is_array() {
             join_json_string_list(&s["kernel"]["tun"]["dnsHijack"])
         } else {
@@ -342,97 +339,39 @@ impl SettingsPageView {
         };
         self.tun_hijack_input.update(cx, |i, cx| i.set_value(hijack_str, window, cx));
 
-        self.mixed_port_input.update(cx, |i, cx| {
-            i.set_value(s["kernel"]["mixedPort"].as_u64().unwrap_or(7895).to_string(), window, cx);
-        });
-        self.ctrl_port_input.update(cx, |i, cx| {
-            i.set_value(s["kernel"]["controllerPort"].as_u64().unwrap_or(9095).to_string(), window, cx);
-        });
-        self.ctrl_secret_input.update(cx, |i, cx| {
-            i.set_value(s["kernel"]["controllerSecret"].as_str().unwrap_or(""), window, cx);
-        });
-        self.mirror_input.update(cx, |i, cx| {
-            i.set_value(s["kernel"]["coreDownloadMirror"].as_str().unwrap_or(""), window, cx);
-        });
-        self.core_custom_repo_input.update(cx, |i, cx| {
-            i.set_value(s["kernel"]["coreCustomRepo"].as_str().unwrap_or(""), window, cx);
-        });
-        self.core_custom_prefix_input.update(cx, |i, cx| {
-            i.set_value(s["kernel"]["coreCustomAssetPrefix"].as_str().unwrap_or(""), window, cx);
-        });
-        self.core_custom_tag_input.update(cx, |i, cx| {
-            i.set_value(s["kernel"]["coreCustomTag"].as_str().unwrap_or(""), window, cx);
-        });
-        self.sub_timeout_input.update(cx, |i, cx| {
-            i.set_value(s["kernel"]["subscriptionTimeoutSeconds"].as_u64().unwrap_or(60).to_string(), window, cx);
-        });
-        self.ua_input.update(cx, |i, cx| {
-            i.set_value(s["general"]["userAgent"].as_str().unwrap_or("clash.meta/qzyrium"), window, cx);
-        });
-        self.delay_url_input.update(cx, |i, cx| {
-            i.set_value(
-                s["general"]["delayTestUrl"].as_str().unwrap_or("https://www.gstatic.com/generate_204"),
-                window,
-                cx,
-            );
-        });
-        self.delay_timeout_input.update(cx, |i, cx| {
-            i.set_value(s["general"]["delayTestTimeout"].as_u64().unwrap_or(5000).to_string(), window, cx);
-        });
-        self.delay_conc_input.update(cx, |i, cx| {
-            i.set_value(s["general"]["delayTestConcurrency"].as_u64().unwrap_or(6).to_string(), window, cx);
-        });
-        let g = &s["general"];
-        self.conn_interval_input.update(cx, |i, cx| {
-            i.set_value(g["connectionInterval"].as_u64().unwrap_or(2000).to_string(), window, cx);
-        });
-        self.max_logs_input.update(cx, |i, cx| {
-            i.set_value(g["maxLogs"].as_u64().unwrap_or(500).to_string(), window, cx);
-        });
-        self.auto_release_mins_input.update(cx, |i, cx| {
-            i.set_value(g["autoReleaseWindowMinutes"].as_u64().unwrap_or(5).to_string(), window, cx);
-        });
-        self.prof_upd_interval_input.update(cx, |i, cx| {
-            i.set_value(g["profileUpdateInterval"].as_u64().unwrap_or(60).to_string(), window, cx);
-        });
-        self.prof_stale_hours_input.update(cx, |i, cx| {
-            i.set_value(g["profileStartupMaxAgeHours"].as_u64().unwrap_or(24).to_string(), window, cx);
-        });
-        self.resume_delay_input.update(cx, |i, cx| {
-            i.set_value(g["resumeDelaySeconds"].as_u64().unwrap_or(5).to_string(), window, cx);
-        });
-        self.restart_delay_input.update(cx, |i, cx| {
-            i.set_value(g["coreRestartDelaySeconds"].as_u64().unwrap_or(3).to_string(), window, cx);
-        });
-        self.restart_max_input.update(cx, |i, cx| {
-            i.set_value(g["coreRestartMaxAttempts"].as_u64().unwrap_or(3).to_string(), window, cx);
-        });
-        self.app_log_mb_input.update(cx, |i, cx| {
-            i.set_value(g["appLogMaxSizeMb"].as_u64().unwrap_or(10).to_string(), window, cx);
-        });
-        self.app_log_arch_input.update(cx, |i, cx| {
-            i.set_value(g["appLogArchives"].as_u64().unwrap_or(20).to_string(), window, cx);
-        });
-        self.app_log_days_input.update(cx, |i, cx| {
-            i.set_value(g["appLogRetentionDays"].as_u64().unwrap_or(30).to_string(), window, cx);
-        });
-        self.conn_log_mb_input.update(cx, |i, cx| {
-            i.set_value(g["connectionLogMaxSizeMb"].as_u64().unwrap_or(10).to_string(), window, cx);
-        });
-        self.conn_log_arch_input.update(cx, |i, cx| {
-            i.set_value(g["connectionLogArchives"].as_u64().unwrap_or(20).to_string(), window, cx);
-        });
-        self.conn_log_days_input.update(cx, |i, cx| {
-            i.set_value(g["connectionLogRetentionDays"].as_u64().unwrap_or(30).to_string(), window, cx);
-        });
+        let k = &s["kernel"];
+        set_input_u64(&self.mixed_port_input, &k["mixedPort"], 7895, window, cx);
+        set_input_u64(&self.ctrl_port_input, &k["controllerPort"], 9095, window, cx);
+        set_input_str(&self.ctrl_secret_input, &k["controllerSecret"], "", window, cx);
+        set_input_str(&self.mirror_input, &k["coreDownloadMirror"], "", window, cx);
+        set_input_str(&self.core_custom_repo_input, &k["coreCustomRepo"], "", window, cx);
+        set_input_str(&self.core_custom_prefix_input, &k["coreCustomAssetPrefix"], "", window, cx);
+        set_input_str(&self.core_custom_tag_input, &k["coreCustomTag"], "", window, cx);
+        set_input_u64(&self.sub_timeout_input, &k["subscriptionTimeoutSeconds"], 60, window, cx);
 
-        let topts = &s["kernel"]["tun"]["options"];
-        self.tun_device_input.update(cx, |i, cx| {
-            i.set_value(topts["device"].as_str().unwrap_or(""), window, cx);
-        });
-        self.tun_udp_timeout_input.update(cx, |i, cx| {
-            i.set_value(topts["udp-timeout"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
-        });
+        let g = &s["general"];
+        set_input_str(&self.ua_input, &g["userAgent"], "clash.meta/qzyrium", window, cx);
+        set_input_str(&self.delay_url_input, &g["delayTestUrl"], "https://www.gstatic.com/generate_204", window, cx);
+        set_input_u64(&self.delay_timeout_input, &g["delayTestTimeout"], 5000, window, cx);
+        set_input_u64(&self.delay_conc_input, &g["delayTestConcurrency"], 6, window, cx);
+        set_input_u64(&self.conn_interval_input, &g["connectionInterval"], 2000, window, cx);
+        set_input_u64(&self.max_logs_input, &g["maxLogs"], 500, window, cx);
+        set_input_u64(&self.auto_release_mins_input, &g["autoReleaseWindowMinutes"], 5, window, cx);
+        set_input_u64(&self.prof_upd_interval_input, &g["profileUpdateInterval"], 60, window, cx);
+        set_input_u64(&self.prof_stale_hours_input, &g["profileStartupMaxAgeHours"], 24, window, cx);
+        set_input_u64(&self.resume_delay_input, &g["resumeDelaySeconds"], 5, window, cx);
+        set_input_u64(&self.restart_delay_input, &g["coreRestartDelaySeconds"], 3, window, cx);
+        set_input_u64(&self.restart_max_input, &g["coreRestartMaxAttempts"], 3, window, cx);
+        set_input_u64(&self.app_log_mb_input, &g["appLogMaxSizeMb"], 10, window, cx);
+        set_input_u64(&self.app_log_arch_input, &g["appLogArchives"], 20, window, cx);
+        set_input_u64(&self.app_log_days_input, &g["appLogRetentionDays"], 30, window, cx);
+        set_input_u64(&self.conn_log_mb_input, &g["connectionLogMaxSizeMb"], 10, window, cx);
+        set_input_u64(&self.conn_log_arch_input, &g["connectionLogArchives"], 20, window, cx);
+        set_input_u64(&self.conn_log_days_input, &g["connectionLogRetentionDays"], 30, window, cx);
+
+        let topts = &k["tun"]["options"];
+        set_input_str(&self.tun_device_input, &topts["device"], "", window, cx);
+        set_input_opt_u64(&self.tun_udp_timeout_input, &topts["udp-timeout"], window, cx);
         self.tun_route_addr_input.update(cx, |i, cx| {
             i.set_value(join_json_string_list(&topts["route-address"]), window, cx);
         });
@@ -440,32 +379,17 @@ impl SettingsPageView {
             i.set_value(join_json_string_list(&topts["route-exclude-address"]), window, cx);
         });
 
-        let kopts = &s["kernel"]["options"];
-        self.core_iface_input.update(cx, |i, cx| {
-            i.set_value(kopts["interface-name"].as_str().unwrap_or(""), window, cx);
-        });
-        self.core_fp_input.update(cx, |i, cx| {
-            i.set_value(kopts["global-client-fingerprint"].as_str().unwrap_or(""), window, cx);
-        });
-        self.core_ka_idle_input.update(cx, |i, cx| {
-            i.set_value(kopts["keep-alive-idle"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
-        });
-        self.core_ka_interval_input.update(cx, |i, cx| {
-            i.set_value(kopts["keep-alive-interval"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
-        });
-        self.core_http_port_input.update(cx, |i, cx| {
-            i.set_value(kopts["port"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
-        });
-        self.core_socks_port_input.update(cx, |i, cx| {
-            i.set_value(kopts["socks-port"].as_u64().map(|v| v.to_string()).unwrap_or_default(), window, cx);
-        });
-        self.core_bind_addr_input.update(cx, |i, cx| {
-            i.set_value(kopts["bind-address"].as_str().unwrap_or(""), window, cx);
-        });
+        let kopts = &k["options"];
+        set_input_str(&self.core_iface_input, &kopts["interface-name"], "", window, cx);
+        set_input_str(&self.core_fp_input, &kopts["global-client-fingerprint"], "", window, cx);
+        set_input_opt_u64(&self.core_ka_idle_input, &kopts["keep-alive-idle"], window, cx);
+        set_input_opt_u64(&self.core_ka_interval_input, &kopts["keep-alive-interval"], window, cx);
+        set_input_opt_u64(&self.core_http_port_input, &kopts["port"], window, cx);
+        set_input_opt_u64(&self.core_socks_port_input, &kopts["socks-port"], window, cx);
+        set_input_str(&self.core_bind_addr_input, &kopts["bind-address"], "", window, cx);
 
         for (key, inp) in &self.shortcut_inputs {
-            let val = s["general"]["shortcuts"][*key].as_str().unwrap_or("").to_string();
-            inp.update(cx, |i, cx| i.set_value(val, window, cx));
+            set_input_str(inp, &g["shortcuts"][*key], "", window, cx);
         }
     }
 
@@ -525,8 +449,11 @@ impl SettingsPageView {
                     .child(lucide_icon(if open { "chevron-down" } else { "chevron-right" },
                         px(16.0), p.muted_foreground))
             });
-        let card = div().flex_shrink_0().rounded(px(12.0)).px(px(18.0)).py(px(16.0))
-            .bg(p.card).border_1().border_color(p.border).flex().flex_col().child(header);
+        let card = card_frame(&p)
+            .flex_shrink_0()
+            .px(px(18.0))
+            .py(px(16.0))
+            .child(header);
         if !open {
             return card;
         }
@@ -541,6 +468,57 @@ impl SettingsPageView {
         } else {
             card.child(body)
         }
+    }
+
+    pub(super) fn render_advanced_box(
+        &self,
+        key: &'static str,
+        title: String,
+        cx: &Context<Self>,
+        body: impl FnOnce(Div) -> Div,
+    ) -> Div {
+        let p = cx.palette().clone();
+        let open = self.expanded_groups.contains(key);
+        let toggle_id = SharedString::from(format!("toggle-{}", key.replace('_', "-")));
+        div()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(p.border.opacity(0.7))
+            .bg(p.muted.opacity(0.2))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(toggle_id)
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded_groups.remove(key) {
+                            this.expanded_groups.insert(key);
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().text_xs().font_semibold().text_color(p.foreground).child(title))
+                    .child(lucide_icon(
+                        if open { "chevron-down" } else { "chevron-right" },
+                        px(14.0),
+                        p.muted_foreground,
+                    )),
+            )
+            .when(open, |box_el| {
+                box_el.child(body(
+                    div()
+                        .px(px(12.0))
+                        .pb(px(12.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0)),
+                ))
+            })
     }
 
     pub(super) fn reset_settings_section(
@@ -614,12 +592,154 @@ impl Render for SettingsPageView {
     }
 }
 
-pub(super) fn subpage_header(
+fn set_input_str(
+    input: &Entity<InputState>,
+    val: &Value,
+    default: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = val.as_str().unwrap_or(default);
+    input.update(cx, |i, cx| i.set_value(text, window, cx));
+}
+
+fn set_input_u64(
+    input: &Entity<InputState>,
+    val: &Value,
+    default: u64,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = val.as_u64().unwrap_or(default).to_string();
+    input.update(cx, |i, cx| i.set_value(text, window, cx));
+}
+
+fn set_input_opt_u64(
+    input: &Entity<InputState>,
+    val: &Value,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = val.as_u64().map(|v| v.to_string()).unwrap_or_default();
+    input.update(cx, |i, cx| i.set_value(text, window, cx));
+}
+
+pub(super) fn format_core_channel_label(channel: &str, cx: &App) -> String {
+    match channel {
+        "alpha" => format!(
+            "{} · {}",
+            cx.t("networksettings", "coreTypeMihomo"),
+            cx.t("networksettings", "coreVariantAlpha")
+        ),
+        "prizrak" => cx.t("networksettings", "coreTypePrizrak"),
+        "custom" => cx.t("networksettings", "coreTypeCustom"),
+        "local" => cx.t("networksettings", "coreTypeLocal"),
+        _ => format!(
+            "{} · {}",
+            cx.t("networksettings", "coreTypeMihomo"),
+            cx.t("networksettings", "coreVariantStable")
+        ),
+    }
+}
+
+pub(super) fn subpage_shell(
+    scroll_id: &'static str,
+    window: &Window,
+    content: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+    footer: Option<Div>,
+) -> Div {
+    let (pad, _gap) = page_spacing(window);
+    let body = div()
+        .id(scroll_id)
+        .flex_1()
+        .min_h(px(0.0))
+        .p(pad)
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .when_some(crate::components::page_content_max_width(window), |el, mw| {
+            el.w_full().max_w(mw).mx_auto()
+        });
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(content(body).overflow_y_scrollbar())
+        .when_some(footer, |page, bar| page.child(bar))
+}
+
+pub(super) fn admin_elevation_banner(
+    p: &QzyriumPalette,
+    state: Entity<AppState>,
+    id: &'static str,
+    cx: &App,
+) -> Div {
+    let warn_hover = p.warning.opacity(0.86);
+    div()
+        .flex_shrink_0()
+        .w_full()
+        .px(px(12.0))
+        .py(px(10.0))
+        .rounded(px(9.0))
+        .bg(crate::theme::mix_hsla(p.warning, 0.15, p.card))
+        .border_1()
+        .border_color(p.warning.opacity(0.38))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(220.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .text_xs()
+                .text_color(p.warning)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(lucide_icon("shield-alert", px(15.0), p.warning)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(cx.t("networksettings", "tunRequiresAdmin")),
+                ),
+        )
+        .child(
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .bg(p.warning)
+                .text_xs()
+                .font_medium()
+                .whitespace_nowrap()
+                .text_color(p.warning_foreground)
+                .cursor_pointer()
+                .hover(move |st| st.bg(warn_hover))
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| s.restart_as_admin(cx));
+                })
+                .child(cx.t("common", "restartAsAdministrator")),
+        )
+}
+
+fn subpage_header_inner(
     p: &QzyriumPalette,
     title: String,
+    extra_action: Option<AnyElement>,
     back_label: String,
     on_back: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
+) -> Div {
+    let back_btn = toolbar_btn(p, "subpage-back-btn", Some("arrow-left"), back_label)
+        .on_click(move |_, _, cx| on_back(cx));
     div()
         .flex_shrink_0()
         .flex()
@@ -628,10 +748,26 @@ pub(super) fn subpage_header(
         .justify_between()
         .gap(px(14.0))
         .child(page_heading(title, p))
-        .child(
-            toolbar_btn(p, "subpage-back-btn", Some("arrow-left"), back_label)
-                .on_click(move |_, _, cx| on_back(cx)),
-        )
+        .child(match extra_action {
+            Some(act) => div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .child(act)
+                .child(back_btn)
+                .into_any_element(),
+            None => back_btn.into_any_element(),
+        })
+}
+
+pub(super) fn subpage_header(
+    p: &QzyriumPalette,
+    title: String,
+    back_label: String,
+    on_back: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    subpage_header_inner(p, title, None, back_label, on_back)
 }
 
 pub(super) fn subpage_header_with_reset(
@@ -643,29 +779,10 @@ pub(super) fn subpage_header_with_reset(
     back_label: String,
     on_back: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .justify_between()
-        .gap(px(14.0))
-        .child(page_heading(title, p))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    toolbar_btn(p, reset_id, Some("rotate-ccw"), reset_label)
-                        .on_click(on_reset),
-                )
-                .child(
-                    toolbar_btn(p, "subpage-back-btn", Some("arrow-left"), back_label)
-                        .on_click(move |_, _, cx| on_back(cx)),
-                ),
-        )
+    let reset_btn = toolbar_btn(p, reset_id, Some("rotate-ccw"), reset_label)
+        .on_click(on_reset)
+        .into_any_element();
+    subpage_header_inner(p, title, Some(reset_btn), back_label, on_back)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -722,35 +839,7 @@ pub(super) fn subpage_footer_bar(
         .justify_between()
         .gap(px(10.0));
     if let Some(text) = notice {
-        bar.child(
-            div()
-                .flex_1()
-                .min_w(px(200.0))
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(7.0))
-                .bg(crate::theme::mix_hsla(p.warning, 0.13, p.card))
-                .border_1()
-                .border_color(p.warning.opacity(0.38))
-                .flex()
-                .items_center()
-                .gap(px(7.0))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .child(lucide_icon("triangle-alert", px(14.0), p.warning)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(11.5))
-                        .font_medium()
-                        .text_color(p.warning)
-                        .child(text),
-                ),
-        )
-        .child(
+        bar.child(warning_callout(p, text, true)).child(
             div()
                 .flex_shrink_0()
                 .flex()

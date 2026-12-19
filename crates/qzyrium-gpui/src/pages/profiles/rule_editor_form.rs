@@ -1,7 +1,7 @@
 //! Create-rule left panel form for the Profile Rule Editor Dialog.
 
 use super::ProfilesPageView;
-use crate::components::form::{SelectConfig, emoji_select, plain_select};
+use crate::components::form::{SelectConfig, accent_chip, emoji_select, plain_select};
 use crate::components::lucide_icon;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
@@ -200,58 +200,42 @@ impl ProfilesPageView {
                                     .gap(px(6.0))
                                     .when(supports_no_resolve(def.name), |r| {
                                         r.child(
-                                            div()
-                                                .id("re-no-resolve")
-                                                .px(px(9.0))
-                                                .py(px(4.0))
-                                                .rounded(px(6.0))
-                                                .bg(if nr {
-                                                    p.primary.opacity(0.15)
-                                                } else {
-                                                    p.card
-                                                })
-                                                .border_1()
-                                                .border_color(if nr { p.primary } else { p.border })
-                                                .text_size(px(11.0))
-                                                .text_color(if nr {
-                                                    p.primary
-                                                } else {
-                                                    p.muted_foreground
-                                                })
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                            accent_chip(
+                                                &p,
+                                                "re-no-resolve",
+                                                cx.t("profiles", "noResolve"),
+                                                nr,
+                                                cx.listener(|this, _, _, cx| {
                                                     this.rule_no_resolve = !this.rule_no_resolve;
                                                     cx.notify();
-                                                }))
-                                                .child(cx.t("profiles", "noResolve")),
+                                                }),
+                                            )
+                                            .px(px(9.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .text_size(px(11.0))
+                                            .font_normal()
+                                            .when(!nr, |el| el.bg(p.card)),
                                         )
                                     })
                                     .when(supports_src(def.name), |r| {
                                         r.child(
-                                            div()
-                                                .id("re-src")
-                                                .px(px(9.0))
-                                                .py(px(4.0))
-                                                .rounded(px(6.0))
-                                                .bg(if sr {
-                                                    p.primary.opacity(0.15)
-                                                } else {
-                                                    p.card
-                                                })
-                                                .border_1()
-                                                .border_color(if sr { p.primary } else { p.border })
-                                                .text_size(px(11.0))
-                                                .text_color(if sr {
-                                                    p.primary
-                                                } else {
-                                                    p.muted_foreground
-                                                })
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                            accent_chip(
+                                                &p,
+                                                "re-src",
+                                                cx.t("profiles", "src"),
+                                                sr,
+                                                cx.listener(|this, _, _, cx| {
                                                     this.rule_src = !this.rule_src;
                                                     cx.notify();
-                                                }))
-                                                .child(cx.t("profiles", "src")),
+                                                }),
+                                            )
+                                            .px(px(9.0))
+                                            .py(px(4.0))
+                                            .rounded(px(6.0))
+                                            .text_size(px(11.0))
+                                            .font_normal()
+                                            .when(!sr, |el| el.bg(p.card)),
                                         )
                                     }),
                             )

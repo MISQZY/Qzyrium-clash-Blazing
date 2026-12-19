@@ -1,6 +1,11 @@
 use super::SettingsPageView;
-use crate::components::dialog::{dialog_card, dialog_close_btn, dialog_footer, dialog_header};
-use crate::components::diff_viewer::{DiffPaneIds, render_diff_pane, render_yaml_lines_pane};
+use crate::components::dialog::{
+    dialog_close_btn, dialog_footer, dialog_header, large_dialog_card,
+};
+use crate::components::diff_viewer::{
+    DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
+    render_yaml_lines_pane,
+};
 use crate::components::form::switch_toggle;
 use crate::components::toolbar::toolbar_btn;
 use crate::components::{copy_with_toast, flag_text, modal_backdrop};
@@ -43,21 +48,10 @@ impl SettingsPageView {
             self.preview_yaml_cache.sync(yaml.as_ref());
         }
 
-        let vw = window.viewport_size().width;
-        let vh = window.viewport_size().height;
-
         modal_backdrop(
             "cfg-prev-backdrop",
             self.state.read(cx).closing_dialog,
-            dialog_card(
-                &p,
-                (vw * 0.96).min(px(1152.0)),
-                12.0,
-                px(if vw < px(640.0) { 16.0 } else { 20.0 }),
-                px(12.0),
-            )
-            .h(vh * 0.92)
-            .max_h_full()
+            large_dialog_card(&p, window)
             .child(
                 dialog_header(
                     div()
@@ -101,43 +95,14 @@ impl SettingsPageView {
                 .border_color(p.border.opacity(0.6)),
             )
             .when(show_diff && side_by_side, |dlg| {
-                dlg.child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.0))
-                        .px(px(4.0))
-                        .text_xs()
-                        .font_medium()
-                        .text_color(p.muted_foreground)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .child(cx.t("networksettings", "configPreviewOriginal")),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .truncate()
-                                .child(cx.t("networksettings", "configPreviewYaml")),
-                        ),
-                )
+                dlg.child(render_sbs_column_headers(
+                    &p,
+                    cx.t("networksettings", "configPreviewOriginal"),
+                    cx.t("networksettings", "configPreviewYaml"),
+                ))
             })
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .p(px(10.0))
-                    .rounded(px(9.0))
-                    .bg(p.background)
-                    .border_1()
-                    .border_color(p.border)
-                    .overflow_hidden()
+                diff_pane_frame(&p, 10.0, 9.0)
                     .when(!show_diff, |c| {
                         c.child(render_yaml_lines_pane(
                             "cp-yaml-list",

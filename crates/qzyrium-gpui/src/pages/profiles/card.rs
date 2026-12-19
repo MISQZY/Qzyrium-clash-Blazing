@@ -2,7 +2,8 @@ use super::ProfilesPageView;
 use crate::components::form::popover_menu_item;
 use crate::components::toolbar::icon_btn;
 use crate::components::{
-    app_tooltip, lucide_icon, pulse_alpha, render_emoji_text, spinning_icon,
+    app_tooltip, lucide_icon, pulse_alpha, quota_health_color, quota_progress_bar,
+    render_emoji_text, spinning_icon,
 };
 use crate::format::{format_bytes_locale, format_unix_date, format_unix_timestamp};
 use crate::i18n::ActiveI18n;
@@ -13,8 +14,8 @@ use gpui::{
     img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
+use qzyrium_core::ProfileItem;
 use qzyrium_core::converter::compute_subscription_health;
-use qzyrium_core::{ProfileItem, QuotaHealth};
 
 impl ProfilesPageView {
     #[allow(clippy::too_many_arguments)]
@@ -407,14 +408,10 @@ impl ProfilesPageView {
 
                 let is_expired = health.as_ref().map(|h| h.is_expired).unwrap_or(false);
                 let is_expiring_soon = health.as_ref().map(|h| h.is_expiring_soon).unwrap_or(false);
-                let bar_data = health.as_ref().filter(|h| h.total > 0).map(|h| {
-                    let bar_color = match h.quota_state {
-                        Some(QuotaHealth::Exhausted) => p.destructive,
-                        Some(QuotaHealth::Near) => p.warning,
-                        _ => p.primary,
-                    };
-                    (h.percent, bar_color)
-                });
+                let bar_data = health
+                    .as_ref()
+                    .filter(|h| h.total > 0)
+                    .map(|h| (h.percent, quota_health_color(&p, h.quota_state)));
 
                 let device_banner = prof.device_status.clone().map(|ds| {
                     let msg = if ds == "limit" {
@@ -904,22 +901,6 @@ impl ProfilesPageView {
                 }
             })
     }
-}
-
-fn quota_progress_bar(p: &QzyriumPalette, pct: f64, bar_color: Hsla) -> Div {
-    div()
-        .w_full()
-        .h(px(6.0))
-        .rounded_full()
-        .bg(p.muted)
-        .overflow_hidden()
-        .child(
-            div()
-                .h_full()
-                .w(gpui::relative((pct as f32 / 100.0).clamp(0.0, 1.0)))
-                .rounded_full()
-                .bg(bar_color),
-        )
 }
 
 fn stat_cell(

@@ -156,6 +156,13 @@ impl QzyriumRootView {
                 )
         )
     }
+    fn switch_tab_if_clear(&self, tab: NavTab, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if !s.has_page_modal_open() && !s.whats_new_open {
+                s.set_tab(tab, cx);
+            }
+        });
+    }
 }
 
 impl Render for QzyriumRootView {
@@ -495,53 +502,25 @@ impl Render for QzyriumRootView {
                 }
             }))
             .on_action(cx.listener(|this, _: &SwitchTab1, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    if !s.has_page_modal_open() && !s.whats_new_open {
-                        s.set_tab(NavTab::Dashboard, cx);
-                    }
-                });
+                this.switch_tab_if_clear(NavTab::Dashboard, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchTab2, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    if !s.has_page_modal_open() && !s.whats_new_open {
-                        s.set_tab(NavTab::Proxies, cx);
-                    }
-                });
+                this.switch_tab_if_clear(NavTab::Proxies, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchTab3, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    if !s.has_page_modal_open() && !s.whats_new_open {
-                        s.set_tab(NavTab::Profiles, cx);
-                    }
-                });
+                this.switch_tab_if_clear(NavTab::Profiles, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchTab4, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    if !s.has_page_modal_open() && !s.whats_new_open {
-                        s.set_tab(NavTab::Connections, cx);
-                    }
-                });
+                this.switch_tab_if_clear(NavTab::Connections, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchTab5, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    if !s.has_page_modal_open() && !s.whats_new_open {
-                        s.set_tab(NavTab::Rules, cx);
-                    }
-                });
+                this.switch_tab_if_clear(NavTab::Rules, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchTab6, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    if !s.has_page_modal_open() && !s.whats_new_open {
-                        s.set_tab(NavTab::Logs, cx);
-                    }
-                });
+                this.switch_tab_if_clear(NavTab::Logs, cx);
             }))
             .on_action(cx.listener(|this, _: &SwitchTab7, _, cx| {
-                this.state.update(cx, |s, cx| {
-                    if !s.has_page_modal_open() && !s.whats_new_open {
-                        s.set_tab(NavTab::Settings, cx);
-                    }
-                });
+                this.switch_tab_if_clear(NavTab::Settings, cx);
             }))
             .relative()
             .size_full()

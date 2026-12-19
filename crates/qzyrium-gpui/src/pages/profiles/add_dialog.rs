@@ -3,9 +3,9 @@ use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
     dialog_footer, dialog_header, dialog_title_block,
 };
-use crate::components::form::{accent_chip, field_block, mode_card};
+use crate::components::form::{accent_chip, disclosure_toggle, field_block, mode_card};
+use crate::components::modal_backdrop;
 use crate::components::toolbar::segmented_tabs;
-use crate::components::{lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
@@ -107,26 +107,16 @@ impl ProfilesPageView {
                             .flex()
                             .flex_col()
                             .gap(px(8.0))
-                            .child(
-                                div()
-                                    .id("add-adv-toggle")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.add_advanced_open = !this.add_advanced_open;
-                                        cx.notify();
-                                    }))
-                                    .child(lucide_icon(
-                                        if adv { "chevron-down" } else { "chevron-right" },
-                                        px(13.0),
-                                        p.muted_foreground,
-                                    ))
-                                    .child(cx.t("profiles", "advanced")),
-                            )
+                            .child(disclosure_toggle(
+                                &p,
+                                "add-adv-toggle",
+                                cx.t("profiles", "advanced"),
+                                adv,
+                                cx.listener(|this, _, _, cx| {
+                                    this.add_advanced_open = !this.add_advanced_open;
+                                    cx.notify();
+                                }),
+                            ))
                             .when(adv, |a| {
                                 a.child(
                                     div()

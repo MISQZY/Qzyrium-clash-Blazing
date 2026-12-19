@@ -9,7 +9,9 @@
 
 use crate::components::form::{SelectConfig, mode_card, plain_select};
 use crate::components::toolbar::{icon_btn, search_toolbar, segmented_tabs, toolbar_switch_pill};
-use crate::components::{app_tooltip, copy_with_toast, empty_state, page_heading, page_spacing};
+use crate::components::{
+    app_tooltip, card_frame, copy_with_toast, empty_state, page_heading, page_spacing,
+};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
@@ -312,16 +314,10 @@ impl Render for LogsPageView {
             ))
             // Virtualized Monospace Terminal Log Panel
             .child(
-                div()
+                card_frame(&p)
                     .flex_1()
                     .min_h(px(0.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(p.border)
-                    .bg(p.card)
                     .font_family("Consolas")
-                    .flex()
-                    .flex_col()
                     .overflow_hidden()
                     .when(visible_count == 0, |col| {
                         col.child(empty_state(

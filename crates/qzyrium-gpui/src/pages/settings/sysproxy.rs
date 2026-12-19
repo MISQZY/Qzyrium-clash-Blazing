@@ -1,17 +1,19 @@
-use super::{SettingsPageView, persist_proxy_settings, subpage_footer_bar, subpage_header_with_reset};
+use super::{
+    SettingsPageView, persist_proxy_settings, subpage_footer_bar, subpage_header_with_reset,
+    subpage_shell,
+};
 use crate::components::form::{
     join_json_string_list, multiline_field, parse_string_list, setting_input_row, setting_row,
     settings_select, warning_banner,
 };
-use crate::components::{page_spacing, render_switch_visual};
+use crate::components::{page_spacing, render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
 use crate::state::NavTab;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div, prelude::FluentBuilder as _, px,
+    Window, div, prelude::FluentBuilder as _,
 };
-use gpui_component::scroll::ScrollableElement as _;
 use serde_json::json;
 
 impl SettingsPageView {
@@ -37,23 +39,36 @@ impl SettingsPageView {
         let disabled = tun_en || s.busy;
 
         let (pad, _gap) = page_spacing(window);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id("sp-sub-scroll")
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .p(pad)
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .when_some(crate::components::page_content_max_width(window), |el, mw| {
-                        el.w_full().max_w(mw).mx_auto()
-                    })
-                    .overflow_y_scrollbar()
+        let footer = sp_dirty.then(|| {
+            subpage_footer_bar(
+                &p,
+                pad,
+                Some(cx.t("networksettings", "unsavedChangesNotice")),
+                "sp-discard-btn",
+                cx.t("networksettings", "discard"),
+                cx.listener(|this, _, window, cx| {
+                    this.sync_inputs_from_settings(window, cx);
+                    cx.notify();
+                }),
+                "sp-save-btn",
+                cx.t("networksettings", "saveChanges"),
+                cx.listener(|this, _, _, cx| {
+                    let host = this.sp_host_input.read(cx).value().trim().to_string();
+                    let bypass = parse_string_list(&this.sp_bypass_input.read(cx).value());
+                    let pac = this.sp_pac_input.read(cx).value().to_string();
+                    this.state.update(cx, |s, cx| {
+                        persist_proxy_settings(s, json!({
+                            "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
+                        }), cx);
+                    });
+                }),
+            )
+        });
+        subpage_shell(
+            "sp-sub-scroll",
+            window,
+            |body| {
+                body
                     .child(subpage_header_with_reset(
                         &p,
                         cx.t("networksettings", "systemProxy"),
@@ -76,16 +91,7 @@ impl SettingsPageView {
                         },
                     ))
                     .child(
-                        div()
-                            .flex_shrink_0()
-                            .p(px(18.0))
-                            .rounded(px(12.0))
-                            .bg(p.card)
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .flex_col()
-                            .gap(px(14.0))
+                        surface_card(&p, 18.0, 14.0)
                             .when(tun_en, |card| {
                                 card.child(warning_banner(&p, cx.t("networksettings", "sysProxyDisabledDueToTun")))
                             })
@@ -117,33 +123,9 @@ impl SettingsPageView {
                             .child(multiline_field(&p, cx.t("networksettings", "bypassList"),
                                 cx.t("networksettings", "oneHostOrWildcardPerLineLocalDestinationsAreExcludedByDefault"),
                                 &self.sp_bypass_input, 9)),
-                    ),
-            )
-            // Sticky footer Save/Discard bar — shown only when there are unapplied changes
-            .when(sp_dirty, |page| {
-                page.child(subpage_footer_bar(
-                    &p,
-                    pad,
-                    Some(cx.t("networksettings", "unsavedChangesNotice")),
-                    "sp-discard-btn",
-                    cx.t("networksettings", "discard"),
-                    cx.listener(|this, _, window, cx| {
-                        this.sync_inputs_from_settings(window, cx);
-                        cx.notify();
-                    }),
-                    "sp-save-btn",
-                    cx.t("networksettings", "saveChanges"),
-                    cx.listener(|this, _, _, cx| {
-                        let host = this.sp_host_input.read(cx).value().trim().to_string();
-                        let bypass = parse_string_list(&this.sp_bypass_input.read(cx).value());
-                        let pac = this.sp_pac_input.read(cx).value().to_string();
-                        this.state.update(cx, |s, cx| {
-                            persist_proxy_settings(s, json!({
-                                "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
-                            }), cx);
-                        });
-                    }),
-                ))
-            })
+                    )
+            },
+            footer,
+        )
     }
 }

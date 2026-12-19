@@ -5,10 +5,11 @@ use crate::pages::{DiffCell, SideDiffCell, UnifiedDiffRow, compute_normalized_di
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
-    Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Div, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, UniformListScrollHandle, div, prelude::FluentBuilder as _,
     px, uniform_list,
 };
+use gpui_component::StyledExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use similar::ChangeTag;
 use std::collections::hash_map::DefaultHasher;
@@ -134,6 +135,47 @@ impl YamlLinesCache {
     }
 }
 
+/// Column header row shown above a side-by-side diff pane.
+pub fn render_sbs_column_headers(
+    p: &QzyriumPalette,
+    left_label: impl Into<String>,
+    right_label: impl Into<String>,
+) -> Div {
+    div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .px(px(4.0))
+        .text_xs()
+        .font_medium()
+        .text_color(p.muted_foreground)
+        .child(div().flex_1().min_w(px(0.0)).truncate().child(left_label.into()))
+        .child(div().flex_1().min_w(px(0.0)).truncate().child(right_label.into()))
+}
+
+/// Bordered background frame wrapping a virtualized diff or YAML lines pane.
+pub fn diff_pane_frame(p: &QzyriumPalette, pad: f32, radius: f32) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_h(px(0.0))
+        .p(px(pad))
+        .rounded(px(radius))
+        .bg(p.background)
+        .border_1()
+        .border_color(p.border)
+        .overflow_hidden()
+}
+
+fn diff_tag_style(p: &QzyriumPalette, tag: ChangeTag) -> (Hsla, Hsla, &'static str) {
+    match tag {
+        ChangeTag::Insert => (p.success.opacity(0.14), p.success, "+ "),
+        ChangeTag::Delete => (p.destructive.opacity(0.14), p.destructive, "- "),
+        ChangeTag::Equal => (gpui::transparent_black(), p.muted_foreground, "  "),
+    }
+}
+
 /// Element IDs used by `render_diff_pane` for its virtualized list and row elements.
 #[derive(Clone, Copy)]
 pub struct DiffPaneIds {
@@ -178,11 +220,7 @@ pub fn render_diff_pane(
                         range
                             .filter_map(|i| c_u.get(i).map(|row| (i, row)))
                             .map(|(i, row)| {
-                                let (bg, fg, prefix) = match row.tag {
-                                    ChangeTag::Insert => (p_u.success.opacity(0.14), p_u.success, "+ "),
-                                    ChangeTag::Delete => (p_u.destructive.opacity(0.14), p_u.destructive, "- "),
-                                    ChangeTag::Equal => (gpui::transparent_black(), p_u.muted_foreground, "  "),
-                                };
+                                let (bg, fg, prefix) = diff_tag_style(&p_u, row.tag);
                                 let txt = &row.text;
                                 let old_s = row.old_line.map(|n| n.to_string()).unwrap_or_default();
                                 let new_s = row.new_line.map(|n| n.to_string()).unwrap_or_default();
@@ -265,38 +303,19 @@ pub fn render_diff_pane(
                                 let render_cell = |side: &'static str, opt: &DiffCell| {
                                     let (bg, fg, line_s, text, tip) = match opt {
                                         Some(SideDiffCell {
-                                            tag: ChangeTag::Delete,
+                                            tag,
                                             line_no,
                                             text: t,
-                                        }) => (
-                                            p_d.destructive.opacity(0.14),
-                                            p_d.destructive,
-                                            line_no.to_string(),
-                                            format!("- {t}"),
-                                            Some(t.clone()),
-                                        ),
-                                        Some(SideDiffCell {
-                                            tag: ChangeTag::Insert,
-                                            line_no,
-                                            text: t,
-                                        }) => (
-                                            p_d.success.opacity(0.14),
-                                            p_d.success,
-                                            line_no.to_string(),
-                                            format!("+ {t}"),
-                                            Some(t.clone()),
-                                        ),
-                                        Some(SideDiffCell {
-                                            tag: ChangeTag::Equal,
-                                            line_no,
-                                            text: t,
-                                        }) => (
-                                            gpui::transparent_black(),
-                                            p_d.muted_foreground,
-                                            line_no.to_string(),
-                                            format!("  {t}"),
-                                            Some(t.clone()),
-                                        ),
+                                        }) => {
+                                            let (bg, fg, prefix) = diff_tag_style(&p_d, *tag);
+                                            (
+                                                bg,
+                                                fg,
+                                                line_no.to_string(),
+                                                format!("{prefix}{t}"),
+                                                Some(t.clone()),
+                                            )
+                                        }
                                         None => (
                                             p_d.muted.opacity(0.18),
                                             p_d.muted_foreground,

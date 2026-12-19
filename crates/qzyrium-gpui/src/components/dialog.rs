@@ -27,6 +27,21 @@ pub fn dialog_card(p: &QzyriumPalette, width: Pixels, radius: f32, pad: Pixels, 
         .gap(gap)
 }
 
+/// Large responsive viewport-sized modal card for YAML / diff viewers and editors.
+pub fn large_dialog_card(p: &QzyriumPalette, window: &Window) -> Div {
+    let vw = window.viewport_size().width;
+    let vh = window.viewport_size().height;
+    dialog_card(
+        p,
+        (vw * 0.96).min(px(1152.0)),
+        12.0,
+        px(if vw < px(640.0) { 16.0 } else { 20.0 }),
+        px(12.0),
+    )
+    .h(vh * 0.92)
+    .max_h_full()
+}
+
 /// Standard modal close (`X`) icon button.
 pub fn dialog_close_btn(
     p: &QzyriumPalette,
