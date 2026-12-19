@@ -545,7 +545,7 @@ impl Render for SettingsPageView {
             .size_full()
             .child(content)
             .when(preview_open, |el| {
-                el.child(self.render_config_preview_dialog(cx))
+                el.child(self.render_config_preview_dialog(window, cx))
             })
             .when_some(crop_session, |el, session| {
                 el.child(self.render_background_crop_dialog(session, window, cx))
@@ -630,13 +630,34 @@ pub(super) fn subpage_footer_bar(
         bar.child(
             div()
                 .flex_1()
-                .min_w(px(180.0))
-                .text_size(px(11.0))
-                .text_color(p.muted_foreground)
-                .child(text),
+                .min_w(px(200.0))
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .bg(crate::theme::mix_hsla(p.warning, 0.13, p.card))
+                .border_1()
+                .border_color(p.warning.opacity(0.38))
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(lucide_icon("triangle-alert", px(14.0), p.warning)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(px(11.5))
+                        .font_medium()
+                        .text_color(p.warning)
+                        .child(text),
+                ),
         )
         .child(
             div()
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap(px(8.0))

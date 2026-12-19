@@ -1,10 +1,10 @@
 use super::SettingsPageView;
 use crate::components::toolbar::toolbar_btn;
 use crate::components::tour::{MascotPose, render_tour_mascot};
-use crate::components::{lucide_icon, spinning_icon, tour_target_probe};
+use crate::components::{app_tooltip, lucide_icon, spinning_icon, tour_target_probe};
 use crate::i18n::ActiveI18n;
 use crate::state::{NavTab, ToastKind};
-use crate::theme::ActiveQzyriumPalette;
+use crate::theme::{ActiveQzyriumPalette, mix_hsla};
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, img, prelude::FluentBuilder as _, px,
@@ -301,42 +301,95 @@ impl SettingsPageView {
                                     .child(cx.t("networksettings", "mihomoCoreVersion")),
                             )
                             .child({
-                                let channel_label = match core_channel.trim().to_ascii_lowercase().as_str() {
-                                    "alpha" => cx.t("networksettings", "channelAlpha"),
-                                    "prizrak" => cx.t("networksettings", "channelPrizrak"),
-                                    "custom" => cx.t("networksettings", "channelCustom"),
-                                    "local" => cx.t("networksettings", "channelLocal"),
-                                    _ => cx.t("networksettings", "channelStable"),
+                                let ch_norm = core_channel.trim().to_ascii_lowercase();
+                                let is_alpha = ch_norm == "alpha";
+                                let channel_label = match ch_norm.as_str() {
+                                    "alpha" => format!(
+                                        "{} · {}",
+                                        cx.t("networksettings", "coreTypeMihomo"),
+                                        cx.t("networksettings", "coreVariantAlpha")
+                                    ),
+                                    "prizrak" => cx.t("networksettings", "coreTypePrizrak"),
+                                    "custom" => cx.t("networksettings", "coreTypeCustom"),
+                                    "local" => cx.t("networksettings", "coreTypeLocal"),
+                                    _ => format!(
+                                        "{} · {}",
+                                        cx.t("networksettings", "coreTypeMihomo"),
+                                        cx.t("networksettings", "coreVariantStable")
+                                    ),
                                 };
                                 div()
+                                    .flex_shrink_0()
                                     .px(px(6.0))
                                     .py(px(1.0))
                                     .rounded(px(4.0))
-                                    .bg(p.muted)
+                                    .bg(if is_alpha {
+                                        mix_hsla(p.warning, 0.16, p.card)
+                                    } else {
+                                        p.muted
+                                    })
                                     .text_size(px(10.0))
-                                    .text_color(p.muted_foreground)
+                                    .text_color(if is_alpha {
+                                        p.warning
+                                    } else {
+                                        p.muted_foreground
+                                    })
                                     .child(channel_label)
                             }),
                     )
                     .child({
                         let core_running =
                             self.state.read(cx).core_status == crate::state::CoreState::Running;
-                        let display_ver = if core_ver.is_empty() {
-                            cx.t("profiles", "notProvided")
-                        } else if core_ver == "not installed" && core_running {
-                            cx.t("networksettings", "coreChannelNotInstalledRunning")
-                        } else if core_ver == "not installed" {
-                            cx.t("networksettings", "coreChannelNotInstalled")
+                        let not_installed = core_ver == "not installed";
+                        if not_installed {
+                            let msg = if core_running {
+                                cx.t("networksettings", "coreChannelNotInstalledRunning")
+                            } else {
+                                cx.t("networksettings", "coreChannelNotInstalled")
+                            };
+                            let tip = msg.clone();
+                            div()
+                                .id("overview-core-warn")
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(6.0))
+                                .bg(mix_hsla(p.warning, 0.14, p.card))
+                                .border_1()
+                                .border_color(p.warning.opacity(0.40))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .tooltip(app_tooltip(tip))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(lucide_icon("triangle-alert", px(13.0), p.warning)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.0))
+                                        .font_medium()
+                                        .text_color(p.warning)
+                                        .truncate()
+                                        .child(msg),
+                                )
+                                .into_any_element()
                         } else {
-                            core_ver
-                        };
-                        div()
-                            .text_size(px(11.5))
-                            .font_family("Consolas")
-                            .text_color(p.muted_foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(display_ver)
+                            let display_ver = if core_ver.is_empty() {
+                                cx.t("profiles", "notProvided")
+                            } else {
+                                core_ver
+                            };
+                            div()
+                                .text_size(px(11.5))
+                                .font_family("Consolas")
+                                .text_color(p.muted_foreground)
+                                .truncate()
+                                .child(display_ver)
+                                .into_any_element()
+                        }
                     })
                     .child(
                         div()

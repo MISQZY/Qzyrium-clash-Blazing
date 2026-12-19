@@ -1,7 +1,7 @@
 use super::{SettingsPageView, persist_capture_settings, subpage_footer_bar, subpage_header};
 use crate::components::form::{
     field_block, multiline_field, parse_clamped_u64, parse_string_list, setting_row,
-    settings_select, toggle_pill,
+    settings_select, toggle_pill, warning_banner,
 };
 use crate::components::{lucide_icon, page_spacing, render_switch_visual};
 use crate::i18n::ActiveI18n;
@@ -134,14 +134,13 @@ impl SettingsPageView {
                     .flex()
                     .flex_col()
                     .gap(px(14.0))
+                    .when(sp_en, |card| {
+                        card.child(warning_banner(&p, cx.t("networksettings", "tunDisabledDueToSysProxy")))
+                    })
                     .child(setting_row(
                         &p,
                         cx.t("networksettings", "enableTUN"),
-                        if sp_en {
-                            cx.t("networksettings", "tunDisabledDueToSysProxy")
-                        } else {
-                            cx.t("networksettings", "capturesTrafficFromApplicationsThatDoNotUseTheSystemProxy")
-                        },
+                        cx.t("networksettings", "capturesTrafficFromApplicationsThatDoNotUseTheSystemProxy"),
                         div()
                             .id("tun-en-tog")
                             .when(tun_disabled, |el| el.opacity(0.5))

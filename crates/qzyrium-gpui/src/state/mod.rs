@@ -290,7 +290,7 @@ impl AppState {
             config_preview_yaml: Default::default(),
             config_preview_raw: String::new(),
             config_preview_diff: false,
-            config_preview_side_by_side: false,
+            config_preview_side_by_side: true,
             split_tunnel_open: false,
             toasts: Vec::new(),
             next_toast_id: 1,

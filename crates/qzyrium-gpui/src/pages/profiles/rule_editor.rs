@@ -326,9 +326,19 @@ impl ProfilesPageView {
                 if discard_confirm {
                     footer_right.push(
                         div()
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(7.0))
+                            .bg(crate::theme::mix_hsla(p.warning, 0.14, p.card))
+                            .border_1()
+                            .border_color(p.warning.opacity(0.40))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
                             .text_xs()
                             .font_medium()
                             .text_color(p.warning)
+                            .child(lucide_icon("triangle-alert", px(13.0), p.warning))
                             .child(cx.t("profiles", "discardUnsavedChanges"))
                             .into_any_element(),
                     );

@@ -1,11 +1,12 @@
 use super::{SettingsPageView, persist_capture_settings, subpage_footer_bar, subpage_header};
 use crate::components::form::{
     accent_chip, field_block, setting_row, settings_input, settings_select, toggle_pill,
+    warning_banner,
 };
 use crate::components::{app_tooltip, lucide_icon, page_spacing, spinning_icon};
 use crate::i18n::ActiveI18n;
 use crate::state::{CoreState, NavTab, ToastKind};
-use crate::theme::ActiveQzyriumPalette;
+use crate::theme::{ActiveQzyriumPalette, mix_hsla};
 use gpui::{
     App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
@@ -38,13 +39,43 @@ impl SettingsPageView {
         let adv_core_open = self.expanded_groups.contains("adv_core");
         let core_running = s.core_status == CoreState::Running;
         let core_ver_raw = s.core_version.clone();
-        let core_ver = if core_ver_raw == "not installed" && core_running {
+        let core_not_installed = core_ver_raw == "not installed";
+        let core_not_installed_msg = if core_running {
             cx.t("networksettings", "coreChannelNotInstalledRunning")
-        } else if core_ver_raw == "not installed" {
-            cx.t("networksettings", "coreChannelNotInstalled")
         } else {
-            core_ver_raw
+            cx.t("networksettings", "coreChannelNotInstalled")
         };
+        let core_type = match channel.as_str() {
+            "prizrak" => "prizrak",
+            "custom" => "custom",
+            "local" => "local",
+            _ => "mihomo",
+        };
+        let core_variants: &[(&'static str, &'static str)] = match core_type {
+            "mihomo" => &[("stable", "coreVariantStable"), ("alpha", "coreVariantAlpha")],
+            _ => &[],
+        };
+        let active_variant = if core_type == "mihomo" && channel == "alpha" {
+            "alpha"
+        } else {
+            "stable"
+        };
+        let core_badge_label = match channel.as_str() {
+            "alpha" => format!(
+                "{} · {}",
+                cx.t("networksettings", "coreTypeMihomo"),
+                cx.t("networksettings", "coreVariantAlpha")
+            ),
+            "prizrak" => cx.t("networksettings", "coreTypePrizrak"),
+            "custom" => cx.t("networksettings", "coreTypeCustom"),
+            "local" => cx.t("networksettings", "coreTypeLocal"),
+            _ => format!(
+                "{} · {}",
+                cx.t("networksettings", "coreTypeMihomo"),
+                cx.t("networksettings", "coreVariantStable")
+            ),
+        };
+        let is_alpha = channel == "alpha";
         let core_info = s.core_update_info.clone();
         let checking = s.core_checking;
         let installing = s.core_installing;
@@ -101,54 +132,127 @@ impl SettingsPageView {
                     .border_color(p.border)
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .text_color(p.foreground)
+                                            .child(cx.t("networksettings", "coreChannelTitle")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(7.0))
+                                            .py(px(1.5))
+                                            .rounded(px(5.0))
+                                            .bg(if is_alpha {
+                                                mix_hsla(p.warning, 0.16, p.card)
+                                            } else {
+                                                p.primary.opacity(0.14)
+                                            })
+                                            .border_1()
+                                            .border_color(if is_alpha {
+                                                p.warning.opacity(0.38)
+                                            } else {
+                                                p.primary.opacity(0.32)
+                                            })
+                                            .text_size(px(10.5))
+                                            .font_semibold()
+                                            .text_color(if is_alpha { p.warning } else { p.primary })
+                                            .child(core_badge_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted_foreground)
+                                    .child(cx.t("networksettings", "coreChannelExplanation")),
+                            ),
+                    )
+                    // Two-selector Core Type + Variant picker
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
-                            .items_center()
-                            .justify_between()
+                            .items_end()
                             .gap(px(10.0))
+                            .when(core_actions_busy, |d| d.opacity(0.6))
                             .child({
-                                let ver_tip = core_ver.clone();
+                                let st_type = self.state.clone();
+                                let cur_type = core_type.to_string();
                                 div()
-                                    .flex_1()
-                                    .min_w(px(180.0))
                                     .flex()
                                     .flex_col()
-                                    .gap(px(2.0))
-                                    .child(div().text_sm().font_semibold().text_color(p.foreground).child(cx.t("networksettings", "coreChannelTitle")))
+                                    .gap(px(4.0))
                                     .child(
                                         div()
-                                            .id("core-ver-label")
                                             .text_xs()
-                                            .font_family("Consolas")
                                             .text_color(p.muted_foreground)
-                                            .truncate()
-                                            .tooltip(app_tooltip(ver_tip))
-                                            .child(core_ver),
+                                            .child(cx.t("networksettings", "coreTypeTitle")),
                                     )
+                                    .child(settings_select(
+                                        "set-core-type",
+                                        cur_type.clone(),
+                                        vec![
+                                            ("mihomo", cx.t("networksettings", "coreTypeMihomo")),
+                                            ("prizrak", cx.t("networksettings", "coreTypePrizrak")),
+                                            ("custom", cx.t("networksettings", "coreTypeCustom")),
+                                            ("local", cx.t("networksettings", "coreTypeLocal")),
+                                        ],
+                                        move |val, cx| {
+                                            if val == cur_type {
+                                                return;
+                                            }
+                                            let target_ch = match val {
+                                                "mihomo" => "stable",
+                                                other => other,
+                                            };
+                                            st_type.update(cx, |s, cx| {
+                                                s.switch_core_channel(target_ch.to_string(), cx);
+                                            });
+                                        },
+                                    ))
                             })
-                            .child({
-                                let st_c = self.state.clone();
-                                let sel = settings_select(
-                                    "set-core-channel",
-                                    channel.clone(),
-                                    vec![
-                                        ("stable", cx.t("networksettings", "channelStable")),
-                                        ("alpha", cx.t("networksettings", "channelAlpha")),
-                                        ("prizrak", cx.t("networksettings", "channelPrizrak")),
-                                        ("custom", cx.t("networksettings", "channelCustom")),
-                                        ("local", cx.t("networksettings", "channelLocal")),
-                                    ],
-                                    move |val, cx| {
-                                        st_c.update(cx, |s, cx| s.switch_core_channel(val.to_string(), cx));
-                                    },
-                                );
-                                div()
-                                    .flex_shrink_0()
-                                    .when(core_actions_busy, |d| d.opacity(0.6))
-                                    .child(sel)
+                            .when(!core_variants.is_empty(), |row| {
+                                let st_var = self.state.clone();
+                                let items: Vec<(&'static str, String)> = core_variants
+                                    .iter()
+                                    .map(|(val, key)| (*val, cx.t("networksettings", key)))
+                                    .collect();
+                                row.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(p.muted_foreground)
+                                                .child(cx.t("networksettings", "coreVariantTitle")),
+                                        )
+                                        .child(settings_select(
+                                            "set-core-variant",
+                                            active_variant.to_string(),
+                                            items,
+                                            move |val, cx| {
+                                                st_var.update(cx, |s, cx| {
+                                                    s.switch_core_channel(val.to_string(), cx);
+                                                });
+                                            },
+                                        )),
+                                )
                             }),
                     )
                     .when(channel == "custom", |card| {
@@ -176,6 +280,134 @@ impl SettingsPageView {
                                 ),
                         )
                     })
+                    // Highlighted warning callout when core binary is missing, or crisp version info box when installed
+                    .when(core_not_installed, |card| {
+                        card.child(warning_banner(&p, core_not_installed_msg.clone()))
+                    })
+                    .when(!core_not_installed, |card| {
+                        let display_ver = if core_ver_raw.is_empty() {
+                            cx.t("profiles", "notProvided")
+                        } else {
+                            core_ver_raw.clone()
+                        };
+                        let ver_tip = display_ver.clone();
+                        card.child(
+                            div()
+                                .id("core-ver-label")
+                                .px(px(12.0))
+                                .py(px(8.0))
+                                .rounded(px(8.0))
+                                .bg(p.background.opacity(0.55))
+                                .border_1()
+                                .border_color(p.border.opacity(0.6))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .tooltip(app_tooltip(ver_tip))
+                                .child(lucide_icon("circle-check", px(14.0), p.success))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.muted_foreground)
+                                        .flex_shrink_0()
+                                        .child(format!("{}:", cx.t("networksettings", "installedCoreVersion"))),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_xs()
+                                        .font_family("Consolas")
+                                        .font_medium()
+                                        .text_color(p.foreground)
+                                        .truncate()
+                                        .child(display_ver),
+                                ),
+                        )
+                    })
+                    // Highlighted update-available banner (matching Electron CoreVersionSection)
+                    .when_some(
+                        core_info.filter(|info| {
+                            channel != "local"
+                                && info.channel.eq_ignore_ascii_case(&channel)
+                                && info.update_available
+                                && info.download_url.is_some()
+                        }),
+                        |card, info| {
+                            card.child(
+                                div()
+                                    .px(px(12.0))
+                                    .py(px(9.0))
+                                    .rounded(px(8.0))
+                                    .bg(mix_hsla(p.primary, 0.12, p.card))
+                                    .border_1()
+                                    .border_color(p.primary.opacity(0.38))
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(180.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(lucide_icon("download", px(15.0), p.primary))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_semibold()
+                                                            .text_color(p.foreground)
+                                                            .child(cx.t("networksettings", "coreUpdateAvailable")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_family("Consolas")
+                                                            .text_color(p.muted_foreground)
+                                                            .child(info.latest_version.clone().unwrap_or_default()),
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("core-install-upd")
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .px(px(12.0))
+                                            .py(px(6.0))
+                                            .rounded(px(7.0))
+                                            .bg(p.primary)
+                                            .text_xs()
+                                            .font_medium()
+                                            .whitespace_nowrap()
+                                            .text_color(p.primary_foreground)
+                                            .when(core_actions_busy, |d| d.opacity(0.65))
+                                            .when(!core_actions_busy, |d| d.cursor_pointer().hover(move |st| st.bg(p.primary.opacity(0.9))))
+                                            .on_click(move |_, _, cx| {
+                                                if !core_actions_busy {
+                                                    st_inst.update(cx, |s, cx| s.install_core_update(cx));
+                                                }
+                                            })
+                                            .child(lucide_icon("download", px(13.0), p.primary_foreground))
+                                            .child(if installing {
+                                                cx.t("networksettings", "downloadingCoreBinary")
+                                            } else {
+                                                cx.t("networksettings", "downloadAndInstallCore")
+                                            }),
+                                    ),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .flex()
@@ -203,6 +435,8 @@ impl SettingsPageView {
                                         .py(px(6.0))
                                         .rounded(px(7.0))
                                         .bg(p.muted)
+                                        .border_1()
+                                        .border_color(p.border)
                                         .text_xs()
                                         .text_color(p.foreground)
                                         .when(check_disabled, |d| d.opacity(0.6))
@@ -270,6 +504,8 @@ impl SettingsPageView {
                                     .py(px(6.0))
                                     .rounded(px(7.0))
                                     .bg(p.muted)
+                                    .border_1()
+                                    .border_color(p.border)
                                     .text_xs()
                                     .text_color(p.foreground)
                                     .when(core_actions_busy, |d| d.opacity(0.6))
@@ -281,42 +517,7 @@ impl SettingsPageView {
                                     })
                                     .child(lucide_icon("upload", px(13.0), p.muted_foreground))
                                     .child(cx.t("networksettings", "importLocalCoreBinary")),
-                            )
-                            .when_some(core_info, |row, info| {
-                                if channel != "local"
-                                    && info.channel.eq_ignore_ascii_case(&channel)
-                                    && info.update_available
-                                    && info.download_url.is_some()
-                                {
-                                    row.child(
-                                        div()
-                                            .id("core-install-upd")
-                                            .max_w_full()
-                                            .truncate()
-                                            .px(px(12.0))
-                                            .py(px(6.0))
-                                            .rounded(px(7.0))
-                                            .bg(p.primary)
-                                            .text_xs()
-                                            .font_medium()
-                                            .text_color(p.primary_foreground)
-                                            .when(core_actions_busy, |d| d.opacity(0.65))
-                                            .when(!core_actions_busy, |d| d.cursor_pointer())
-                                            .on_click(move |_, _, cx| {
-                                                if !core_actions_busy {
-                                                    st_inst.update(cx, |s, cx| s.install_core_update(cx));
-                                                }
-                                            })
-                                            .child(if installing {
-                                                cx.t("networksettings", "downloadingCoreBinary")
-                                            } else {
-                                                format!("{} ({})", cx.t("networksettings", "downloadAndInstallCore"), info.latest_version.unwrap_or_default())
-                                            }),
-                                    )
-                                } else {
-                                    row
-                                }
-                            }),
+                            ),
                     ),
             )
             // EffectiveCoreSummary + ConfigPreviewDialog Trigger

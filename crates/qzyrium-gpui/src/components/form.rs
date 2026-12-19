@@ -44,43 +44,68 @@ pub fn setting_row<E: IntoElement>(
         .child(div().max_w_full().min_w(px(0.)).child(control))
 }
 
-/// Interactive pill toggle/tab button.
-pub fn pill_btn(
+/// Compact labeled switch toggle matching Electron's `FileEditorComparisonControls` (`Switch + label`).
+pub fn switch_toggle(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
+    checked: bool,
     label: impl Into<String>,
-    active: bool,
     on_click: impl Fn(&mut App) + 'static,
-) -> impl IntoElement {
-    let hover_bg = p.muted;
-    let hover_fg = p.foreground;
+) -> Stateful<Div> {
+    let fg_hover = p.foreground;
     div()
         .id(id)
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded(px(6.0))
-        .bg(if active {
-            p.background
-        } else {
-            crate::theme::mix_hsla(p.muted, 0.68, p.card)
-        })
-        .border_1()
-        .border_color(if active {
-            p.primary.opacity(0.65)
-        } else {
-            p.border
-        })
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .py(px(4.0))
+        .px(px(6.0))
+        .rounded(px(7.0))
+        .whitespace_nowrap()
+        .cursor_pointer()
         .text_xs()
-        .when(active, |el| el.font_medium())
-        .text_color(if active {
+        .text_color(if checked {
             p.foreground
         } else {
             p.muted_foreground
         })
-        .cursor_pointer()
-        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+        .when(checked, |el| el.font_medium())
+        .hover(move |st| st.text_color(fg_hover))
         .on_click(move |_, _, cx| on_click(cx))
+        .child(render_switch_visual(checked, p))
         .child(label.into())
+}
+
+/// Highlighted warning callout banner with `triangle-alert` icon and semantic warning tint.
+pub fn warning_banner(p: &QzyriumPalette, text: impl Into<String>) -> Div {
+    div()
+        .flex_shrink_0()
+        .w_full()
+        .px(px(12.0))
+        .py(px(9.0))
+        .rounded(px(8.0))
+        .bg(crate::theme::mix_hsla(p.warning, 0.14, p.card))
+        .border_1()
+        .border_color(p.warning.opacity(0.42))
+        .flex()
+        .items_start()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .pt(px(1.0))
+                .child(lucide_icon("triangle-alert", px(15.0), p.warning)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_xs()
+                .font_medium()
+                .text_color(p.warning)
+                .child(text.into()),
+        )
 }
 
 /// Animated shadcn-style switch wrapper with click handler.

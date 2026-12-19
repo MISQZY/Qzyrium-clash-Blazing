@@ -1,18 +1,25 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
-    dialog_card, dialog_close_btn, dialog_header, dialog_title_block,
+    dialog_card, dialog_close_btn, dialog_footer, dialog_header, dialog_title_block,
 };
 use crate::components::diff_viewer::{DiffPaneIds, render_diff_pane};
+use crate::components::form::switch_toggle;
+use crate::components::toolbar::toolbar_btn;
 use crate::components::{copy_with_toast, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    Window, div, px,
+    Context, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
+use gpui_component::StyledExt;
 
 impl ProfilesPageView {
-    pub(super) fn render_config_diff_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_config_diff_dialog(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = cx.palette().clone();
         let (raw, rendered) = {
             let s = self.state.read(cx);
@@ -26,6 +33,7 @@ impl ProfilesPageView {
         let st_close = self.state.clone();
         let st_copy = self.state.clone();
         let st_line_copy = self.state.clone();
+        let view_sbs = cx.entity().clone();
         let copied_msg = cx.t("connections", "copied");
         let rendered_copy = rendered.clone();
 
@@ -36,63 +44,56 @@ impl ProfilesPageView {
                 &p,
                 (window.viewport_size().width * 0.96).min(px(1152.0)),
                 12.0,
-                px(if window.viewport_size().width < px(640.) { 16. } else { 20. }),
+                px(if window.viewport_size().width < px(640.) {
+                    16.
+                } else {
+                    20.
+                }),
                 px(12.0),
             )
             .h(window.viewport_size().height * 0.92)
             .max_h_full()
-            .child(dialog_header(
-                dialog_title_block(&p, cx.t("networksettings", "configPreviewDiff"), None),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("diff-copy")
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(7.0))
-                            .bg(p.muted)
-                            .text_xs()
-                            .text_color(p.foreground)
-                            .cursor_pointer()
-                            .on_click(move |_, _, cx| {
-                                let copied = cx.t("connections", "copied");
-                                copy_with_toast(&st_copy, rendered_copy.clone(), copied, cx);
-                            })
-                            .child(cx.t("connections", "copy")),
-                    )
-                    .child(
-                        div()
-                            .id("diff-sbs")
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(7.0))
-                            .bg(if side_by_side {
-                                p.primary.opacity(0.15)
-                            } else {
-                                p.muted
-                            })
-                            .text_xs()
-                            .text_color(if side_by_side {
-                                p.primary
-                            } else {
-                                p.foreground
-                            })
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.config_diff_side_by_side = !this.config_diff_side_by_side;
-                                cx.notify();
-                            }))
-                            .child(cx.t("profiles", "sideBySide")),
-                    )
-                    .child(dialog_close_btn(&p, "diff-close-x", move |cx| {
+            .child(
+                dialog_header(
+                    dialog_title_block(&p, cx.t("networksettings", "configPreviewDiff"), None),
+                    dialog_close_btn(&p, "diff-close-x", move |cx| {
                         st_close.update(cx, |s, cx| {
                             s.close_active_modal(cx);
                         });
-                    })),
-            ))
+                    }),
+                )
+                .flex_shrink_0()
+                .pb(px(10.0))
+                .border_b_1()
+                .border_color(p.border.opacity(0.6)),
+            )
+            .when(side_by_side, |dlg| {
+                dlg.child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .px(px(4.0))
+                        .text_xs()
+                        .font_medium()
+                        .text_color(p.muted_foreground)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .child(cx.t("networksettings", "configPreviewOriginal")),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .truncate()
+                                .child(cx.t("networksettings", "configPreviewYaml")),
+                        ),
+                )
+            })
             .child(
                 div()
                     .relative()
@@ -121,6 +122,35 @@ impl ProfilesPageView {
                         st_line_copy,
                         copied_msg,
                     )),
+            )
+            .child(
+                dialog_footer(
+                    Some(
+                        switch_toggle(
+                            &p,
+                            "diff-sbs",
+                            side_by_side,
+                            cx.t("profiles", "sideBySide"),
+                            move |cx| {
+                                view_sbs.update(cx, |this, cx| {
+                                    this.config_diff_side_by_side = !this.config_diff_side_by_side;
+                                    cx.notify();
+                                });
+                            },
+                        )
+                        .into_any_element(),
+                    ),
+                    [toolbar_btn(&p, "diff-copy", Some("copy"), cx.t("connections", "copy"))
+                        .text_color(p.foreground)
+                        .on_click(move |_, _, cx| {
+                            let copied = cx.t("connections", "copied");
+                            copy_with_toast(&st_copy, rendered_copy.clone(), copied, cx);
+                        })
+                        .into_any_element()],
+                )
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(p.border.opacity(0.4)),
             ),
         )
     }

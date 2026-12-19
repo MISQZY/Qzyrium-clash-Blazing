@@ -1,6 +1,6 @@
 use super::{SettingsPageView, persist_proxy_settings, subpage_footer_bar, subpage_header};
 use crate::components::form::{
-    field_block, multiline_field, parse_string_list, setting_row, settings_select,
+    field_block, multiline_field, parse_string_list, setting_row, settings_select, warning_banner,
 };
 use crate::components::{page_spacing, render_switch_visual};
 use crate::i18n::ActiveI18n;
@@ -61,12 +61,13 @@ impl SettingsPageView {
                             .flex()
                             .flex_col()
                             .gap(px(14.0))
+                            .when(tun_en, |card| {
+                                card.child(warning_banner(&p, cx.t("networksettings", "sysProxyDisabledDueToTun")))
+                            })
                             .child(setting_row(
                                 &p,
                                 cx.t("networksettings", "systemProxy"),
-                                if tun_en { cx.t("networksettings","sysProxyDisabledDueToTun") } else {
-                                    cx.t_args("networksettings", "endpoint", &[("host", &host), ("port", &mixed_port.to_string())])
-                                },
+                                cx.t_args("networksettings", "endpoint", &[("host", &host), ("port", &mixed_port.to_string())]),
                                 div().id("sp-en-tog")
                                     .when(disabled, |el| el.opacity(0.5))
                                     .when(!disabled, |el| el.cursor_pointer().on_click(move |_, _, cx| {
