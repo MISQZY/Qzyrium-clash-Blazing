@@ -69,14 +69,93 @@ macro_rules! c_opt_str {
     };
 }
 
-/// # Safety
-/// The input must be null or point to a readable NUL-terminated UTF-8 string.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_convert_subscription(raw: *const c_char) -> *mut c_char {
-    c_catch_ptr!({
-        let s = c_req_str!(raw);
-        bridge_convert_subscription(s).ok()
-    })
+/// Declarative table macro generating `#[no_mangle] pub unsafe extern "C"` C-string shims.
+macro_rules! define_c_str_fns {
+    (@arg req, $arg:ident) => {
+        c_req_str!($arg)
+    };
+    (@arg opt, $arg:ident) => {
+        c_opt_str!($arg)
+    };
+    (@arg opt, $arg:ident, $default:expr) => {
+        c_opt_str!($arg, $default)
+    };
+    (@ret Result, $call:expr) => {
+        ($call).ok()
+    };
+    (@ret String, $call:expr) => {
+        Some($call)
+    };
+    ($(
+        $c_name:ident ( $( $mode:ident $arg:ident $(= $default:expr)? ),* $(,)? )
+            => $ret_kind:ident $bridge:ident ;
+    )*) => {
+        $(
+            /// # Safety
+            /// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
+            #[no_mangle]
+            pub unsafe extern "C" fn $c_name(
+                $( $arg: *const c_char ),*
+            ) -> *mut c_char {
+                c_catch_ptr!({
+                    $( let $arg = define_c_str_fns!(@arg $mode, $arg $(, $default)?); )*
+                    define_c_str_fns!(@ret $ret_kind, $bridge( $( $arg ),* ))
+                })
+            }
+        )*
+    };
+}
+
+define_c_str_fns! {
+    qzyrium_convert_subscription(req raw)
+        => Result bridge_convert_subscription;
+    qzyrium_build_config_with_settings(
+        req profile_yaml,
+        opt settings_json,
+        opt custom_rules_json = "[]",
+    ) => Result bridge_build_config_with_settings;
+    qzyrium_build_config_with_settings_result(
+        opt profile_yaml,
+        opt settings_json,
+        opt custom_rules_json = "[]",
+    ) => String bridge_build_config_with_settings_result;
+    qzyrium_parse_offline_proxies(
+        opt profile_yaml,
+        opt run_dir,
+        opt selected_json = "{}",
+    ) => String bridge_parse_offline_proxies;
+    qzyrium_parse_clash_deep_link(opt uri)
+        => String bridge_parse_clash_deep_link;
+    qzyrium_validate_rule(opt rule_type, opt payload)
+        => String bridge_validate_rule;
+    qzyrium_resolve_effective_rules(
+        opt base_rules_json = "[]",
+        opt custom_rules_json = "[]",
+    ) => String bridge_resolve_effective_rules;
+    qzyrium_resolve_effective_rules_checked(
+        opt base_rules_json = "[]",
+        opt custom_rules_json = "[]",
+    ) => String bridge_resolve_effective_rules_checked;
+    qzyrium_parse_base_rules_from_yaml(opt profile_yaml)
+        => String bridge_parse_base_rules_from_yaml;
+    qzyrium_merge_rule_overrides(
+        opt base_rules_json = "[]",
+        opt custom_rules_json = "[]",
+    ) => String bridge_merge_rule_overrides;
+    qzyrium_to_custom_rules(opt visual_rules_json = "[]")
+        => String bridge_to_custom_rules;
+    qzyrium_serialize_rules_to_yaml(opt visual_rules_json = "[]")
+        => String bridge_serialize_rules_to_yaml;
+    qzyrium_parse_yaml_to_visual_rules(
+        opt yaml_text,
+        opt base_rules_json = "[]",
+    ) => String bridge_parse_yaml_to_visual_rules;
+    qzyrium_collect_proxy_groups_from_yaml(opt profile_yaml)
+        => String bridge_collect_proxy_groups_from_yaml;
+    qzyrium_check_app_update(
+        opt target = "ios",
+        opt current_version = "0.0.0",
+    ) => String bridge_check_app_update;
 }
 
 /// # Safety
@@ -94,76 +173,6 @@ pub unsafe extern "C" fn qzyrium_build_config(
 }
 
 /// # Safety
-/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_build_config_with_settings(
-    profile_yaml: *const c_char,
-    settings_json: *const c_char,
-    custom_rules_json: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let yaml = c_req_str!(profile_yaml);
-        let settings = c_opt_str!(settings_json);
-        let rules = c_opt_str!(custom_rules_json, "[]");
-        bridge_build_config_with_settings(yaml, settings, rules).ok()
-    })
-}
-
-/// # Safety
-/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_parse_offline_proxies(
-    profile_yaml: *const c_char,
-    run_dir: *const c_char,
-    selected_json: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let yaml = c_opt_str!(profile_yaml);
-        let dir = c_opt_str!(run_dir);
-        let selected = c_opt_str!(selected_json, "{}");
-        Some(bridge_parse_offline_proxies(yaml, dir, selected))
-    })
-}
-
-/// # Safety
-/// The input must be null or point to a readable NUL-terminated UTF-8 string.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_parse_clash_deep_link(uri: *const c_char) -> *mut c_char {
-    c_catch_ptr!({
-        let uri_str = c_opt_str!(uri);
-        Some(bridge_parse_clash_deep_link(uri_str))
-    })
-}
-
-/// # Safety
-/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_validate_rule(
-    rule_type: *const c_char,
-    payload: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let rt = c_opt_str!(rule_type);
-        let pl = c_opt_str!(payload);
-        Some(bridge_validate_rule(rt, pl))
-    })
-}
-
-/// # Safety
-/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_resolve_effective_rules(
-    base_rules_json: *const c_char,
-    custom_rules_json: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let base = c_opt_str!(base_rules_json, "[]");
-        let custom = c_opt_str!(custom_rules_json, "[]");
-        Some(bridge_resolve_effective_rules(base, custom))
-    })
-}
-
-/// # Safety
 /// Pass null or an unchanged pointer returned by this library exactly once.
 #[no_mangle]
 pub unsafe extern "C" fn qzyrium_free_string(s: *mut c_char) {
@@ -177,126 +186,4 @@ pub unsafe extern "C" fn qzyrium_free_string(s: *mut c_char) {
 #[no_mangle]
 pub extern "C" fn qzyrium_core_version() -> *mut c_char {
     c_catch_ptr!({ Some(bridge_core_version().to_string()) })
-}
-
-/// # Safety
-/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_check_app_update(
-    target: *const c_char,
-    current_version: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let tgt = c_opt_str!(target, "ios");
-        let cur = c_opt_str!(current_version, "0.0.0");
-        Some(bridge_check_app_update(tgt, cur))
-    })
-}
-
-/// # Safety
-/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_build_config_with_settings_result(
-    profile_yaml: *const c_char,
-    settings_json: *const c_char,
-    custom_rules_json: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let yaml = c_opt_str!(profile_yaml);
-        let settings = c_opt_str!(settings_json);
-        let rules = c_opt_str!(custom_rules_json, "[]");
-        Some(bridge_build_config_with_settings_result(
-            yaml, settings, rules,
-        ))
-    })
-}
-
-/// # Safety
-/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_resolve_effective_rules_checked(
-    base_rules_json: *const c_char,
-    custom_rules_json: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let base = c_opt_str!(base_rules_json, "[]");
-        let custom = c_opt_str!(custom_rules_json, "[]");
-        Some(bridge_resolve_effective_rules_checked(base, custom))
-    })
-}
-
-/// # Safety
-/// The input must be null or point to a readable NUL-terminated UTF-8 string.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_parse_base_rules_from_yaml(
-    profile_yaml: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let yaml = c_opt_str!(profile_yaml);
-        Some(bridge_parse_base_rules_from_yaml(yaml))
-    })
-}
-
-/// # Safety
-/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_merge_rule_overrides(
-    base_rules_json: *const c_char,
-    custom_rules_json: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let base = c_opt_str!(base_rules_json, "[]");
-        let custom = c_opt_str!(custom_rules_json, "[]");
-        Some(bridge_merge_rule_overrides(base, custom))
-    })
-}
-
-/// # Safety
-/// The input must be null or point to a readable NUL-terminated UTF-8 string.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_to_custom_rules(
-    visual_rules_json: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let vis = c_opt_str!(visual_rules_json, "[]");
-        Some(bridge_to_custom_rules(vis))
-    })
-}
-
-/// # Safety
-/// The input must be null or point to a readable NUL-terminated UTF-8 string.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_serialize_rules_to_yaml(
-    visual_rules_json: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let vis = c_opt_str!(visual_rules_json, "[]");
-        Some(bridge_serialize_rules_to_yaml(vis))
-    })
-}
-
-/// # Safety
-/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_parse_yaml_to_visual_rules(
-    yaml_text: *const c_char,
-    base_rules_json: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let yaml = c_opt_str!(yaml_text);
-        let base = c_opt_str!(base_rules_json, "[]");
-        Some(bridge_parse_yaml_to_visual_rules(yaml, base))
-    })
-}
-
-/// # Safety
-/// The input must be null or point to a readable NUL-terminated UTF-8 string.
-#[no_mangle]
-pub unsafe extern "C" fn qzyrium_collect_proxy_groups_from_yaml(
-    profile_yaml: *const c_char,
-) -> *mut c_char {
-    c_catch_ptr!({
-        let yaml = c_opt_str!(profile_yaml);
-        Some(bridge_collect_proxy_groups_from_yaml(yaml))
-    })
 }

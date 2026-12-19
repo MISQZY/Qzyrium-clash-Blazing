@@ -17,14 +17,16 @@ use qzyrium_core::rule_editor::{
     parse_yaml_to_visual_rules, resolve_effective_rules, serialize_rules_to_yaml, to_custom_rules,
     validate_rule_payload, VisualRuleItem,
 };
-use qzyrium_core::updater::{check_app_update_isolated, AppReleaseTarget, AppUpdateStatus};
+use qzyrium_core::updater::{
+    check_app_update_isolated_with_options, AppReleaseTarget, AppUpdateStatus,
+};
 use qzyrium_core::{convert_subscription, ActiveConfigBuilder, CustomRuleItem};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 const SERIALIZATION_ERROR_JSON: &str = r#"{"ok":false,"error":"Serialization failed"}"#;
@@ -45,18 +47,24 @@ pub(crate) fn err_json(msg: impl AsRef<str>) -> String {
     .unwrap_or_else(|_| SERIALIZATION_ERROR_JSON.to_string())
 }
 
-macro_rules! parse_json_vec {
+macro_rules! parse_optional_json_vec {
     ($raw:expr, $label:expr) => {{
         let raw: &str = $raw;
         if raw.trim().is_empty() {
-            Vec::new()
+            Ok(Vec::new())
         } else {
-            match serde_json::from_str(raw) {
-                Ok(v) => v,
-                Err(e) => return err_json(format!("Invalid {} JSON: {e}", $label)),
-            }
+            serde_json::from_str(raw).map_err(|e| format!("Invalid {} JSON: {e}", $label))
         }
     }};
+}
+
+macro_rules! parse_json_vec {
+    ($raw:expr, $label:expr) => {
+        match parse_optional_json_vec!($raw, $label) {
+            Ok(v) => v,
+            Err(e) => return err_json(e),
+        }
+    };
 }
 
 pub fn checked_ports(mixed: i32, controller: i32) -> Option<(u16, u16)> {
@@ -85,28 +93,17 @@ pub fn bridge_build_config_with_settings(
     settings_json: &str,
     custom_rules_json: &str,
 ) -> Result<String, String> {
-    let settings: Value = if settings_json.trim().is_empty() {
-        qzyrium_core::settings::default_app_config_json()
+    let parsed: Value = if settings_json.trim().is_empty() {
+        Value::Object(Default::default())
     } else {
-        let parsed: Value = serde_json::from_str(settings_json)
-            .map_err(|e| format!("Invalid settings JSON: {e}"))?;
-        if !parsed.is_object() {
-            return Err("Invalid settings JSON: Settings must be an object".to_string());
-        }
-        let mut merged = qzyrium_core::settings::default_app_config_json();
-        qzyrium_core::settings::deep_merge(&mut merged, &parsed);
-        merged
+        serde_json::from_str(settings_json)
+            .map_err(|e| format!("Invalid settings JSON: {e}"))?
     };
-    qzyrium_core::settings::validate_settings_value(&settings)
+    let settings = qzyrium_core::settings::normalize_settings(&parsed)
         .map_err(|e| format!("Invalid settings: {e}"))?;
-    let custom_rules: Vec<CustomRuleItem> = if custom_rules_json.trim().is_empty() {
-        Vec::new()
-    } else {
-        serde_json::from_str(custom_rules_json)
-            .map_err(|e| format!("Invalid customRules JSON: {e}"))?
-    };
-    let builder = ActiveConfigBuilder::from_settings(settings);
-    builder
+    let custom_rules: Vec<CustomRuleItem> =
+        parse_optional_json_vec!(custom_rules_json, "customRules")?;
+    ActiveConfigBuilder::from_settings(settings)
         .render_with_rules(profile_yaml, &custom_rules)
         .map_err(|e| e.to_string())
 }
@@ -164,18 +161,26 @@ pub fn bridge_validate_rule(rule_type: &str, payload: &str) -> String {
     }
 }
 
+fn resolve_effective_rules_from_json(
+    base_rules_json: &str,
+    custom_rules_json: &str,
+    strict: bool,
+) -> Result<Vec<String>, String> {
+    let base_res: Result<Vec<String>, String> =
+        parse_optional_json_vec!(base_rules_json, "baseRules");
+    let custom_res: Result<Vec<CustomRuleItem>, String> =
+        parse_optional_json_vec!(custom_rules_json, "customRules");
+    let (base, custom) = if strict {
+        (base_res?, custom_res?)
+    } else {
+        (base_res.unwrap_or_default(), custom_res.unwrap_or_default())
+    };
+    Ok(resolve_effective_rules(&base, &custom))
+}
+
 pub fn bridge_resolve_effective_rules(base_rules_json: &str, custom_rules_json: &str) -> String {
-    let base: Vec<String> = if base_rules_json.trim().is_empty() {
-        Vec::new()
-    } else {
-        serde_json::from_str(base_rules_json).unwrap_or_default()
-    };
-    let custom: Vec<CustomRuleItem> = if custom_rules_json.trim().is_empty() {
-        Vec::new()
-    } else {
-        serde_json::from_str(custom_rules_json).unwrap_or_default()
-    };
-    let effective = resolve_effective_rules(&base, &custom);
+    let effective = resolve_effective_rules_from_json(base_rules_json, custom_rules_json, false)
+        .unwrap_or_default();
     serde_json::to_string(&effective).unwrap_or_else(|_| "[]".to_string())
 }
 
@@ -183,10 +188,10 @@ pub fn bridge_resolve_effective_rules_checked(
     base_rules_json: &str,
     custom_rules_json: &str,
 ) -> String {
-    let base: Vec<String> = parse_json_vec!(base_rules_json, "baseRules");
-    let custom: Vec<CustomRuleItem> = parse_json_vec!(custom_rules_json, "customRules");
-    let effective = resolve_effective_rules(&base, &custom);
-    ok_json("rules", json!(effective))
+    match resolve_effective_rules_from_json(base_rules_json, custom_rules_json, true) {
+        Ok(effective) => ok_json("rules", json!(effective)),
+        Err(err) => err_json(err),
+    }
 }
 
 pub fn bridge_parse_base_rules_from_yaml(profile_yaml: &str) -> String {
@@ -257,9 +262,19 @@ pub fn bridge_parse_mihomo_log_line(raw: &str) -> String {
     .unwrap_or_else(|_| r#"{"level":null,"message":"","parts":[]}"#.to_string())
 }
 
+fn parse_preferred_abis_csv(csv: &str) -> Vec<String> {
+    csv.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
 fn run_isolated_update_check(
     release_target: AppReleaseTarget,
     current_version: &str,
+    preferred_abis: Vec<String>,
+    fallback_proxy: Option<String>,
 ) -> Result<AppUpdateStatus, String> {
     let version = current_version.to_owned();
     let run = move || -> Result<AppUpdateStatus, String> {
@@ -270,7 +285,12 @@ fn run_isolated_update_check(
         rt.block_on(async move {
             match tokio::time::timeout(
                 Duration::from_secs(20),
-                check_app_update_isolated(release_target, &version),
+                check_app_update_isolated_with_options(
+                    release_target,
+                    &version,
+                    &preferred_abis,
+                    fallback_proxy.as_deref(),
+                ),
             )
             .await
             {
@@ -290,14 +310,24 @@ fn run_isolated_update_check(
     }
 }
 
-pub fn bridge_check_app_update(target: &str, current_version: &str) -> String {
+pub fn bridge_check_app_update_ex(
+    target: &str,
+    current_version: &str,
+    preferred_abis_csv: &str,
+    fallback_proxy: &str,
+) -> String {
     let release_target = match target.trim().to_ascii_lowercase().as_str() {
         "desktop" => AppReleaseTarget::Desktop,
         "android" => AppReleaseTarget::Android,
         "ios" => AppReleaseTarget::Ios,
         other => return err_json(format!("Unsupported update target: {other}")),
     };
-    match run_isolated_update_check(release_target, current_version) {
+    let preferred_abis = parse_preferred_abis_csv(preferred_abis_csv);
+    let proxy = {
+        let trimmed = fallback_proxy.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    match run_isolated_update_check(release_target, current_version, preferred_abis, proxy) {
         Ok(status) => serde_json::to_string(&json!({
             "ok": true,
             "currentVersion": status.current_version,
@@ -311,6 +341,10 @@ pub fn bridge_check_app_update(target: &str, current_version: &str) -> String {
         .unwrap_or_else(|_| SERIALIZATION_ERROR_JSON.to_string()),
         Err(e) => err_json(e),
     }
+}
+
+pub fn bridge_check_app_update(target: &str, current_version: &str) -> String {
+    bridge_check_app_update_ex(target, current_version, "", "")
 }
 
 type CachedServerMap = (u64, HashMap<String, (String, Option<String>)>);
@@ -449,6 +483,18 @@ fn parse_globe_chains(connections_json: &str) -> HashMap<Vec<String>, usize> {
     chain_counts
 }
 
+fn open_geoip_in_dir(run_dir: &str) -> Option<Arc<LocalGeoIp>> {
+    if run_dir.trim().is_empty() {
+        return None;
+    }
+    let base = Path::new(run_dir);
+    ["Country.mmdb", "country.mmdb"]
+        .into_iter()
+        .map(|name| base.join(name))
+        .find(|p| p.exists())
+        .map(|p| LocalGeoIp::open_cached(&p))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn bridge_resolve_globe_locations(
     profile_yaml: &str,
@@ -479,20 +525,7 @@ pub fn bridge_resolve_globe_locations(
         }
     }
 
-    let geoip = if run_dir.trim().is_empty() {
-        None
-    } else {
-        let base = Path::new(run_dir);
-        let p1 = base.join("Country.mmdb");
-        let p2 = base.join("country.mmdb");
-        if p1.exists() {
-            Some(LocalGeoIp::open_cached(&p1))
-        } else if p2.exists() {
-            Some(LocalGeoIp::open_cached(&p2))
-        } else {
-            None
-        }
-    };
+    let geoip = open_geoip_in_dir(run_dir);
 
     let server_map = cached_server_map(profile_yaml);
     let groups = parse_globe_groups(groups_json);
@@ -610,5 +643,33 @@ mod tests {
         assert_eq!(routes.len(), 1);
         assert_eq!(routes[0]["to"]["countryCode"], "DE");
         assert_eq!(routes[0]["delay"], 42);
+    }
+
+    #[test]
+    fn check_app_update_ex_parses_options_and_validates_target() {
+        assert_eq!(
+            parse_preferred_abis_csv(" arm64-v8a , , armeabi-v7a,x86_64 "),
+            vec!["arm64-v8a", "armeabi-v7a", "x86_64"]
+        );
+        assert!(parse_preferred_abis_csv(" , ").is_empty());
+
+        let ex_raw = bridge_check_app_update_ex(
+            "unsupported",
+            "0.2.0",
+            "arm64-v8a,armeabi-v7a",
+            "http://127.0.0.1:7895",
+        );
+        let ex_json: Value = serde_json::from_str(&ex_raw).unwrap();
+        assert_eq!(ex_json["ok"], false);
+        assert!(ex_json["error"]
+            .as_str()
+            .unwrap()
+            .contains("Unsupported update target: unsupported"));
+
+        // Legacy wrapper delegates cleanly to bridge_check_app_update_ex
+        assert_eq!(
+            bridge_check_app_update("unsupported", "0.2.0"),
+            ex_raw
+        );
     }
 }
