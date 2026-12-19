@@ -171,6 +171,10 @@ pub trait DesktopHooks: Send + Sync {
     fn is_elevated(&self) -> bool {
         false
     }
+    /// Returns true if TUN mode can be used (either elevated process or Windows TUN Service).
+    fn can_use_tun(&self) -> bool {
+        self.is_elevated()
+    }
     fn restart_as_admin(&self) -> Result<()> {
         Ok(())
     }

@@ -1,3 +1,4 @@
+use crate::hooks::CoreEpoch;
 use crate::hooks::DesktopBridgeHooks;
 #[cfg(windows)]
 use crate::win_sys;
@@ -12,7 +13,7 @@ use tracing::error;
 pub(crate) fn spawn_traffic_ws(
     tokio_handle: &tokio::runtime::Handle,
     api_client: &Arc<MihomoApiClient>,
-    mut core_epoch_rx: tokio::sync::watch::Receiver<Option<u64>>,
+    mut core_epoch_rx: tokio::sync::watch::Receiver<Option<CoreEpoch>>,
     traffic_tx: tokio::sync::mpsc::Sender<TrafficSample>,
 ) {
     let api = api_client.clone();
@@ -32,7 +33,20 @@ pub(crate) fn spawn_traffic_ws(
                     url.push_str(&format!("?token={}", urlencoding::encode(&sec)));
                 }
             }
-            if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&url).await {
+            let mut epoch_changed = false;
+            let connect_res = tokio::select! {
+                changed = core_epoch_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    epoch_changed = true;
+                    None
+                }
+                res = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(&url)) => {
+                    res.ok().and_then(|r| r.ok())
+                }
+            };
+            if let Some((mut ws, _)) = connect_res {
                 use futures_util::{SinkExt, StreamExt};
                 use tokio_tungstenite::tungstenite::Message;
                 backoff = Duration::from_secs(1);
@@ -42,6 +56,7 @@ pub(crate) fn spawn_traffic_ws(
                             if changed.is_err() {
                                 return;
                             }
+                            epoch_changed = true;
                             break;
                         }
                         frame = ws.next() => {
@@ -62,6 +77,10 @@ pub(crate) fn spawn_traffic_ws(
                         }
                     }
                 }
+            }
+            if epoch_changed {
+                backoff = Duration::from_secs(1);
+                continue;
             }
             tokio::select! {
                 changed = core_epoch_rx.changed() => {

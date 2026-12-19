@@ -187,6 +187,11 @@ impl MihomoSupervisor {
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
     }
 
+    pub fn low_memory_mode(&self) -> bool {
+        self.low_memory_mode
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn subscribe_running(&self) -> watch::Receiver<bool> {
         self.running_tx.subscribe()
     }
@@ -493,7 +498,7 @@ fn spawn_mihomo_pipe_reader<R: AsyncRead + Unpin + Send + 'static>(
     });
 }
 
-fn detect_log_level(line: &str) -> String {
+pub fn detect_log_level(line: &str) -> String {
     let lower = line.to_ascii_lowercase();
     if lower.contains("level=error")
         || lower.contains("level=fatal")

@@ -151,18 +151,6 @@ fn run_app() -> Result<()> {
     if let Err(e) = DesktopSysProxy::apply_manual(false, "127.0.0.1", 0, &[], Some(&data_dir)) {
         warn!("Previous proxy settings could not be restored: {e}");
     }
-    #[cfg(windows)]
-    if qzyrium_service::installer::is_service_running() {
-        tokio_rt.block_on(async {
-            if qzyrium_service::client::status()
-                .await
-                .is_ok_and(|st| st.core_running)
-            {
-                warn!("Stopping orphaned Qzyrium TUN Service core from previous session");
-                let _ = qzyrium_service::client::stop_core().await;
-            }
-        });
-    }
     let run_dir = data_dir.join("run");
     std::fs::create_dir_all(&run_dir)?;
     let config_path = run_dir.join("config.yaml");
@@ -198,18 +186,22 @@ fn run_app() -> Result<()> {
         .collect();
 
     let sidecar_bin = locate_sidecar_for_channel(&data_dir, &core_channel);
+    let active_binary_path = Arc::new(RwLock::new(sidecar_bin.clone()));
     let supervisor = Arc::new(MihomoSupervisor::with_binary(sidecar_bin));
     let api_client = Arc::new(MihomoApiClient::new(controller_port, secret));
     let pac_server = Arc::new(Mutex::new(None));
     let (core_only_tx, core_only_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let (core_epoch_tx, core_epoch_rx) = tokio::sync::watch::channel::<Option<u64>>(None);
+    let (core_epoch_tx, core_epoch_rx) =
+        tokio::sync::watch::channel::<Option<hooks::CoreEpoch>>(None);
     let using_service = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     let hooks = Arc::new(DesktopBridgeHooks {
         operation: Arc::new(Mutex::new(())),
         shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         using_service: using_service.clone(),
+        core_epoch_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         core_epoch_tx,
+        active_binary_path,
         data_dir: data_dir.clone(),
         settings: settings.clone(),
         profiles: profiles.clone(),
@@ -220,6 +212,30 @@ fn run_app() -> Result<()> {
         config_path,
         core_only_tx,
     });
+
+    // Stop any orphaned Qzyrium TUN Service core asynchronously without blocking UI startup,
+    // holding `hooks.operation` so autoConnect serializes cleanly behind this cleanup.
+    #[cfg(windows)]
+    if let Ok(startup_guard) = hooks.operation.clone().try_lock_owned() {
+        tokio_handle.spawn(async move {
+            let _guard = startup_guard;
+            let running = tokio::task::spawn_blocking(qzyrium_service::installer::is_service_running)
+                .await
+                .unwrap_or(false);
+            if running {
+                let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                    if qzyrium_service::client::status()
+                        .await
+                        .is_ok_and(|st| st.core_running)
+                    {
+                        warn!("Stopping orphaned Qzyrium TUN Service core from previous session");
+                        let _ = qzyrium_service::client::stop_core().await;
+                    }
+                })
+                .await;
+            }
+        });
+    }
 
     let services = Arc::new(CoreServices {
         app_version: env!("CARGO_PKG_VERSION").to_string(),

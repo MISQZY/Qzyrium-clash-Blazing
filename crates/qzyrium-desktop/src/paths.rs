@@ -65,6 +65,16 @@ pub(crate) fn locate_sidecar_for_channel(data_dir: &Path, channel: &str) -> Path
     if ch_core.exists() {
         return ch_core;
     }
+    // Only fall back to legacy `cores/mihomo` and bundled sidecar for the default stable channel.
+    // Non-stable channels (`alpha`, `prizrak`, `custom`, `local`) must report "not installed"
+    // consistently at both startup and runtime instead of silently booting bundled stable Mihomo.
+    let is_default_stable = matches!(
+        channel.trim().to_ascii_lowercase().as_str(),
+        "stable" | "release" | ""
+    );
+    if !is_default_stable {
+        return ch_core;
+    }
     let user_core = data_dir.join("cores").join(bin);
     if user_core.exists() {
         return user_core;
