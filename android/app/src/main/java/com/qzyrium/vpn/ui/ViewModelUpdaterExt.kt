@@ -18,7 +18,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
-import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -42,9 +41,6 @@ private val ALLOWED_UPDATE_HOSTS = setOf(
     "release-assets.githubusercontent.com",
     "github-releases.githubusercontent.com",
 )
-
-internal fun QzyriumViewModel.executeUpdateRequest(req: Request): Response =
-    NetworkClients.executeWithOptionalProxy(updateHttpClient, req, activeVpnMixedPort())
 
 internal fun QzyriumViewModel.performCheckAppUpdate(silent: Boolean) {
     if (_uiState.value.checkingAppUpdate) return

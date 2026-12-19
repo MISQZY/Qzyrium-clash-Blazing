@@ -82,10 +82,14 @@ class GeoDatabaseUpdaterTest {
         val smallResult = GeoDatabaseUpdater.updateWithFetcher(
             kind = GeoDatabaseKind.GEOIP,
             runDir = runDir,
-            fetcher = { _, _ -> SafeFetchResult.Ok(tinyPayload) },
+            fetcher = { _, destFile, _ ->
+                destFile.writeBytes(tinyPayload)
+                SafeFileFetchResult.Ok(tinyPayload.size.toLong())
+            },
         )
         assertTrue("Expected Error for undersized payload, got $smallResult", smallResult is GeoUpdateResult.Error)
         assertArrayEquals(existingBytes, File(runDir, "Country.mmdb").readBytes())
+        assertEquals(0, runDir.listFiles { _, name -> name.endsWith(".tmp") }.orEmpty().size)
 
         // Valid payload must be written atomically to both Country.mmdb and country.mmdb
         val validPayload = ByteArray(GeoDatabaseUpdater.MIN_GEO_FILE_BYTES + 2048) { idx ->
@@ -94,7 +98,10 @@ class GeoDatabaseUpdaterTest {
         val okResult = GeoDatabaseUpdater.updateWithFetcher(
             kind = GeoDatabaseKind.GEOIP,
             runDir = runDir,
-            fetcher = { _, _ -> SafeFetchResult.Ok(validPayload) },
+            fetcher = { _, destFile, _ ->
+                destFile.writeBytes(validPayload)
+                SafeFileFetchResult.Ok(validPayload.size.toLong())
+            },
         )
         assertTrue("Expected Success, got $okResult", okResult is GeoUpdateResult.Success)
         val success = okResult as GeoUpdateResult.Success
@@ -125,9 +132,9 @@ class GeoDatabaseUpdaterTest {
             kind = GeoDatabaseKind.GEOIP_DAT,
             runDir = runDir,
             proxyPort = 7895,
-            fetcher = { _, proxyPort ->
+            fetcher = { _, _, proxyPort ->
                 blockedCalls.add(proxyPort)
-                SafeFetchResult.BlockedByPolicy("Blocked private IP")
+                SafeFileFetchResult.BlockedByPolicy("Blocked private IP")
             },
         )
         assertTrue("Expected BlockedByPolicy, got $blockedResult", blockedResult is GeoUpdateResult.BlockedByPolicy)
@@ -141,9 +148,10 @@ class GeoDatabaseUpdaterTest {
             runDir = runDir,
             mirror = "http://127.0.0.1:8080/",
             proxyPort = 7895,
-            fetcher = { _, _ ->
+            fetcher = { _, destFile, _ ->
                 mirrorFetcherCalled = true
-                SafeFetchResult.Ok(validPayload)
+                destFile.writeBytes(validPayload)
+                SafeFileFetchResult.Ok(validPayload.size.toLong())
             },
         )
         assertTrue("Expected BlockedByPolicy for unsafe mirror, got $badMirrorResult", badMirrorResult is GeoUpdateResult.BlockedByPolicy)
@@ -155,12 +163,13 @@ class GeoDatabaseUpdaterTest {
             kind = GeoDatabaseKind.GEOSITE_DAT,
             runDir = runDir,
             proxyPort = 7895,
-            fetcher = { _, proxyPort ->
+            fetcher = { _, destFile, proxyPort ->
                 fallbackCalls.add(proxyPort)
                 if (proxyPort == null) {
-                    SafeFetchResult.NetworkError("Connection timed out")
+                    SafeFileFetchResult.NetworkError("Connection timed out")
                 } else {
-                    SafeFetchResult.Ok(validPayload)
+                    destFile.writeBytes(validPayload)
+                    SafeFileFetchResult.Ok(validPayload.size.toLong())
                 }
             },
         )
@@ -177,13 +186,14 @@ class GeoDatabaseUpdaterTest {
             kind = GeoDatabaseKind.GEOIP_DAT,
             runDir = runDir,
             proxyPort = null,
-            fetcher = { _, proxyPort ->
+            fetcher = { _, _, proxyPort ->
                 noProxyCalls.add(proxyPort)
-                SafeFetchResult.NetworkError("DNS failure")
+                SafeFileFetchResult.NetworkError("DNS failure")
             },
         )
         assertTrue("Expected Error when proxyPort is null, got $noProxyResult", noProxyResult is GeoUpdateResult.Error)
         assertEquals(listOf<Int?>(null), noProxyCalls)
+        assertEquals(0, runDir.listFiles { _, name -> name.endsWith(".tmp") }.orEmpty().size)
     }
 
     @Test(expected = CancellationException::class)
@@ -193,7 +203,7 @@ class GeoDatabaseUpdaterTest {
             kind = GeoDatabaseKind.GEOIP,
             runDir = runDir,
             proxyPort = 7895,
-            fetcher = { _, _ -> throw CancellationException("cancelled by caller") },
+            fetcher = { _, _, _ -> throw CancellationException("cancelled by caller") },
         )
         Unit
     }

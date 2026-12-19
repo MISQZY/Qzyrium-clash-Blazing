@@ -56,7 +56,6 @@ import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.SubscriptionUsage
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatBytes
-import com.qzyrium.vpn.data.isHttpUrl
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.ProfileAvatar
@@ -471,7 +470,7 @@ private fun ProfilesScreenContent(
 
     if (showAddDialog) {
         val emptyUrlMsg = tr("Введите URL подписки (https://...)", "Enter a subscription URL (https://...)")
-        val invalidUrlMsg = tr("URL подписки должен начинаться с http:// или https://", "Subscription URL must start with http:// or https://")
+        val invalidUrlMsg = tr("URL подписки должен начинаться с https://", "Subscription URL must start with https://")
         val emptyYamlMsg = tr("Вставьте YAML или ссылки узлов", "Paste YAML or proxy share links")
         val localDefaultName = tr("Локальный профиль", "Local Profile")
         QzyriumModalDialog(
@@ -487,7 +486,7 @@ private fun ProfilesScreenContent(
                     val trimmedUrl = urlInput.trim()
                     if (trimmedUrl.isBlank()) {
                         addDialogError = emptyUrlMsg
-                    } else if (!trimmedUrl.isHttpUrl()) {
+                    } else if (!trimmedUrl.startsWith("https://", ignoreCase = true)) {
                         addDialogError = invalidUrlMsg
                     } else {
                         onImportUrl(trimmedUrl, nameInput.trim().ifBlank { null }, sendHwid)
@@ -654,7 +653,7 @@ private fun ProfilesScreenContent(
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
                         }
                     }
-                    trimmed.isHttpUrl() -> {
+                    trimmed.startsWith("https://", ignoreCase = true) -> {
                         urlInput = trimmed
                         nameInput = ""
                         isLocalYamlMode = false

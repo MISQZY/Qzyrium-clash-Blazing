@@ -8,26 +8,40 @@ import android.os.Build
 import android.provider.Settings
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.SubscriptionMetadataDto
+import com.qzyrium.vpn.core.BackgroundImageManager
 import com.qzyrium.vpn.core.FileIoUtils
 import com.qzyrium.vpn.core.JsonFormats
+import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.core.ProfileLogoCache
+import com.qzyrium.vpn.core.SafeImageLoader
+import com.qzyrium.vpn.core.SsrfBlockedException
+import com.qzyrium.vpn.core.awaitResponse
+import com.qzyrium.vpn.core.runCatchingCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.RandomAccessFile
-import java.net.URI
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.nio.channels.FileLock
-import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 @Serializable
 private data class ProfileIndexStore(
@@ -55,16 +69,32 @@ class AppRepository(private val context: Context) {
         private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
         private const val MAX_SUBSCRIPTION_BYTES = 15L * 1024L * 1024L
         private const val MAX_BACKUP_BYTES = 20 * 1024 * 1024
+        private const val MAX_SUBSCRIPTION_REDIRECTS = 5
+        private const val MAX_SELECTED_GROUP_PROXIES = 100
+        private const val DEFAULT_USER_AGENT = "clash.meta/qzyrium"
+        private const val DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         private val storageLock = Any()
         private var storageLockDepth = 0
     }
 
+    private sealed class SubscriptionFetchOutcome {
+        data class Ok(val bodyBytes: ByteArray, val headersMap: Map<String, String>) : SubscriptionFetchOutcome()
+        data class BlockedByPolicy(val reason: String) : SubscriptionFetchOutcome()
+        data class NetworkError(val reason: String) : SubscriptionFetchOutcome()
+    }
+
     private val json get() = JsonFormats.Pretty
 
-    private val httpClient = NetworkClients.sharedHttpClient.newBuilder()
+    private val subscriptionBaseClient = NetworkClients.sharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val subscriptionDirectClient = subscriptionBaseClient.newBuilder()
+        .dns(SafeImageLoader.safeDns)
         .build()
 
     private val baseDir: File by lazy { File(context.filesDir, "qzyrium").apply { mkdirs() } }
@@ -200,12 +230,52 @@ class AppRepository(private val context: Context) {
         if (ctrl == mixed) {
             ctrl = if (mixed < 65535) mixed + 1 else mixed - 1
         }
+        val safeSelected = if (settings.selectedGroupProxies.size > MAX_SELECTED_GROUP_PROXIES) {
+            settings.selectedGroupProxies.entries
+                .take(MAX_SELECTED_GROUP_PROXIES)
+                .associate { it.key to it.value }
+        } else {
+            settings.selectedGroupProxies
+        }
+        val confinedBgPath = settings.customBackgroundPath
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { path ->
+                BackgroundImageManager.resolveConfinedBackgroundFile(context.applicationContext, path)?.absolutePath
+            }
         return settings.copy(
             mixedPort = mixed,
             controllerPort = ctrl,
             logLevel = sanitizeLogLevel(settings.logLevel),
+            userAgent = sanitizeUserAgent(settings.userAgent),
+            delayTestUrl = sanitizeDelayTestUrl(settings.delayTestUrl),
             delayTestTimeoutMs = settings.delayTestTimeoutMs.coerceIn(500, 30_000),
+            backgroundBlur = settings.backgroundBlur.coerceIn(0, MAX_BACKGROUND_BLUR),
+            selectedGroupProxies = safeSelected,
+            customBackgroundPath = confinedBgPath,
         )
+    }
+
+    private fun sanitizeAsciiHeaderValue(raw: String?, fallback: String, maxLen: Int): String {
+        val cleaned = raw.orEmpty()
+            .filter { ch -> ch.code in 0x20..0x7E }
+            .trim()
+            .take(maxLen)
+        return cleaned.ifEmpty { fallback }
+    }
+
+    private fun sanitizeUserAgent(raw: String): String =
+        sanitizeAsciiHeaderValue(raw, DEFAULT_USER_AGENT, 256)
+
+    private fun sanitizeDelayTestUrl(raw: String): String {
+        val trimmed = raw.trim()
+        val parsed = trimmed.toHttpUrlOrNull() ?: return DEFAULT_DELAY_TEST_URL
+        val schemeOk = parsed.scheme.equals("https", ignoreCase = true) ||
+            parsed.scheme.equals("http", ignoreCase = true)
+        if (!schemeOk) return DEFAULT_DELAY_TEST_URL
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return DEFAULT_DELAY_TEST_URL
+        if (SafeImageLoader.isBlockedHostSyntax(parsed.host)) return DEFAULT_DELAY_TEST_URL
+        return trimmed
     }
 
     fun loadProfiles(): Pair<String?, List<ProfileItem>> = withStorageLock {
@@ -306,11 +376,10 @@ class AppRepository(private val context: Context) {
         withStorageLock {
             val cleanedSettings = bundle.settings.let { s ->
                 val bgPath = s.customBackgroundPath?.trim()?.takeIf { it.isNotEmpty() }
-                if (bgPath != null && !File(bgPath).isFile) {
-                    s.copy(customBackgroundPath = null)
-                } else {
-                    s
+                val confined = bgPath?.let {
+                    BackgroundImageManager.resolveConfinedBackgroundFile(context.applicationContext, it)?.absolutePath
                 }
+                s.copy(customBackgroundPath = confined)
             }
             saveSettings(cleanedSettings)
             for ((id, yaml) in bundle.profileContents) {
@@ -336,7 +405,7 @@ class AppRepository(private val context: Context) {
         name: String,
         rawContent: String,
     ): Result<ProfileItem> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val converted = NativeCore.safeConvertSubscription(rawContent.trim())
             require(converted.isNotBlank()) { "Configuration content is empty" }
             val id = UUID.randomUUID().toString()
@@ -362,35 +431,253 @@ class AppRepository(private val context: Context) {
         existingId: String? = null,
         proxyPort: Int? = null,
     ): Result<ProfileItem> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val cleanUrl = url.trim()
-            require(cleanUrl.isHttpUrl()) {
-                "Subscription URL must start with http:// or https://"
+            val initialHttpUrl = cleanUrl.toHttpUrlOrNull()
+                ?: throw IllegalArgumentException("Invalid subscription URL")
+            require(initialHttpUrl.scheme.equals("https", ignoreCase = true)) {
+                "Subscription URL must start with https://"
             }
+            require(initialHttpUrl.username.isEmpty() && initialHttpUrl.password.isEmpty()) {
+                "Subscription URL must not contain embedded credentials"
+            }
+            require(!SafeImageLoader.isBlockedHostSyntax(initialHttpUrl.host)) {
+                "Blocked subscription host: ${initialHttpUrl.host}"
+            }
+
             val settings = loadSettings()
+            val ua = sanitizeUserAgent(settings.userAgent)
+            val validProxyPort = proxyPort?.takeIf { it in 1024..65535 }
+
+            val fetched = if (validProxyPort != null) {
+                val proxiedClient = NetworkClients.withLocalProxy(subscriptionBaseClient, validProxyPort)
+                when (
+                    val viaProxy = fetchSubscriptionSafe(
+                        client = proxiedClient,
+                        initialHttpUrl = initialHttpUrl,
+                        userAgent = ua,
+                        sendHwid = sendHwid,
+                        checkDnsLocally = false,
+                    )
+                ) {
+                    is SubscriptionFetchOutcome.Ok -> viaProxy
+                    is SubscriptionFetchOutcome.BlockedByPolicy -> error(viaProxy.reason)
+                    is SubscriptionFetchOutcome.NetworkError -> {
+                        when (
+                            val direct = fetchSubscriptionSafe(
+                                client = subscriptionDirectClient,
+                                initialHttpUrl = initialHttpUrl,
+                                userAgent = ua,
+                                sendHwid = sendHwid,
+                                checkDnsLocally = true,
+                            )
+                        ) {
+                            is SubscriptionFetchOutcome.Ok -> direct
+                            is SubscriptionFetchOutcome.BlockedByPolicy -> error(direct.reason)
+                            is SubscriptionFetchOutcome.NetworkError -> error(direct.reason)
+                        }
+                    }
+                }
+            } else {
+                when (
+                    val direct = fetchSubscriptionSafe(
+                        client = subscriptionDirectClient,
+                        initialHttpUrl = initialHttpUrl,
+                        userAgent = ua,
+                        sendHwid = sendHwid,
+                        checkDnsLocally = true,
+                    )
+                ) {
+                    is SubscriptionFetchOutcome.Ok -> direct
+                    is SubscriptionFetchOutcome.BlockedByPolicy -> error(direct.reason)
+                    is SubscriptionFetchOutcome.NetworkError -> error(direct.reason)
+                }
+            }
+
+            val raw = fetched.bodyBytes.toString(Charsets.UTF_8)
+            val converted = NativeCore.safeConvertSubscription(raw)
+            require(converted.isNotBlank()) { "Converted profile is empty" }
+
+            val headersMap = fetched.headersMap
+            val meta = NativeCore.safeParseSubscriptionMetadata(headersMap, raw)
+                ?: fallbackSubscriptionMetadata(headersMap)
+            val usage = meta.toSubscriptionUsage()
+            val headerTitle = meta.title?.trim()?.takeIf { it.isNotEmpty() }
+            val announcement = meta.announce?.trim()?.takeIf { it.isNotEmpty() }
+            val headerLogo = meta.profileLogo?.trim()?.takeIf { it.isValidLogoUrl() }
+                ?: (headersMap["profile-icon"] ?: headersMap["x-profile-icon"])?.takeIf { it.isValidLogoUrl() }
+                ?: extractYamlCommentLogo(raw)
+            val headerBackground = meta.profileBackground?.trim()?.takeIf { it.isValidLogoUrl() }
+
+            // Pre-fetch and cache the provider logo on disk (non-fatal if unavailable).
+            if (headerLogo != null) {
+                runCatchingCancellable {
+                    ProfileLogoCache.loadOrFetch(
+                        context = context,
+                        logoSource = headerLogo,
+                        forceRefresh = existingId != null,
+                        proxyPort = proxyPort,
+                    )
+                }
+            }
+
+            withStorageLock {
+                val (activeId, profiles) = loadProfiles()
+                val existing = existingId?.let { eid -> profiles.firstOrNull { it.id == eid } }
+                val id = existing?.id ?: UUID.randomUUID().toString()
+                val resolvedName = customName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: existing?.name
+                    ?: headerTitle
+                    ?: initialHttpUrl.host.takeIf { it.isNotBlank() }
+                    ?: "Subscription"
+
+                writeAtomic(profileYamlFile(id), converted)
+
+                val item = ProfileItem(
+                    id = id,
+                    name = resolvedName,
+                    url = cleanUrl,
+                    updatedAt = System.currentTimeMillis(),
+                    usage = usage,
+                    customRules = existing?.customRules ?: emptyList(),
+                    sendHwid = sendHwid,
+                    announcement = announcement,
+                    logo = headerLogo ?: existing?.logo,
+                    background = headerBackground ?: existing?.background,
+                )
+
+                val updatedList = if (existing != null) {
+                    profiles.map { if (it.id == id) item else it }
+                } else {
+                    profiles + item
+                }
+                saveIndexLocked(activeId ?: item.id, updatedList)
+                item
+            }
+        }
+    }
+
+    private suspend fun fetchSubscriptionSafe(
+        client: OkHttpClient,
+        initialHttpUrl: HttpUrl,
+        userAgent: String,
+        sendHwid: Boolean,
+        checkDnsLocally: Boolean,
+    ): SubscriptionFetchOutcome {
+        val initialOrigin = httpOrigin(initialHttpUrl)
+        val hwid = if (sendHwid) computeDeviceHwid(initialOrigin) else null
+        val verOs = if (sendHwid) sanitizeAsciiHeaderValue(Build.VERSION.RELEASE, "14", 32) else null
+        val deviceModel = if (sendHwid) {
+            sanitizeAsciiHeaderValue("${Build.MANUFACTURER} ${Build.MODEL}", "Android", 128)
+        } else {
+            null
+        }
+
+        var currentUrl = initialHttpUrl
+        for (hop in 0..MAX_SUBSCRIPTION_REDIRECTS) {
+            currentCoroutineContext().ensureActive()
+            if (!currentUrl.scheme.equals("https", ignoreCase = true)) {
+                return SubscriptionFetchOutcome.BlockedByPolicy("Subscription URL must use https://")
+            }
+            if (currentUrl.username.isNotEmpty() || currentUrl.password.isNotEmpty()) {
+                return SubscriptionFetchOutcome.BlockedByPolicy("Subscription URL must not contain embedded credentials")
+            }
+            val host = currentUrl.host
+            if (SafeImageLoader.isBlockedHostSyntax(host)) {
+                return SubscriptionFetchOutcome.BlockedByPolicy("Blocked subscription host: $host")
+            }
+
+            // Always run local DNS SSRF check on direct hops, and best-effort local DNS check on
+            // proxied hops (blocking resolved private/loopback IPs while tolerating UnknownHostException).
+            val cleanedHost = SafeImageLoader.normalizeHost(host).removePrefix("[").removeSuffix("]")
+            val addrs = try {
+                InetAddress.getAllByName(cleanedHost)
+            } catch (e: SsrfBlockedException) {
+                return SubscriptionFetchOutcome.BlockedByPolicy(e.message ?: "Blocked resolved address for $host")
+            } catch (e: UnknownHostException) {
+                if (checkDnsLocally) {
+                    return SubscriptionFetchOutcome.NetworkError(e.message ?: "DNS lookup failed")
+                }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (checkDnsLocally) {
+                    return SubscriptionFetchOutcome.NetworkError(e.message ?: "DNS lookup failed")
+                }
+                null
+            }
+            if (addrs != null) {
+                if (addrs.isEmpty() && checkDnsLocally) {
+                    return SubscriptionFetchOutcome.NetworkError("Empty DNS response for $host")
+                }
+                if (addrs.any { SafeImageLoader.isBlockedAddress(it) }) {
+                    return SubscriptionFetchOutcome.BlockedByPolicy("Blocked resolved address for $host")
+                }
+            }
+
             val reqBuilder = Request.Builder()
-                .url(cleanUrl)
-                .header("User-Agent", settings.userAgent.ifBlank { "clash.meta/qzyrium" })
+                .url(currentUrl)
+                .header("User-Agent", userAgent)
                 .header("Accept", "*/*")
 
-            if (sendHwid) {
-                reqBuilder.header("x-hwid", computeDeviceHwid())
+            // Send HWID & device metadata headers ONLY to the initial origin (strip on cross-origin redirect).
+            if (sendHwid && hwid != null && httpOrigin(currentUrl) == initialOrigin) {
+                reqBuilder.header("x-hwid", hwid)
                 reqBuilder.header("x-device-os", "Android")
-                reqBuilder.header("x-ver-os", Build.VERSION.RELEASE ?: "14")
-                reqBuilder.header("x-device-model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                if (verOs != null) reqBuilder.header("x-ver-os", verOs)
+                if (deviceModel != null) reqBuilder.header("x-device-model", deviceModel)
             }
 
-            NetworkClients.executeWithOptionalProxy(httpClient, reqBuilder.build(), proxyPort).use { resp ->
-                require(resp.isSuccessful) { "HTTP ${resp.code} while downloading subscription" }
-                val body = resp.body ?: error("Empty response body")
-                if (body.contentLength() > MAX_SUBSCRIPTION_BYTES) {
-                    error("Subscription exceeds 15 MiB limit")
-                }
-                val bodyBytes = FileIoUtils.readBytesBounded(body.byteStream(), MAX_SUBSCRIPTION_BYTES)
-                val raw = bodyBytes.toString(Charsets.UTF_8)
-                val converted = NativeCore.safeConvertSubscription(raw)
-                require(converted.isNotBlank()) { "Converted profile is empty" }
+            val response = try {
+                client.newCall(reqBuilder.build()).awaitResponse()
+            } catch (e: SsrfBlockedException) {
+                return SubscriptionFetchOutcome.BlockedByPolicy(e.message ?: "Blocked by DNS SSRF policy")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return SubscriptionFetchOutcome.NetworkError(e.message ?: "Network error")
+            }
 
+            var nextRedirect: HttpUrl? = null
+            val outcome: SubscriptionFetchOutcome? = response.use { resp ->
+                if (resp.code in REDIRECT_STATUS_CODES) {
+                    if (hop == MAX_SUBSCRIPTION_REDIRECTS) {
+                        return@use SubscriptionFetchOutcome.NetworkError("Too many redirects")
+                    }
+                    val location = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: return@use SubscriptionFetchOutcome.NetworkError("Missing redirect location")
+                    val resolved = currentUrl.resolve(location)
+                        ?: return@use SubscriptionFetchOutcome.BlockedByPolicy("Invalid redirect URL")
+                    if (!resolved.scheme.equals("https", ignoreCase = true)) {
+                        return@use SubscriptionFetchOutcome.BlockedByPolicy("Blocked HTTPS to HTTP redirect downgrade")
+                    }
+                    nextRedirect = resolved
+                    return@use null
+                }
+                if (!resp.isSuccessful) {
+                    return@use SubscriptionFetchOutcome.NetworkError("HTTP ${resp.code} while downloading subscription")
+                }
+                val body = resp.body
+                    ?: return@use SubscriptionFetchOutcome.NetworkError("Empty response body")
+                if (body.contentLength() > MAX_SUBSCRIPTION_BYTES) {
+                    return@use SubscriptionFetchOutcome.BlockedByPolicy("Subscription exceeds 15 MiB limit")
+                }
+                val bodyBytes = try {
+                    body.byteStream().use { input ->
+                        FileIoUtils.readBytesBounded(
+                            input = input,
+                            maxBytes = MAX_SUBSCRIPTION_BYTES,
+                            limitErrorMessage = { "Subscription exceeds 15 MiB limit" },
+                        )
+                    }
+                } catch (e: IllegalArgumentException) {
+                    return@use SubscriptionFetchOutcome.BlockedByPolicy(e.message ?: "Subscription exceeds 15 MiB limit")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    return@use SubscriptionFetchOutcome.NetworkError(e.message ?: "Failed reading subscription body")
+                }
                 val headersMap = buildMap {
                     for (i in 0 until resp.headers.size) {
                         val name = resp.headers.name(i).lowercase(Locale.US)
@@ -400,62 +687,22 @@ class AppRepository(private val context: Context) {
                         }
                     }
                 }
-                val meta = NativeCore.safeParseSubscriptionMetadata(headersMap, raw)
-                    ?: fallbackSubscriptionMetadata(headersMap)
-                val usage = meta.toSubscriptionUsage()
-                val headerTitle = meta.title?.trim()?.takeIf { it.isNotEmpty() }
-                val announcement = meta.announce?.trim()?.takeIf { it.isNotEmpty() }
-                val headerLogo = meta.profileLogo?.trim()?.takeIf { it.isValidLogoUrl() }
-                    ?: (headersMap["profile-icon"] ?: headersMap["x-profile-icon"])?.takeIf { it.isValidLogoUrl() }
-                    ?: extractYamlCommentLogo(raw)
-                val headerBackground = meta.profileBackground?.trim()?.takeIf { it.isValidLogoUrl() }
-
-                // Pre-fetch and cache the provider logo on disk (non-fatal if unavailable).
-                if (headerLogo != null) {
-                    runCatching {
-                        ProfileLogoCache.loadOrFetch(
-                            context = context,
-                            logoSource = headerLogo,
-                            forceRefresh = existingId != null,
-                            proxyPort = proxyPort,
-                        )
-                    }
-                }
-
-                withStorageLock {
-                    val (activeId, profiles) = loadProfiles()
-                    val existing = existingId?.let { eid -> profiles.firstOrNull { it.id == eid } }
-                    val id = existing?.id ?: UUID.randomUUID().toString()
-                    val resolvedName = customName?.trim()?.takeIf { it.isNotBlank() }
-                        ?: existing?.name
-                        ?: headerTitle
-                        ?: runCatching { URI(cleanUrl).host }.getOrNull()
-                        ?: "Subscription"
-
-                    writeAtomic(profileYamlFile(id), converted)
-
-                    val item = ProfileItem(
-                        id = id,
-                        name = resolvedName,
-                        url = cleanUrl,
-                        updatedAt = System.currentTimeMillis(),
-                        usage = usage,
-                        customRules = existing?.customRules ?: emptyList(),
-                        sendHwid = sendHwid,
-                        announcement = announcement,
-                        logo = headerLogo ?: existing?.logo,
-                        background = headerBackground ?: existing?.background,
-                    )
-
-                    val updatedList = if (existing != null) {
-                        profiles.map { if (it.id == id) item else it }
-                    } else {
-                        profiles + item
-                    }
-                    saveIndexLocked(activeId ?: item.id, updatedList)
-                    item
-                }
+                SubscriptionFetchOutcome.Ok(bodyBytes, headersMap)
             }
+            if (outcome != null) return outcome
+            currentUrl = nextRedirect ?: return SubscriptionFetchOutcome.NetworkError("Missing redirect target")
+        }
+        return SubscriptionFetchOutcome.NetworkError("Too many redirects")
+    }
+
+    private fun httpOrigin(url: HttpUrl): String {
+        val scheme = url.scheme.lowercase(Locale.US)
+        val host = url.host.lowercase(Locale.US)
+        val defaultPort = HttpUrl.defaultPort(scheme)
+        return if (url.port != defaultPort) {
+            "$scheme://$host:${url.port}"
+        } else {
+            "$scheme://$host"
         }
     }
 
@@ -480,17 +727,19 @@ class AppRepository(private val context: Context) {
     }
 
     @SuppressLint("HardwareIds")
-    private fun computeDeviceHwid(): String {
+    private fun computeDeviceHwid(origin: String): String {
         val androidId = runCatching {
             Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
         }.getOrNull().orEmpty()
-        val seed = "qzyrium-android:$androidId:${Build.BOARD}:${Build.MODEL}"
-        val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray())
-        return digest.take(16).joinToString("") { "%02x".format(it) }
+        val keySeed = "qzyrium-android:$androidId:${Build.BOARD}:${Build.MODEL}"
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(keySeed.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        val digest = mac.doFinal(origin.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(Locale.US, it) }
     }
 
     private fun String.isValidLogoUrl(): Boolean =
-        isHttpUrl() || startsWith("data:image/", ignoreCase = true)
+        SafeImageLoader.isValidHttpsExternalUrl(this) || startsWith("data:image/", ignoreCase = true)
 
     private fun SubscriptionMetadataDto.toSubscriptionUsage(): SubscriptionUsage? {
         val up = (upload ?: 0L).coerceAtLeast(0L)

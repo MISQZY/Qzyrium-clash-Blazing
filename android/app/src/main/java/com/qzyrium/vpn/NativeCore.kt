@@ -5,6 +5,7 @@ import android.util.Log
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.core.NetworkClients
+import com.qzyrium.vpn.core.SafeImageLoader
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.ConnectionEntry
 import com.qzyrium.vpn.data.CustomRuleItem
@@ -15,7 +16,6 @@ import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VisualRuleItem
-import com.qzyrium.vpn.data.isHttpUrl
 import com.qzyrium.vpn.data.sanitizeLogLevel
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.util.Locale
 
 /**
  * JNI bridge to `crates/qzyrium-mobile` (`libqzyrium_mobile.so`).
@@ -32,6 +33,14 @@ class NativeCore {
     companion object {
         private const val TAG = "NativeCore"
         private val json get() = JsonFormats.Default
+
+        private val ALLOWED_DEEP_LINK_SCHEMES = setOf(
+            "clash",
+            "clash-meta",
+            "clashmeta",
+            "qzyrium",
+            "mihomo",
+        )
 
         private val TOP_LEVEL_OVERRIDE_KEYS = setOf(
             "mixed-port",
@@ -52,6 +61,7 @@ class NativeCore {
             "external-ui-name",
             "external-ui-url",
             "secret",
+            "authentication",
             "ipv6",
             "tun",
             "listeners",
@@ -491,27 +501,39 @@ class NativeCore {
 
         fun safeParseDeepLink(rawUri: String): Pair<String, String?>? {
             if (isLoaded) {
-                runCatching { parseClashDeepLink(rawUri) }.getOrNull()?.let { res ->
-                    runCatching {
-                        val obj = json.decodeFromString<JsonObject>(res)
-                        if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                            val url = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                            if (url != null) {
-                                val name = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                                return url to name
-                            }
-                        }
-                    }
+                val nativeRes = try {
+                    parseClashDeepLink(rawUri)
+                } catch (_: UnsatisfiedLinkError) {
+                    return fallbackParseDeepLink(rawUri)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "parseClashDeepLink failed: ${t.message}")
+                    return null
                 }
+                if (nativeRes.isNullOrBlank()) return null
+                val obj = runCatching { json.decodeFromString<JsonObject>(nativeRes) }.getOrNull()
+                    ?: return null
+                if (obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                    return null
+                }
+                val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                    ?: return null
+                if (!SafeImageLoader.isValidHttpsExternalUrl(url)) return null
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                return url to name
             }
-            return runCatching {
-                val parsed = Uri.parse(rawUri)
-                val url = parsed.getQueryParameter("url") ?: return null
-                if (!url.isHttpUrl()) return null
-                val name = parsed.getQueryParameter("name")?.takeIf { it.isNotBlank() }
-                url to name
-            }.getOrNull()
+            return fallbackParseDeepLink(rawUri)
         }
+
+        private fun fallbackParseDeepLink(rawUri: String): Pair<String, String?>? = runCatching {
+            val parsed = Uri.parse(rawUri.trim())
+            val scheme = parsed.scheme?.lowercase(Locale.US) ?: return null
+            if (scheme !in ALLOWED_DEEP_LINK_SCHEMES) return null
+            if (!parsed.userInfo.isNullOrEmpty()) return null
+            val url = parsed.getQueryParameter("url")?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            if (!SafeImageLoader.isValidHttpsExternalUrl(url)) return null
+            val name = parsed.getQueryParameter("name")?.trim()?.takeIf { it.isNotBlank() }
+            url to name
+        }.getOrNull()
 
         fun safeValidateRule(ruleType: String, payload: String): Pair<Boolean, String?> {
             if (isLoaded) {
@@ -858,17 +880,25 @@ class NativeCore {
                 key.startsWith("external-ui")
         }
 
-        private fun buildFallbackConfig(
+        internal fun buildFallbackConfig(
             profileYaml: String,
             mixedPort: Int,
             controllerPort: Int,
             logLevel: String = "info",
         ): String {
+            val normalizedYaml = profileYaml.trimStart('\uFEFF')
+            val firstContentLine = normalizedYaml.lineSequence()
+                .map { it.trimStart('\uFEFF').trim() }
+                .firstOrNull { it.isNotEmpty() && !it.startsWith("#") && it != "---" }
+            if (firstContentLine != null && firstContentLine.startsWith("{")) {
+                throw IllegalArgumentException("Flow/JSON root YAML mappings are not supported in fallback config builder")
+            }
             // Strip conflicting and security-sensitive top-level keys (including their indented child blocks)
             // from the source YAML so our port/controller/secret/TUN settings always take precedence.
             val cleanedLines = mutableListOf<String>()
             var skippingBlock = false
-            for (line in profileYaml.lineSequence()) {
+            for (rawLine in normalizedYaml.lineSequence()) {
+                val line = rawLine.trimStart('\uFEFF')
                 if (line.isBlank() || line.trimStart().startsWith("#")) {
                     if (!skippingBlock) cleanedLines.add(line)
                     continue
@@ -879,7 +909,12 @@ class NativeCore {
                 }
                 val colonIdx = line.indexOf(':')
                 if (colonIdx > 0) {
-                    val key = line.substring(0, colonIdx).trim().trim('"', '\'').lowercase()
+                    val key = line.substring(0, colonIdx)
+                        .trimStart('\uFEFF')
+                        .trim()
+                        .trim('"', '\'')
+                        .trimStart('\uFEFF')
+                        .lowercase(Locale.US)
                     if (shouldStripTopLevelKey(key)) {
                         skippingBlock = true
                         continue

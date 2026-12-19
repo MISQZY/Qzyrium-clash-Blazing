@@ -63,6 +63,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".TileAutoConnectActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Dynamic Launcher Icon Aliases (Dark default, Light, Mono Dark/Light, Sapphire, Amethyst, Crimson) -->
         <activity-alias
             android:name=".LauncherDefault"

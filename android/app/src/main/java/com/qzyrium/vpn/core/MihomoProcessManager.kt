@@ -8,7 +8,9 @@ import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.sanitizeLogLevel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.add
@@ -20,6 +22,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
@@ -114,6 +117,7 @@ class MihomoProcessManager(private val context: Context) {
     }
 
     private val lock = Any()
+    private val stopGen = AtomicLong(0L)
 
     @Volatile
     private var process: Process? = null
@@ -156,8 +160,14 @@ class MihomoProcessManager(private val context: Context) {
         onLogLine: (level: String, message: String) -> Unit,
         onUnexpectedExit: ((exitCode: Int) -> Unit)? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            stop()
+        runCatchingCancellable {
+            coroutineContext.ensureActive()
+            val startGen = stopGen.get()
+            stopInternal(gracefulTimeoutMs = 250L, bumpStopGen = false)
+            coroutineContext.ensureActive()
+            if (stopGen.get() != startGen) {
+                throw CancellationException("Mihomo start superseded by stop()")
+            }
             runDir.mkdirs()
             installBundledGeoAssets(runDir)
 
@@ -206,6 +216,10 @@ class MihomoProcessManager(private val context: Context) {
             env["MALLOC_ARENA_MAX"] = "2"
 
             val spawned = synchronized(lock) {
+                coroutineContext.ensureActive()
+                if (stopGen.get() != startGen) {
+                    throw CancellationException("Mihomo start superseded by stop()")
+                }
                 val p = pb.start()
                 runCatching { p.outputStream.close() }
                 val pid = extractPid(p)
@@ -257,8 +271,13 @@ class MihomoProcessManager(private val context: Context) {
     }
 
     /** Stops Mihomo; pass `gracefulTimeoutMs = 0L` for non-blocking main-thread teardown. */
-    fun stop(gracefulTimeoutMs: Long = 250L) {
+    fun stop(gracefulTimeoutMs: Long = 250L) = stopInternal(gracefulTimeoutMs, bumpStopGen = true)
+
+    private fun stopInternal(gracefulTimeoutMs: Long, bumpStopGen: Boolean) {
         val (current, pid, pidFile) = synchronized(lock) {
+            if (bumpStopGen) {
+                stopGen.incrementAndGet()
+            }
             val p = process
             val pPid = processPid
             val pf = pidFileRef

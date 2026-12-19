@@ -11,6 +11,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.qzyrium.vpn.MainActivity
 import com.qzyrium.vpn.R
+import com.qzyrium.vpn.TileAutoConnectActivity
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.isActive
@@ -20,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Android Quick Settings Tile for one-tap VPN connect/disconnect.
@@ -38,6 +40,7 @@ class QzyriumTileService : TileService() {
     }
 
     private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val clickInFlight = AtomicBoolean(false)
 
     override fun onStartListening() {
         super.onStartListening()
@@ -59,39 +62,50 @@ class QzyriumTileService : TileService() {
     }
 
     private fun handleTileClick() {
+        if (!clickInFlight.compareAndSet(false, true)) return
         val state = QzyriumVpnService.snapshot.value.state
         if (state.isActive) {
-            QzyriumVpnService.stopVpn(applicationContext)
-            syncTileState()
+            try {
+                QzyriumVpnService.stopVpn(applicationContext)
+                syncTileState()
+            } finally {
+                clickInFlight.set(false)
+            }
             return
         }
 
         tileScope.launch {
-            val (settings, hasProfile) = withContext(Dispatchers.IO) {
-                val repo = AppRepository(applicationContext)
-                repo.loadSettings() to (repo.getActiveProfileWithYaml() != null)
-            }
-            val needsVpnPermission = settings.enableTun && VpnService.prepare(applicationContext) != null
-
-            if (!hasProfile || needsVpnPermission) {
-                openMainActivity(autoConnect = hasProfile)
-            } else {
-                val started = QzyriumVpnService.startVpn(applicationContext)
-                if (!started) {
-                    openMainActivity(autoConnect = true)
-                } else {
-                    syncTileState()
+            try {
+                val (settings, hasProfile) = withContext(Dispatchers.IO) {
+                    val repo = AppRepository(applicationContext)
+                    repo.loadSettings() to (repo.getActiveProfileWithYaml() != null)
                 }
+                val needsVpnPermission = settings.enableTun && VpnService.prepare(applicationContext) != null
+
+                if (!hasProfile || needsVpnPermission) {
+                    openMainActivity(autoConnect = hasProfile)
+                } else {
+                    val started = QzyriumVpnService.startVpn(applicationContext)
+                    if (!started) {
+                        openMainActivity(autoConnect = true)
+                    } else {
+                        syncTileState()
+                    }
+                }
+            } finally {
+                clickInFlight.set(false)
             }
         }
     }
 
     private fun openMainActivity(autoConnect: Boolean) {
-        val launch = Intent(applicationContext, MainActivity::class.java).apply {
+        val targetClass = if (autoConnect) {
+            TileAutoConnectActivity::class.java
+        } else {
+            MainActivity::class.java
+        }
+        val launch = Intent(applicationContext, targetClass).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (autoConnect) {
-                putExtra(MainActivity.EXTRA_AUTO_CONNECT, true)
-            }
         }
         if (isLocked) {
             unlockAndRun { launchMainActivity(launch) }

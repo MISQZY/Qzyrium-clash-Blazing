@@ -82,13 +82,13 @@ internal class VpnTrafficMonitor(
     }
 
     fun open() {
+        val prev: WebSocket?
         synchronized(trafficSocketLock) {
             if (!isUiActive()) return
             trafficReconnectJob?.cancel()
             trafficReconnectJob = null
-            val prev = trafficSocket
+            prev = trafficSocket
             trafficSocket = null
-            prev?.close(1000, "Reopening")
             trafficSocket = apiClient.openTrafficStream(
                 onSample = { ws: WebSocket, sample: TrafficSample ->
                     if (ws !== trafficSocket) return@openTrafficStream
@@ -109,9 +109,10 @@ internal class VpnTrafficMonitor(
                 },
                 onClosed = { ws ->
                     // Ignore callbacks from superseded/closed sockets so reopening never causes a reconnect storm.
-                    if (ws !== trafficSocket) return@openTrafficStream
-                    if (isUiActive() && isCoreConnected()) {
-                        synchronized(trafficSocketLock) {
+                    synchronized(trafficSocketLock) {
+                        if (ws !== trafficSocket) return@openTrafficStream
+                        trafficSocket = null
+                        if (isUiActive() && isCoreConnected()) {
                             trafficReconnectJob?.cancel()
                             trafficReconnectJob = scope.launch {
                                 delay(2000L)
@@ -124,5 +125,6 @@ internal class VpnTrafficMonitor(
                 },
             )
         }
+        prev?.close(1000, "Reopening")
     }
 }

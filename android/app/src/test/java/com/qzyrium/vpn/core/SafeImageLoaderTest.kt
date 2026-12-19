@@ -1,5 +1,6 @@
 package com.qzyrium.vpn.core
 
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -7,12 +8,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.Base64
 
 class SafeImageLoaderTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     private val dummyClient = OkHttpClient.Builder()
         .followRedirects(false)
@@ -63,6 +69,11 @@ class SafeImageLoaderTest {
             "192.0.2.1",
             "192.168.0.1",
             "192.168.1.254",
+            "198.18.0.1",
+            "198.18.0.2",
+            "198.19.255.254",
+            "198.51.100.1",
+            "203.0.113.1",
             "224.0.0.1",
             "240.0.0.1",
             "255.255.255.255",
@@ -118,6 +129,11 @@ class SafeImageLoaderTest {
             "::ffff:100.64.0.1",
             "::ffff:169.254.169.254",
             "::ffff:7f00:1",
+            "64:ff9b::127.0.0.1",
+            "[64:ff9b::127.0.0.1]",
+            "64:ff9b::198.18.0.1",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::7f00:1",
         )
         for (ip in blockedIpv6) {
             assertTrue("Expected blocked IPv6: $ip", SafeImageLoader.isBlockedHostSyntax(ip))
@@ -168,7 +184,7 @@ class SafeImageLoaderTest {
     }
 
     @Test
-    fun fetchHttpsResultDistinguishesPolicyBlockFromNetworkError() {
+    fun fetchHttpsResultDistinguishesPolicyBlockFromNetworkError() = runBlocking {
         // 1. Plain HTTP -> BlockedByPolicy
         val httpRes = SafeImageLoader.fetchHttpsResult(
             client = dummyClient,
@@ -187,7 +203,35 @@ class SafeImageLoaderTest {
         )
         assertTrue("Expected BlockedByPolicy for localhost.", localhostRes is SafeFetchResult.BlockedByPolicy)
 
-        // 3. Hex IP literal -> BlockedByPolicy
+        // 3. Embedded credentials -> BlockedByPolicy
+        val credsRes = SafeImageLoader.fetchHttpsResult(
+            client = dummyClient,
+            initialUrl = "https://user:pass@example.com/logo.png",
+            maxBytes = 1024,
+            checkDnsLocally = true,
+        )
+        assertTrue("Expected BlockedByPolicy for embedded credentials", credsRes is SafeFetchResult.BlockedByPolicy)
+        assertFalse(SafeImageLoader.isValidHttpsExternalUrl("https://user:pass@example.com/logo.png"))
+
+        // 4. Qzyrium TUN/mapdns range 198.18.0.0/15 -> BlockedByPolicy
+        val tunRes = SafeImageLoader.fetchHttpsResult(
+            client = dummyClient,
+            initialUrl = "https://198.18.0.1/logo.png",
+            maxBytes = 1024,
+            checkDnsLocally = false,
+        )
+        assertTrue("Expected BlockedByPolicy for 198.18.0.1", tunRes is SafeFetchResult.BlockedByPolicy)
+
+        // 5. NAT64 embedded loopback 64:ff9b::127.0.0.1 -> BlockedByPolicy
+        val nat64Res = SafeImageLoader.fetchHttpsResult(
+            client = dummyClient,
+            initialUrl = "https://[64:ff9b::127.0.0.1]/logo.png",
+            maxBytes = 1024,
+            checkDnsLocally = false,
+        )
+        assertTrue("Expected BlockedByPolicy for NAT64 64:ff9b::127.0.0.1", nat64Res is SafeFetchResult.BlockedByPolicy)
+
+        // 6. Hex IP literal -> BlockedByPolicy
         val hexRes = SafeImageLoader.fetchHttpsResult(
             client = dummyClient,
             initialUrl = "https://0x7f000001/logo.png",
@@ -196,7 +240,7 @@ class SafeImageLoaderTest {
         )
         assertTrue("Expected BlockedByPolicy for hex IP", hexRes is SafeFetchResult.BlockedByPolicy)
 
-        // 4. Public-looking hostname resolving to private/loopback IP (DNS rebinding / nip.io) -> BlockedByPolicy
+        // 7. Public-looking hostname resolving to private/loopback IP (DNS rebinding / nip.io) -> BlockedByPolicy
         val dnsPrivateRes = SafeImageLoader.fetchHttpsResult(
             client = dummyClient,
             initialUrl = "https://127.0.0.1.nip.io/logo.png",
@@ -209,7 +253,7 @@ class SafeImageLoaderTest {
             dnsPrivateRes is SafeFetchResult.BlockedByPolicy,
         )
 
-        // 5. Mixed public + private DNS answer -> BlockedByPolicy
+        // 8. Mixed public + private DNS answer -> BlockedByPolicy
         val dnsMixedRes = SafeImageLoader.fetchHttpsResult(
             client = dummyClient,
             initialUrl = "https://dual.example.com/logo.png",
@@ -227,7 +271,7 @@ class SafeImageLoaderTest {
             dnsMixedRes is SafeFetchResult.BlockedByPolicy,
         )
 
-        // 6. Transient DNS failure (UnknownHostException) -> NetworkError (eligible for proxy fallback)
+        // 9. Transient DNS failure (UnknownHostException) -> NetworkError (eligible for proxy fallback)
         val dnsOfflineRes = SafeImageLoader.fetchHttpsResult(
             client = dummyClient,
             initialUrl = "https://cdn.example.com/logo.png",
@@ -239,18 +283,42 @@ class SafeImageLoaderTest {
             "Expected NetworkError on transient DNS failure, got $dnsOfflineRes",
             dnsOfflineRes is SafeFetchResult.NetworkError,
         )
+
+        // 10. fetchHttpsToFile enforces the same SSRF/credential policy without creating destination file
+        val destFile = tempFolder.newFolder("dl").resolve("out.dat")
+        val filePolicyRes = SafeImageLoader.fetchHttpsToFile(
+            client = dummyClient,
+            initialUrl = "https://user:pass@example.com/file.dat",
+            destFile = destFile,
+            maxBytes = 1024L,
+            checkDnsLocally = true,
+        )
+        assertTrue("Expected BlockedByPolicy from fetchHttpsToFile", filePolicyRes is SafeFileFetchResult.BlockedByPolicy)
+        assertFalse(destFile.exists())
     }
 
     @Test
-    fun isBlockedAddressCoversIpv4MappedIpv6() {
+    fun isBlockedAddressCoversIpv4MappedAndNat64Ipv6() {
         val mappedPrivate = InetAddress.getByAddress(
             byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 100, 64, 1, 2),
         )
         val mappedPublic = InetAddress.getByAddress(
             byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, 1, 1, 1, 1),
         )
+        val nat64Loopback = InetAddress.getByAddress(
+            byteArrayOf(0x00, 0x64, 0xFF.toByte(), 0x9B.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 1),
+        )
+        val nat64Tun = InetAddress.getByAddress(
+            byteArrayOf(0x00, 0x64, 0xFF.toByte(), 0x9B.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 198.toByte(), 18, 0, 1),
+        )
+        val nat64Public = InetAddress.getByAddress(
+            byteArrayOf(0x00, 0x64, 0xFF.toByte(), 0x9B.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 8, 8, 8, 8),
+        )
         assertTrue(SafeImageLoader.isBlockedAddress(mappedPrivate))
         assertFalse(SafeImageLoader.isBlockedAddress(mappedPublic))
+        assertTrue(SafeImageLoader.isBlockedAddress(nat64Loopback))
+        assertTrue(SafeImageLoader.isBlockedAddress(nat64Tun))
+        assertFalse(SafeImageLoader.isBlockedAddress(nat64Public))
         assertEquals(32, SafeImageLoader.sha256CacheKey("https://example.com/a.png").length)
     }
 }

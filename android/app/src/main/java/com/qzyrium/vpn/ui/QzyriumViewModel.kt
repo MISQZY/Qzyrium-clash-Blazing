@@ -58,7 +58,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 data class QzyriumUiState(
@@ -141,12 +140,6 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal val cachePrefs: SharedPreferences by lazy {
         getApplication<Application>().getSharedPreferences(PREFS_CACHE_NAME, Context.MODE_PRIVATE)
     }
-
-    internal val updateHttpClient = NetworkClients.sharedHttpClient.newBuilder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
-        .build()
 
     internal val _uiState = MutableStateFlow(QzyriumUiState())
     val uiState: StateFlow<QzyriumUiState> = _uiState.asStateFlow()

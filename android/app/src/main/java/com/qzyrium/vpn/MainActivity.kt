@@ -1,6 +1,7 @@
 package com.qzyrium.vpn
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -32,13 +33,24 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : ComponentActivity() {
 
     companion object {
-        const val EXTRA_AUTO_CONNECT = "com.qzyrium.vpn.AUTO_CONNECT"
+        private const val EXTRA_INTERNAL_AUTO_CONNECT_TOKEN = "com.qzyrium.vpn.INTERNAL_AUTO_CONNECT_TOKEN"
         private const val MAX_BACKUP_IMPORT_BYTES = 20 * 1024 * 1024
         private const val MAX_THEME_IMPORT_BYTES = 256 * 1024
+        private val pendingAutoConnectToken = AtomicReference<String?>(null)
+
+        internal fun createInternalAutoConnectIntent(context: Context): Intent {
+            val token = UUID.randomUUID().toString()
+            pendingAutoConnectToken.set(token)
+            return Intent(context, MainActivity::class.java).apply {
+                putExtra(EXTRA_INTERNAL_AUTO_CONNECT_TOKEN, token)
+            }
+        }
     }
 
     private val viewModel: QzyriumViewModel by viewModels()
@@ -322,15 +334,21 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        intent?.dataString?.let { uri ->
-            viewModel.handleDeepLink(uri)
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_VIEW) {
+            intent.dataString?.let { uri ->
+                viewModel.handleDeepLink(uri)
+            }
         }
-        if (intent?.getBooleanExtra(EXTRA_AUTO_CONNECT, false) == true) {
-            intent.removeExtra(EXTRA_AUTO_CONNECT)
-            pendingAutoConnectJob?.cancel()
-            pendingAutoConnectJob = lifecycleScope.launch {
-                viewModel.uiState.first { it.initialDataLoaded }
-                startVpnWithPermissionCheck()
+        val incomingToken = intent.getStringExtra(EXTRA_INTERNAL_AUTO_CONNECT_TOKEN)
+        if (!incomingToken.isNullOrEmpty()) {
+            intent.removeExtra(EXTRA_INTERNAL_AUTO_CONNECT_TOKEN)
+            if (pendingAutoConnectToken.compareAndSet(incomingToken, null)) {
+                pendingAutoConnectJob?.cancel()
+                pendingAutoConnectJob = lifecycleScope.launch {
+                    viewModel.uiState.first { it.initialDataLoaded }
+                    startVpnWithPermissionCheck()
+                }
             }
         }
     }

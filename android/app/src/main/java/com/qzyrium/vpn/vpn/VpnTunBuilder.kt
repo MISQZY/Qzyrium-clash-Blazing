@@ -126,24 +126,26 @@ internal class UnderlyingNetworkMonitor(
     }
 
     private fun selectBestUnderlyingNetwork(closeStaleOnSwitch: Boolean) {
-        val best = synchronized(networkLock) {
-            availableUnderlyingNetworks.entries
+        val shouldNotify = synchronized(networkLock) {
+            if (!isRegistered) return
+            val best = availableUnderlyingNetworks.entries
                 .maxByOrNull { networkPriority(it.value) }
                 ?.key
+            val prev = lastUnderlyingNetwork
+            val prevNonNull = lastActiveNonNullNetwork
+            if (best == prev) return
+            lastUnderlyingNetwork = best
+            if (best != null) {
+                lastActiveNonNullNetwork = best
+            }
+            runCatching {
+                service.setUnderlyingNetworks(if (best != null) arrayOf(best) else emptyArray())
+            }
+            // Close stale sockets both on direct Wi-Fi <-> 5G handoff AND when recovering from an offline gap (prev == null).
+            val switchedOrRecovered = best != null && (prevNonNull != null && (prev == null || prevNonNull != best))
+            closeStaleOnSwitch && switchedOrRecovered && isConnected()
         }
-        val prev = lastUnderlyingNetwork
-        val prevNonNull = lastActiveNonNullNetwork
-        if (best == prev) return
-        lastUnderlyingNetwork = best
-        if (best != null) {
-            lastActiveNonNullNetwork = best
-        }
-        runCatching {
-            service.setUnderlyingNetworks(if (best != null) arrayOf(best) else null)
-        }
-        // Close stale sockets both on direct Wi-Fi <-> 5G handoff AND when recovering from an offline gap (prev == null).
-        val switchedOrRecovered = best != null && (prevNonNull != null && (prev == null || prevNonNull != best))
-        if (closeStaleOnSwitch && switchedOrRecovered && isConnected()) {
+        if (shouldNotify) {
             onNetworkSwitchedOrRecovered()
         }
     }
@@ -154,6 +156,7 @@ internal class UnderlyingNetworkMonitor(
             val caps = cm?.getNetworkCapabilities(network) ?: return
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return
             synchronized(networkLock) {
+                if (!isRegistered) return
                 availableUnderlyingNetworks[network] = caps
             }
             selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
@@ -164,6 +167,7 @@ internal class UnderlyingNetworkMonitor(
                 !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             ) {
                 val removed = synchronized(networkLock) {
+                    if (!isRegistered) return
                     availableUnderlyingNetworks.remove(network) != null
                 }
                 if (removed) {
@@ -172,6 +176,7 @@ internal class UnderlyingNetworkMonitor(
                 return
             }
             synchronized(networkLock) {
+                if (!isRegistered) return
                 availableUnderlyingNetworks[network] = networkCapabilities
             }
             selectBestUnderlyingNetwork(closeStaleOnSwitch = true)
@@ -179,6 +184,7 @@ internal class UnderlyingNetworkMonitor(
 
         override fun onLost(network: Network) {
             val removed = synchronized(networkLock) {
+                if (!isRegistered) return
                 availableUnderlyingNetworks.remove(network) != null
             }
             if (removed) {
@@ -188,19 +194,21 @@ internal class UnderlyingNetworkMonitor(
     }
 
     fun register() {
-        if (isRegistered) return
         val cm = service.getSystemService(ConnectivityManager::class.java) ?: return
+        synchronized(networkLock) {
+            if (isRegistered) return
+        }
         val req = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         runCatching {
             cm.registerNetworkCallback(req, underlyingNetworkCallback)
-            isRegistered = true
-            val active = cm.activeNetwork
-            val caps = active?.let { cm.getNetworkCapabilities(it) }
-            if (active != null && caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
-                synchronized(networkLock) {
+            synchronized(networkLock) {
+                isRegistered = true
+                val active = cm.activeNetwork
+                val caps = active?.let { cm.getNetworkCapabilities(it) }
+                if (active != null && caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
                     availableUnderlyingNetworks[active] = caps
                 }
             }
@@ -209,15 +217,18 @@ internal class UnderlyingNetworkMonitor(
     }
 
     fun unregister() {
-        if (!isRegistered) return
         val cm = service.getSystemService(ConnectivityManager::class.java)
-        runCatching { cm?.unregisterNetworkCallback(underlyingNetworkCallback) }
-        isRegistered = false
-        synchronized(networkLock) {
+        val wasRegistered = synchronized(networkLock) {
+            if (!isRegistered) return
+            isRegistered = false
             availableUnderlyingNetworks.clear()
+            lastUnderlyingNetwork = null
+            lastActiveNonNullNetwork = null
+            runCatching { service.setUnderlyingNetworks(null) }
+            true
         }
-        lastUnderlyingNetwork = null
-        lastActiveNonNullNetwork = null
-        runCatching { service.setUnderlyingNetworks(null) }
+        if (wasRegistered) {
+            runCatching { cm?.unregisterNetworkCallback(underlyingNetworkCallback) }
+        }
     }
 }

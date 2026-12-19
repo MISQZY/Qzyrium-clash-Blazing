@@ -63,9 +63,9 @@ object FileIoUtils {
                 }
             }
             replaceAtomically(tmp, target, allowCopyFallback = allowCopyFallback)
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             tmp.delete()
-            throw e
+            throw t
         }
     }
 
@@ -90,7 +90,8 @@ object FileIoUtils {
         val buf = ByteArray(COPY_BUFFER_SIZE)
         while (true) {
             val n = input.read(buf)
-            if (n <= 0) break
+            if (n < 0) break
+            if (n == 0) continue
             total += n
             if (total > maxBytes) {
                 throw IllegalArgumentException(

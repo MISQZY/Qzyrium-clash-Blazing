@@ -18,8 +18,16 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 enum class ServiceCheckPreset(val wireValue: String) {
     NETFLIX("netflix"),
@@ -390,10 +398,22 @@ object ServiceCheckRunner {
                 name = target.name,
                 available = false,
                 statusKind = "unreachable",
-                statusText = err.javaClass.simpleName,
+                statusText = classifyNetworkError(err),
                 region = "",
                 latencyMs = System.currentTimeMillis() - start,
             )
         }
+    }
+
+    private fun classifyNetworkError(err: Throwable): String = when (err) {
+        is SocketTimeoutException -> "Timeout"
+        is UnknownHostException -> "DNS Error"
+        is SSLException -> "TLS Error"
+        is ConnectException -> "Connection Refused"
+        is SocketException -> "Connection Reset"
+        is ProtocolException -> "Protocol Error"
+        is InterruptedIOException -> "Interrupted"
+        is IOException -> "Network Error"
+        else -> "Error"
     }
 }

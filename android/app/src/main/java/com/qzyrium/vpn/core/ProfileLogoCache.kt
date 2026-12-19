@@ -128,7 +128,7 @@ object ProfileLogoCache {
         }
     }
 
-    private fun decodeOrDownload(
+    private suspend fun decodeOrDownload(
         appContext: Context,
         src: String,
         validProxyPort: Int?,
@@ -149,7 +149,7 @@ object ProfileLogoCache {
             }
         }
 
-        val rawBytes = runCatching { fetchRawBytes(src, validProxyPort) }.getOrNull()
+        val rawBytes = runCatchingCancellable { fetchRawBytes(src, validProxyPort) }.getOrNull()
         val decoded = rawBytes?.let { decodeScaledBitmap(it) }
         if (decoded == null) {
             synchronized(cacheLock) { failedKeys.add(failKey) }
@@ -177,7 +177,7 @@ object ProfileLogoCache {
         return File(dir, "${SafeImageLoader.sha256CacheKey(src)}.png")
     }
 
-    private fun fetchRawBytes(src: String, proxyPort: Int?): ByteArray? {
+    private suspend fun fetchRawBytes(src: String, proxyPort: Int?): ByteArray? {
         if (src.startsWith("data:image/", ignoreCase = true)) {
             return SafeImageLoader.decodeBase64DataImage(src, MAX_DOWNLOAD_BYTES)
         }

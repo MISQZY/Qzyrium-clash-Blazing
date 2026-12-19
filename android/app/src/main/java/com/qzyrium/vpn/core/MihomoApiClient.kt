@@ -27,7 +27,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
@@ -198,11 +197,17 @@ class MihomoApiClient(
     }
 
     suspend fun selectProxy(group: String, node: String): Boolean {
-        val encGroup = encodePathSegment(group)
+        val url = HttpUrl.Builder()
+            .scheme("http")
+            .host("127.0.0.1")
+            .port(port)
+            .addPathSegment("proxies")
+            .addPathSegment(group)
+            .build()
         val payload = buildJsonObject { put("name", node) }
             .toString()
             .toRequestBody(mediaTypeJson)
-        return executeSuccess(requestBuilder("/proxies/$encGroup").put(payload).build())
+        return executeSuccess(requestBuilder(url).put(payload).build())
     }
 
     suspend fun testNodeDelay(
@@ -290,8 +295,14 @@ class MihomoApiClient(
     }
 
     suspend fun closeConnection(id: String) {
-        val enc = encodePathSegment(id)
-        executeRequest(requestBuilder("/connections/$enc").delete().build(), default = Unit) {}
+        val url = HttpUrl.Builder()
+            .scheme("http")
+            .host("127.0.0.1")
+            .port(port)
+            .addPathSegment("connections")
+            .addPathSegment(id)
+            .build()
+        executeRequest(requestBuilder(url).delete().build(), default = Unit) {}
     }
 
     suspend fun closeAllConnections() {
@@ -302,16 +313,13 @@ class MihomoApiClient(
         onSample: (WebSocket, TrafficSample) -> Unit,
         onClosed: (WebSocket) -> Unit = {},
     ): WebSocket {
-        val urlBuilder = HttpUrl.Builder()
+        val url = HttpUrl.Builder()
             .scheme("http")
             .host("127.0.0.1")
             .port(port)
             .addPathSegment("traffic")
-        val sec = secret
-        if (sec.isNotBlank()) {
-            urlBuilder.addQueryParameter("token", sec)
-        }
-        val req = Request.Builder().url(urlBuilder.build()).build()
+            .build()
+        val req = requestBuilder(url).build()
         return client.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching {
@@ -328,7 +336,4 @@ class MihomoApiClient(
             }
         })
     }
-
-    private fun encodePathSegment(segment: String): String =
-        URLEncoder.encode(segment, "UTF-8").replace("+", "%20")
 }

@@ -115,7 +115,7 @@ object BackgroundImageManager {
         context: Context,
         uri: Uri,
     ): Result<PreparedBackgroundCrop> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val appCtx = context.applicationContext
             val bitmap = decodeUriBoundedSafe(appCtx, uri, PREVIEW_MAX_EDGE_PX)
                 ?: error("Unsupported or corrupt image format")
@@ -138,7 +138,7 @@ object BackgroundImageManager {
         sourceUri: String,
         crop: NormalizedCropRect,
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val appCtx = context.applicationContext
             val uri = Uri.parse(sourceUri)
             val full = decodeUriBoundedSafe(appCtx, uri, MAX_OUTPUT_EDGE_PX)
@@ -259,7 +259,7 @@ object BackgroundImageManager {
             val loaded = if (isRemote) {
                 loadRemoteBitmap(appContext, src, validProxyPort, failKey)
             } else {
-                loadLocalFileBitmap(src)
+                loadLocalFileBitmap(appContext, src)
             }
             deferred.complete(loaded)
             loaded
@@ -273,9 +273,9 @@ object BackgroundImageManager {
         }
     }
 
-    private fun loadLocalFileBitmap(path: String): ImageBitmap? {
-        val file = File(path)
-        if (!file.isFile || file.length() <= 0L || file.length() > MAX_INPUT_BYTES) return null
+    private fun loadLocalFileBitmap(appContext: Context, path: String): ImageBitmap? {
+        val file = resolveConfinedBackgroundFile(appContext, path) ?: return null
+        if (file.length() <= 0L || file.length() > MAX_INPUT_BYTES) return null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         val bmp = decodeBitmapBytesBounded(bytes, MAX_OUTPUT_EDGE_PX) ?: return null
         val img = bmp.asImageBitmap()
@@ -283,7 +283,7 @@ object BackgroundImageManager {
         return img
     }
 
-    private fun loadRemoteBitmap(
+    private suspend fun loadRemoteBitmap(
         appContext: Context,
         src: String,
         proxyPort: Int?,
@@ -304,7 +304,7 @@ object BackgroundImageManager {
             }
         }
 
-        val rawBytes = runCatching { fetchRemoteBytes(src, proxyPort) }.getOrNull()
+        val rawBytes = runCatchingCancellable { fetchRemoteBytes(src, proxyPort) }.getOrNull()
         if (rawBytes == null || isMarkupPayload(rawBytes)) {
             synchronized(cacheLock) { failedRemoteKeys.add(failKey) }
             return null
@@ -331,17 +331,27 @@ object BackgroundImageManager {
 
     private fun decodeSoftwareSource(appContext: Context, src: String): Bitmap? {
         val file = if (src.startsWith("https://", ignoreCase = true) || src.startsWith("data:image/", ignoreCase = true)) {
-            remoteCacheFileFor(appContext, src)
+            remoteCacheFileFor(appContext, src).takeIf { it.isFile }
         } else {
-            File(src)
-        }
-        if (!file.isFile || file.length() <= 0L) return null
+            resolveConfinedBackgroundFile(appContext, src)
+        } ?: return null
+        if (file.length() <= 0L || file.length() > MAX_INPUT_BYTES) return null
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         return decodeBitmapBytesBounded(bytes, SOFTWARE_BLUR_EDGE_PX)
     }
 
-    private fun backgroundsDir(appContext: Context): File =
+    internal fun backgroundsDir(appContext: Context): File =
         File(File(appContext.filesDir, "qzyrium"), "backgrounds")
+
+    internal fun resolveConfinedBackgroundFile(appContext: Context, path: String?): File? {
+        val trimmed = path?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val allowedDir = runCatching { backgroundsDir(appContext.applicationContext).canonicalFile }.getOrNull()
+            ?: return null
+        val candidate = runCatching { File(trimmed).canonicalFile }.getOrNull() ?: return null
+        val dirPrefix = allowedDir.path.trimEnd(File.separatorChar) + File.separatorChar
+        if (!candidate.path.startsWith(dirPrefix)) return null
+        return candidate.takeIf { it.isFile }
+    }
 
     private fun remoteCacheFileFor(appContext: Context, src: String): File =
         File(backgroundsDir(appContext), "remote_${SafeImageLoader.sha256CacheKey(src)}.png")
@@ -433,7 +443,7 @@ object BackgroundImageManager {
             maxSourceDimPx = MAX_IMAGE_DIM_PX,
         )
 
-    private fun fetchRemoteBytes(src: String, proxyPort: Int?): ByteArray? {
+    private suspend fun fetchRemoteBytes(src: String, proxyPort: Int?): ByteArray? {
         if (src.startsWith("data:image/", ignoreCase = true)) {
             return SafeImageLoader.decodeBase64DataImage(src, MAX_REMOTE_BYTES)
         }

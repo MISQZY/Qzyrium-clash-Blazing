@@ -187,6 +187,7 @@ object VpnIpcClient {
     private var appContext: Context? = null
     private var bindRequested: Boolean = false
     private var serviceMessenger: Messenger? = null
+    @Volatile
     private var wantLogs: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val staleBindResetRunnable = Runnable {
@@ -309,7 +310,7 @@ object VpnIpcClient {
         // clear any stale CONNECTED snapshot from before backgrounding.
         mainHandler.removeCallbacks(staleBindResetRunnable)
         if (_snapshot.value.state.isActive) {
-            mainHandler.postDelayed(staleBindResetRunnable, 350L)
+            mainHandler.postDelayed(staleBindResetRunnable, 1000L)
         }
     }
 

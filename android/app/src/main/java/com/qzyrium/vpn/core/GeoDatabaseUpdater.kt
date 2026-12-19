@@ -143,19 +143,24 @@ object GeoDatabaseUpdater {
         runDir = runDir,
         mirror = mirror,
         proxyPort = proxyPort,
-        fetcher = ::defaultFetch,
+        fetcher = ::defaultFetchToFile,
     )
 
-    private fun defaultFetch(url: String, proxyPort: Int?): SafeFetchResult {
+    private suspend fun defaultFetchToFile(
+        url: String,
+        destFile: File,
+        proxyPort: Int?,
+    ): SafeFileFetchResult {
         val client = if (proxyPort != null) {
             NetworkClients.withLocalProxy(baseClient, proxyPort)
         } else {
             directClient
         }
-        return SafeImageLoader.fetchHttpsResult(
+        return SafeImageLoader.fetchHttpsToFile(
             client = client,
             initialUrl = url,
-            maxBytes = MAX_GEO_FILE_BYTES,
+            destFile = destFile,
+            maxBytes = MAX_GEO_FILE_BYTES.toLong(),
             checkDnsLocally = proxyPort == null,
             maxRedirects = MAX_REDIRECTS,
         )
@@ -166,7 +171,7 @@ object GeoDatabaseUpdater {
         runDir: File,
         mirror: String = "",
         proxyPort: Int? = null,
-        fetcher: (url: String, proxyPort: Int?) -> SafeFetchResult,
+        fetcher: suspend (url: String, destFile: File, proxyPort: Int?) -> SafeFileFetchResult,
     ): GeoUpdateResult = withContext(Dispatchers.IO) {
         val finalUrl = applyGeoMirror(kind.defaultUrl, mirror).getOrElse { err ->
             return@withContext GeoUpdateResult.BlockedByPolicy(
@@ -176,96 +181,112 @@ object GeoDatabaseUpdater {
         }
 
         val validProxyPort = proxyPort?.takeIf { it in 1024..65535 }
-        val directResult = try {
-            fetcher(finalUrl, null)
-        } catch (e: CancellationException) {
-            throw e
+        runDir.mkdirs()
+        val tmpFile = try {
+            File.createTempFile("${kind.primaryFileName}-", ".tmp", runDir)
         } catch (e: Throwable) {
-            SafeFetchResult.NetworkError(e.message)
-        }
-
-        val bytes: ByteArray
-        val usedProxyFallback: Boolean
-        when (directResult) {
-            is SafeFetchResult.Ok -> {
-                bytes = directResult.bytes
-                usedProxyFallback = false
-            }
-            is SafeFetchResult.BlockedByPolicy -> {
-                // NEVER fall back to VPN proxy on SSRF / security policy rejection.
-                return@withContext GeoUpdateResult.BlockedByPolicy(kind, directResult.reason)
-            }
-            is SafeFetchResult.NetworkError -> {
-                if (validProxyPort == null) {
-                    return@withContext GeoUpdateResult.Error(
-                        kind = kind,
-                        reason = directResult.reason ?: "Network error",
-                    )
-                }
-                coroutineContext.ensureActive()
-                val proxiedResult = try {
-                    fetcher(finalUrl, validProxyPort)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    SafeFetchResult.NetworkError(e.message)
-                }
-                when (proxiedResult) {
-                    is SafeFetchResult.Ok -> {
-                        bytes = proxiedResult.bytes
-                        usedProxyFallback = true
-                    }
-                    is SafeFetchResult.BlockedByPolicy -> {
-                        return@withContext GeoUpdateResult.BlockedByPolicy(kind, proxiedResult.reason)
-                    }
-                    is SafeFetchResult.NetworkError -> {
-                        return@withContext GeoUpdateResult.Error(
-                            kind = kind,
-                            reason = proxiedResult.reason ?: directResult.reason ?: "Network error",
-                        )
-                    }
-                }
-            }
-        }
-
-        if (bytes.size < MIN_GEO_FILE_BYTES) {
+            if (e is CancellationException) throw e
             return@withContext GeoUpdateResult.Error(
                 kind = kind,
-                reason = "Downloaded file is unexpectedly small (${bytes.size} bytes)",
-            )
-        }
-        if (bytes.size > MAX_GEO_FILE_BYTES) {
-            return@withContext GeoUpdateResult.BlockedByPolicy(
-                kind = kind,
-                reason = "Downloaded file exceeds ${MAX_GEO_FILE_BYTES / (1024 * 1024)} MiB limit",
+                reason = e.message ?: "Failed to create temporary file for ${kind.primaryFileName}",
             )
         }
 
-        coroutineContext.ensureActive()
         try {
-            runDir.mkdirs()
-            val primary = File(runDir, kind.primaryFileName)
-            FileIoUtils.writeAtomic(primary, allowCopyFallback = true) { out ->
-                out.write(bytes)
+            val directResult = try {
+                fetcher(finalUrl, tmpFile, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                SafeFileFetchResult.NetworkError(e.message)
             }
+
+            val bytesWritten: Long
+            val usedProxyFallback: Boolean
+            when (directResult) {
+                is SafeFileFetchResult.Ok -> {
+                    bytesWritten = directResult.bytesWritten
+                    usedProxyFallback = false
+                }
+                is SafeFileFetchResult.BlockedByPolicy -> {
+                    // NEVER fall back to VPN proxy on SSRF / security policy rejection.
+                    return@withContext GeoUpdateResult.BlockedByPolicy(kind, directResult.reason)
+                }
+                is SafeFileFetchResult.NetworkError -> {
+                    if (validProxyPort == null) {
+                        return@withContext GeoUpdateResult.Error(
+                            kind = kind,
+                            reason = directResult.reason ?: "Network error",
+                        )
+                    }
+                    coroutineContext.ensureActive()
+                    tmpFile.delete()
+                    val proxiedResult = try {
+                        fetcher(finalUrl, tmpFile, validProxyPort)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        SafeFileFetchResult.NetworkError(e.message)
+                    }
+                    when (proxiedResult) {
+                        is SafeFileFetchResult.Ok -> {
+                            bytesWritten = proxiedResult.bytesWritten
+                            usedProxyFallback = true
+                        }
+                        is SafeFileFetchResult.BlockedByPolicy -> {
+                            return@withContext GeoUpdateResult.BlockedByPolicy(kind, proxiedResult.reason)
+                        }
+                        is SafeFileFetchResult.NetworkError -> {
+                            return@withContext GeoUpdateResult.Error(
+                                kind = kind,
+                                reason = proxiedResult.reason ?: directResult.reason ?: "Network error",
+                            )
+                        }
+                    }
+                }
+            }
+
+            val fileSize = if (tmpFile.isFile) tmpFile.length() else -1L
+            if (bytesWritten < MIN_GEO_FILE_BYTES || fileSize < MIN_GEO_FILE_BYTES) {
+                return@withContext GeoUpdateResult.Error(
+                    kind = kind,
+                    reason = "Downloaded file is unexpectedly small ($bytesWritten bytes)",
+                )
+            }
+            if (bytesWritten > MAX_GEO_FILE_BYTES || fileSize > MAX_GEO_FILE_BYTES) {
+                return@withContext GeoUpdateResult.BlockedByPolicy(
+                    kind = kind,
+                    reason = "Downloaded file exceeds ${MAX_GEO_FILE_BYTES / (1024 * 1024)} MiB limit",
+                )
+            }
+
+            coroutineContext.ensureActive()
+            val primary = File(runDir, kind.primaryFileName)
+            FileIoUtils.replaceAtomically(tmpFile, primary, allowCopyFallback = true)
             for (mirrorName in kind.mirrorFileNames) {
                 val mirrorFile = File(runDir, mirrorName)
                 FileIoUtils.writeAtomic(mirrorFile, allowCopyFallback = true) { out ->
-                    out.write(bytes)
+                    primary.inputStream().use { input ->
+                        FileIoUtils.copyBounded(input, out, MAX_GEO_FILE_BYTES.toLong())
+                    }
                 }
             }
             GeoUpdateResult.Success(
                 kind = kind,
-                bytesWritten = bytes.size.toLong(),
+                bytesWritten = fileSize,
                 usedProxyFallback = usedProxyFallback,
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             GeoUpdateResult.Error(
                 kind = kind,
                 reason = e.message ?: "Failed to save ${kind.primaryFileName}",
             )
+        } finally {
+            if (tmpFile.exists()) {
+                runCatching { tmpFile.delete() }
+            }
         }
     }
 }

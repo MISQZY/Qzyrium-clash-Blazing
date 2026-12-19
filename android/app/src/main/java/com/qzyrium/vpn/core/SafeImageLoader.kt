@@ -4,12 +4,18 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody
 import okio.ByteString.Companion.decodeBase64
+import java.io.File
+import java.io.FileOutputStream
 import java.net.InetAddress
-import java.net.URI
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Locale
@@ -24,6 +30,16 @@ sealed class SafeFetchResult {
     data class Ok(val bytes: ByteArray) : SafeFetchResult()
     data class BlockedByPolicy(val reason: String) : SafeFetchResult()
     data class NetworkError(val reason: String? = null) : SafeFetchResult()
+}
+
+/**
+ * Outcome of [SafeImageLoader.fetchHttpsToFile], streaming directly to disk without
+ * buffering the entire payload on the JVM heap.
+ */
+sealed class SafeFileFetchResult {
+    data class Ok(val bytesWritten: Long) : SafeFileFetchResult()
+    data class BlockedByPolicy(val reason: String) : SafeFileFetchResult()
+    data class NetworkError(val reason: String? = null) : SafeFileFetchResult()
 }
 
 internal class SsrfBlockedException(message: String) : UnknownHostException(message)
@@ -144,11 +160,10 @@ object SafeImageLoader {
     fun isValidHttpsExternalUrl(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
         if (!trimmed.startsWith("https://", ignoreCase = true)) return false
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
-        if (!uri.scheme.equals("https", ignoreCase = true)) return false
-        if (uri.rawUserInfo != null) return false
-        val host = uri.host ?: return false
-        return !isBlockedHostSyntax(host)
+        val httpUrl = trimmed.toHttpUrlOrNull() ?: return false
+        if (!httpUrl.scheme.equals("https", ignoreCase = true)) return false
+        if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) return false
+        return !isBlockedHostSyntax(httpUrl.host)
     }
 
     fun isBlockedAddress(addr: InetAddress): Boolean {
@@ -171,6 +186,15 @@ object SafeImageLoader {
             if ((b0 and 0xFE) == 0xFC) return true
             // IPv6 link-local: fe80::/10
             if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+            // NAT64 well-known prefix: 64:ff9b::/96 (RFC 6052)
+            val isNat64 = raw[0] == 0x00.toByte() &&
+                raw[1] == 0x64.toByte() &&
+                raw[2] == 0xFF.toByte() &&
+                raw[3] == 0x9B.toByte() &&
+                (4 until 12).all { raw[it].toInt() == 0 }
+            if (isNat64) {
+                return isBlockedIpv4Bytes(raw, 12)
+            }
             // IPv4-mapped IPv6 (::ffff:0:0/96) or IPv4-compatible IPv6 (::/96)
             val allZeroPrefix = (0 until 10).all { raw[it].toInt() == 0 }
             if (allZeroPrefix) {
@@ -197,6 +221,9 @@ object SafeImageLoader {
             b0 == 172 && b1 in 16..31 -> true // 172.16.0.0/12 (RFC1918)
             b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2) -> true // 192.0.0.0/24 & 192.0.2.0/24
             b0 == 192 && b1 == 168 -> true // 192.168.0.0/16 (RFC1918)
+            b0 == 198 && (b1 == 18 || b1 == 19) -> true // 198.18.0.0/15 (benchmarking / Qzyrium TUN & mapdns)
+            b0 == 198 && b1 == 51 && b2 == 100 -> true // 198.51.100.0/24 (TEST-NET-2)
+            b0 == 203 && b1 == 0 && b2 == 113 -> true // 203.0.113.0/24 (TEST-NET-3)
             b0 >= 224 -> true // multicast & reserved
             else -> false
         }
@@ -217,7 +244,144 @@ object SafeImageLoader {
         return decoded.takeIf { it.isNotEmpty() && it.size <= maxBytes }
     }
 
-    fun fetchHttpsResult(
+    private suspend fun <T> executeHttpsSafe(
+        client: OkHttpClient,
+        initialUrl: String,
+        maxBytes: Long,
+        checkDnsLocally: Boolean,
+        maxRedirects: Int,
+        acceptHeader: String?,
+        resolver: (String) -> Array<InetAddress>,
+        onBlocked: (String) -> T,
+        onNetworkError: (String?) -> T,
+        consumeBody: (ResponseBody) -> T,
+    ): T {
+        var currentRawUrl = initialUrl.trim()
+        var currentHttpUrl: HttpUrl? = null
+        for (hop in 0..maxRedirects) {
+            currentCoroutineContext().ensureActive()
+            val httpUrl = currentHttpUrl ?: run {
+                if (!currentRawUrl.startsWith("https://", ignoreCase = true)) {
+                    return onBlocked("Only https:// URLs are allowed")
+                }
+                currentRawUrl.toHttpUrlOrNull()
+                    ?: return onBlocked("Malformed URL")
+            }
+            if (!httpUrl.scheme.equals("https", ignoreCase = true)) {
+                return onBlocked("Only https scheme is allowed")
+            }
+            if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) {
+                return onBlocked("URL must not contain embedded credentials")
+            }
+            val host = httpUrl.host
+            if (isBlockedHostSyntax(host)) {
+                return onBlocked("Blocked host: $host")
+            }
+
+            // Always check local DNS when direct, and also check local DNS on redirect hops during
+            // proxied fallback (blocking private/loopback targets while tolerating UnknownHostException).
+            val shouldCheckDns = checkDnsLocally || hop > 0
+            if (shouldCheckDns) {
+                val cleaned = normalizeHost(host).removePrefix("[").removeSuffix("]")
+                val addrs = try {
+                    resolver(cleaned)
+                } catch (e: SsrfBlockedException) {
+                    return onBlocked(e.message ?: "Blocked resolved address for $host")
+                } catch (e: UnknownHostException) {
+                    if (checkDnsLocally) {
+                        return onNetworkError(e.message ?: "DNS lookup failed")
+                    }
+                    null
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    if (checkDnsLocally) {
+                        return onNetworkError(e.message)
+                    }
+                    null
+                }
+                if (addrs != null) {
+                    if (addrs.isEmpty()) {
+                        if (checkDnsLocally) {
+                            return onNetworkError("Empty DNS response for $host")
+                        }
+                    } else if (addrs.any { isBlockedAddress(it) }) {
+                        return onBlocked("Blocked resolved address for $host")
+                    }
+                }
+            }
+
+            val reqBuilder = Request.Builder()
+                .url(httpUrl)
+                .header("User-Agent", "QzyriumClash/Android")
+            if (!acceptHeader.isNullOrBlank()) {
+                reqBuilder.header("Accept", acceptHeader)
+            }
+
+            val response = try {
+                client.newCall(reqBuilder.build()).awaitResponse()
+            } catch (e: SsrfBlockedException) {
+                return onBlocked(e.message ?: "Blocked by DNS SSRF policy")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                return onNetworkError(e.message)
+            }
+
+            var nextRedirect: HttpUrl? = null
+            var hasTerminalResult = false
+            var terminalResult: T? = null
+            response.use { resp ->
+                if (resp.code in REDIRECT_STATUS_CODES) {
+                    if (hop == maxRedirects) {
+                        terminalResult = onNetworkError("Too many redirects")
+                        hasTerminalResult = true
+                        return@use
+                    }
+                    val loc = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
+                    if (loc == null) {
+                        terminalResult = onNetworkError("Missing redirect location")
+                        hasTerminalResult = true
+                        return@use
+                    }
+                    val resolved = httpUrl.resolve(loc)
+                    if (resolved == null) {
+                        terminalResult = onBlocked("Invalid redirect URL")
+                        hasTerminalResult = true
+                        return@use
+                    }
+                    nextRedirect = resolved
+                    return@use
+                }
+                if (!resp.isSuccessful) {
+                    terminalResult = onNetworkError("HTTP ${resp.code}")
+                    hasTerminalResult = true
+                    return@use
+                }
+                val body = resp.body
+                if (body == null) {
+                    terminalResult = onNetworkError("Empty response body")
+                    hasTerminalResult = true
+                    return@use
+                }
+                if (body.contentLength() > maxBytes) {
+                    terminalResult = onBlocked("Response exceeds $maxBytes byte limit")
+                    hasTerminalResult = true
+                    return@use
+                }
+                terminalResult = consumeBody(body)
+                hasTerminalResult = true
+            }
+            if (hasTerminalResult) {
+                @Suppress("UNCHECKED_CAST")
+                return terminalResult as T
+            }
+            currentHttpUrl = nextRedirect ?: return onNetworkError("Missing redirect target")
+            currentRawUrl = currentHttpUrl.toString()
+        }
+        return onNetworkError("Too many redirects")
+    }
+
+    suspend fun fetchHttpsResult(
         client: OkHttpClient,
         initialUrl: String,
         maxBytes: Int,
@@ -225,115 +389,78 @@ object SafeImageLoader {
         maxRedirects: Int = DEFAULT_MAX_REDIRECTS,
         acceptHeader: String? = null,
         resolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
-    ): SafeFetchResult {
-        var currentUrl = initialUrl
-        for (hop in 0..maxRedirects) {
-            if (!currentUrl.startsWith("https://", ignoreCase = true)) {
-                return SafeFetchResult.BlockedByPolicy("Only https:// URLs are allowed")
-            }
-            val uri = runCatching { URI(currentUrl) }.getOrNull()
-                ?: return SafeFetchResult.BlockedByPolicy("Malformed URL")
-            if (!uri.scheme.equals("https", ignoreCase = true)) {
-                return SafeFetchResult.BlockedByPolicy("Only https scheme is allowed")
-            }
-            val host = uri.host
-                ?: return SafeFetchResult.BlockedByPolicy("Missing URL host")
-            if (isBlockedHostSyntax(host)) {
-                return SafeFetchResult.BlockedByPolicy("Blocked host: $host")
-            }
-            if (checkDnsLocally) {
-                val cleaned = normalizeHost(host).removePrefix("[").removeSuffix("]")
-                val addrs = try {
-                    resolver(cleaned)
-                } catch (e: SsrfBlockedException) {
-                    return SafeFetchResult.BlockedByPolicy(e.message ?: "Blocked resolved address for $host")
-                } catch (e: UnknownHostException) {
-                    return SafeFetchResult.NetworkError(e.message ?: "DNS lookup failed")
+    ): SafeFetchResult = executeHttpsSafe(
+        client = client,
+        initialUrl = initialUrl,
+        maxBytes = maxBytes.toLong(),
+        checkDnsLocally = checkDnsLocally,
+        maxRedirects = maxRedirects,
+        acceptHeader = acceptHeader,
+        resolver = resolver,
+        onBlocked = { SafeFetchResult.BlockedByPolicy(it) },
+        onNetworkError = { SafeFetchResult.NetworkError(it) },
+        consumeBody = { body ->
+            body.byteStream().use { input ->
+                try {
+                    SafeFetchResult.Ok(FileIoUtils.readBytesBounded(input, maxBytes.toLong()))
+                } catch (e: IllegalArgumentException) {
+                    SafeFetchResult.BlockedByPolicy(e.message ?: "Response exceeds size limit")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Throwable) {
-                    if (e is CancellationException) throw e
-                    return SafeFetchResult.NetworkError(e.message)
-                }
-                if (addrs.isEmpty()) {
-                    return SafeFetchResult.NetworkError("Empty DNS response for $host")
-                }
-                if (addrs.any { isBlockedAddress(it) }) {
-                    return SafeFetchResult.BlockedByPolicy("Blocked resolved address for $host")
+                    SafeFetchResult.NetworkError(e.message)
                 }
             }
+        },
+    )
 
-            val reqBuilder = Request.Builder()
-                .url(currentUrl)
-                .header("User-Agent", "QzyriumClash/Android")
-            if (!acceptHeader.isNullOrBlank()) {
-                reqBuilder.header("Accept", acceptHeader)
-            }
-
-            val response = try {
-                client.newCall(reqBuilder.build()).execute()
-            } catch (e: SsrfBlockedException) {
-                return SafeFetchResult.BlockedByPolicy(e.message ?: "Blocked by DNS SSRF policy")
-            } catch (e: Throwable) {
-                if (e is CancellationException) throw e
-                return SafeFetchResult.NetworkError(e.message)
-            }
-
-            var nextRedirectUrl: String? = null
-            val hopResult: SafeFetchResult? = response.use { resp ->
-                if (resp.code in REDIRECT_STATUS_CODES) {
-                    if (hop == maxRedirects) {
-                        return@use SafeFetchResult.NetworkError("Too many redirects")
-                    }
-                    val loc = resp.header("Location")?.trim()?.takeIf { it.isNotEmpty() }
-                        ?: return@use SafeFetchResult.NetworkError("Missing redirect location")
-                    val resolved = runCatching { uri.resolve(loc).toString() }.getOrNull()
-                        ?: return@use SafeFetchResult.BlockedByPolicy("Invalid redirect URL")
-                    nextRedirectUrl = resolved
-                    return@use null
-                }
-                if (!resp.isSuccessful) {
-                    return@use SafeFetchResult.NetworkError("HTTP ${resp.code}")
-                }
-                val body = resp.body ?: return@use SafeFetchResult.NetworkError("Empty response body")
-                if (body.contentLength() > maxBytes) {
-                    return@use SafeFetchResult.BlockedByPolicy("Response exceeds $maxBytes byte limit")
-                }
-                body.byteStream().use { input ->
-                    try {
-                        SafeFetchResult.Ok(FileIoUtils.readBytesBounded(input, maxBytes.toLong()))
-                    } catch (e: IllegalArgumentException) {
-                        SafeFetchResult.BlockedByPolicy(e.message ?: "Response exceeds size limit")
-                    } catch (e: Throwable) {
-                        if (e is CancellationException) throw e
-                        SafeFetchResult.NetworkError(e.message)
-                    }
-                }
-            }
-            if (hopResult != null) return hopResult
-            currentUrl = nextRedirectUrl ?: return SafeFetchResult.NetworkError("Missing redirect target")
-        }
-        return SafeFetchResult.NetworkError("Too many redirects")
-    }
-
-    fun fetchHttpsBytes(
+    suspend fun fetchHttpsToFile(
         client: OkHttpClient,
         initialUrl: String,
-        maxBytes: Int,
+        destFile: File,
+        maxBytes: Long,
         checkDnsLocally: Boolean,
         maxRedirects: Int = DEFAULT_MAX_REDIRECTS,
         acceptHeader: String? = null,
-    ): ByteArray? = when (
-        val res = fetchHttpsResult(
-            client = client,
-            initialUrl = initialUrl,
-            maxBytes = maxBytes,
-            checkDnsLocally = checkDnsLocally,
-            maxRedirects = maxRedirects,
-            acceptHeader = acceptHeader,
-        )
-    ) {
-        is SafeFetchResult.Ok -> res.bytes
-        is SafeFetchResult.BlockedByPolicy, is SafeFetchResult.NetworkError -> null
-    }
+        resolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    ): SafeFileFetchResult = executeHttpsSafe(
+        client = client,
+        initialUrl = initialUrl,
+        maxBytes = maxBytes,
+        checkDnsLocally = checkDnsLocally,
+        maxRedirects = maxRedirects,
+        acceptHeader = acceptHeader,
+        resolver = resolver,
+        onBlocked = { SafeFileFetchResult.BlockedByPolicy(it) },
+        onNetworkError = { SafeFileFetchResult.NetworkError(it) },
+        consumeBody = { body ->
+            destFile.parentFile?.mkdirs()
+            try {
+                val written = body.byteStream().use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        val count = FileIoUtils.copyBounded(
+                            input = input,
+                            output = output,
+                            maxBytes = maxBytes,
+                            limitErrorMessage = { "Response exceeds $maxBytes byte limit" },
+                        )
+                        output.flush()
+                        count
+                    }
+                }
+                SafeFileFetchResult.Ok(written)
+            } catch (e: IllegalArgumentException) {
+                destFile.delete()
+                SafeFileFetchResult.BlockedByPolicy(e.message ?: "Response exceeds size limit")
+            } catch (e: CancellationException) {
+                destFile.delete()
+                throw e
+            } catch (e: Throwable) {
+                destFile.delete()
+                SafeFileFetchResult.NetworkError(e.message)
+            }
+        },
+    )
 
     fun sha256CacheKey(source: String, byteCount: Int = 16): String =
         MessageDigest.getInstance("SHA-256")

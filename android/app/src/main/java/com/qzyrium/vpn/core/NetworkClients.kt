@@ -35,18 +35,18 @@ object NetworkClients {
             .build()
     }
 
-    fun executeWithOptionalProxy(
+    suspend fun executeWithOptionalProxy(
         base: OkHttpClient,
         req: Request,
         proxyPort: Int?,
     ): Response {
         if (proxyPort != null && proxyPort in 1024..65535) {
-            val proxied = runCatching {
-                withLocalProxy(base, proxyPort).newCall(req).execute()
+            val proxied = runCatchingCancellable {
+                withLocalProxy(base, proxyPort).newCall(req).awaitResponse()
             }.getOrNull()
             if (proxied != null) return proxied
         }
-        return base.newCall(req).execute()
+        return base.newCall(req).awaitResponse()
     }
 
     fun evictSharedPool() {

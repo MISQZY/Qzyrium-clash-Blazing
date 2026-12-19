@@ -45,6 +45,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -199,6 +200,8 @@ class QzyriumVpnService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
+    private val tunLock = Any()
+    private val isDestroyed = AtomicBoolean(false)
     private lateinit var repository: AppRepository
     private lateinit var processManager: MihomoProcessManager
     private lateinit var apiClient: MihomoApiClient
@@ -479,16 +482,21 @@ class QzyriumVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        isDestroyed.set(true)
+        transitionGen.incrementAndGet()
+        activeTransitionJob?.cancel()
         networkMonitor.unregister()
         if (screenReceiverRegistered) {
             runCatching { unregisterReceiver(screenStateReceiver) }
             screenReceiverRegistered = false
         }
         trafficMonitor.close("Service destroyed")
-        HevTunBridge.stop()
+        synchronized(tunLock) {
+            HevTunBridge.stop()
+            runCatching { vpnInterface?.close() }
+            vpnInterface = null
+        }
         processManager.stopImmediate()
-        runCatching { vpnInterface?.close() }
-        vpnInterface = null
         val cur = _snapshot.value
         if (cur.state.isActive) {
             publishTraffic(VpnTrafficSnapshot())
@@ -517,6 +525,10 @@ class QzyriumVpnService : VpnService() {
     }
 
     private suspend fun startTunnelBodyLocked(expectedGen: Long) {
+        if (isDestroyed.get() || transitionGen.get() != expectedGen) {
+            teardownMediaLocked()
+            return
+        }
         // Ensure any previous TUN/HevTunBridge/trafficSocket is torn down cleanly on repeated ACTION_START
         if (vpnInterface != null || processManager.isRunning() || networkMonitor.isRegistered) {
             teardownMediaLocked()
@@ -615,20 +627,57 @@ class QzyriumVpnService : VpnService() {
         }
 
         if (settings.enableTun) {
-            val pfd = establishTunInterface(settings)
-            if (pfd == null) {
+            if (isDestroyed.get() || transitionGen.get() != expectedGen) {
+                teardownMediaLocked()
+                return
+            }
+            var establishedFd = -1
+            var tunFailed = false
+            var bridgeFailed = false
+            var aborted = false
+            synchronized(tunLock) {
+                if (isDestroyed.get() || transitionGen.get() != expectedGen) {
+                    aborted = true
+                } else {
+                    val pfd = establishTunInterfaceLocked(settings)
+                    if (pfd == null) {
+                        if (isDestroyed.get() || transitionGen.get() != expectedGen) {
+                            aborted = true
+                        } else {
+                            tunFailed = true
+                        }
+                    } else if (isDestroyed.get() || transitionGen.get() != expectedGen) {
+                        runCatching { pfd.close() }
+                        if (vpnInterface === pfd) vpnInterface = null
+                        aborted = true
+                    } else {
+                        val bridged = HevTunBridge.start(
+                            runDir = repository.runDir,
+                            tunFd = pfd.fd,
+                            socksPort = settings.mixedPort,
+                            mtu = 8500,
+                            enableIpv6 = settings.ipv6,
+                        )
+                        if (!bridged) {
+                            HevTunBridge.stop()
+                            runCatching { pfd.close() }
+                            if (vpnInterface === pfd) vpnInterface = null
+                            bridgeFailed = true
+                        } else {
+                            establishedFd = pfd.fd
+                        }
+                    }
+                }
+            }
+            if (aborted) {
+                teardownMediaLocked()
+                return
+            }
+            if (tunFailed) {
                 failAndStopLocked("Failed to establish Android TUN interface", settings, profile.name, expectedGen)
                 return
             }
-            networkMonitor.register()
-            val bridged = HevTunBridge.start(
-                runDir = repository.runDir,
-                tunFd = pfd.fd,
-                socksPort = settings.mixedPort,
-                mtu = 8500,
-                enableIpv6 = settings.ipv6,
-            )
-            if (!bridged) {
+            if (bridgeFailed) {
                 // Never leave an unbridged default-route TUN open (it black-holes all device traffic).
                 failAndStopLocked(
                     "TUN bridge (libhev-socks5-tunnel.so) failed to start. Switch to Proxy mode in Settings or rebuild APK with TUN library.",
@@ -638,7 +687,13 @@ class QzyriumVpnService : VpnService() {
                 )
                 return
             }
-            appendLog("info", "HevTunBridge active: TUN fd=${pfd.fd} -> 127.0.0.1:${settings.mixedPort}", "app")
+            networkMonitor.register()
+            appendLog("info", "HevTunBridge active: TUN fd=$establishedFd -> 127.0.0.1:${settings.mixedPort}", "app")
+        }
+
+        if (isDestroyed.get() || transitionGen.get() != expectedGen) {
+            teardownMediaLocked()
+            return
         }
 
         publishTraffic(VpnTrafficSnapshot())
@@ -680,7 +735,7 @@ class QzyriumVpnService : VpnService() {
         }
     }
 
-    private fun establishTunInterface(settings: AppSettings): ParcelFileDescriptor? {
+    private fun establishTunInterfaceLocked(settings: AppSettings): ParcelFileDescriptor? {
         return runCatching {
             val builder = Builder()
             VpnTunBuilder.configure(builder, packageName, settings)
@@ -688,7 +743,14 @@ class QzyriumVpnService : VpnService() {
             HevTunBridge.stop()
             runCatching { vpnInterface?.close() }
             vpnInterface = null
-            builder.establish().also { vpnInterface = it }
+            if (isDestroyed.get()) return null
+            val established = builder.establish() ?: return null
+            if (isDestroyed.get()) {
+                runCatching { established.close() }
+                return null
+            }
+            vpnInterface = established
+            established
         }.onFailure {
             Log.e(TAG, "TUN establish failed", it)
         }.getOrNull()
@@ -699,10 +761,12 @@ class QzyriumVpnService : VpnService() {
         trafficMonitor.close("Stopping VPN")
         publishTraffic(VpnTrafficSnapshot())
         notificationHelper.resetCache()
-        HevTunBridge.stop()
+        synchronized(tunLock) {
+            HevTunBridge.stop()
+            runCatching { vpnInterface?.close() }
+            vpnInterface = null
+        }
         processManager.stop()
-        runCatching { vpnInterface?.close() }
-        vpnInterface = null
     }
 
     private fun stopTunnelLocked(stopSelfService: Boolean, expectedGen: Long, stopStartId: Int) {
