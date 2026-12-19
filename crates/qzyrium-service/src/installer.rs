@@ -83,6 +83,15 @@ mod imp {
         query_service_state() == Some(SERVICE_RUNNING)
     }
 
+    /// Returns true if `QzyriumTunService` is installed and either running or starting up
+    /// (e.g. `SERVICE_START_PENDING` during a cold Windows boot).
+    pub fn is_service_starting_or_running() -> bool {
+        matches!(
+            query_service_state(),
+            Some(SERVICE_RUNNING | SERVICE_START_PENDING)
+        )
+    }
+
     fn write_service_manifest(mihomo_path: &Path, owner_sid: Option<String>) -> Result<()> {
         let mihomo_sha256 = sha256_file(mihomo_path)?;
         let manifest = ServiceManifest {
@@ -447,6 +456,9 @@ mod stub {
         false
     }
     pub fn is_service_running() -> bool {
+        false
+    }
+    pub fn is_service_starting_or_running() -> bool {
         false
     }
     pub fn install_service(_: &Path, _: Option<&Path>, _: Option<&str>) -> Result<()> {

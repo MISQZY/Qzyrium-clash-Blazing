@@ -88,7 +88,30 @@ impl DesktopBridgeHooks {
             } else {
                 Duration::from_millis(800)
             };
-            let ping_res = qzyrium_service::client::ping_with_timeout(ping_timeout).await;
+            let mut ping_res = qzyrium_service::client::ping_with_timeout(ping_timeout).await;
+            if ping_res.is_err() && ensure_installed {
+                // On cold Windows boot (`SERVICE_AUTO_START`), the service may still be in
+                // `SERVICE_START_PENDING` or binding its Named Pipe for a few seconds. Wait for it
+                // instead of showing a spurious UAC prompt.
+                let boot_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+                while tokio::time::Instant::now() < boot_deadline {
+                    let starting_or_running = tokio::task::spawn_blocking(
+                        qzyrium_service::installer::is_service_starting_or_running,
+                    )
+                    .await
+                    .unwrap_or(false);
+                    if !starting_or_running {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    ping_res =
+                        qzyrium_service::client::ping_with_timeout(Duration::from_millis(500))
+                            .await;
+                    if ping_res.is_ok() {
+                        break;
+                    }
+                }
+            }
             let version_matches = |st: &qzyrium_service::protocol::ServiceStatus| {
                 st.protocol_version == qzyrium_service::protocol::PROTOCOL_VERSION
                     && st.service_version == env!("CARGO_PKG_VERSION")
