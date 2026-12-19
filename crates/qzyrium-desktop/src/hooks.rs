@@ -1,11 +1,13 @@
 #[cfg(windows)]
 use crate::paths::locate_service_exe;
-use crate::paths::{channel_dir, core_binary_name, locate_sidecar_for_channel};
+use crate::paths::{channel_binary_path, channel_dir, core_binary_name, locate_sidecar_for_channel};
 #[cfg(windows)]
 use crate::win_sys;
 use anyhow::Result;
 use qzyrium_core::service_check::run_service_checks_isolated;
-use qzyrium_core::updater::download_and_install_core;
+use qzyrium_core::updater::{
+    download_and_install_core_for_source, resolve_core_source_from_settings,
+};
 use qzyrium_core::{
     ActiveConfigBuilder, MihomoApiClient, ProfileManager, ProxyIpInfo, ServiceCheckResult,
     ServiceCheckTarget, SettingService,
@@ -524,6 +526,95 @@ impl DesktopBridgeHooks {
         self.apply_sys_proxy_from_settings(sys_proxy_enable && !tun_enable, &s, mixed_port)
             .await
     }
+    async fn sync_service_binary(&self, binary_path: &std::path::Path) {
+        #[cfg(windows)]
+        if qzyrium_service::installer::is_service_installed() {
+            if let Some(svc_exe) = locate_service_exe() {
+                let dest_for_svc = binary_path.to_path_buf();
+                let _ = tokio::task::spawn_blocking(move || {
+                    qzyrium_service::installer::request_update_mihomo_via_uac(
+                        &svc_exe,
+                        &dest_for_svc,
+                    )
+                })
+                .await;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = binary_path;
+    }
+
+    async fn install_staged_core_binary(
+        &self,
+        dir: &std::path::Path,
+        candidate: PathBuf,
+    ) -> Result<String> {
+        let check = MihomoSupervisor::with_binary(candidate.clone());
+        let version = check.get_binary_version().await;
+        anyhow::ensure!(
+            !matches!(version.as_str(), "unknown" | "not installed" | ""),
+            "Invalid Mihomo-compatible core binary (failed `-v` check)"
+        );
+        let _guard = self.operation.lock().await;
+        if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            anyhow::bail!("Application is shutting down");
+        }
+        let previous = self.supervisor.binary_path().await;
+        let name = core_binary_name();
+        let dest = dir.join(name);
+        let backup = dir.join(format!("{name}.previous"));
+        let had_user_binary = dest.try_exists()?;
+        if had_user_binary {
+            std::fs::copy(&dest, &backup)?;
+        }
+        let running = self.is_any_core_running().await;
+        if self.config_path.exists() {
+            if let Err(e) = check
+                .validate_config(&self.run_dir, &self.config_path)
+                .await
+            {
+                if had_user_binary {
+                    let _ = std::fs::remove_file(&backup);
+                }
+                return Err(e);
+            }
+        }
+        if running {
+            self.stop_core_impl().await?;
+        }
+        let result: Result<()> = async {
+            std::fs::rename(&candidate, &dest)?;
+            self.supervisor.set_binary_path(dest.clone()).await;
+            self.sync_service_binary(&dest).await;
+            if running {
+                self.start_core_impl().await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(failure) = result {
+            if !candidate.exists() {
+                if had_user_binary {
+                    let _ = std::fs::rename(&backup, &dest);
+                } else {
+                    let _ = std::fs::rename(&dest, &candidate);
+                }
+            }
+            self.supervisor.set_binary_path(previous).await;
+            if running {
+                self.start_core_impl().await.map_err(|rollback| {
+                    anyhow::anyhow!(
+                        "Update failed: {failure}. Restarting previous core failed: {rollback}"
+                    )
+                })?;
+            }
+            return Err(failure);
+        }
+        if had_user_binary {
+            let _ = std::fs::remove_file(&backup);
+        }
+        Ok(version)
+    }
 }
 
 impl DesktopHooks for DesktopBridgeHooks {
@@ -633,103 +724,66 @@ impl DesktopHooks for DesktopBridgeHooks {
         let this = self.clone();
         Box::pin(async move {
             // Download outside the lifecycle lock so Quit and Stop remain responsive.
+            let settings = this.settings.get_value().await;
+            let source = resolve_core_source_from_settings(&settings, Some(&channel))?;
             let dir = channel_dir(&this.data_dir, &channel);
             tokio::fs::create_dir_all(&dir).await?;
             let staging = tempfile::tempdir_in(&dir)?;
-            let name = core_binary_name();
-            let candidate = staging.path().join(name);
-            download_and_install_core(&download_url, &candidate).await?;
-            let check = MihomoSupervisor::with_binary(candidate.clone());
-            let version = check.get_binary_version().await;
+            let candidate = staging.path().join(core_binary_name());
+            download_and_install_core_for_source(&download_url, &source, &candidate).await?;
+            this.install_staged_core_binary(&dir, candidate).await
+        })
+    }
+
+    fn import_local_core_binary(&self, source_path: PathBuf) -> BoxFuture<Result<String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            const MAX_LOCAL_CORE_BYTES: u64 = 200 * 1024 * 1024;
+            let meta = tokio::fs::metadata(&source_path).await?;
+            anyhow::ensure!(meta.is_file(), "Selected core path is not a regular file");
             anyhow::ensure!(
-                !matches!(version.as_str(), "unknown" | "not installed" | ""),
-                "Invalid Mihomo version"
+                meta.len() > 0 && meta.len() <= MAX_LOCAL_CORE_BYTES,
+                "Selected core binary size is invalid (max 200 MiB)"
             );
-            let _guard = this.operation.lock().await;
-            if this.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
-                anyhow::bail!("Application is shutting down");
-            }
-            let previous = this.supervisor.binary_path().await;
-            let dest = dir.join(name);
-            let backup = dir.join(format!("{name}.previous"));
-            let had_user_binary = dest.try_exists()?;
-            if had_user_binary {
-                std::fs::copy(&dest, &backup)?;
-            }
-            let running = this.is_any_core_running().await;
-            if this.config_path.exists() {
-                if let Err(e) = check
-                    .validate_config(&this.run_dir, &this.config_path)
-                    .await
-                {
-                    if had_user_binary {
-                        let _ = std::fs::remove_file(&backup);
-                    }
-                    return Err(e);
-                }
-            }
-            if running {
-                this.stop_core_impl().await?;
-            }
-            let result: Result<()> = async {
-                std::fs::rename(&candidate, &dest)?;
-                this.supervisor.set_binary_path(dest.clone()).await;
-                #[cfg(windows)]
-                if qzyrium_service::installer::is_service_installed() {
-                    if let Some(svc_exe) = locate_service_exe() {
-                        let dest_for_svc = dest.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            qzyrium_service::installer::request_update_mihomo_via_uac(
-                                &svc_exe,
-                                &dest_for_svc,
-                            )
-                        })
-                        .await;
-                    }
-                }
-                if running {
-                    this.start_core_impl().await?;
-                }
-                Ok(())
-            }
-            .await;
-            if let Err(failure) = result {
-                if !candidate.exists() {
-                    if had_user_binary {
-                        let _ = std::fs::rename(&backup, &dest);
-                    } else {
-                        let _ = std::fs::rename(&dest, &candidate);
-                    }
-                }
-                this.supervisor.set_binary_path(previous).await;
-                if running {
-                    this.start_core_impl().await.map_err(|rollback| {
-                        anyhow::anyhow!(
-                            "Update failed: {failure}. Restarting previous core failed: {rollback}"
-                        )
-                    })?;
-                }
-                return Err(failure);
-            }
-            if had_user_binary {
-                let _ = std::fs::remove_file(&backup);
-            }
-            Ok(version)
+            let dir = channel_dir(&this.data_dir, "local");
+            tokio::fs::create_dir_all(&dir).await?;
+            let staging = tempfile::tempdir_in(&dir)?;
+            let candidate = staging.path().join(core_binary_name());
+            let src_clone = source_path.clone();
+            let cand_clone = candidate.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let bytes = std::fs::read(&src_clone)?;
+                qzyrium_core::atomic::write_atomic_executable(&cand_clone, &bytes, false)
+            })
+            .await??;
+            this.install_staged_core_binary(&dir, candidate).await
         })
     }
 
     fn switch_core_channel(&self, channel: String) -> BoxFuture<Result<String>> {
         let this = self.clone();
         Box::pin(async move {
-            let target = locate_sidecar_for_channel(&this.data_dir, &channel);
+            let is_default_stable = matches!(
+                channel.trim().to_ascii_lowercase().as_str(),
+                "stable" | "release" | ""
+            );
+            let target = if is_default_stable {
+                locate_sidecar_for_channel(&this.data_dir, &channel)
+            } else {
+                channel_binary_path(&this.data_dir, &channel)
+            };
+            if !target.exists() {
+                return Ok("not installed".to_string());
+            }
             let _guard = this.operation.lock().await;
             let current = this.supervisor.binary_path().await;
-            if current != target && target.exists() {
+            if current != target {
                 let running = this.is_any_core_running().await;
                 if running {
                     this.stop_core_impl().await?;
                 }
-                this.supervisor.set_binary_path(target).await;
+                this.supervisor.set_binary_path(target.clone()).await;
+                this.sync_service_binary(&target).await;
                 if running {
                     this.start_core_impl().await?;
                 }

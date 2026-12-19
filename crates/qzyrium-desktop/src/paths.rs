@@ -45,17 +45,23 @@ pub(crate) fn core_binary_name() -> &'static str {
 }
 
 pub(crate) fn channel_dir(data_dir: &Path, channel: &str) -> PathBuf {
-    let ch = if channel == "alpha" {
-        "alpha"
-    } else {
-        "release"
+    let ch = match channel.trim().to_ascii_lowercase().as_str() {
+        "alpha" => "alpha",
+        "prizrak" => "prizrak",
+        "custom" => "custom",
+        "local" => "local",
+        _ => "release",
     };
     data_dir.join("cores").join(ch)
 }
 
+pub(crate) fn channel_binary_path(data_dir: &Path, channel: &str) -> PathBuf {
+    channel_dir(data_dir, channel).join(core_binary_name())
+}
+
 pub(crate) fn locate_sidecar_for_channel(data_dir: &Path, channel: &str) -> PathBuf {
     let bin = core_binary_name();
-    let ch_core = channel_dir(data_dir, channel).join(bin);
+    let ch_core = channel_binary_path(data_dir, channel);
     if ch_core.exists() {
         return ch_core;
     }

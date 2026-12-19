@@ -196,6 +196,9 @@ pub trait DesktopHooks: Send + Sync {
     fn switch_core_channel(&self, _channel: String) -> BoxFuture<Result<String>> {
         Box::pin(async { Ok(String::new()) })
     }
+    fn import_local_core_binary(&self, _source_path: PathBuf) -> BoxFuture<Result<String>> {
+        Box::pin(async { Err(anyhow::anyhow!("Local core import unavailable")) })
+    }
     fn run_isolated_service_check(
         &self,
         _node: String,

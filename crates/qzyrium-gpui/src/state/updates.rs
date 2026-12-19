@@ -6,8 +6,9 @@ use anyhow::Result;
 use gpui::Context;
 use qzyrium_core::geo::LocalGeoIp;
 use qzyrium_core::updater::{
-    AppReleaseTarget, check_app_update_with_proxy, check_core_release,
+    AppReleaseTarget, check_app_update_with_proxy, check_core_release_for_source,
     download_app_installer_with_progress, download_geo_file, fetch_whats_new_releases,
+    resolve_core_source_from_settings,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -137,10 +138,7 @@ impl AppState {
         cx.notify();
 
         let installed = self.core_version.clone();
-        let channel = self.settings["kernel"]["channel"]
-            .as_str()
-            .unwrap_or("stable")
-            .to_string();
+        let settings_snapshot = self.settings.clone();
         let mirror = self.settings["kernel"]["coreDownloadMirror"]
             .as_str()
             .unwrap_or("")
@@ -148,7 +146,10 @@ impl AppState {
 
         self.spawn_tokio_ok(
             cx,
-            move |_| async move { check_core_release(&installed, &channel, &mirror).await },
+            move |_| async move {
+                let source = resolve_core_source_from_settings(&settings_snapshot, None)?;
+                check_core_release_for_source(&installed, &source, &mirror).await
+            },
             |res, s, cx| {
                 s.core_checking = false;
                 if let Some(info) = res {
@@ -167,6 +168,49 @@ impl AppState {
                         s.push_toast(msg, ToastKind::Success, cx);
                     }
                 }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn import_local_core_binary(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.core_installing {
+            return;
+        }
+        self.busy = true;
+        self.core_installing = true;
+        cx.notify();
+        self.spawn_tokio_ok(
+            cx,
+            |services| async move {
+                let picked = tokio::task::spawn_blocking(|| {
+                    #[allow(unused_mut)]
+                    let mut dlg = rfd::FileDialog::new();
+                    #[cfg(windows)]
+                    {
+                        dlg = dlg.add_filter("Executable", &["exe"]);
+                    }
+                    dlg.pick_file()
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("File picker task failed: {e}"))?;
+                let Some(path) = picked else {
+                    return Ok(None);
+                };
+                let ver = services.hooks.import_local_core_binary(path).await?;
+                Ok(Some(ver))
+            },
+            |res, s, cx| {
+                s.busy = false;
+                s.core_installing = false;
+                if let Some(Some(new_ver)) = res {
+                    s.core_version = new_ver.clone();
+                    s.core_update_info = None;
+                    s.save_settings_patch(json!({ "kernel": { "channel": "local" } }), cx);
+                    let msg = cx.t_args("networksettings", "coreUpdated", &[("version", &new_ver)]);
+                    s.push_toast(msg, ToastKind::Success, cx);
+                }
+                s.drain_pending_reload(cx);
                 cx.notify();
             },
         );
@@ -218,10 +262,12 @@ impl AppState {
         if self.busy || self.core_installing {
             return;
         }
-        let normalized = if channel == "alpha" {
-            "alpha"
-        } else {
-            "stable"
+        let normalized = match channel.trim().to_ascii_lowercase().as_str() {
+            "alpha" => "alpha",
+            "prizrak" => "prizrak",
+            "custom" => "custom",
+            "local" => "local",
+            _ => "stable",
         }
         .to_string();
         self.busy = true;
@@ -237,6 +283,11 @@ impl AppState {
                 s.busy = false;
                 s.core_installing = false;
                 match res {
+                    Ok(ver) if ver == "not installed" => {
+                        s.core_version = ver;
+                        let msg = cx.t("networksettings", "coreChannelNotInstalled");
+                        s.push_toast(msg, ToastKind::Info, cx);
+                    }
                     Ok(ver) if !ver.is_empty() => {
                         s.core_version = ver;
                     }

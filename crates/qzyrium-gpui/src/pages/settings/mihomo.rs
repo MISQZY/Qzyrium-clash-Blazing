@@ -39,8 +39,8 @@ impl SettingsPageView {
         let eff = s.effective_core.clone();
 
         let st_back = self.state.clone();
-        let st_chk = self.state.clone();
         let st_inst = self.state.clone();
+        let st_imp_bin = self.state.clone();
         let st_prev = self.state.clone();
         let st_lan = self.state.clone();
         let st_v6 = self.state.clone();
@@ -109,6 +109,9 @@ impl SettingsPageView {
                                     vec![
                                         ("stable", cx.t("networksettings", "channelStable")),
                                         ("alpha", cx.t("networksettings", "channelAlpha")),
+                                        ("prizrak", cx.t("networksettings", "channelPrizrak")),
+                                        ("custom", cx.t("networksettings", "channelCustom")),
+                                        ("local", cx.t("networksettings", "channelLocal")),
                                     ],
                                     move |val, cx| {
                                         st_c.update(cx, |s, cx| s.switch_core_channel(val.to_string(), cx));
@@ -116,24 +119,93 @@ impl SettingsPageView {
                                 )
                             }),
                     )
+                    .when(channel == "custom", |card| {
+                        card.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.0))
+                                        .child(field_block(&p, cx.t("networksettings", "coreCustomRepo"), &self.core_custom_repo_input)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(160.0))
+                                        .child(field_block(&p, cx.t("networksettings", "coreCustomAssetPrefix"), &self.core_custom_prefix_input)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(130.0))
+                                        .child(field_block(&p, cx.t("networksettings", "coreCustomTag"), &self.core_custom_tag_input)),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(8.0))
+                            .when(channel != "local", |row| {
+                                row.child(
+                                    div()
+                                        .id("core-check-upd")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(spinning_icon(
+                                            "core-update-spin",
+                                            "refresh-cw",
+                                            checking || installing,
+                                            px(14.0),
+                                            p.muted_foreground,
+                                        ))
+                                        .px(px(12.0))
+                                        .py(px(6.0))
+                                        .rounded(px(7.0))
+                                        .bg(p.muted)
+                                        .text_xs()
+                                        .text_color(p.foreground)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let repo = this.core_custom_repo_input.read(cx).value().trim().to_string();
+                                            let prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
+                                            let tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
+                                            this.state.update(cx, |s, cx| {
+                                                if s.settings["kernel"]["channel"].as_str() == Some("custom") {
+                                                    s.settings["kernel"]["coreCustomRepo"] = json!(repo);
+                                                    s.settings["kernel"]["coreCustomAssetPrefix"] = json!(prefix);
+                                                    s.settings["kernel"]["coreCustomTag"] = json!(tag);
+                                                    s.save_settings_patch(
+                                                        json!({
+                                                            "kernel": {
+                                                                "coreCustomRepo": repo,
+                                                                "coreCustomAssetPrefix": prefix,
+                                                                "coreCustomTag": tag,
+                                                            }
+                                                        }),
+                                                        cx,
+                                                    );
+                                                }
+                                                s.check_for_core_updates(cx);
+                                            });
+                                        }))
+                                        .child(if checking {
+                                            cx.t("networksettings", "checkingForCoreUpdates")
+                                        } else {
+                                            cx.t("networksettings", "checkForCoreUpdates")
+                                        }),
+                                )
+                            })
                             .child(
                                 div()
-                                    .id("core-check-upd")
+                                    .id("core-import-local")
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .child(spinning_icon(
-                                        "core-update-spin",
-                                        "refresh-cw",
-                                        checking || installing,
-                                        px(14.0),
-                                        p.muted_foreground,
-                                    ))
                                     .px(px(12.0))
                                     .py(px(6.0))
                                     .rounded(px(7.0))
@@ -141,12 +213,11 @@ impl SettingsPageView {
                                     .text_xs()
                                     .text_color(p.foreground)
                                     .cursor_pointer()
-                                    .on_click(move |_, _, cx| st_chk.update(cx, |s, cx| s.check_for_core_updates(cx)))
-                                    .child(if checking {
-                                        cx.t("networksettings", "checkingForCoreUpdates")
-                                    } else {
-                                        cx.t("networksettings", "checkForCoreUpdates")
-                                    }),
+                                    .on_click(move |_, _, cx| {
+                                        st_imp_bin.update(cx, |s, cx| s.import_local_core_binary(cx));
+                                    })
+                                    .child(lucide_icon("upload", px(13.0), p.muted_foreground))
+                                    .child(cx.t("networksettings", "importLocalCoreBinary")),
                             )
                             .when_some(core_info, |row, info| {
                                 if info.update_available && info.download_url.is_some() {
@@ -527,6 +598,9 @@ impl SettingsPageView {
                     set_opt_str(&mut opts, "interface-name", this.core_iface_input.read(cx).value().trim().to_string());
                     set_opt_str(&mut opts, "global-client-fingerprint", this.core_fp_input.read(cx).value().trim().to_string());
                     set_opt_str(&mut opts, "bind-address", this.core_bind_addr_input.read(cx).value().trim().to_string());
+                    let custom_repo = this.core_custom_repo_input.read(cx).value().trim().to_string();
+                    let custom_prefix = this.core_custom_prefix_input.read(cx).value().trim().to_string();
+                    let custom_tag = this.core_custom_tag_input.read(cx).value().trim().to_string();
                     this.state.update(cx, |s, cx| {
                         s.save_and_reload(json!({
                             "kernel": {
@@ -534,6 +608,9 @@ impl SettingsPageView {
                                 "controllerPort": cp,
                                 "controllerSecret": sec,
                                 "coreDownloadMirror": mir,
+                                "coreCustomRepo": custom_repo,
+                                "coreCustomAssetPrefix": custom_prefix,
+                                "coreCustomTag": custom_tag,
                                 "subscriptionTimeoutSeconds": to,
                                 "options": opts
                             }

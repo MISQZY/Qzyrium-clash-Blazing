@@ -80,6 +80,9 @@ pub struct SettingsPageView {
     ctrl_port_input: Entity<InputState>,
     ctrl_secret_input: Entity<InputState>,
     mirror_input: Entity<InputState>,
+    core_custom_repo_input: Entity<InputState>,
+    core_custom_prefix_input: Entity<InputState>,
+    core_custom_tag_input: Entity<InputState>,
     sub_timeout_input: Entity<InputState>,
     // General inputs
     ua_input: Entity<InputState>,
@@ -200,6 +203,9 @@ impl SettingsPageView {
             ctrl_port_input: cx.new(|cx| InputState::new(window, cx).placeholder("9095")),
             ctrl_secret_input: cx.new(|cx| InputState::new(window, cx).masked(true)),
             mirror_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://gh-proxy.com")),
+            core_custom_repo_input: cx.new(|cx| InputState::new(window, cx).placeholder("legiz-ru/Prizrak-Core")),
+            core_custom_prefix_input: cx.new(|cx| InputState::new(window, cx).placeholder("prizrak-core")),
+            core_custom_tag_input: cx.new(|cx| InputState::new(window, cx).placeholder("latest")),
             sub_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("60")),
             ua_input: cx.new(|cx| InputState::new(window, cx).placeholder("clash.meta/qzyrium")),
             delay_url_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://www.gstatic.com/generate_204")),
@@ -284,6 +290,15 @@ impl SettingsPageView {
         });
         self.mirror_input.update(cx, |i, cx| {
             i.set_value(s["kernel"]["coreDownloadMirror"].as_str().unwrap_or(""), window, cx);
+        });
+        self.core_custom_repo_input.update(cx, |i, cx| {
+            i.set_value(s["kernel"]["coreCustomRepo"].as_str().unwrap_or(""), window, cx);
+        });
+        self.core_custom_prefix_input.update(cx, |i, cx| {
+            i.set_value(s["kernel"]["coreCustomAssetPrefix"].as_str().unwrap_or(""), window, cx);
+        });
+        self.core_custom_tag_input.update(cx, |i, cx| {
+            i.set_value(s["kernel"]["coreCustomTag"].as_str().unwrap_or(""), window, cx);
         });
         self.sub_timeout_input.update(cx, |i, cx| {
             i.set_value(s["kernel"]["subscriptionTimeoutSeconds"].as_u64().unwrap_or(60).to_string(), window, cx);
