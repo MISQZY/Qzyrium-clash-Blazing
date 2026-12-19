@@ -264,6 +264,7 @@ fn render_select_menu_row(
         p.accent_foreground
     };
     let g_ic = group_name.clone();
+    let g_txt = group_name.clone();
     div()
         .group(group_name)
         .flex_1()
@@ -274,9 +275,7 @@ fn render_select_menu_row(
         .items_center()
         .gap(px(7.0))
         .text_xs()
-        .text_color(fg)
         .when(checked, |el| el.font_semibold())
-        .hover(move |st| st.text_color(hover_fg))
         .when_some(icon, |el, ic| {
             el.child(
                 svg()
@@ -287,11 +286,19 @@ fn render_select_menu_row(
                     .group_hover(g_ic, move |st| st.text_color(hover_fg)),
             )
         })
-        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_color(fg)
+                .group_hover(g_txt, move |st| st.text_color(hover_fg))
+                .child(label),
+        )
 }
 
-/// Dropdown select factory with optional leading icons per item, accent-highlighted selected value,
-/// and inverted text color on hover.
+/// Dropdown select factory with optional leading icons per item, neutral trigger text,
+/// accent-highlighted selected item in the menu, and contrasting hover color.
 pub fn icon_select<T: AsRef<str> + Clone + 'static>(
     p: &QzyriumPalette,
     id: &'static str,
@@ -305,10 +312,8 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
         .map(|(_, label, icon)| (label.clone(), *icon))
         .unwrap_or_else(|| (selected.clone(), None));
     let on_change = Rc::new(on_change);
-    let fg_rest = p.primary;
-    let fg_hover = p.foreground;
-    let trig_group = gpui::SharedString::from(format!("{id}-trig"));
-    let trig_group_ic = trig_group.clone();
+    let fg_rest = p.foreground;
+    let icon_rest = p.muted_foreground;
     Button::new(id)
         .xsmall()
         .w(px(220.))
@@ -318,7 +323,6 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
         .dropdown_caret(true)
         .child(
             div()
-                .group(trig_group)
                 .flex_1()
                 .min_w(px(0.))
                 .h_full()
@@ -326,20 +330,23 @@ pub fn icon_select<T: AsRef<str> + Clone + 'static>(
                 .items_center()
                 .gap(px(7.0))
                 .text_xs()
-                .font_medium()
-                .text_color(fg_rest)
-                .hover(move |st| st.text_color(fg_hover))
                 .when_some(trigger_icon, |el, ic| {
                     el.child(
                         svg()
                             .path(format!("icons/{}.svg", ic))
                             .size(px(13.0))
                             .flex_shrink_0()
-                            .text_color(fg_rest)
-                            .group_hover(trig_group_ic, move |st| st.text_color(fg_hover)),
+                            .text_color(icon_rest),
                     )
                 })
-                .child(div().flex_1().min_w(px(0.)).truncate().child(trigger_label)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_color(fg_rest)
+                        .child(trigger_label),
+                ),
         )
         .dropdown_menu(move |mut menu, _, _| {
             menu = menu.min_w(px(240.)).max_h(px(340.)).scrollable(true);
