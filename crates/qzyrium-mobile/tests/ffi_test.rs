@@ -336,3 +336,89 @@ fn test_mobile_rule_editor_and_error_reporting_ffi() {
         }
     }
 }
+
+#[test]
+fn test_c_abi_ios_parity_exports() {
+    use qzyrium_mobile::{
+        qzyrium_check_app_update_ex, qzyrium_classify_service_check,
+        qzyrium_parse_subscription_metadata, qzyrium_resolve_globe_locations,
+        qzyrium_sample_theme_template, qzyrium_service_check_presets,
+        qzyrium_validate_custom_theme,
+    };
+
+    unsafe {
+        let tpl = qzyrium_sample_theme_template();
+        assert!(!tpl.is_null());
+        let tpl_str = CStr::from_ptr(tpl).to_str().unwrap().to_string();
+        qzyrium_free_string(tpl);
+
+        let tpl_c = CString::new(tpl_str).unwrap();
+        let val = qzyrium_validate_custom_theme(tpl_c.as_ptr());
+        assert!(!val.is_null());
+        let val_json: Value = serde_json::from_str(CStr::from_ptr(val).to_str().unwrap()).unwrap();
+        assert_eq!(val_json["ok"], true);
+        qzyrium_free_string(val);
+
+        let meta = qzyrium_parse_subscription_metadata(ptr::null(), ptr::null());
+        assert!(!meta.is_null());
+        let meta_json: Value = serde_json::from_str(CStr::from_ptr(meta).to_str().unwrap()).unwrap();
+        assert!(meta_json.is_object());
+        qzyrium_free_string(meta);
+
+        let presets = qzyrium_service_check_presets();
+        assert!(!presets.is_null());
+        let presets_json: Value =
+            serde_json::from_str(CStr::from_ptr(presets).to_str().unwrap()).unwrap();
+        assert!(!presets_json["geocheck"].as_array().unwrap().is_empty());
+        assert!(!presets_json["default"].as_array().unwrap().is_empty());
+        qzyrium_free_string(presets);
+
+        let target_c = CString::new(
+            r#"{"id":"cloudflare","name":"Cloudflare","url":"https://cp.cloudflare.com/generate_204","expected":"204","kind":"http"}"#,
+        )
+        .unwrap();
+        let empty = CString::new("").unwrap();
+        let cls = qzyrium_classify_service_check(
+            target_c.as_ptr(),
+            204,
+            empty.as_ptr(),
+            empty.as_ptr(),
+            empty.as_ptr(),
+        );
+        assert!(!cls.is_null());
+        let cls_json: Value = serde_json::from_str(CStr::from_ptr(cls).to_str().unwrap()).unwrap();
+        assert_eq!(cls_json["status"], "available");
+        qzyrium_free_string(cls);
+
+        let country_c = CString::new("DE").unwrap();
+        let globe = qzyrium_resolve_globe_locations(
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            country_c.as_ptr(),
+            ptr::null(),
+            false,
+        );
+        assert!(!globe.is_null());
+        let globe_json: Value =
+            serde_json::from_str(CStr::from_ptr(globe).to_str().unwrap()).unwrap();
+        assert_eq!(globe_json["origin"]["countryCode"], "DE");
+        qzyrium_free_string(globe);
+
+        let target_bad = CString::new("unsupported").unwrap();
+        let ver_c = CString::new("0.1.0").unwrap();
+        let upd = qzyrium_check_app_update_ex(
+            target_bad.as_ptr(),
+            ver_c.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+        );
+        assert!(!upd.is_null());
+        let upd_json: Value = serde_json::from_str(CStr::from_ptr(upd).to_str().unwrap()).unwrap();
+        assert_eq!(upd_json["ok"], false);
+        qzyrium_free_string(upd);
+    }
+}

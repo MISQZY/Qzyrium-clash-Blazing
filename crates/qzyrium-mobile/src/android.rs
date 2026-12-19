@@ -20,7 +20,7 @@ mod jni_exports {
         match env.get_string(input) {
             Ok(s) => Ok(Some(s.into())),
             Err(_) => {
-                let _ = env.exception_check();
+                let _ = env.exception_clear();
                 Err(())
             }
         }
@@ -147,6 +147,30 @@ mod jni_exports {
         ) => String bridge_parse_subscription_metadata;
         Java_com_qzyrium_vpn_NativeCore_validateRule(opt rule_type, opt payload)
             => String bridge_validate_rule;
+        Java_com_qzyrium_vpn_NativeCore_resolveEffectiveRules(
+            opt base_rules_json = "[]",
+            opt custom_rules_json = "[]",
+        ) => String bridge_resolve_effective_rules;
+        Java_com_qzyrium_vpn_NativeCore_resolveEffectiveRulesChecked(
+            opt base_rules_json = "[]",
+            opt custom_rules_json = "[]",
+        ) => String bridge_resolve_effective_rules_checked;
+        Java_com_qzyrium_vpn_NativeCore_parseBaseRulesFromYaml(opt profile_yaml)
+            => String bridge_parse_base_rules_from_yaml;
+        Java_com_qzyrium_vpn_NativeCore_mergeRuleOverrides(
+            opt base_rules_json = "[]",
+            opt custom_rules_json = "[]",
+        ) => String bridge_merge_rule_overrides;
+        Java_com_qzyrium_vpn_NativeCore_toCustomRules(opt visual_rules_json = "[]")
+            => String bridge_to_custom_rules;
+        Java_com_qzyrium_vpn_NativeCore_serializeRulesToYaml(opt visual_rules_json = "[]")
+            => String bridge_serialize_rules_to_yaml;
+        Java_com_qzyrium_vpn_NativeCore_parseYamlToVisualRules(
+            opt yaml_text,
+            opt base_rules_json = "[]",
+        ) => String bridge_parse_yaml_to_visual_rules;
+        Java_com_qzyrium_vpn_NativeCore_collectProxyGroupsFromYaml(opt profile_yaml)
+            => String bridge_collect_proxy_groups_from_yaml;
         Java_com_qzyrium_vpn_NativeCore_validateCustomTheme(opt raw_json)
             => String bridge_validate_custom_theme_result;
         Java_com_qzyrium_vpn_NativeCore_parseMihomoLogLine(opt line)

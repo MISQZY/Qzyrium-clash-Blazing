@@ -2,12 +2,15 @@
 
 use crate::bridge::{
     bridge_build_config, bridge_build_config_with_settings,
-    bridge_build_config_with_settings_result, bridge_check_app_update,
-    bridge_collect_proxy_groups_from_yaml, bridge_convert_subscription, bridge_core_version,
-    bridge_merge_rule_overrides, bridge_parse_base_rules_from_yaml, bridge_parse_clash_deep_link,
-    bridge_parse_offline_proxies, bridge_parse_yaml_to_visual_rules,
+    bridge_build_config_with_settings_result, bridge_check_app_update, bridge_check_app_update_ex,
+    bridge_classify_service_check, bridge_collect_proxy_groups_from_yaml,
+    bridge_convert_subscription, bridge_core_version, bridge_merge_rule_overrides,
+    bridge_parse_base_rules_from_yaml, bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
+    bridge_parse_subscription_metadata, bridge_parse_yaml_to_visual_rules,
     bridge_resolve_effective_rules, bridge_resolve_effective_rules_checked,
-    bridge_serialize_rules_to_yaml, bridge_to_custom_rules, bridge_validate_rule,
+    bridge_resolve_globe_locations, bridge_sample_theme_template, bridge_serialize_rules_to_yaml,
+    bridge_service_check_presets, bridge_to_custom_rules, bridge_validate_custom_theme_result,
+    bridge_validate_rule,
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -152,10 +155,22 @@ define_c_str_fns! {
     ) => String bridge_parse_yaml_to_visual_rules;
     qzyrium_collect_proxy_groups_from_yaml(opt profile_yaml)
         => String bridge_collect_proxy_groups_from_yaml;
+    qzyrium_validate_custom_theme(opt raw_json)
+        => String bridge_validate_custom_theme_result;
+    qzyrium_parse_subscription_metadata(
+        opt headers_json = "{}",
+        opt yaml_content,
+    ) => String bridge_parse_subscription_metadata;
     qzyrium_check_app_update(
         opt target = "ios",
         opt current_version = "0.0.0",
     ) => String bridge_check_app_update;
+    qzyrium_check_app_update_ex(
+        opt target = "ios",
+        opt current_version = "0.0.0",
+        opt preferred_abis_csv,
+        opt fallback_proxy,
+    ) => String bridge_check_app_update_ex;
 }
 
 /// # Safety
@@ -186,4 +201,77 @@ pub unsafe extern "C" fn qzyrium_free_string(s: *mut c_char) {
 #[no_mangle]
 pub extern "C" fn qzyrium_core_version() -> *mut c_char {
     c_catch_ptr!({ Some(bridge_core_version().to_string()) })
+}
+
+#[no_mangle]
+pub extern "C" fn qzyrium_sample_theme_template() -> *mut c_char {
+    c_catch_ptr!({ Some(bridge_sample_theme_template()) })
+}
+
+#[no_mangle]
+pub extern "C" fn qzyrium_service_check_presets() -> *mut c_char {
+    c_catch_ptr!({ Some(bridge_service_check_presets()) })
+}
+
+/// # Safety
+/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn qzyrium_classify_service_check(
+    target_json: *const c_char,
+    status_code: u16,
+    body: *const c_char,
+    final_url: *const c_char,
+    region_hint: *const c_char,
+) -> *mut c_char {
+    c_catch_ptr!({
+        let target = c_opt_str!(target_json, "{}");
+        let body_s = c_opt_str!(body);
+        let url_s = c_opt_str!(final_url);
+        let region_s = c_opt_str!(region_hint);
+        Some(bridge_classify_service_check(
+            target,
+            status_code,
+            body_s,
+            url_s,
+            region_s,
+        ))
+    })
+}
+
+/// # Safety
+/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn qzyrium_resolve_globe_locations(
+    profile_yaml: *const c_char,
+    run_dir: *const c_char,
+    groups_json: *const c_char,
+    nodes_json: *const c_char,
+    connections_json: *const c_char,
+    origin_json: *const c_char,
+    fallback_country: *const c_char,
+    mode: *const c_char,
+    core_running: bool,
+) -> *mut c_char {
+    c_catch_ptr!({
+        let yaml = c_opt_str!(profile_yaml);
+        let dir = c_opt_str!(run_dir);
+        let groups = c_opt_str!(groups_json, "[]");
+        let nodes = c_opt_str!(nodes_json, "{}");
+        let conns = c_opt_str!(connections_json, "[]");
+        let origin = c_opt_str!(origin_json);
+        let country = c_opt_str!(fallback_country);
+        let mode_str = c_opt_str!(mode, "rule");
+        Some(bridge_resolve_globe_locations(
+            yaml,
+            dir,
+            groups,
+            nodes,
+            conns,
+            origin,
+            country,
+            mode_str,
+            core_running,
+        ))
+    })
 }

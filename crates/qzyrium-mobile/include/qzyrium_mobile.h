@@ -1,6 +1,7 @@
 #ifndef QZYRIUM_MOBILE_H
 #define QZYRIUM_MOBILE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -46,8 +47,39 @@ char *qzyrium_parse_yaml_to_visual_rules(
     const char *base_rules_json
 );
 char *qzyrium_collect_proxy_groups_from_yaml(const char *profile_yaml);
+char *qzyrium_validate_custom_theme(const char *raw_json);
+char *qzyrium_sample_theme_template(void);
+char *qzyrium_parse_subscription_metadata(
+    const char *headers_json,
+    const char *yaml_content
+);
+char *qzyrium_service_check_presets(void);
+char *qzyrium_classify_service_check(
+    const char *target_json,
+    uint16_t status_code,
+    const char *body,
+    const char *final_url,
+    const char *region_hint
+);
+char *qzyrium_resolve_globe_locations(
+    const char *profile_yaml,
+    const char *run_dir,
+    const char *groups_json,
+    const char *nodes_json,
+    const char *connections_json,
+    const char *origin_json,
+    const char *fallback_country,
+    const char *mode,
+    bool core_running
+);
 char *qzyrium_core_version(void);
 char *qzyrium_check_app_update(const char *target, const char *current_version);
+char *qzyrium_check_app_update_ex(
+    const char *target,
+    const char *current_version,
+    const char *preferred_abis_csv,
+    const char *fallback_proxy
+);
 void qzyrium_free_string(char *s);
 
 #ifdef __cplusplus

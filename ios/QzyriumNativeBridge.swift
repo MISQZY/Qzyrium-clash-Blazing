@@ -208,7 +208,125 @@ public enum QzyriumNativeBridge {
         callC(profileYaml, fallback: "[]") { qzyrium_collect_proxy_groups_from_yaml($0) }
     }
 
+    public static func validateCustomTheme(_ rawJson: String) -> String {
+        callC(rawJson, fallback: #"{"ok":false,"error":"Validation failed"}"#, nulFallback: invalidInputJson) {
+            qzyrium_validate_custom_theme($0)
+        }
+    }
+
+    public static func sampleThemeTemplate() -> String {
+        takeCString(qzyrium_sample_theme_template()) ?? "{}"
+    }
+
+    public static func parseSubscriptionMetadata(headersJson: String = "{}", yamlContent: String = "") -> String {
+        callC(headersJson, yamlContent, fallback: "{}") {
+            qzyrium_parse_subscription_metadata($0, $1)
+        }
+    }
+
+    public static func serviceCheckPresets() -> String {
+        takeCString(qzyrium_service_check_presets()) ?? #"{"geocheck":[],"default":[]}"#
+    }
+
+    public static func classifyServiceCheck(
+        targetJson: String,
+        statusCode: UInt16,
+        body: String,
+        finalUrl: String,
+        regionHint: String = ""
+    ) -> String {
+        guard !containsInteriorNul(targetJson, body, finalUrl, regionHint) else {
+            return invalidInputJson
+        }
+        return targetJson.withCString { cTarget in
+            body.withCString { cBody in
+                finalUrl.withCString { cUrl in
+                    regionHint.withCString { cRegion in
+                        takeCString(
+                            qzyrium_classify_service_check(cTarget, statusCode, cBody, cUrl, cRegion)
+                        )
+                    }
+                }
+            }
+        } ?? #"{"ok":false,"error":"Classification failed"}"#
+    }
+
+    public static func resolveGlobeLocations(
+        profileYaml: String,
+        runDir: String,
+        groupsJson: String = "[]",
+        nodesJson: String = "{}",
+        connectionsJson: String = "[]",
+        originJson: String = "",
+        fallbackCountry: String = "",
+        mode: String = "rule",
+        coreRunning: Bool = false
+    ) -> String {
+        let fallback = #"{"origin":null,"routes":[],"pendingNodes":[],"statusNote":null}"#
+        guard !containsInteriorNul(
+            profileYaml,
+            runDir,
+            groupsJson,
+            nodesJson,
+            connectionsJson,
+            originJson,
+            fallbackCountry,
+            mode
+        ) else {
+            return fallback
+        }
+        return profileYaml.withCString { cYaml in
+            runDir.withCString { cDir in
+                groupsJson.withCString { cGroups in
+                    nodesJson.withCString { cNodes in
+                        connectionsJson.withCString { cConns in
+                            originJson.withCString { cOrigin in
+                                fallbackCountry.withCString { cCountry in
+                                    mode.withCString { cMode in
+                                        takeCString(
+                                            qzyrium_resolve_globe_locations(
+                                                cYaml,
+                                                cDir,
+                                                cGroups,
+                                                cNodes,
+                                                cConns,
+                                                cOrigin,
+                                                cCountry,
+                                                cMode,
+                                                coreRunning
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } ?? fallback
+    }
+
     public static func checkAppUpdate(currentVersion: String, target: String = "ios") -> String {
         callC(target, currentVersion, fallback: #"{"ok":false}"#) { qzyrium_check_app_update($0, $1) }
+    }
+
+    public static func checkAppUpdateEx(
+        currentVersion: String,
+        target: String = "ios",
+        preferredAbisCsv: String = "",
+        fallbackProxy: String = ""
+    ) -> String {
+        guard !containsInteriorNul(target, currentVersion, preferredAbisCsv, fallbackProxy) else {
+            return invalidInputJson
+        }
+        return target.withCString { cTarget in
+            currentVersion.withCString { cVer in
+                preferredAbisCsv.withCString { cAbis in
+                    fallbackProxy.withCString { cProxy in
+                        takeCString(qzyrium_check_app_update_ex(cTarget, cVer, cAbis, cProxy))
+                    }
+                }
+            }
+        } ?? #"{"ok":false}"#
     }
 }

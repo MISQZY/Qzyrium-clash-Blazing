@@ -128,13 +128,15 @@ pub fn bridge_parse_subscription_metadata(headers_json: &str, yaml_content: &str
     let title = meta.provider_name.or_else(|| comment_title.clone());
     let user_info = meta.user_info.as_ref();
 
+    let clamp_i64 = |v: u64| v.min(i64::MAX as u64);
+
     serde_json::to_string(&json!({
         "title": title,
         "commentTitle": comment_title,
-        "upload": user_info.and_then(|u| u.upload),
-        "download": user_info.and_then(|u| u.download),
-        "total": user_info.and_then(|u| u.total),
-        "expire": user_info.and_then(|u| u.expire),
+        "upload": user_info.and_then(|u| u.upload).map(clamp_i64),
+        "download": user_info.and_then(|u| u.download).map(clamp_i64),
+        "total": user_info.and_then(|u| u.total).map(clamp_i64),
+        "expire": user_info.and_then(|u| u.expire).map(clamp_i64),
         "updateInterval": meta.server_interval,
         "profileLogo": meta.profile_logo,
         "profileBackground": meta.profile_background,

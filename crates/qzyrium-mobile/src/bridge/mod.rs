@@ -278,6 +278,18 @@ mod tests {
             serde_json::from_str(&bridge_parse_subscription_metadata("", "")).unwrap();
         assert!(empty["title"].is_null());
         assert!(empty["commentTitle"].is_null());
+
+        // Counters exceeding i64::MAX are clamped to i64::MAX so Kotlin Long never overflows.
+        let huge_headers = serde_json::to_string(&json!({
+            "Subscription-Userinfo": "upload=18446744073709551615; download=9223372036854775808; total=18446744073709551615; expire=10000000000000000000"
+        }))
+        .unwrap();
+        let clamped: Value =
+            serde_json::from_str(&bridge_parse_subscription_metadata(&huge_headers, "")).unwrap();
+        assert_eq!(clamped["upload"], i64::MAX);
+        assert_eq!(clamped["download"], i64::MAX);
+        assert_eq!(clamped["total"], i64::MAX);
+        assert_eq!(clamped["expire"], i64::MAX);
     }
 
     #[test]
