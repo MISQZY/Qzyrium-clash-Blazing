@@ -4,6 +4,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import com.qzyrium.vpn.core.NetworkClients
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.Inet4Address
@@ -14,7 +15,6 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -61,7 +61,7 @@ class TvWebImportServer(
         val lanIp = findLanIpv4() ?: "127.0.0.1"
         val bindAddress = runCatching { InetAddress.getByName(lanIp) }.getOrNull() ?: return null
         val socket = runCatching { ServerSocket(0, 16, bindAddress) }.getOrNull() ?: return null
-        val token = generateToken()
+        val token = NetworkClients.generateRandomHexToken(12)
         val pool = Executors.newFixedThreadPool(4) { r ->
             Thread(r, "qzyrium-tv-import-worker").apply { isDaemon = true }
         }
@@ -312,12 +312,6 @@ class TvWebImportServer(
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
         .replace("'", "&#39;")
-
-    private fun generateToken(): String {
-        val bytes = ByteArray(12)
-        SecureRandom().nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
 
     private fun renderFormHtml(token: String?, error: String?): String {
         val errHtml = if (error != null) "<div class='err'>${escapeHtml(error)}</div>" else ""

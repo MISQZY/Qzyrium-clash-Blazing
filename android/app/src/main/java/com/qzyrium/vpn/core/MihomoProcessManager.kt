@@ -10,7 +10,6 @@ import com.qzyrium.vpn.data.CustomRuleItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -32,36 +31,8 @@ class MihomoProcessManager(private val context: Context) {
         private const val TAG = "MihomoProcessManager"
         private const val PID_FILE_NAME = "mihomo.pid"
         private val PID_TO_STRING_REGEX = Regex("""pid=(\d+)""")
-        private val LOGFMT_REGEX = Regex("""^(?:time="[^"]+"\s+)?level=(\w+)\s+msg=("(?:[^"\\]|\\.)*"|.*)$""")
-
-        private fun parseStdoutLineFast(trimmed: String): Pair<String, String> {
-            val m = LOGFMT_REGEX.matchEntire(trimmed)
-            if (m != null) {
-                val lvl = when (m.groupValues[1].lowercase()) {
-                    "trace", "debug" -> "debug"
-                    "warn", "warning" -> "warning"
-                    "fatal", "panic", "error" -> "error"
-                    else -> "info"
-                }
-                val rawMsg = m.groupValues[2]
-                val msg = if (rawMsg.length >= 2 && rawMsg.startsWith("\"") && rawMsg.endsWith("\"")) {
-                    rawMsg.substring(1, rawMsg.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
-                } else {
-                    rawMsg
-                }
-                return lvl to msg
-            }
-            val lvl = when {
-                trimmed.contains("level=error", ignoreCase = true) -> "error"
-                trimmed.contains("level=warning", ignoreCase = true) || trimmed.contains("level=warn", ignoreCase = true) -> "warning"
-                trimmed.contains("level=debug", ignoreCase = true) -> "debug"
-                else -> "info"
-            }
-            return lvl to trimmed
-        }
     }
 
-    private val json = Json { encodeDefaults = true }
     private val lock = Any()
 
     @Volatile
@@ -111,7 +82,7 @@ class MihomoProcessManager(private val context: Context) {
             installBundledGeoAssets(runDir)
 
             val settingsJson = buildCoreSettingsJson(settings)
-            val rulesJson = json.encodeToString(customRules)
+            val rulesJson = JsonFormats.Default.encodeToString(customRules)
             val rendered = NativeCore.safeBuildConfig(
                 profileYaml = profileYaml,
                 mixedPort = settings.mixedPort,
@@ -121,12 +92,7 @@ class MihomoProcessManager(private val context: Context) {
             )
 
             val configFile = File(runDir, "config.yaml")
-            val tmpConfig = File.createTempFile("config-", ".yaml.tmp", runDir)
-            tmpConfig.writeText(rendered, Charsets.UTF_8)
-            if (!tmpConfig.renameTo(configFile)) {
-                configFile.writeText(rendered, Charsets.UTF_8)
-                tmpConfig.delete()
-            }
+            FileIoUtils.writeTextAtomic(configFile, rendered, allowCopyFallback = true)
 
             val binary = resolveCoreBinary()
             if (!binary.exists() || !binary.canExecute()) {
@@ -181,9 +147,9 @@ class MihomoProcessManager(private val context: Context) {
                         while (line != null) {
                             val trimmed = line.trim()
                             if (trimmed.isNotEmpty()) {
-                                val (lvl, msg) = parseStdoutLineFast(trimmed)
-                                if (msg.isNotBlank()) {
-                                    onLogLine(lvl, msg)
+                                val parsed = NativeCore.parseLogfmtFast(trimmed)
+                                if (parsed.message.isNotBlank()) {
+                                    onLogLine(parsed.level ?: "info", parsed.message)
                                 }
                             }
                             line = reader.readLine()
@@ -209,8 +175,8 @@ class MihomoProcessManager(private val context: Context) {
         }
     }
 
-    /** Blocking stop intended for IO/background threads. */
-    fun stop() {
+    /** Stops Mihomo; pass `gracefulTimeoutMs = 0L` for non-blocking main-thread teardown. */
+    fun stop(gracefulTimeoutMs: Long = 250L) {
         val (current, pid, pidFile) = synchronized(lock) {
             val p = process
             val pPid = processPid
@@ -222,12 +188,14 @@ class MihomoProcessManager(private val context: Context) {
         if (current != null) {
             runCatching {
                 current.destroy()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    if (!current.waitFor(250, TimeUnit.MILLISECONDS) && isProcessAlive(current)) {
+                if (gracefulTimeoutMs <= 0L) {
+                    forceKillProcess(current, pid)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (!current.waitFor(gracefulTimeoutMs, TimeUnit.MILLISECONDS) && isProcessAlive(current)) {
                         forceKillProcess(current, pid)
                     }
                 } else {
-                    val deadline = System.currentTimeMillis() + 250L
+                    val deadline = System.currentTimeMillis() + gracefulTimeoutMs
                     while (isProcessAlive(current) && System.currentTimeMillis() < deadline) {
                         Thread.sleep(25)
                     }
@@ -243,25 +211,7 @@ class MihomoProcessManager(private val context: Context) {
     }
 
     /** Non-blocking stop safe for Main Thread teardown (e.g. Service.onDestroy). */
-    fun stopImmediate() {
-        val (current, pid, pidFile) = synchronized(lock) {
-            val p = process
-            val pPid = processPid
-            val pf = pidFileRef
-            process = null
-            processPid = null
-            Triple(p, pPid, pf)
-        }
-        if (current != null) {
-            runCatching {
-                current.destroy()
-                forceKillProcess(current, pid)
-            }.onFailure {
-                Log.w(TAG, "Error force-stopping Mihomo process: ${it.message}")
-            }
-        }
-        runCatching { pidFile?.delete() }
-    }
+    fun stopImmediate() = stop(gracefulTimeoutMs = 0L)
 
     private fun forceKillProcess(proc: Process, pid: Int?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -345,30 +295,12 @@ class MihomoProcessManager(private val context: Context) {
             if (missing.isEmpty()) continue
             runCatching {
                 val primary = missing.first()
-                val tmp = File.createTempFile("$assetName-", ".tmp", runDir)
-                try {
-                    context.assets.open("geo/$assetName").use { input ->
-                        tmp.outputStream().use { out -> input.copyTo(out) }
-                    }
-                    if (!tmp.renameTo(primary)) {
-                        tmp.copyTo(primary, overwrite = true)
-                        tmp.delete()
-                    }
-                } catch (e: Exception) {
-                    tmp.delete()
-                    throw e
+                FileIoUtils.writeAtomic(primary, allowCopyFallback = true) { out ->
+                    context.assets.open("geo/$assetName").use { input -> input.copyTo(out) }
                 }
                 for (mirror in missing.drop(1)) {
-                    val mirrorTmp = File.createTempFile("${mirror.name}-", ".tmp", runDir)
-                    try {
-                        primary.copyTo(mirrorTmp, overwrite = true)
-                        if (!mirrorTmp.renameTo(mirror)) {
-                            mirrorTmp.copyTo(mirror, overwrite = true)
-                            mirrorTmp.delete()
-                        }
-                    } catch (e: Exception) {
-                        mirrorTmp.delete()
-                        throw e
+                    FileIoUtils.writeAtomic(mirror, allowCopyFallback = true) { out ->
+                        primary.inputStream().use { input -> input.copyTo(out) }
                     }
                 }
             }.onFailure {

@@ -43,6 +43,7 @@ import com.qzyrium.vpn.data.TrafficSample
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.VpnTrafficSnapshot
+import com.qzyrium.vpn.data.isActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -380,17 +381,39 @@ class QzyriumVpnService : VpnService() {
         runCatching { setUnderlyingNetworks(null) }
     }
 
+    private fun suspendTrafficAndEvictSockets(reason: String) {
+        closeTrafficSocket(reason)
+        scope.launch {
+            apiClient.evictIdleConnections()
+            NetworkClients.evictSharedPool()
+        }
+    }
+
+    private fun updateConnectedNotification(
+        profileName: String,
+        mode: RoutingMode,
+        enableTun: Boolean = activeEnableTun,
+        mixedPort: Int = activeMixedPort,
+    ) {
+        val modeDetail = if (enableTun) {
+            "TUN · ${mode.wireValue.uppercase(Locale.US)}"
+        } else {
+            "Proxy :$mixedPort"
+        }
+        updateNotification(
+            title = "${getString(R.string.vpn_status_connected)} · $profileName",
+            detail = modeDetail,
+            force = true,
+        )
+    }
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
                     // Stop 1s WebSocket & evict idle loopback sockets while the screen is asleep.
-                    closeTrafficSocket("Screen off")
-                    scope.launch {
-                        apiClient.evictIdleConnections()
-                        runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
-                    }
+                    suspendTrafficAndEvictSockets("Screen off")
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
@@ -401,11 +424,7 @@ class QzyriumVpnService : VpnService() {
                 PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> {
                     val pm = getSystemService(PowerManager::class.java)
                     if (pm?.isDeviceIdleMode == true) {
-                        closeTrafficSocket("Device entered Doze")
-                        scope.launch {
-                            apiClient.evictIdleConnections()
-                            runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
-                        }
+                        suspendTrafficAndEvictSockets("Device entered Doze")
                     }
                 }
             }
@@ -490,11 +509,7 @@ class QzyriumVpnService : VpnService() {
                 }
                 if (ipcClients.isEmpty()) {
                     // Zero background polling, WebSocket wakeups, or idle OkHttp timers when UI is hidden.
-                    closeTrafficSocket("UI detached")
-                    scope.launch {
-                        apiClient.evictIdleConnections()
-                        runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
-                    }
+                    suspendTrafficAndEvictSockets("UI detached")
                 }
                 true
             }
@@ -523,16 +538,7 @@ class QzyriumVpnService : VpnService() {
                 if (cur.mode != newMode) {
                     publishSnapshot(cur.copy(mode = newMode))
                     if (cur.state == VpnConnectionState.CONNECTED) {
-                        val modeDetail = if (activeEnableTun) {
-                            "TUN · ${newMode.wireValue.uppercase(Locale.US)}"
-                        } else {
-                            "Proxy :$activeMixedPort"
-                        }
-                        updateNotification(
-                            title = "${getString(R.string.vpn_status_connected)} · ${cur.activeProfileName}",
-                            detail = modeDetail,
-                            force = true,
-                        )
+                        updateConnectedNotification(cur.activeProfileName, newMode)
                     }
                 }
                 true
@@ -569,7 +575,7 @@ class QzyriumVpnService : VpnService() {
                 activeTransitionJob = scope.launch {
                     lifecycleMutex.withLock {
                         val curState = _snapshot.value.state
-                        if (curState == VpnConnectionState.CONNECTED || curState == VpnConnectionState.CONNECTING) {
+                        if (curState.isActive) {
                             stopTunnelLocked(stopSelfService = false, expectedGen = myGen, stopStartId = startId)
                             if (transitionGen.get() == myGen) {
                                 startTunnelLocked(expectedGen = myGen)
@@ -654,7 +660,7 @@ class QzyriumVpnService : VpnService() {
         runCatching { vpnInterface?.close() }
         vpnInterface = null
         val cur = _snapshot.value
-        if (cur.state == VpnConnectionState.CONNECTED || cur.state == VpnConnectionState.CONNECTING) {
+        if (cur.state.isActive) {
             publishTraffic(VpnTrafficSnapshot())
             publishSnapshot(
                 VpnServiceSnapshot(
@@ -828,15 +834,11 @@ class QzyriumVpnService : VpnService() {
                 connectedSinceMs = System.currentTimeMillis(),
             ),
         )
-        val modeDetail = if (settings.enableTun) {
-            "TUN · ${settings.mode.wireValue.uppercase(Locale.US)}"
-        } else {
-            "Proxy :${settings.mixedPort}"
-        }
-        updateNotification(
-            title = "${getString(R.string.vpn_status_connected)} · ${profile.name}",
-            detail = modeDetail,
-            force = true,
+        updateConnectedNotification(
+            profileName = profile.name,
+            mode = settings.mode,
+            enableTun = settings.enableTun,
+            mixedPort = settings.mixedPort,
         )
         if (isScreenInteractive && ipcClients.isNotEmpty()) {
             openTrafficSocket()

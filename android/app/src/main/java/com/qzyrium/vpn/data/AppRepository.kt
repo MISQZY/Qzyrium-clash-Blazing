@@ -7,29 +7,25 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.core.FileIoUtils
+import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.core.ProfileLogoCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.Request
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.channels.FileLock
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -66,30 +62,13 @@ class AppRepository(private val context: Context) {
         private var storageLockDepth = 0
     }
 
-    private val json = Json {
-        prettyPrint = true
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json get() = JsonFormats.Pretty
 
     private val httpClient = NetworkClients.sharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
-
-    private fun executeWithOptionalProxy(req: Request, proxyPort: Int?): okhttp3.Response {
-        if (proxyPort != null && proxyPort in 1024..65535) {
-            val proxied = runCatching {
-                val proxyClient = httpClient.newBuilder()
-                    .proxy(java.net.Proxy(java.net.Proxy.Type.HTTP, java.net.InetSocketAddress("127.0.0.1", proxyPort)))
-                    .build()
-                proxyClient.newCall(req).execute()
-            }.getOrNull()
-            if (proxied != null) return proxied
-        }
-        return httpClient.newCall(req).execute()
-    }
 
     private val baseDir: File by lazy { File(context.filesDir, "qzyrium").apply { mkdirs() } }
     private val profilesDir: File by lazy { File(baseDir, "profiles").apply { mkdirs() } }
@@ -197,12 +176,28 @@ class AppRepository(private val context: Context) {
         val colors = linkedMapOf<String, String>()
         for ((k, v) in mapEl) {
             val str = (v as? JsonPrimitive)?.contentOrNull?.trim() ?: continue
-            if (k.startsWith("--") && k.length <= 64 && str.isNotBlank() && str.length <= 128) {
-                colors[k] = str
-            }
+            val validKey = k.startsWith("--") && k.length in 3..64 &&
+                k.drop(2).all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }
+            require(validKey) { "Invalid theme token key: $k" }
+            require(isSafeCssTokenValue(str)) { "Unsafe or invalid CSS value for token $k" }
+            colors[k] = str
         }
-        require(colors.isNotEmpty()) { "Theme pack has no valid CSS color tokens" }
+        require(colors.size in 1..200) { "Theme pack must contain between 1 and 200 valid CSS color tokens" }
         return CustomThemePack(id = id, name = name, mode = mode, colors = colors, builtIn = false)
+    }
+
+    private fun isSafeCssTokenValue(value: String): Boolean {
+        if (value.isBlank() || value.length > 256) return false
+        if (value.any { it.isISOControl() || it == ';' || it == '{' || it == '}' || it == '\\' || it == '<' || it == '>' }) {
+            return false
+        }
+        val lower = value.lowercase(Locale.US)
+        return !lower.contains("url(") &&
+            !lower.contains("image-set") &&
+            !lower.contains("/*") &&
+            !lower.contains("@import") &&
+            !lower.contains("!important") &&
+            !lower.contains("expression(")
     }
 
     fun loadSettings(): AppSettings = withStorageLock {
@@ -353,7 +348,7 @@ class AppRepository(private val context: Context) {
                 else -> "geosite.dat" to "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
             }
             val req = Request.Builder().url(url).header("User-Agent", "QzyriumClash/Android").build()
-            executeWithOptionalProxy(req, proxyPort).use { resp ->
+            NetworkClients.executeWithOptionalProxy(httpClient, req, proxyPort).use { resp ->
                 require(resp.isSuccessful) { "HTTP ${resp.code} downloading $fileName" }
                 val body = resp.body ?: error("Empty response")
                 val declaredLen = body.contentLength()
@@ -361,34 +356,19 @@ class AppRepository(private val context: Context) {
                     error("File exceeds 60 MiB limit")
                 }
                 val dest = File(runDir, fileName)
-                val tmp = File.createTempFile("$fileName-", ".tmp", runDir)
-                try {
-                    val written = copyStreamBounded(body.byteStream(), tmp, MAX_GEODATA_BYTES)
+                var written = 0L
+                FileIoUtils.writeAtomic(dest, allowCopyFallback = true) { out ->
+                    written = FileIoUtils.copyBounded(body.byteStream(), out, MAX_GEODATA_BYTES)
                     require(written >= 1024L) { "Downloaded file is unexpectedly small ($written bytes)" }
-                    if (!tmp.renameTo(dest)) {
-                        tmp.copyTo(dest, overwrite = true)
-                        tmp.delete()
-                    }
-                    if (target == "geoip") {
-                        // Mirror to `Country.mmdb` (capital C) because Mihomo opens `Country.mmdb` on Android.
-                        val mmdbCapital = File(runDir, "Country.mmdb")
-                        val mirrorTmp = File.createTempFile("Country.mmdb-", ".tmp", runDir)
-                        try {
-                            dest.copyTo(mirrorTmp, overwrite = true)
-                            if (!mirrorTmp.renameTo(mmdbCapital)) {
-                                mirrorTmp.copyTo(mmdbCapital, overwrite = true)
-                                mirrorTmp.delete()
-                            }
-                        } catch (e: Exception) {
-                            mirrorTmp.delete()
-                            throw e
-                        }
-                    }
-                    written
-                } catch (e: Exception) {
-                    tmp.delete()
-                    throw e
                 }
+                if (target == "geoip") {
+                    // Mirror to `Country.mmdb` (capital C) because Mihomo opens `Country.mmdb` on Android.
+                    val mmdbCapital = File(runDir, "Country.mmdb")
+                    FileIoUtils.writeAtomic(mmdbCapital, allowCopyFallback = true) { out ->
+                        dest.inputStream().use { input -> input.copyTo(out) }
+                    }
+                }
+                written
             }
         }
     }
@@ -425,7 +405,7 @@ class AppRepository(private val context: Context) {
     ): Result<ProfileItem> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanUrl = url.trim()
-            require(cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true)) {
+            require(cleanUrl.isHttpUrl()) {
                 "Subscription URL must start with http:// or https://"
             }
             val settings = loadSettings()
@@ -441,13 +421,13 @@ class AppRepository(private val context: Context) {
                 reqBuilder.header("x-device-model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
             }
 
-            executeWithOptionalProxy(reqBuilder.build(), proxyPort).use { resp ->
+            NetworkClients.executeWithOptionalProxy(httpClient, reqBuilder.build(), proxyPort).use { resp ->
                 require(resp.isSuccessful) { "HTTP ${resp.code} while downloading subscription" }
                 val body = resp.body ?: error("Empty response body")
                 if (body.contentLength() > MAX_SUBSCRIPTION_BYTES) {
                     error("Subscription exceeds 15 MiB limit")
                 }
-                val bodyBytes = readBytesBounded(body.byteStream(), MAX_SUBSCRIPTION_BYTES)
+                val bodyBytes = FileIoUtils.readBytesBounded(body.byteStream(), MAX_SUBSCRIPTION_BYTES)
                 val raw = bodyBytes.toString(Charsets.UTF_8)
                 val converted = NativeCore.safeConvertSubscription(raw)
                 require(converted.isNotBlank()) { "Converted profile is empty" }
@@ -582,11 +562,7 @@ class AppRepository(private val context: Context) {
     private fun parseHeaderLogo(raw: String?): String? {
         val decoded = decodeHeaderBase64(raw) ?: return null
         val trimmed = decoded.trim()
-        return if (
-            trimmed.startsWith("https://", ignoreCase = true) ||
-            trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("data:image/", ignoreCase = true)
-        ) {
+        return if (trimmed.isHttpUrl() || trimmed.startsWith("data:image/", ignoreCase = true)) {
             trimmed
         } else {
             null
@@ -622,68 +598,7 @@ class AppRepository(private val context: Context) {
         return null
     }
 
-    private fun copyStreamBounded(input: InputStream, dest: File, maxBytes: Long): Long {
-        var total = 0L
-        val buf = ByteArray(16 * 1024)
-        dest.outputStream().use { out ->
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                total += n
-                if (total > maxBytes) {
-                    error("Response exceeds ${maxBytes / (1024 * 1024)} MiB limit")
-                }
-                out.write(buf, 0, n)
-            }
-        }
-        return total
-    }
-
-    private fun readBytesBounded(input: InputStream, maxBytes: Long): ByteArray {
-        var total = 0L
-        val buf = ByteArray(16 * 1024)
-        val out = ByteArrayOutputStream()
-        while (true) {
-            val n = input.read(buf)
-            if (n <= 0) break
-            total += n
-            if (total > maxBytes) {
-                error("Response exceeds ${maxBytes / (1024 * 1024)} MiB limit")
-            }
-            out.write(buf, 0, n)
-        }
-        return out.toByteArray()
-    }
-
     private fun writeAtomic(target: File, content: String) {
-        val parent = target.parentFile ?: error("Missing parent dir for ${target.path}")
-        parent.mkdirs()
-        val tmp = File.createTempFile("${target.name}-", ".tmp", parent)
-        try {
-            FileOutputStream(tmp).use { fos ->
-                fos.write(content.toByteArray(Charsets.UTF_8))
-                fos.flush()
-                runCatching { fos.fd.sync() }
-            }
-            if (tmp.renameTo(target)) return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val moved = runCatching {
-                    Files.move(
-                        tmp.toPath(),
-                        target.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING,
-                        StandardCopyOption.ATOMIC_MOVE,
-                    )
-                    true
-                }.getOrDefault(false)
-                if (moved) return
-            }
-            if (!tmp.renameTo(target)) {
-                throw IOException("Failed to atomically replace ${target.name}")
-            }
-        } catch (e: Exception) {
-            tmp.delete()
-            throw e
-        }
+        FileIoUtils.writeTextAtomic(target, content, syncFd = true)
     }
 }

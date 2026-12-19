@@ -12,11 +12,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.URI
 import java.net.UnknownHostException
 import java.security.MessageDigest
@@ -61,13 +58,18 @@ object ProfileLogoCache {
         }
     }
 
-    private val logoHttpClient by lazy {
+    private val logoBaseClient by lazy {
         NetworkClients.sharedHttpClient.newBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(12, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
+            .build()
+    }
+
+    private val logoHttpClient by lazy {
+        logoBaseClient.newBuilder()
             .dns(safeDns)
             .build()
     }
@@ -98,14 +100,7 @@ object ProfileLogoCache {
             if (cur != null && cachedProxyPort == port) {
                 cur
             } else {
-                val created = NetworkClients.sharedHttpClient.newBuilder()
-                    .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)))
-                    .connectTimeout(8, TimeUnit.SECONDS)
-                    .readTimeout(10, TimeUnit.SECONDS)
-                    .callTimeout(12, TimeUnit.SECONDS)
-                    .followRedirects(false)
-                    .followSslRedirects(false)
-                    .build()
+                val created = NetworkClients.withLocalProxy(logoBaseClient, port)
                 cachedProxyPort = port
                 cachedProxyClient = created
                 created
@@ -151,18 +146,8 @@ object ProfileLogoCache {
 
         // Persist compact 96x96 PNG to disk so future launches load instantaneously offline.
         runCatching {
-            cacheFile.parentFile?.mkdirs()
-            val tmp = File.createTempFile("logo-", ".png.tmp", cacheFile.parentFile)
-            try {
-                tmp.outputStream().use { out ->
-                    decoded.compress(Bitmap.CompressFormat.PNG, 95, out)
-                }
-                if (!tmp.renameTo(cacheFile)) {
-                    tmp.copyTo(cacheFile, overwrite = true)
-                    tmp.delete()
-                }
-            } catch (_: Exception) {
-                tmp.delete()
+            FileIoUtils.writeAtomic(cacheFile, allowCopyFallback = true) { out ->
+                decoded.compress(Bitmap.CompressFormat.PNG, 95, out)
             }
         }
 
@@ -234,19 +219,9 @@ object ProfileLogoCache {
                 if (!resp.isSuccessful) return null
                 val body = resp.body ?: return null
                 if (body.contentLength() > MAX_DOWNLOAD_BYTES) return null
-                val buf = ByteArray(16 * 1024)
-                val out = ByteArrayOutputStream()
-                var total = 0
-                body.byteStream().use { input ->
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        total += n
-                        if (total > MAX_DOWNLOAD_BYTES) return null
-                        out.write(buf, 0, n)
-                    }
+                return body.byteStream().use { input ->
+                    runCatching { FileIoUtils.readBytesBounded(input, MAX_DOWNLOAD_BYTES.toLong()) }.getOrNull()
                 }
-                return out.toByteArray()
             }
         }
         return null

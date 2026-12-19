@@ -12,11 +12,13 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.util.Log
+import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.VpnTrafficSnapshot
+import com.qzyrium.vpn.data.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,7 +72,7 @@ object VpnIpcContract {
     const val MAX_CLIENT_LOGS = 250
     private const val MAX_LOGS_JSON_BYTES = 128 * 1024
 
-    val json = Json { ignoreUnknownKeys = true }
+    val json: Json get() = JsonFormats.Default
 
     fun snapshotToBundle(
         snap: VpnServiceSnapshot,
@@ -191,7 +193,7 @@ object VpnIpcClient {
         val shouldReset = synchronized(lock) {
             serviceMessenger == null
         }
-        if (shouldReset && _snapshot.value.state != VpnConnectionState.DISCONNECTED && _snapshot.value.state != VpnConnectionState.ERROR) {
+        if (shouldReset && _snapshot.value.state.isActive) {
             resetToDisconnected()
         }
     }
@@ -306,7 +308,7 @@ object VpnIpcClient {
         // and never invokes onServiceConnected/onServiceDisconnected. If no binder arrives shortly,
         // clear any stale CONNECTED snapshot from before backgrounding.
         mainHandler.removeCallbacks(staleBindResetRunnable)
-        if (_snapshot.value.state == VpnConnectionState.CONNECTED || _snapshot.value.state == VpnConnectionState.CONNECTING) {
+        if (_snapshot.value.state.isActive) {
             mainHandler.postDelayed(staleBindResetRunnable, 350L)
         }
     }
@@ -372,7 +374,7 @@ object VpnIpcClient {
     private fun resetToDisconnected() {
         _traffic.value = VpnTrafficSnapshot()
         _snapshot.update { cur ->
-            if (cur.state != VpnConnectionState.DISCONNECTED && cur.state != VpnConnectionState.ERROR) {
+            if (cur.state.isActive) {
                 VpnServiceSnapshot(
                     state = VpnConnectionState.DISCONNECTED,
                     activeProfileName = cur.activeProfileName,

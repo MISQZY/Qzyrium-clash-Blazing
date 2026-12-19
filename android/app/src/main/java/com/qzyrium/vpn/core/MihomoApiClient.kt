@@ -8,7 +8,6 @@ import com.qzyrium.vpn.data.RuleEntry
 import com.qzyrium.vpn.data.TrafficSample
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -36,7 +35,7 @@ class MihomoApiClient(
     @Volatile var port: Int = 9095,
     @Volatile var secret: String = NetworkClients.sessionControllerSecret,
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json get() = JsonFormats.Default
     private val mediaTypeJson = "application/json; charset=utf-8".toMediaType()
 
     // Loopback-only client: omit pingInterval and use short 30s idle keep-alive
@@ -61,23 +60,19 @@ class MihomoApiClient(
 
     private fun baseUrl(): String = "http://127.0.0.1:$port"
 
-    private fun requestBuilder(path: String): Request.Builder {
-        val builder = Request.Builder().url("${baseUrl()}$path")
+    private fun Request.Builder.withAuth(): Request.Builder {
         val sec = secret
         if (sec.isNotBlank()) {
-            builder.header("Authorization", "Bearer $sec")
+            header("Authorization", "Bearer $sec")
         }
-        return builder
+        return this
     }
 
-    private fun requestBuilder(url: HttpUrl): Request.Builder {
-        val builder = Request.Builder().url(url)
-        val sec = secret
-        if (sec.isNotBlank()) {
-            builder.header("Authorization", "Bearer $sec")
-        }
-        return builder
-    }
+    private fun requestBuilder(path: String): Request.Builder =
+        Request.Builder().url("${baseUrl()}$path").withAuth()
+
+    private fun requestBuilder(url: HttpUrl): Request.Builder =
+        Request.Builder().url(url).withAuth()
 
     suspend fun getVersion(): String? = withContext(Dispatchers.IO) {
         runCatching {

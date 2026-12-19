@@ -250,6 +250,12 @@ enum class VpnConnectionState {
     ERROR,
 }
 
+val VpnConnectionState.isActive: Boolean
+    get() = this == VpnConnectionState.CONNECTED || this == VpnConnectionState.CONNECTING
+
+fun String.isHttpUrl(): Boolean =
+    startsWith("http://", ignoreCase = true) || startsWith("https://", ignoreCase = true)
+
 data class VpnTrafficSnapshot(
     val up: Long = 0L,
     val down: Long = 0L,

@@ -7,15 +7,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.net.InetSocketAddress
-import java.net.Proxy
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -24,8 +21,16 @@ import java.util.concurrent.TimeUnit
  * (`127.0.0.1:<mixedPort>`), matching Qzyrium Desktop GeoCheck presets and region parsing.
  */
 object ServiceCheckRunner {
-    private val json = Json { ignoreUnknownKeys = true }
     private const val MAX_SNIPPET_BYTES = 65_536L
+
+    private val checkBaseClient by lazy {
+        NetworkClients.sharedHttpClient.newBuilder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(7, TimeUnit.SECONDS)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -61,14 +66,7 @@ object ServiceCheckRunner {
 
     suspend fun runChecks(mixedPort: Int): Pair<ExitIpInfo?, List<ServiceCheckResultItem>> =
         withContext(Dispatchers.IO) {
-            val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", mixedPort))
-            val client = NetworkClients.sharedHttpClient.newBuilder()
-                .proxy(proxy)
-                .connectTimeout(7, TimeUnit.SECONDS)
-                .readTimeout(7, TimeUnit.SECONDS)
-                .callTimeout(10, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .build()
+            val client = NetworkClients.withLocalProxy(checkBaseClient, mixedPort)
 
             coroutineScope {
                 val ipDeferred = async { fetchExitIp(client) }
@@ -96,7 +94,7 @@ object ServiceCheckRunner {
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
             val body = resp.peekBody(MAX_SNIPPET_BYTES).string()
-            val obj = json.decodeFromString<JsonObject>(body)
+            val obj = JsonFormats.Default.decodeFromString<JsonObject>(body)
             if ((obj["success"] as? JsonPrimitive)?.booleanOrNull == false) return@use null
             val ip = (obj["ip"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: return@use null

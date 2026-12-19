@@ -13,6 +13,7 @@ import com.qzyrium.vpn.MainActivity
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,7 +60,7 @@ class QzyriumTileService : TileService() {
 
     private fun handleTileClick() {
         val state = QzyriumVpnService.snapshot.value.state
-        if (state == VpnConnectionState.CONNECTED || state == VpnConnectionState.CONNECTING) {
+        if (state.isActive) {
             QzyriumVpnService.stopVpn(applicationContext)
             syncTileState()
             return

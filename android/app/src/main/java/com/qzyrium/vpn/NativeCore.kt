@@ -2,6 +2,7 @@ package com.qzyrium.vpn
 
 import android.net.Uri
 import android.util.Log
+import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.data.ConnectionEntry
 import com.qzyrium.vpn.data.GlobeLocations
@@ -9,9 +10,9 @@ import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.RoutingMode
+import com.qzyrium.vpn.data.isHttpUrl
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -24,10 +25,7 @@ import kotlinx.serialization.json.jsonPrimitive
 class NativeCore {
     companion object {
         private const val TAG = "NativeCore"
-        private val json = Json {
-            ignoreUnknownKeys = true
-            encodeDefaults = true
-        }
+        private val json get() = JsonFormats.Default
 
         private val TOP_LEVEL_OVERRIDE_KEYS = setOf(
             "mixed-port",
@@ -323,7 +321,7 @@ class NativeCore {
             return runCatching {
                 val parsed = Uri.parse(rawUri)
                 val url = parsed.getQueryParameter("url") ?: return null
-                if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+                if (!url.isHttpUrl()) return null
                 val name = parsed.getQueryParameter("name")?.takeIf { it.isNotBlank() }
                 url to name
             }.getOrNull()
@@ -454,6 +452,39 @@ class NativeCore {
 
         private val LOGFMT_REGEX = Regex("""^(?:time="([^"]+)"\s+)?level=(\w+)\s+msg=("(?:[^"\\]|\\.)*"|.*)$""")
 
+        fun parseLogfmtFast(raw: String): ParsedMihomoLog {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ParsedMihomoLog(level = null, message = "")
+            val match = LOGFMT_REGEX.matchEntire(trimmed)
+            if (match != null) {
+                val lvl = when (match.groupValues[2].lowercase()) {
+                    "trace", "debug" -> "debug"
+                    "warn", "warning" -> "warning"
+                    "fatal", "panic", "error" -> "error"
+                    else -> "info"
+                }
+                val rawMsg = match.groupValues[3]
+                val msg = if (rawMsg.length >= 2 && rawMsg.startsWith("\"") && rawMsg.endsWith("\"")) {
+                    if (rawMsg.contains("\\u") || rawMsg.contains("\\n") || rawMsg.contains("\\t")) {
+                        runCatching { json.parseToJsonElement(rawMsg).jsonPrimitive.content }
+                            .getOrElse { rawMsg.substring(1, rawMsg.length - 1).replace("\\\"", "\"").replace("\\\\", "\\") }
+                    } else {
+                        rawMsg.substring(1, rawMsg.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+                    }
+                } else {
+                    rawMsg
+                }
+                return ParsedMihomoLog(level = lvl, message = msg)
+            }
+            val fallbackLevel = when {
+                trimmed.contains("level=error", ignoreCase = true) -> "error"
+                trimmed.contains("level=warning", ignoreCase = true) || trimmed.contains("level=warn", ignoreCase = true) -> "warning"
+                trimmed.contains("level=debug", ignoreCase = true) -> "debug"
+                else -> null
+            }
+            return ParsedMihomoLog(level = fallbackLevel, message = trimmed)
+        }
+
         fun safeParseMihomoLogLine(raw: String): ParsedMihomoLog {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return ParsedMihomoLog(level = null, message = "")
@@ -465,24 +496,7 @@ class NativeCore {
                         ?.let { return it }
                 }
             }
-            val match = LOGFMT_REGEX.matchEntire(trimmed)
-            if (match != null) {
-                val lvl = when (match.groupValues[2].lowercase()) {
-                    "trace", "debug" -> "debug"
-                    "warn", "warning" -> "warning"
-                    "fatal", "panic", "error" -> "error"
-                    else -> "info"
-                }
-                val rawMsg = match.groupValues[3]
-                val msg = if (rawMsg.startsWith("\"") && rawMsg.endsWith("\"") && rawMsg.length >= 2) {
-                    runCatching { json.parseToJsonElement(rawMsg).jsonPrimitive.content }
-                        .getOrElse { rawMsg.trim('"') }
-                } else {
-                    rawMsg
-                }
-                return ParsedMihomoLog(level = lvl, message = msg)
-            }
-            return ParsedMihomoLog(level = null, message = trimmed)
+            return parseLogfmtFast(trimmed)
         }
 
         fun safeResolveGlobeLocations(
