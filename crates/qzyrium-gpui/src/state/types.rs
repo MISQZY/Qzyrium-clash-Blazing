@@ -242,6 +242,9 @@ pub trait DesktopHooks: Send + Sync {
     fn prepare_app_update_exit(&self) -> BoxFuture<Result<()>> {
         Box::pin(async { Ok(()) })
     }
+    /// Clear the shutting-down flag if spawning the self-update installer fails after
+    /// `prepare_app_update_exit` was invoked, so core operations remain usable.
+    fn cancel_app_update_exit(&self) {}
     fn open_path(&self, path: PathBuf) -> Result<()> {
         if !path.exists() {
             anyhow::bail!("Path does not exist: {}", path.display());

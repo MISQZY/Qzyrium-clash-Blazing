@@ -30,20 +30,48 @@ mod imp {
         qzyrium_service::installer::cleanup_legacy_elevation_tasks();
     }
 
+    fn quote_win_arg(arg: &str) -> String {
+        let mut out = String::with_capacity(arg.len() + 2);
+        out.push('"');
+        let mut backslashes = 0usize;
+        for ch in arg.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+            } else if ch == '"' {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            } else {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                out.push(ch);
+                backslashes = 0;
+            }
+        }
+        for _ in 0..(backslashes * 2) {
+            out.push('\\');
+        }
+        out.push('"');
+        out
+    }
+
     pub fn launch() -> Result<()> {
         let exe = std::env::current_exe()?;
         let pid = std::process::id();
         let mut param_parts = vec![format!("--elevated-restart {pid}")];
-        let is_portable = std::env::args_os().skip(1).any(|a| a == "--portable");
+        let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        let is_portable = raw_args.iter().any(|a| a == "--portable");
         if is_portable {
             param_parts.push("--portable".to_string());
         }
-        let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
         if let Some(pos) = raw_args.iter().position(|a| a == "--portable-exe") {
             if let Some(path_arg) = raw_args.get(pos + 1) {
-                let p = path_arg.to_string_lossy().replace('"', "");
+                let p = path_arg.to_string_lossy();
                 if !p.is_empty() {
-                    param_parts.push(format!("--portable-exe \"{p}\""));
+                    param_parts.push(format!("--portable-exe {}", quote_win_arg(&p)));
                 }
             }
         }

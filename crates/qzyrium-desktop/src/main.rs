@@ -90,7 +90,9 @@ fn main() {
     if let Some(upd) =
         qzyrium_desktop::portable_update::parse_apply_portable_update_args(std::env::args_os())
     {
-        if let Err(e) = qzyrium_desktop::portable_update::run_portable_update(upd) {
+        if let Err(e) =
+            qzyrium_desktop::portable_update::run_portable_update(upd, &get_app_data_dir())
+        {
             eprintln!("Portable self-update failed: {e:?}");
             std::process::exit(1);
         }
@@ -159,15 +161,19 @@ fn run_app() -> Result<()> {
     std::fs::create_dir_all(&data_dir)?;
     {
         let cleanup_dir = data_dir.clone();
+        let startup_time = std::time::SystemTime::now();
         let mut skip_paths = Vec::new();
         if let Ok(cur) = std::env::current_exe() {
             skip_paths.push(cur);
         }
         let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        if let Some(pos) = raw_args.iter().position(|a| a == "--portable-exe") {
-            if let Some(p) = raw_args.get(pos + 1) {
-                skip_paths.push(std::path::PathBuf::from(p));
-            }
+        let portable_exe = raw_args
+            .iter()
+            .position(|a| a == "--portable-exe")
+            .and_then(|pos| raw_args.get(pos + 1))
+            .map(std::path::PathBuf::from);
+        if let Some(ref p) = portable_exe {
+            skip_paths.push(p.clone());
         }
         tokio_handle.spawn(async move {
             tokio::time::sleep(Duration::from_secs(4)).await;
@@ -175,7 +181,11 @@ fn run_app() -> Result<()> {
                 qzyrium_desktop::portable_update::cleanup_stale_update_installers(
                     &cleanup_dir,
                     &skip_paths,
+                    startup_time,
                 );
+                if let Some(ref p) = portable_exe {
+                    qzyrium_desktop::portable_update::cleanup_portable_update_artifacts(p);
+                }
             })
             .await;
         });

@@ -23,6 +23,45 @@ pub fn normalized_core_channel(settings: &Value) -> String {
 }
 
 #[cfg(windows)]
+fn is_inside_temp_dir(path: &std::path::Path) -> bool {
+    if let (Ok(canon_path), Ok(canon_temp)) = (
+        std::fs::canonicalize(path),
+        std::fs::canonicalize(std::env::temp_dir()),
+    ) {
+        return canon_path.starts_with(&canon_temp);
+    }
+    path.to_string_lossy()
+        .to_ascii_lowercase()
+        .contains("\\temp\\")
+}
+
+#[cfg(windows)]
+fn is_dir_writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(format!(".qzyrium-write-probe-{}.tmp", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(windows)]
+fn paths_refer_to_same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy()),
+    }
+}
+
+#[cfg(windows)]
 fn resolve_portable_target_exe() -> Option<PathBuf> {
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let candidate = raw_args
@@ -38,7 +77,11 @@ fn resolve_portable_target_exe() -> Option<PathBuf> {
             }
         })?;
     let path_str = candidate.to_string_lossy().to_ascii_lowercase();
-    if !path_str.ends_with(".exe") || path_str.contains("\\temp\\") || !candidate.is_file() {
+    if !path_str.ends_with(".exe") || !candidate.is_file() || is_inside_temp_dir(&candidate) {
+        return None;
+    }
+    let parent = candidate.parent()?;
+    if !is_dir_writable(parent) {
         return None;
     }
     Some(candidate)
@@ -57,7 +100,7 @@ fn is_windows_self_replacing_installer(path: &std::path::Path) -> bool {
     if name_lower.contains("setup") {
         return true;
     }
-    resolve_portable_target_exe().is_some_and(|target| target != path)
+    resolve_portable_target_exe().is_some_and(|target| !paths_refer_to_same_file(&target, path))
 }
 
 /// Spawn the downloaded platform installer off the UI thread.
@@ -85,7 +128,7 @@ async fn launch_downloaded_installer(path: PathBuf, relaunch_silent: bool) -> Re
                 if let Ok(exe) = std::env::current_exe() {
                     if let Some(dir) = exe.parent() {
                         let dir_str = dir.to_string_lossy();
-                        let is_temp_dir = dir_str.to_ascii_lowercase().contains("\\temp\\");
+                        let is_temp_dir = is_inside_temp_dir(dir);
                         if !dir_str.is_empty()
                             && !is_temp_dir
                             && !dir_str.contains('"')
@@ -102,7 +145,7 @@ async fn launch_downloaded_installer(path: PathBuf, relaunch_silent: bool) -> Re
             }
             if name_lower.ends_with(".exe") {
                 if let Some(target_exe) = resolve_portable_target_exe() {
-                    if target_exe != path {
+                    if !paths_refer_to_same_file(&target_exe, &path) {
                         let mut cmd = std::process::Command::new(&path);
                         cmd.arg("--apply-portable-update")
                             .arg(&target_exe)
@@ -540,11 +583,19 @@ impl AppState {
                 // On Windows setup/portable upgrades, stop Mihomo/proxy/watchdog BEFORE spawning
                 // the updater so the executable and sidecar files unlock cleanly without conflicts.
                 #[cfg(windows)]
-                if is_windows_self_replacing_installer(&path) {
+                let prepared_exit = if is_windows_self_replacing_installer(&path) {
                     let _ = services.hooks.prepare_app_update_exit().await;
-                }
+                    true
+                } else {
+                    false
+                };
 
-                launch_downloaded_installer(path, relaunch_silent).await
+                let launch_res = launch_downloaded_installer(path, relaunch_silent).await;
+                #[cfg(windows)]
+                if prepared_exit && !matches!(launch_res, Ok(true)) {
+                    services.hooks.cancel_app_update_exit();
+                }
+                launch_res
             },
             |res, s, cx| {
                 s.app_downloading_update = false;

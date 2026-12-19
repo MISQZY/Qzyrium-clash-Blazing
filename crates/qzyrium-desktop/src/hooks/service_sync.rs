@@ -95,6 +95,12 @@ impl DesktopBridgeHooks {
                 // instead of showing a spurious UAC prompt.
                 let boot_deadline = tokio::time::Instant::now() + Duration::from_secs(8);
                 while tokio::time::Instant::now() < boot_deadline {
+                    if self
+                        .shutting_down
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        anyhow::bail!("Application is shutting down");
+                    }
                     let starting_or_running = tokio::task::spawn_blocking(
                         qzyrium_service::installer::is_service_starting_or_running,
                     )
@@ -104,6 +110,12 @@ impl DesktopBridgeHooks {
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(250)).await;
+                    if self
+                        .shutting_down
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        anyhow::bail!("Application is shutting down");
+                    }
                     ping_res =
                         qzyrium_service::client::ping_with_timeout(Duration::from_millis(500))
                             .await;
@@ -139,6 +151,12 @@ impl DesktopBridgeHooks {
                 }
             };
 
+            if self
+                .shutting_down
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                anyhow::bail!("Application is shutting down");
+            }
             let bin_for_uac = binary_path.to_path_buf();
             if needs_full_install {
                 let geo_dir = self.run_dir.clone();

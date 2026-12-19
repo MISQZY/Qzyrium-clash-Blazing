@@ -311,13 +311,15 @@ pub fn acquire_single_instance_lock() -> Option<SingleInstanceGuard> {
     }
 }
 
-/// Only the UAC child may wait for the previous process to finish shutdown.
+/// Elevated UAC children and post-update relaunches may wait briefly for the previous
+/// process to finish releasing the single-instance lock.
 pub fn acquire_startup_lock() -> Option<SingleInstanceGuard> {
     let args: Vec<String> = std::env::args().collect();
     let restart_pos = args.iter().position(|a| a == "--elevated-restart");
-    let restarting = restart_pos.is_some() && super::is_elevated();
+    let elevated_restarting = restart_pos.is_some() && super::is_elevated();
+    let update_relaunching = args.iter().any(|a| a == "--update-relaunch");
     #[cfg(windows)]
-    if restarting {
+    if elevated_restarting {
         if let Some(pid) = restart_pos
             .and_then(|idx| args.get(idx + 1))
             .and_then(|s| s.parse::<u32>().ok())
@@ -326,7 +328,7 @@ pub fn acquire_startup_lock() -> Option<SingleInstanceGuard> {
             let _ = super::handoff::signal(pid);
         }
     }
-    wait_for_lock(restarting)
+    wait_for_lock(elevated_restarting || update_relaunching)
 }
 
 fn wait_for_lock(restarting: bool) -> Option<SingleInstanceGuard> {

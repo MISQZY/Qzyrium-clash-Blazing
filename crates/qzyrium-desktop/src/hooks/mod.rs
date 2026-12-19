@@ -332,4 +332,9 @@ impl DesktopHooks for DesktopBridgeHooks {
             Ok(())
         })
     }
+
+    fn cancel_app_update_exit(&self) {
+        self.shutting_down
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }

@@ -1,7 +1,8 @@
 use anyhow::{bail, Context, Result};
-use qzyrium_core::atomic::rename_with_retry;
+use qzyrium_core::atomic::{is_transient_windows_lock, rename_with_retry};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortableUpdateArgs {
@@ -13,7 +14,7 @@ pub struct PortableUpdateArgs {
 
 /// Parse `--apply-portable-update <target_exe> <parent_pid>` anywhere in the command line
 /// (works both when wrapped by the NSIS portable launcher `--portable --portable-exe <src> ...`
-/// and when invoked directly on a standalone binary).
+/// and when invoked directly on a standalone binary). Rejects `parent_pid == 0`.
 pub fn parse_apply_portable_update_args<I>(args: I) -> Option<PortableUpdateArgs>
 where
     I: IntoIterator<Item = OsString>,
@@ -31,7 +32,7 @@ where
             "--apply-portable-update" => {
                 if let (Some(t), Some(p)) = (list.get(i + 1), list.get(i + 2)) {
                     target_exe = Some(PathBuf::from(t));
-                    parent_pid = p.to_string_lossy().parse::<u32>().ok();
+                    parent_pid = p.to_string_lossy().parse::<u32>().ok().filter(|&id| id > 0);
                     i += 3;
                     continue;
                 }
@@ -59,11 +60,40 @@ where
     })
 }
 
-/// Atomically copy `source_exe` over `target_exe` with a `.old` rollback backup and retries
-/// for transient Windows file locks while the previous process exits.
+fn remove_file_with_retry(path: &Path) {
+    for attempt in 0..10 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) if is_transient_windows_lock(&e) && attempt < 9 => {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// Atomically copy `source_exe` over an EXISTING `target_exe` with a `.old` rollback backup
+/// and retries for transient Windows file locks while the previous process exits.
 pub fn replace_executable_atomically(source_exe: &Path, target_exe: &Path) -> Result<()> {
     if !source_exe.is_file() {
         bail!("Update source executable not found: {}", source_exe.display());
+    }
+    let src_name = source_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow::anyhow!("Invalid source executable filename"))?;
+    if !src_name.to_ascii_lowercase().ends_with(".exe") {
+        bail!(
+            "Refusing to apply non-.exe update source: {}",
+            source_exe.display()
+        );
+    }
+    if !target_exe.is_file() {
+        bail!(
+            "Refusing to create new executable; target does not exist: {}",
+            target_exe.display()
+        );
     }
     let parent = target_exe
         .parent()
@@ -96,25 +126,20 @@ pub fn replace_executable_atomically(source_exe: &Path, target_exe: &Path) -> Re
         )
     })?;
 
-    let had_target = target_exe.exists();
-    if had_target {
-        let _ = std::fs::remove_file(&bak_path);
-        if let Err(e) = rename_with_retry(target_exe, &bak_path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(e).with_context(|| {
-                format!(
-                    "Failed to move running target {} aside for update",
-                    target_exe.display()
-                )
-            });
-        }
+    let _ = std::fs::remove_file(&bak_path);
+    if let Err(e) = rename_with_retry(target_exe, &bak_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e).with_context(|| {
+            format!(
+                "Failed to move running target {} aside for update",
+                target_exe.display()
+            )
+        });
     }
 
     if let Err(e) = rename_with_retry(&tmp_path, target_exe) {
         let _ = std::fs::remove_file(&tmp_path);
-        if had_target {
-            let _ = rename_with_retry(&bak_path, target_exe);
-        }
+        let _ = rename_with_retry(&bak_path, target_exe);
         return Err(e).with_context(|| {
             format!(
                 "Failed to promote updated executable to {}",
@@ -123,9 +148,7 @@ pub fn replace_executable_atomically(source_exe: &Path, target_exe: &Path) -> Re
         });
     }
 
-    if had_target {
-        let _ = std::fs::remove_file(&bak_path);
-    }
+    remove_file_with_retry(&bak_path);
     Ok(())
 }
 
@@ -147,20 +170,48 @@ fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
     }
 }
 
-/// Complete a silent portable self-update: wait for the old instance to exit, atomically
-/// replace the target portable executable, and relaunch the updated binary.
+#[cfg(any(windows, test))]
+fn is_within_updates_dir(candidate: &Path, data_dir: &Path) -> bool {
+    let Ok(updates_dir) = std::fs::canonicalize(data_dir.join("updates")) else {
+        return false;
+    };
+    let Ok(canon) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    canon.starts_with(&updates_dir) && canon.is_file()
+}
+
+/// Complete a silent portable self-update: validate the update source lives inside
+/// `<data_dir>/updates/`, wait for the old instance to exit, atomically replace the
+/// existing target portable executable, and relaunch it with `--update-relaunch`.
 #[cfg(windows)]
-pub fn run_portable_update(args: PortableUpdateArgs) -> Result<()> {
+pub fn run_portable_update(args: PortableUpdateArgs, data_dir: &Path) -> Result<()> {
     let source_exe = match args.portable_exe {
-        Some(p) if p.is_file() => p,
-        _ => std::env::current_exe().context("Cannot resolve current executable")?,
+        Some(ref p) => {
+            if !is_within_updates_dir(p, data_dir) {
+                bail!(
+                    "Refusing portable self-update from untrusted source outside updates directory: {}",
+                    p.display()
+                );
+            }
+            p.clone()
+        }
+        None => {
+            let cur = std::env::current_exe().context("Cannot resolve current executable")?;
+            if !is_within_updates_dir(&cur, data_dir) {
+                bail!(
+                    "Refusing portable self-update from untrusted current executable: {}",
+                    cur.display()
+                );
+            }
+            cur
+        }
     };
 
-    wait_for_pid_exit(args.parent_pid, 15_000);
+    wait_for_pid_exit(args.parent_pid, 30_000);
     // Allow any outer NSIS portable wrapper to finish cleaning up its temp directory and release locks.
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(300));
 
-    // Retry replacement briefly in case the outer portable wrapper takes another moment to exit.
     let mut last_err = None;
     for attempt in 0..12 {
         match replace_executable_atomically(&source_exe, &args.target_exe) {
@@ -169,18 +220,35 @@ pub fn run_portable_update(args: PortableUpdateArgs) -> Result<()> {
                 break;
             }
             Err(e) => {
+                let transient = e
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+                    .is_some_and(is_transient_windows_lock);
                 last_err = Some(e);
-                if attempt < 11 {
-                    std::thread::sleep(std::time::Duration::from_millis(400));
+                if transient && attempt < 11 {
+                    std::thread::sleep(Duration::from_millis(400));
+                } else {
+                    break;
                 }
             }
         }
     }
+
     if let Some(e) = last_err {
+        // Best-effort relaunch of the original untouched binary so the user is not stranded.
+        if args.target_exe.is_file() {
+            let mut fallback = std::process::Command::new(&args.target_exe);
+            fallback.arg("--update-relaunch");
+            if args.relaunch_silent {
+                fallback.arg("--silent");
+            }
+            let _ = fallback.spawn();
+        }
         return Err(e);
     }
 
     let mut cmd = std::process::Command::new(&args.target_exe);
+    cmd.arg("--update-relaunch");
     if args.relaunch_silent {
         cmd.arg("--silent");
     }
@@ -193,9 +261,29 @@ pub fn run_portable_update(args: PortableUpdateArgs) -> Result<()> {
     Ok(())
 }
 
-/// Best-effort removal of stale downloaded installers in `<data_dir>/updates/`.
-/// Never deletes the currently running binary or active portable wrapper.
-pub fn cleanup_stale_update_installers(data_dir: &Path, skip_paths: &[PathBuf]) {
+/// Remove any leftover `.{name}.update.old` / `.{name}.update.tmp` files adjacent to a portable exe.
+pub fn cleanup_portable_update_artifacts(portable_exe: &Path) {
+    let Some(parent) = portable_exe.parent() else {
+        return;
+    };
+    let Some(name) = portable_exe.file_name().and_then(|n| n.to_str()) else {
+        return;
+    };
+    for suffix in [".update.old", ".update.tmp"] {
+        let p = parent.join(format!(".{name}{suffix}"));
+        if p.is_file() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
+/// Best-effort removal of stale downloaded installers in `<data_dir>/updates/` created before
+/// `max_modified_before` (captured at process startup so active/fresh downloads are never touched).
+pub fn cleanup_stale_update_installers(
+    data_dir: &Path,
+    skip_paths: &[PathBuf],
+    max_modified_before: SystemTime,
+) {
     let updates_dir = data_dir.join("updates");
     let Ok(entries) = std::fs::read_dir(&updates_dir) else {
         return;
@@ -206,7 +294,16 @@ pub fn cleanup_stale_update_installers(data_dir: &Path, skip_paths: &[PathBuf]) 
         .collect();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified >= max_modified_before {
             continue;
         }
         let ext = path
@@ -216,7 +313,7 @@ pub fn cleanup_stale_update_installers(data_dir: &Path, skip_paths: &[PathBuf]) 
             .unwrap_or_default();
         if !matches!(
             ext.as_str(),
-            "exe" | "msi" | "deb" | "rpm" | "appimage" | "tmp" | "part"
+            "exe" | "msi" | "dmg" | "deb" | "rpm" | "appimage" | "tmp" | "part"
         ) {
             continue;
         }
@@ -258,6 +355,19 @@ mod tests {
         );
         assert!(parsed.relaunch_silent);
 
+        // Zero PID must be rejected so callers cannot bypass parent-exit synchronization.
+        assert!(parse_apply_portable_update_args(
+            [
+                "Qzyrium.exe",
+                "--apply-portable-update",
+                r"D:\Apps\Qzyrium.exe",
+                "0"
+            ]
+            .into_iter()
+            .map(OsString::from)
+        )
+        .is_none());
+
         assert!(parse_apply_portable_update_args(
             ["Qzyrium.exe", "--silent"].into_iter().map(OsString::from)
         )
@@ -280,19 +390,41 @@ mod tests {
     }
 
     #[test]
-    fn replace_executable_atomically_rejects_non_exe_target() {
+    fn replace_executable_atomically_rejects_non_exe_or_missing_target() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("downloaded.exe");
-        let dst = dir.path().join("notes.txt");
+        let non_exe_src = dir.path().join("payload.bin");
+        let txt_dst = dir.path().join("notes.txt");
+        let existing_dst = dir.path().join("Qzyrium.exe");
+        let missing_dst = dir.path().join("BrandNew.exe");
         std::fs::write(&src, b"new").unwrap();
-        std::fs::write(&dst, b"keep").unwrap();
+        std::fs::write(&non_exe_src, b"bin").unwrap();
+        std::fs::write(&txt_dst, b"keep").unwrap();
+        std::fs::write(&existing_dst, b"orig").unwrap();
 
-        assert!(replace_executable_atomically(&src, &dst).is_err());
-        assert_eq!(std::fs::read(&dst).unwrap(), b"keep");
+        assert!(replace_executable_atomically(&src, &txt_dst).is_err());
+        assert!(replace_executable_atomically(&src, &missing_dst).is_err());
+        assert!(!missing_dst.exists());
+        assert!(replace_executable_atomically(&non_exe_src, &existing_dst).is_err());
+        assert_eq!(std::fs::read(&existing_dst).unwrap(), b"orig");
     }
 
     #[test]
-    fn cleanup_stale_update_installers_deletes_old_installers_only() {
+    fn is_within_updates_dir_rejects_outside_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let upd = dir.path().join("updates");
+        std::fs::create_dir_all(&upd).unwrap();
+        let inside = upd.join("good.exe");
+        let outside = dir.path().join("evil.exe");
+        std::fs::write(&inside, b"ok").unwrap();
+        std::fs::write(&outside, b"bad").unwrap();
+
+        assert!(is_within_updates_dir(&inside, dir.path()));
+        assert!(!is_within_updates_dir(&outside, dir.path()));
+    }
+
+    #[test]
+    fn cleanup_stale_update_installers_respects_cutoff_and_skips() {
         let dir = tempfile::tempdir().unwrap();
         let upd = dir.path().join("updates");
         std::fs::create_dir_all(&upd).unwrap();
@@ -303,10 +435,38 @@ mod tests {
         std::fs::write(&active_portable, b"active").unwrap();
         std::fs::write(&keep_note, b"note").unwrap();
 
-        cleanup_stale_update_installers(dir.path(), std::slice::from_ref(&active_portable));
-
+        // Future cutoff deletes stale installer (old_setup) while keeping skipped & non-installer files.
+        let future_cutoff = SystemTime::now() + Duration::from_secs(60);
+        cleanup_stale_update_installers(
+            dir.path(),
+            std::slice::from_ref(&active_portable),
+            future_cutoff,
+        );
         assert!(!old_setup.exists());
         assert!(active_portable.exists());
         assert!(keep_note.exists());
+
+        // Past cutoff preserves freshly downloaded installer created after startup.
+        let fresh_setup = upd.join("Qzyrium_0.2.6_setup.exe");
+        std::fs::write(&fresh_setup, b"fresh").unwrap();
+        let past_cutoff = SystemTime::now() - Duration::from_secs(60);
+        cleanup_stale_update_installers(dir.path(), &[], past_cutoff);
+        assert!(fresh_setup.exists());
+    }
+
+    #[test]
+    fn cleanup_portable_update_artifacts_removes_old_and_tmp_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Qzyrium.exe");
+        let old_bak = dir.path().join(".Qzyrium.exe.update.old");
+        let tmp = dir.path().join(".Qzyrium.exe.update.tmp");
+        std::fs::write(&exe, b"live").unwrap();
+        std::fs::write(&old_bak, b"bak").unwrap();
+        std::fs::write(&tmp, b"tmp").unwrap();
+
+        cleanup_portable_update_artifacts(&exe);
+        assert!(exe.exists());
+        assert!(!old_bak.exists());
+        assert!(!tmp.exists());
     }
 }
