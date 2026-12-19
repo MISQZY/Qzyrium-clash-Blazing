@@ -103,7 +103,7 @@ Section
     handle_file_lock:
       IntOp $R1 $R1 + 1
       ; After 2 seconds of waiting for graceful exit, send polite WM_CLOSE first.
-      IntCmp $R1 4 0 try_polite_close try_polite_close
+      IntCmp $R1 4 try_polite_close 0 try_polite_close
       Sleep 500
       Goto wait_unlock_loop
     try_polite_close:
@@ -115,7 +115,7 @@ Section
       Goto wait_unlock_loop
     try_force_close:
       IntCmp $R2 1 0 check_lock_timeout check_lock_timeout
-      IntCmp $R1 8 0 wait_before_force wait_before_force
+      IntCmp $R1 8 0 wait_before_force 0
       StrCpy $R2 2
       nsExec::ExecToStack 'taskkill /F /IM "${APP_EXE}"'
       nsExec::ExecToStack 'taskkill /F /IM "qzyrium-vpn.exe"'

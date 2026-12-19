@@ -9,6 +9,7 @@ use qzyrium_core::process::ConfigStager;
 use qzyrium_core::ActiveConfigBuilder;
 #[cfg(windows)]
 use qzyrium_desktop::is_elevated;
+use std::path::PathBuf;
 use std::time::Duration;
 #[cfg(windows)]
 use tracing::info;
@@ -222,6 +223,7 @@ impl DesktopBridgeHooks {
             let _ = self.clear_proxy().await;
             win_sys::stop_proxy_watchdog();
             self.supervisor.stop_graceful(&self.api_client).await?;
+            self.mark_core_stopped();
         }
         let handle = if is_reload {
             qzyrium_service::client::reload_core(profile_yaml, s.clone(), custom_rules).await?
@@ -251,9 +253,21 @@ impl DesktopBridgeHooks {
     }
 
     pub(super) async fn start_core_impl(&self) -> Result<()> {
+        self.start_core_with_binary(None).await
+    }
+
+    pub(super) async fn start_core_with_binary(
+        &self,
+        explicit_binary: Option<PathBuf>,
+    ) -> Result<()> {
         let s = self.settings.get_value().await;
-        let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
-        let expected_bin = locate_sidecar_for_channel(&self.data_dir, selected_channel);
+        let expected_bin = match explicit_binary {
+            Some(bin) => bin,
+            None => {
+                let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
+                locate_sidecar_for_channel(&self.data_dir, selected_channel)
+            }
+        };
         if self.supervisor.binary_path().await != expected_bin {
             self.set_active_binary(expected_bin.clone()).await;
         }

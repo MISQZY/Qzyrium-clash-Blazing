@@ -160,26 +160,38 @@ mod ipc {
 }
 
 #[cfg(not(windows))]
+fn user_runtime_dir() -> std::path::PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("qzyrium-clash-blazing"))
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|h| h.join(".cache").join("qzyrium-clash-blazing"))
+        })
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("qzyrium-clash-blazing-{}", unsafe {
+                libc::geteuid()
+            }))
+        });
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    dir
+}
+
+#[cfg(not(windows))]
 mod ipc {
     use std::io::{Read, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
 
     fn sock_path() -> std::path::PathBuf {
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache"))
-            })
-            .unwrap_or_else(std::env::temp_dir);
-        let dir = base.join("qzyrium-clash-blazing");
-        let _ = std::fs::create_dir_all(&dir);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-        }
-        dir.join("ipc.sock")
+        super::user_runtime_dir().join("ipc.sock")
     }
 
     pub fn notify(deep_link: Option<&str>) -> bool {
@@ -280,11 +292,11 @@ pub fn acquire_single_instance_lock() -> Option<SingleInstanceGuard> {
     #[cfg(not(windows))]
     {
         use std::os::unix::io::AsRawFd;
-        let lock_dir = std::env::temp_dir();
+        let lock_dir = user_runtime_dir();
         #[cfg(not(test))]
-        let lock_path = lock_dir.join("qzyrium-clash-blazing.lock");
+        let lock_path = lock_dir.join("instance.lock");
         #[cfg(test)]
-        let lock_path = lock_dir.join(format!("qzyrium-lock-test-{}.lock", std::process::id()));
+        let lock_path = lock_dir.join(format!("instance-test-{}.lock", std::process::id()));
         let file = std::fs::OpenOptions::new()
             .create(true)
             .read(true)

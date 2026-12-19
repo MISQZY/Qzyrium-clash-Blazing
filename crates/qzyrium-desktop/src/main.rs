@@ -69,6 +69,10 @@ fn main() {
                         .iter()
                         .map(|f| format!("resources/files/{f}")),
                 )
+                .chain(
+                    cfg!(windows)
+                        .then(|| "qzyrium-service.exe".to_string()),
+                )
                 .collect();
         for file in required {
             if !exe_dir
