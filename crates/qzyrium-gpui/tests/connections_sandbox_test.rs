@@ -8,7 +8,8 @@ use qzyrium_core::{
 use qzyrium_gpui::pages::connections::ConnectionsPageView;
 use qzyrium_gpui::pages::settings::SettingsPageView;
 use qzyrium_gpui::state::{
-    AppState, ConnectionSortMode, CoreServices, NoopDesktopHooks, QuickRuleTarget,
+    AppState, ConnectionSortMode, CoreServices, CoreState, NavTab, NoopDesktopHooks,
+    QuickRuleTarget,
 };
 use qzyrium_gpui::{CustomThemePack, ThemeModeKind, init_gpui_headless};
 use std::sync::Arc;
@@ -615,6 +616,139 @@ fn settings_custom_lists_nested_scroll_no_crash(cx: &mut TestAppContext) {
         );
         vcx.run_until_parked();
     }
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+}
+
+#[gpui::test]
+fn settings_subpages_and_dialogs_sandbox_no_crash(cx: &mut TestAppContext) {
+    let (_rt, sandbox_dir, services) = create_sandbox_services();
+
+    let custom_themes: Vec<CustomThemePack> = (1..=12)
+        .map(|i| CustomThemePack {
+            id: format!("theme-{i}"),
+            name: format!("Theme Pack {i}"),
+            mode: if i % 2 == 0 {
+                ThemeModeKind::Light
+            } else {
+                ThemeModeKind::Dark
+            },
+            colors: Default::default(),
+        })
+        .collect();
+
+    cx.update(|app| {
+        init_gpui_headless(app, "ru", "theme-1", &custom_themes);
+    });
+
+    let themes_clone = custom_themes.clone();
+    let state = cx.new(|cx| {
+        let mut s = AppState::new(services.clone(), cx);
+        s.custom_themes = themes_clone.clone();
+        s.core_status = CoreState::Running;
+        s.core_version = "Mihomo Meta v1.19.33 windows amd64".to_string();
+        s
+    });
+    let state_for_win = state.clone();
+    let window = cx.add_window(move |window, cx| SettingsPageView::new(state_for_win, window, cx));
+
+    let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+    vcx.simulate_resize(size(px(1200.0), px(820.0)));
+    vcx.run_until_parked();
+
+    // 1. Exercise Mihomo subpage across every core channel & installed/missing states on desktop + narrow viewport.
+    for (ch, ver) in [
+        ("stable", "Mihomo Meta v1.19.33 windows amd64"),
+        ("alpha", "not installed"),
+        ("prizrak", "not installed"),
+        ("custom", "not installed"),
+        ("local", "Mihomo Custom Local"),
+    ] {
+        vcx.update(|_, cx| {
+            state.update(cx, |s, cx| {
+                s.active_tab = NavTab::Mihomo;
+                s.settings["kernel"]["channel"] = serde_json::json!(ch);
+                s.core_version = ver.to_string();
+                cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+        vcx.simulate_mouse_move(point(px(600.0), px(220.0)), None, Modifiers::none());
+        vcx.run_until_parked();
+    }
+
+    // Narrow 840x620 layout stress + scroll on Mihomo subpage.
+    vcx.simulate_resize(size(px(840.0), px(620.0)));
+    vcx.run_until_parked();
+    for step in 0..5 {
+        vcx.simulate_event(ScrollEvent {
+            position: point(px(420.0), px(310.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-150.0))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+            ..Default::default()
+        });
+        vcx.simulate_mouse_move(
+            point(px(420.0), px(150.0 + (step as f32) * 60.0)),
+            None,
+            Modifiers::none(),
+        );
+        vcx.run_until_parked();
+    }
+
+    // 2. Open ConfigPreviewDialog: YAML -> Diff (Side-by-side) -> Diff (Unified) -> Close.
+    vcx.simulate_resize(size(px(1200.0), px(820.0)));
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.config_preview_raw = "mixed-port: 7890\nmode: rule\nrules:\n  - MATCH,DIRECT\n".into();
+            s.config_preview_yaml = "mixed-port: 7895\nmode: rule\nlog-level: info\nrules:\n  - MATCH,DIRECT\n".into();
+            s.config_preview_diff = false;
+            s.config_preview_side_by_side = true;
+            s.config_preview_open = true;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+
+    for (diff, sbs) in [(true, true), (true, false), (false, true)] {
+        vcx.update(|_, cx| {
+            state.update(cx, |s, cx| {
+                s.config_preview_diff = diff;
+                s.config_preview_side_by_side = sbs;
+                cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+    }
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.config_preview_open = false;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+
+    // 3. Exercise TUN & SysProxy subpages with mutual-exclusion warning banners and PAC mode.
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.active_tab = NavTab::Tun;
+            s.can_use_tun = false;
+            s.sys_proxy_enabled = true;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+
+    vcx.update(|_, cx| {
+        state.update(cx, |s, cx| {
+            s.active_tab = NavTab::SysProxy;
+            s.sys_proxy_enabled = false;
+            s.tun_enabled = true;
+            s.settings["sysProxy"]["mode"] = serde_json::json!("pac");
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
 
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 }
