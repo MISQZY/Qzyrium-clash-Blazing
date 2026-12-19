@@ -13,12 +13,134 @@ use crate::theme::{
     ActiveQzyriumPalette, QzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla,
 };
 use gpui::{
-    AnyView, App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Stateful,
+    AnyView, App, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
-use qzyrium_core::compute_subscription_health;
+use qzyrium_core::{SubscriptionHealth, compute_subscription_health};
+
+struct DashboardLayout {
+    lite_mode: bool,
+    stacked: bool,
+    narrow: bool,
+    compact: bool,
+    tiny: bool,
+    dense_panel: bool,
+    page_padding: f32,
+    page_width: f32,
+    panel_width: f32,
+    section_padding: f32,
+    duration_size: f32,
+    power_size: f32,
+    viewport_width: Pixels,
+    viewport_height: Pixels,
+}
+
+impl DashboardLayout {
+    fn from_state(s: &AppState, window: &Window) -> Self {
+        let running = s.core_status == CoreState::Running;
+        let connecting = s.core_status == CoreState::Starting;
+        let switching = s.busy || connecting;
+        let lite_mode = s.lite_dashboard;
+        let viewport = window.viewport_size();
+        let stacked = !lite_mode && viewport.width <= px(760.0);
+        let narrow = viewport.width <= px(1000.0);
+        let compact = viewport.height <= px(680.0);
+        let tiny = viewport.height <= px(580.0);
+        let rail = if s.sidebar_position.is_horizontal() {
+            0.0
+        } else if s.sidebar_open {
+            256.0
+        } else {
+            64.0
+        };
+        let page_padding = if tiny {
+            12.0
+        } else if compact {
+            16.0
+        } else if viewport.width >= px(1800.0) {
+            32.0
+        } else if viewport.width >= px(1440.0) {
+            28.0
+        } else {
+            24.0
+        };
+        let page_width = (f32::from(viewport.width) - rail - 2.0 * page_padding).max(1.0);
+        let panel_width = if stacked {
+            page_width
+        } else if lite_mode {
+            page_width.min(if viewport.width >= px(1600.0) {
+                420.0
+            } else {
+                360.0
+            })
+        } else if narrow {
+            248.0
+        } else if viewport.width >= px(1800.0) {
+            356.0
+        } else if viewport.width >= px(1440.0) {
+            328.0
+        } else if viewport.width >= px(1200.0) {
+            300.0
+        } else {
+            288.0
+        };
+        let is_unprotected = running && !switching && !s.tun_enabled && !s.sys_proxy_enabled;
+        let has_announce = s
+            .active_profile()
+            .and_then(|prof| prof.announce.as_ref())
+            .is_some();
+        // `announce` only lives inside the control column in Lite mode; in Globe mode it sits in the page header.
+        let dense_panel = is_unprotected || (lite_mode && has_announce);
+
+        let responsive = |normal, short, smallest| {
+            if tiny || (compact && dense_panel) {
+                smallest
+            } else if compact || dense_panel {
+                short
+            } else {
+                normal
+            }
+        };
+        let section_padding = responsive(if narrow { 14.0 } else { 16.0 }, 12.0, 10.0);
+        let duration_size = responsive(24.0, if dense_panel { 18.0 } else { 20.0 }, 16.0);
+        let power_size = if tiny || (dense_panel && compact) {
+            84.0
+        } else if dense_panel || compact {
+            112.0
+        } else {
+            136.0
+        };
+
+        Self {
+            lite_mode,
+            stacked,
+            narrow,
+            compact,
+            tiny,
+            dense_panel,
+            page_padding,
+            page_width,
+            panel_width,
+            section_padding,
+            duration_size,
+            power_size,
+            viewport_width: viewport.width,
+            viewport_height: viewport.height,
+        }
+    }
+
+    fn responsive(&self, normal: f32, short: f32, smallest: f32) -> f32 {
+        if self.tiny || (self.compact && self.dense_panel) {
+            smallest
+        } else if self.compact || self.dense_panel {
+            short
+        } else {
+            normal
+        }
+    }
+}
 
 fn quick_capture_btn(
     p: &QzyriumPalette,
@@ -157,90 +279,252 @@ fn traffic_value_font_size(text: &str, width: f32, window: &Window) -> f32 {
     }
 }
 
-pub fn render_dashboard(
-    state_entity: Entity<AppState>,
-    globe_entity: Entity<GlobeView>,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let p = cx.palette().clone();
-    let is_dark = p.mode == ThemeModeKind::Dark;
+fn render_traffic_grid(
+    p: &QzyriumPalette,
+    state_entity: &Entity<AppState>,
+    layout: &DashboardLayout,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let s = state_entity.read(cx);
+    let running = s.core_status == CoreState::Running;
+    let only_vpn = s.only_vpn_traffic;
+    let locale = cx.locale().to_string();
+    let traffic_down_rate = format_speed_locale(if running { s.traffic.down } else { 0 }, &locale);
+    let traffic_up_rate = format_speed_locale(if running { s.traffic.up } else { 0 }, &locale);
+
+    let metric = |vpn: u64, total: u64, sampled: u64, key: &str| {
+        let vpn = if running { vpn } else { 0 };
+        let total = if running {
+            total.max(vpn).max(sampled)
+        } else {
+            0
+        };
+        let title = format!(
+            "{} · {}",
+            cx.t("dashboard", key),
+            cx.t("dashboard", "trafficBreakdown")
+        );
+        let lines = [
+            (
+                cx.t("dashboard", "trafficVpn"),
+                format_bytes_locale(vpn, &locale),
+            ),
+            (
+                cx.t("dashboard", "trafficTotal"),
+                format_bytes_locale(total, &locale),
+            ),
+        ];
+        let tip = move |window: &mut Window, cx: &mut App| {
+            let title = title.clone();
+            let lines = lines.clone();
+            gpui_component::tooltip::Tooltip::element(move |_, cx| {
+                let p = cx.palette();
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w(px(160.))
+                    .max_w(px(280.))
+                    .gap(px(4.))
+                    .py(px(4.))
+                    .text_size(px(11.))
+                    .whitespace_normal()
+                    .child(
+                        div()
+                            .font_semibold()
+                            .pb(px(4.))
+                            .border_b_1()
+                            .border_color(p.border)
+                            .child(title.clone()),
+                    )
+                    .children(lines.iter().map(|(label, value)| {
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap(px(12.))
+                            .child(div().text_color(p.muted_foreground).child(label.clone()))
+                            .child(div().font_family("Consolas").child(value.clone()))
+                    }))
+            })
+            .build(window, cx)
+        };
+        (if only_vpn { vpn } else { total }, tip)
+    };
+
+    let (disp_down, down_tip) = metric(
+        s.traffic_accounting.vpn_down,
+        s.connections_ui.download_total,
+        s.session_download,
+        "download",
+    );
+    let (disp_up, up_tip) = metric(
+        s.traffic_accounting.vpn_up,
+        s.connections_ui.upload_total,
+        s.session_upload,
+        "upload",
+    );
+    let total_down = format_bytes_locale(disp_down, &locale);
+    let total_up = format_bytes_locale(disp_up, &locale);
+    let traffic_gap = layout.responsive(if layout.narrow { 8.0 } else { 12.0 }, 8.0, 6.0);
+    let column_width =
+        (layout.panel_width - 2.0 - 2.0 * layout.section_padding - traffic_gap) * 0.5;
+    let down_font_sz = traffic_value_font_size(&total_down, column_width, window);
+    let up_font_sz = traffic_value_font_size(&total_up, column_width, window);
+    let traffic_tooltip = if only_vpn {
+        cx.t("dashboard", "trafficExplanationVpn")
+    } else {
+        cx.t("dashboard", "trafficExplanationAll")
+    };
+
+    // Session Traffic Metrics: Centered header + 2 centered columns, muted arrows, sans auto-fit totals
+    div()
+        .flex_shrink_0()
+        .px(px(layout.section_padding))
+        .py(px(layout.responsive(13.0, 9.0, 6.0)))
+        .border_t_1()
+        .border_color(p.border)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(p.muted_foreground)
+                        .child(cx.t("dashboard", "sessionTraffic")),
+                )
+                .child(
+                    div()
+                        .id("dashboard-traffic-help")
+                        .p(px(2.0))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .tooltip(app_tooltip(traffic_tooltip))
+                        .child(lucide_icon(
+                            "circle-question-mark",
+                            px(12.0),
+                            p.muted_foreground.opacity(0.60),
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(traffic_gap))
+                // Download column (FIRST, centered)
+                .child(render_traffic_col(
+                    p,
+                    "traffic-down",
+                    "arrow-down",
+                    cx.t("dashboard", "download"),
+                    total_down,
+                    down_font_sz,
+                    traffic_down_rate,
+                    down_tip,
+                ))
+                // Upload column (SECOND, centered)
+                .child(render_traffic_col(
+                    p,
+                    "traffic-up",
+                    "arrow-up",
+                    cx.t("dashboard", "upload"),
+                    total_up,
+                    up_font_sz,
+                    traffic_up_rate,
+                    up_tip,
+                )),
+        )
+}
+
+fn render_subscription_usage(
+    p: &QzyriumPalette,
+    health: &SubscriptionHealth,
+    locale: &str,
+    layout: &DashboardLayout,
+    cx: &App,
+) -> Div {
+    let bar_color = quota_health_color(p, health.quota_state);
+    // Subscription Usage Bar matching Electron's exact top row + 6px bar
+    div()
+        .px(px(layout.section_padding))
+        .py(px(layout.responsive(8.0, 6.0, 4.0)))
+        .border_t_1()
+        .border_color(p.border)
+        .flex()
+        .flex_col()
+        .gap(px(7.0))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_x(px(8.0))
+                .gap_y(px(2.0))
+                .text_size(px(10.0))
+                .child(
+                    div()
+                        .text_color(p.muted_foreground)
+                        .id("profile-traffic-hint")
+                        .tooltip(app_tooltip(cx.t("profiles", "trafficSnapshotHint")))
+                        .child(cx.t("profiles", "trafficUsed")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .font_family("Consolas")
+                        .when(health.total > 0, |r| {
+                            r.child(div().text_color(p.muted_foreground).child(format!(
+                                "{} / {}",
+                                format_bytes_locale(health.used, locale),
+                                format_bytes_locale(health.total, locale)
+                            )))
+                        })
+                        .when(health.total == 0, |r| {
+                            r.child(
+                                div()
+                                    .font_medium()
+                                    .text_color(bar_color)
+                                    .child(cx.t("profiles", "unlimitedTraffic")),
+                            )
+                        }),
+                ),
+        )
+        .when(health.total > 0, |col| {
+            col.child(quota_progress_bar(p, health.percent, bar_color))
+        })
+}
+
+fn render_control_panel(
+    p: &QzyriumPalette,
+    state_entity: &Entity<AppState>,
+    layout: &DashboardLayout,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = p.clone();
     let s = state_entity.read(cx);
     let running = s.core_status == CoreState::Running;
     let connecting = s.core_status == CoreState::Starting;
     let is_error = s.core_status == CoreState::Error;
     let switching = s.busy || connecting;
-    let lite_mode = s.lite_dashboard;
-    let viewport = window.viewport_size();
-    let stacked = !lite_mode && viewport.width <= px(760.0);
-    let narrow = viewport.width <= px(1000.0);
-    let compact = viewport.height <= px(680.0);
-    let tiny = viewport.height <= px(580.0);
-    let rail = if s.sidebar_position.is_horizontal() {
-        0.0
-    } else if s.sidebar_open {
-        256.0
-    } else {
-        64.0
-    };
-    let page_padding = if tiny {
-        12.0
-    } else if compact {
-        16.0
-    } else if viewport.width >= px(1800.0) {
-        32.0
-    } else if viewport.width >= px(1440.0) {
-        28.0
-    } else {
-        24.0
-    };
-    let page_width = (f32::from(viewport.width) - rail - 2.0 * page_padding).max(1.0);
-    let panel_width = if stacked {
-        page_width
-    } else if lite_mode {
-        page_width.min(if viewport.width >= px(1600.0) { 420.0 } else { 360.0 })
-    } else if narrow {
-        248.0
-    } else if viewport.width >= px(1800.0) {
-        356.0
-    } else if viewport.width >= px(1440.0) {
-        328.0
-    } else if viewport.width >= px(1200.0) {
-        300.0
-    } else {
-        288.0
-    };
-    let only_vpn = s.only_vpn_traffic;
     let is_unprotected = running && !switching && !s.tun_enabled && !s.sys_proxy_enabled;
     let active_profile = s.active_profile().cloned();
-    let announce = active_profile
-        .as_ref()
-        .and_then(|prof| prof.announce.clone());
     let support_url = active_profile
         .as_ref()
         .and_then(|prof| prof.support_url.clone());
-    // `announce` only lives inside the control column in Lite mode; in Globe mode it sits in the page header.
-    let dense_panel = is_unprotected || (lite_mode && announce.is_some());
-
-    let responsive = |normal, short, smallest| {
-        if tiny || (compact && dense_panel) {
-            smallest
-        } else if compact || dense_panel {
-            short
-        } else {
-            normal
-        }
-    };
-    let section_padding = responsive(if narrow { 14.0 } else { 16.0 }, 12.0, 10.0);
-    let duration_size = responsive(24.0, if dense_panel { 18.0 } else { 20.0 }, 16.0);
-    let power_size = if tiny || (dense_panel && compact) {
-        84.0
-    } else if dense_panel || compact {
-        112.0
-    } else {
-        136.0
-    };
     let animate = window.is_window_active() && !crate::components::reduced_motion();
+    let tour_open = s.tour_open;
+    let locale = cx.locale().to_string();
 
     let status_label = if switching {
         cx.t("dashboard", "pleaseWait")
@@ -259,44 +543,6 @@ pub fn render_dashboard(
         _ => "00:00:00".to_string(),
     };
 
-    let locale = cx.locale().to_string();
-    let traffic_down_rate = format_speed_locale(if running { s.traffic.down } else { 0 }, &locale);
-    let traffic_up_rate = format_speed_locale(if running { s.traffic.up } else { 0 }, &locale);
-
-    let metric = |vpn: u64, total: u64, sampled: u64, key: &str| {
-        let vpn = if running { vpn } else { 0 };
-        let total = if running { total.max(vpn).max(sampled) } else { 0 };
-        let title = format!("{} · {}", cx.t("dashboard", key), cx.t("dashboard", "trafficBreakdown"));
-        let lines = [
-            (cx.t("dashboard", "trafficVpn"), format_bytes_locale(vpn, &locale)),
-            (cx.t("dashboard", "trafficTotal"), format_bytes_locale(total, &locale)),
-        ];
-        let tip = move |window: &mut Window, cx: &mut App| {
-            let title = title.clone();
-            let lines = lines.clone();
-            gpui_component::tooltip::Tooltip::element(move |_, cx| {
-                let p = cx.palette();
-                div().flex().flex_col().min_w(px(160.)).max_w(px(280.)).gap(px(4.)).py(px(4.))
-                    .text_size(px(11.)).whitespace_normal()
-                    .child(div().font_semibold().pb(px(4.)).border_b_1().border_color(p.border).child(title.clone()))
-                    .children(lines.iter().map(|(label, value)| {
-                        div().flex().justify_between().gap(px(12.))
-                            .child(div().text_color(p.muted_foreground).child(label.clone()))
-                            .child(div().font_family("Consolas").child(value.clone()))
-                    }))
-            }).build(window, cx)
-        };
-        (if only_vpn { vpn } else { total }, tip)
-    };
-    let (disp_down, down_tip) = metric(s.traffic_accounting.vpn_down, s.connections_ui.download_total, s.session_download, "download");
-    let (disp_up, up_tip) = metric(s.traffic_accounting.vpn_up, s.connections_ui.upload_total, s.session_upload, "upload");
-    let total_down = format_bytes_locale(disp_down, &locale);
-    let total_up = format_bytes_locale(disp_up, &locale);
-    let traffic_gap = responsive(if narrow { 8.0 } else { 12.0 }, 8.0, 6.0);
-    let column_width = (panel_width - 2.0 - 2.0 * section_padding - traffic_gap) * 0.5;
-    let down_font_sz = traffic_value_font_size(&total_down, column_width, window);
-    let up_font_sz = traffic_value_font_size(&total_up, column_width, window);
-
     let runtime_vpn_delta = s.traffic_accounting.runtime_vpn_delta();
     let sub_health = active_profile.as_ref().and_then(|prof| {
         let info = prof.extra.as_ref()?;
@@ -308,28 +554,13 @@ pub fn render_dashboard(
         }
     });
 
-    let globe_routes = s.globe_locations.routes.clone();
-    let pending = s.globe_locations.pending_nodes.clone();
-    let route_count = globe_routes.len() + pending.len();
-    let globe_note = s.globe_locations.status_note.clone();
-    let pinned_route = s.globe_pinned_route.clone();
-    let hovered_route = s.globe_hovered_route.clone();
-    let emoji_paths = s.emoji_paths.clone();
-    let tour_open = s.tour_open;
-    let traffic_tooltip = if only_vpn {
-        cx.t("dashboard", "trafficExplanationVpn")
-    } else {
-        cx.t("dashboard", "trafficExplanationAll")
-    };
-
-    let toggle_entity = state_entity.clone();
-    let sysproxy_entity = state_entity.clone();
-    let tun_entity = state_entity.clone();
-    let settings_entity = state_entity.clone();
-    let support_entity = state_entity.clone();
-
     let (power_state, status_color) = if switching {
-        (PowerButtonVisual::Switching { was_running: running }, p.primary)
+        (
+            PowerButtonVisual::Switching {
+                was_running: running,
+            },
+            p.primary,
+        )
     } else if is_error {
         (PowerButtonVisual::Error, p.destructive)
     } else if running {
@@ -338,21 +569,21 @@ pub fn render_dashboard(
         (PowerButtonVisual::Stopped, p.muted_foreground)
     };
 
-    let map_note_text: Option<String> = match globe_note.as_deref() {
-        Some("locating") => Some(cx.t("dashboard", "locatingRoutes")),
-        Some("originUnavailable") => Some(cx.t("dashboard", "originUnavailable")),
-        Some("geoipUnavailable") => Some(cx.t("dashboard", "geoipUnavailable")),
-        Some("direct") => Some(cx.t("dashboard", "directConnection")),
-        _ => None,
-    };
+    let toggle_entity = state_entity.clone();
+    let sysproxy_entity = state_entity.clone();
+    let tun_entity = state_entity.clone();
+    let settings_entity = state_entity.clone();
+    let support_entity = state_entity.clone();
 
-    let control_panel = div()
+    div()
         .id("overview-control-panel")
-        .w(px(panel_width))
-        .when(stacked, |el| el.w_full())
+        .w(px(layout.panel_width))
+        .when(layout.stacked, |el| el.w_full())
         .flex_shrink_1()
         .min_h(px(0.0))
-        .when(!stacked && !lite_mode, |el| el.overflow_y_scroll())
+        .when(!layout.stacked && !layout.lite_mode, |el| {
+            el.overflow_y_scroll()
+        })
         .rounded(px(16.0))
         .border_1()
         .border_color(p.border)
@@ -366,10 +597,26 @@ pub fn render_dashboard(
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(responsive(14.0, if dense_panel { 8.0 } else { 10.0 }, 6.0)))
-                .pt(px(responsive(22.0, if dense_panel { 12.0 } else { 14.0 }, 8.0)))
-                .pb(px(responsive(16.0, if dense_panel { 10.0 } else { 12.0 }, 6.0)))
-                .px(px(responsive(if narrow { 16.0 } else { 20.0 }, 14.0, 12.0)))
+                .gap(px(layout.responsive(
+                    14.0,
+                    if layout.dense_panel { 8.0 } else { 10.0 },
+                    6.0,
+                )))
+                .pt(px(layout.responsive(
+                    22.0,
+                    if layout.dense_panel { 12.0 } else { 14.0 },
+                    8.0,
+                )))
+                .pb(px(layout.responsive(
+                    16.0,
+                    if layout.dense_panel { 10.0 } else { 12.0 },
+                    6.0,
+                )))
+                .px(px(layout.responsive(
+                    if layout.narrow { 16.0 } else { 20.0 },
+                    14.0,
+                    12.0,
+                )))
                 .child(
                     div()
                         .min_h(px(20.0))
@@ -380,7 +627,7 @@ pub fn render_dashboard(
                 )
                 .child(neumorphic_power_button(
                     "overview-power-btn",
-                    power_size,
+                    layout.power_size,
                     power_state,
                     animate,
                     &p,
@@ -392,8 +639,8 @@ pub fn render_dashboard(
                 // 24px normal-weight monospace duration; invisible when stopped (matches Electron)
                 .child(
                     div()
-                        .text_size(px(duration_size))
-                        .line_height(px(duration_size * 1.2))
+                        .text_size(px(layout.duration_size))
+                        .line_height(px(layout.duration_size * 1.2))
                         .font_family("Consolas")
                         .font_normal()
                         .text_color(p.foreground)
@@ -403,8 +650,16 @@ pub fn render_dashboard(
         )
         // Unprotected traffic notice (matching Electron DashboardPage.tsx + quick TUN toggle)
         .when(is_unprotected, |el| {
-            let banner_pad = if tiny || compact { 8.0 } else { 10.0 };
-            let banner_mb = if tiny || compact { 6.0 } else { 10.0 };
+            let banner_pad = if layout.tiny || layout.compact {
+                8.0
+            } else {
+                10.0
+            };
+            let banner_mb = if layout.tiny || layout.compact {
+                6.0
+            } else {
+                10.0
+            };
             el.child(
                 div()
                     .flex_shrink_0()
@@ -417,7 +672,11 @@ pub fn render_dashboard(
                     .border_color(p.warning.opacity(0.28))
                     .flex()
                     .flex_col()
-                    .gap(px(if tiny || compact { 4.0 } else { 6.0 }))
+                    .gap(px(if layout.tiny || layout.compact {
+                        4.0
+                    } else {
+                        6.0
+                    }))
                     .text_size(px(11.0))
                     .line_height(px(15.0))
                     .text_color(p.warning)
@@ -464,144 +723,27 @@ pub fn render_dashboard(
                     ),
             )
         })
-        // Session Traffic Metrics: Centered header + 2 centered columns, muted arrows, sans auto-fit totals
-        .child(
-            div()
-                .flex_shrink_0()
-                .px(px(section_padding))
-                .py(px(responsive(13.0, 9.0, 6.0)))
-                .border_t_1()
-                .border_color(p.border)
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(p.muted_foreground)
-                                .child(cx.t("dashboard", "sessionTraffic")),
-                        )
-                        .child(
-                            div()
-                                .id("dashboard-traffic-help")
-                                .p(px(2.0))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .tooltip(app_tooltip(traffic_tooltip))
-                                .child(lucide_icon(
-                                    "circle-question-mark",
-                                    px(12.0),
-                                    p.muted_foreground.opacity(0.60),
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap(px(traffic_gap))
-                        // Download column (FIRST, centered)
-                        .child(render_traffic_col(
-                            &p,
-                            "traffic-down",
-                            "arrow-down",
-                            cx.t("dashboard", "download"),
-                            total_down,
-                            down_font_sz,
-                            traffic_down_rate,
-                            down_tip,
-                        ))
-                        // Upload column (SECOND, centered)
-                        .child(render_traffic_col(
-                            &p,
-                            "traffic-up",
-                            "arrow-up",
-                            cx.t("dashboard", "upload"),
-                            total_up,
-                            up_font_sz,
-                            traffic_up_rate,
-                            up_tip,
-                        )),
-                ),
-        )
-        // Subscription Usage Bar matching Electron's exact top row + 6px bar
+        .child(render_traffic_grid(&p, state_entity, layout, window, cx))
         .when_some(sub_health, |el, health| {
-            let bar_color = quota_health_color(&p, health.quota_state);
-            el.child(
-                div()
-                    .px(px(section_padding))
-                    .py(px(responsive(8.0, 6.0, 4.0)))
-                    .border_t_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_x(px(8.0))
-                            .gap_y(px(2.0))
-                            .text_size(px(10.0))
-                            .child(
-                                div()
-                                    .text_color(p.muted_foreground)
-                                    .id("profile-traffic-hint")
-                                    .tooltip(app_tooltip(cx.t("profiles", "trafficSnapshotHint")))
-                                    .child(cx.t("profiles", "trafficUsed")),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .font_family("Consolas")
-                                    .when(health.total > 0, |r| {
-                                        r.child(div().text_color(p.muted_foreground).child(
-                                            format!(
-                                                "{} / {}",
-                                                format_bytes_locale(health.used, &locale),
-                                                format_bytes_locale(health.total, &locale)
-                                            ),
-                                        ))
-                                    })
-                                    .when(health.total == 0, |r| {
-                                        r.child(
-                                            div()
-                                                .font_medium()
-                                                .text_color(bar_color)
-                                                .child(cx.t("profiles", "unlimitedTraffic")),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .when(health.total > 0, |col| {
-                        col.child(quota_progress_bar(&p, health.percent, bar_color))
-                    }),
-            )
+            el.child(render_subscription_usage(&p, &health, &locale, layout, cx))
         })
         // Provider Support link matching Electron (`h-9 rounded-xl bg-secondary/80 border-border/80` + external-link)
         .when_some(support_url, |el, url| {
             el.child(
                 div()
-                    .px(px(responsive(if narrow { 14.0 } else { 16.0 }, 12.0, 10.0)))
-                    .py(px(responsive(9.0, 7.0, 5.0)))
+                    .px(px(layout.responsive(
+                        if layout.narrow { 14.0 } else { 16.0 },
+                        12.0,
+                        10.0,
+                    )))
+                    .py(px(layout.responsive(9.0, 7.0, 5.0)))
                     .border_t_1()
                     .border_color(p.border)
                     .child(
                         div()
                             .id("dashboard-support-btn")
                             .w_full()
-                            .h(px(responsive(36.0, 32.0, 28.0)))
+                            .h(px(layout.responsive(36.0, 32.0, 28.0)))
                             .px(px(12.0))
                             .rounded(px(12.0))
                             .bg(p.secondary.opacity(0.80))
@@ -637,43 +779,248 @@ pub fn render_dashboard(
                             .child(lucide_icon("external-link", px(14.0), p.muted_foreground)),
                     ),
             )
-        });
+        })
+}
+
+fn render_globe_routes_footer(
+    p: &QzyriumPalette,
+    state_entity: &Entity<AppState>,
+    layout: &DashboardLayout,
+    cx: &App,
+) -> Div {
+    let is_dark = p.mode == ThemeModeKind::Dark;
+    let route_border_default = mix_hsla(p.foreground, 0.20, p.border);
+    let s = state_entity.read(cx);
+    let globe_routes = s.globe_locations.routes.clone();
+    let pending = s.globe_locations.pending_nodes.clone();
+    let route_count = globe_routes.len() + pending.len();
+    let pinned_route = s.globe_pinned_route.clone();
+    let hovered_route = s.globe_hovered_route.clone();
+    let emoji_paths = s.emoji_paths.clone();
+
+    // Bottom-center `.globe-footer` route list in left globe region
+    div()
+        .absolute()
+        .bottom(px(4.0))
+        .left(px(12.0))
+        .right(px(
+            crate::components::globe::reserved_width(layout.viewport_width) + 12.0,
+        ))
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .id("overview-routes")
+                .w(px(if layout.viewport_width >= px(1600.0) {
+                    420.0
+                } else {
+                    340.0
+                }))
+                .max_w_full()
+                .max_h(px(114.0))
+                .when(route_count > 3, |el| el.pr(px(8.0)))
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .overflow_y_scrollbar()
+                .children(globe_routes.into_iter().map(|route| {
+                    let rcol = globe_route_color(route.color_index, is_dark);
+                    let is_pinned = pinned_route.as_deref() == Some(route.id.as_str());
+                    let is_hovered = hovered_route.as_deref() == Some(route.id.as_str());
+                    let rid_click = route.id.clone();
+                    let st_click = state_entity.clone();
+                    let st_hover = state_entity.clone();
+                    let rid_hover = route.id.clone();
+                    let delay_str = route
+                        .delay
+                        .filter(|&d| d > 0)
+                        .map(|d| cx.t_args("dashboard", "latency", &[("value", &d.to_string())]));
+                    let path = crate::components::globe::route_path(&route, cx.locale());
+                    let title = format!("{path}\n{}", route.name);
+                    let p_h = p.clone();
+                    let active_bg = mix_hsla(p.primary, 0.06, p.card);
+                    let active_border = mix_hsla(p.primary, 0.55, p.border);
+
+                    div()
+                        .id(gpui::SharedString::from(format!("globe-route-{}", route.id)))
+                        .tooltip(app_tooltip(title))
+                        .flex_shrink_0()
+                        .w_full()
+                        .min_h(px(32.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(4.0))
+                        .bg(if is_pinned || is_hovered {
+                            active_bg
+                        } else {
+                            p.card
+                        })
+                        .border_1()
+                        .border_color(if is_pinned || is_hovered {
+                            active_border
+                        } else {
+                            route_border_default
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .cursor_pointer()
+                        .hover(move |st| {
+                            st.border_color(mix_hsla(p_h.primary, 0.55, p_h.border))
+                                .bg(mix_hsla(p_h.primary, 0.06, p_h.card))
+                        })
+                        .on_hover(move |hovered, _, cx| {
+                            st_hover.update(cx, |s, cx| {
+                                if *hovered {
+                                    s.globe_hovered_route = Some(rid_hover.clone());
+                                } else if s.globe_hovered_route.as_ref() == Some(&rid_hover) {
+                                    s.globe_hovered_route = None;
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .on_click(move |_, _, cx| {
+                            st_click.update(cx, |s, cx| {
+                                if s.globe_pinned_route.as_deref() == Some(&rid_click) {
+                                    s.globe_pinned_route = None;
+                                } else {
+                                    s.globe_pinned_route = Some(rid_click.clone());
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .size(px(5.0))
+                                        .rounded_full()
+                                        .flex_shrink_0()
+                                        .bg(rcol),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .text_size(px(11.0))
+                                        .text_color(p.foreground)
+                                        .overflow_hidden()
+                                        .child(render_emoji_text(&route.name, &emoji_paths, 12.0)),
+                                ),
+                        )
+                        .when_some(delay_str, |card, delay_str| {
+                            card.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.0))
+                                    .pl(px(8.0))
+                                    .text_color(p.muted_foreground)
+                                    .child(delay_str),
+                            )
+                        })
+                }))
+                .children(pending.into_iter().enumerate().map(|(i, name)| {
+                    div()
+                        .id(("globe-pending", i))
+                        .tooltip(app_tooltip(name.clone()))
+                        .flex_shrink_0()
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_size(px(11.0))
+                        .text_color(p.muted_foreground)
+                        .overflow_hidden()
+                        .child(render_emoji_text(&name, &emoji_paths, 12.0))
+                })),
+        )
+}
+
+fn render_globe_panel(
+    p: &QzyriumPalette,
+    state_entity: &Entity<AppState>,
+    globe_entity: Entity<GlobeView>,
+    layout: &DashboardLayout,
+    cx: &App,
+) -> Div {
+    let s = state_entity.read(cx);
+    let running = s.core_status == CoreState::Running;
+    let route_count = s.globe_locations.routes.len() + s.globe_locations.pending_nodes.len();
+
+    div()
+        .when(layout.stacked, |globe| {
+            globe.relative().h(px(460.0)).w_full().flex_shrink_0()
+        })
+        .when(!layout.stacked, |globe| globe.absolute().inset_0())
+        // Full-bleed 3D Globe spanning `.overview-layout` (hidden in Lite mode)
+        .child(div().absolute().inset_0().child(globe_entity))
+        .when(running && route_count > 0, |el| {
+            el.child(render_globe_routes_footer(p, state_entity, layout, cx))
+        })
+}
+
+pub fn render_dashboard(
+    state_entity: Entity<AppState>,
+    globe_entity: Entity<GlobeView>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let p = cx.palette().clone();
+    let s = state_entity.read(cx);
+    let layout = DashboardLayout::from_state(s, window);
+    let announce = s.active_profile().and_then(|prof| prof.announce.clone());
+    let globe_note = s.globe_locations.status_note.clone();
+
+    let map_note_text: Option<String> = match globe_note.as_deref() {
+        Some("locating") => Some(cx.t("dashboard", "locatingRoutes")),
+        Some("originUnavailable") => Some(cx.t("dashboard", "originUnavailable")),
+        Some("geoipUnavailable") => Some(cx.t("dashboard", "geoipUnavailable")),
+        Some("direct") => Some(cx.t("dashboard", "directConnection")),
+        _ => None,
+    };
+
+    let control_panel = render_control_panel(&p, &state_entity, &layout, window, cx);
 
     // Right column: floating control card + 51px DashboardMapNotes directly underneath (`overview.css`)
     let right_column = div()
         .relative()
-        .when(!stacked, |el| {
+        .when(!layout.stacked, |el| {
             el.max_h_full().min_h(px(0.0)).overflow_hidden()
         })
-        .when(stacked, |el| el.w_full().flex_shrink_0())
+        .when(layout.stacked, |el| el.w_full().flex_shrink_0())
         .flex()
         .flex_col()
         .items_center()
-        .when(lite_mode, |col| {
+        .when(layout.lite_mode, |col| {
             col.when_some(announce.clone(), |c, msg| {
                 c.child(render_announce_box(
                     &p,
                     "lite-announce",
                     msg,
-                    panel_width,
-                    (f32::from(viewport.height) * 0.25).min(160.0),
-                    Some(if tiny { 8.0 } else { 12.0 }),
+                    layout.panel_width,
+                    (f32::from(layout.viewport_height) * 0.25).min(160.0),
+                    Some(if layout.tiny { 8.0 } else { 12.0 }),
                 ))
             })
         })
         .child(control_panel)
-        .when(!lite_mode, |col| {
+        .when(!layout.lite_mode, |col| {
             col.child(
                 div()
                     .flex_shrink_0()
                     .id("overview-map-notes")
-                    .w(px(panel_width))
-                    .when(stacked, |el| el.w_full())
+                    .w(px(layout.panel_width))
+                    .when(layout.stacked, |el| el.w_full())
                     .h(px(51.0))
-                    .when(!stacked, |el| el.overflow_y_scroll())
-                    .when(stacked, |el| el.overflow_hidden())
-                    .pt(px(responsive(6.0, 4.0, 2.0)))
-                    .px(px(if compact { 4.0 } else { 8.0 }))
+                    .when(!layout.stacked, |el| el.overflow_y_scroll())
+                    .when(layout.stacked, |el| el.overflow_hidden())
+                    .pt(px(layout.responsive(6.0, 4.0, 2.0)))
+                    .px(px(if layout.compact { 4.0 } else { 8.0 }))
                     .text_center()
                     .text_size(px(11.0))
                     .line_height(px(15.0))
@@ -682,16 +1029,14 @@ pub fn render_dashboard(
             )
         });
 
-    let route_border_default = mix_hsla(p.foreground, 0.20, p.border);
-
     // Exact Electron `.overview-page` (`padding: 16px 24px; gap: 12px`) + `.page-heading` + `.overview-layout`
     div()
         .size_full()
-        .px(px(page_padding))
-        .py(px(responsive(16.0, 12.0, 8.0)))
+        .px(px(layout.page_padding))
+        .py(px(layout.responsive(16.0, 12.0, 8.0)))
         .flex()
         .flex_col()
-        .gap(px(responsive(12.0, 8.0, 6.0)))
+        .gap(px(layout.responsive(12.0, 8.0, 6.0)))
         .overflow_hidden()
         // 1. Flex Header Row (`<header class="page-heading">`)
         .child(
@@ -705,14 +1050,14 @@ pub fn render_dashboard(
                     cx.t("dashboard", "overview"),
                     &p,
                 ))
-                .when(!lite_mode, |hdr| {
+                .when(!layout.lite_mode, |hdr| {
                     hdr.when_some(announce, |h, msg| {
                         h.child(render_announce_box(
                             &p,
                             "overview-announce",
                             msg,
-                            (page_width - 160.0).clamp(160.0, 560.0),
-                            (f32::from(viewport.height) * 0.5).min(320.0),
+                            (layout.page_width - 160.0).clamp(160.0, 560.0),
+                            (f32::from(layout.viewport_height) * 0.5).min(320.0),
                             None,
                         ))
                     })
@@ -726,193 +1071,22 @@ pub fn render_dashboard(
                 .min_h(px(0.0))
                 .w_full()
                 .id("overview-layout")
-                .when(stacked, |layout| {
-                    layout.overflow_y_scroll().flex().flex_col().gap(px(16.0))
+                .when(layout.stacked, |el| {
+                    el.overflow_y_scroll().flex().flex_col().gap(px(16.0))
                 })
-                .when(!lite_mode, |layout| {
-                    layout.child(
-                        div()
-                            .when(stacked, |globe| {
-                                globe.relative().h(px(460.0)).w_full().flex_shrink_0()
-                            })
-                            .when(!stacked, |globe| globe.absolute().inset_0())
-                            // Full-bleed 3D Globe spanning `.overview-layout` (hidden in Lite mode)
-                            .child(div().absolute().inset_0().child(globe_entity))
-                            // Bottom-center `.globe-footer` route list in left globe region
-                            .when(running && route_count > 0, |el| {
-                                el.child(
-                                    div()
-                                        .absolute()
-                                        .bottom(px(4.0))
-                                        .left(px(12.0))
-                                        .right(px(crate::components::globe::reserved_width(
-                                            viewport.width,
-                                        ) + 12.0))
-                                        .flex()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .id("overview-routes")
-                                                .w(px(if viewport.width >= px(1600.0) { 420.0 } else { 340.0 }))
-                                                .max_w_full()
-                                                .max_h(px(114.0))
-                                                .when(route_count > 3, |el| el.pr(px(8.0)))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(6.0))
-                                                .overflow_y_scrollbar()
-                                                .children(globe_routes.into_iter().map(|route| {
-                                                    let rcol = globe_route_color(
-                                                        route.color_index,
-                                                        is_dark,
-                                                    );
-                                                    let is_pinned = pinned_route.as_deref()
-                                                        == Some(route.id.as_str());
-                                                    let is_hovered = hovered_route.as_deref()
-                                                        == Some(route.id.as_str());
-                                                    let rid_click = route.id.clone();
-                                                    let st_click = state_entity.clone();
-                                                    let st_hover = state_entity.clone();
-                                                    let rid_hover = route.id.clone();
-                                                    let delay_str = route.delay.filter(|&d| d > 0)
-                                                        .map(|d| cx.t_args("dashboard", "latency", &[("value", &d.to_string())]));
-                                                    let path = crate::components::globe::route_path(&route, cx.locale());
-                                                    let title = format!("{path}\n{}", route.name);
-                                                    let p_h = p.clone();
-                                                    let active_bg =
-                                                        mix_hsla(p.primary, 0.06, p.card);
-                                                    let active_border =
-                                                        mix_hsla(p.primary, 0.55, p.border);
-
-                                                    div()
-                                                        .id(gpui::SharedString::from(format!(
-                                                            "globe-route-{}",
-                                                            route.id
-                                                        )))
-                                                        .tooltip(app_tooltip(title))
-                                                        .flex_shrink_0()
-                                                        .w_full()
-                                                        .min_h(px(32.0))
-                                                        .px(px(8.0))
-                                                        .py(px(6.0))
-                                                        .rounded(px(4.0))
-                                                        .bg(if is_pinned || is_hovered {
-                                                            active_bg
-                                                        } else {
-                                                            p.card
-                                                        })
-                                                        .border_1()
-                                                        .border_color(if is_pinned || is_hovered {
-                                                            active_border
-                                                        } else {
-                                                            route_border_default
-                                                        })
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap(px(8.0))
-                                                        .cursor_pointer()
-                                                        .hover(move |st| {
-                                                            st.border_color(mix_hsla(
-                                                                p_h.primary,
-                                                                0.55,
-                                                                p_h.border,
-                                                            ))
-                                                            .bg(mix_hsla(
-                                                                p_h.primary,
-                                                                0.06,
-                                                                p_h.card,
-                                                            ))
-                                                        })
-                                                        .on_hover(move |hovered, _, cx| {
-                                                            st_hover.update(cx, |s, cx| {
-                                                                if *hovered {
-                                                                    s.globe_hovered_route =
-                                                                        Some(rid_hover.clone());
-                                                                } else if s
-                                                                    .globe_hovered_route
-                                                                    .as_ref()
-                                                                    == Some(&rid_hover)
-                                                                {
-                                                                    s.globe_hovered_route = None;
-                                                                }
-                                                                cx.notify();
-                                                            });
-                                                        })
-                                                        .on_click(move |_, _, cx| {
-                                                            st_click.update(cx, |s, cx| {
-                                                                if s.globe_pinned_route.as_deref()
-                                                                    == Some(&rid_click)
-                                                                {
-                                                                    s.globe_pinned_route = None;
-                                                                } else {
-                                                                    s.globe_pinned_route =
-                                                                        Some(rid_click.clone());
-                                                                }
-                                                                cx.notify();
-                                                            });
-                                                        })
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w(px(0.0))
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(8.0))
-                                                                .child(
-                                                                    div()
-                                                                        .size(px(5.0))
-                                                                        .rounded_full()
-                                                                        .flex_shrink_0()
-                                                                        .bg(rcol),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .flex_1()
-                                                                        .min_w(px(0.0))
-                                                                        .text_size(px(11.0))
-                                                                        .text_color(p.foreground)
-                                                                        .overflow_hidden()
-                                                                        .child(render_emoji_text(
-                                                                            &route.name,
-                                                                            &emoji_paths,
-                                                                            12.0,
-                                                                        )),
-                                                                ),
-                                                        )
-                                                        .when_some(delay_str, |card, delay_str| {
-                                                            card.child(
-                                                                div()
-                                                                    .flex_shrink_0()
-                                                                    .text_size(px(11.0))
-                                                                    .pl(px(8.0))
-                                                                    .text_color(p.muted_foreground)
-                                                                    .child(delay_str),
-                                                            )
-                                                        })
-                                                }))
-                                                .children(pending.into_iter().enumerate().map(|(i, name)| {
-                                                    div()
-                                                        .id(("globe-pending", i))
-                                                        .tooltip(app_tooltip(name.clone()))
-                                                        .flex_shrink_0()
-                                                        .w_full()
-                                                        .px(px(8.0))
-                                                        .py(px(6.0))
-                                                        .text_size(px(11.0))
-                                                        .text_color(p.muted_foreground)
-                                                        .overflow_hidden()
-                                                        .child(render_emoji_text(&name, &emoji_paths, 12.0))
-                                                })),
-                                        ),
-                                )
-                            }),
-                    )
+                .when(!layout.lite_mode, |el| {
+                    el.child(render_globe_panel(
+                        &p,
+                        &state_entity,
+                        globe_entity,
+                        &layout,
+                        cx,
+                    ))
                 })
                 // Floating Control Column: centered in Lite mode, anchored RIGHT in Globe mode
-                .child(if stacked {
+                .child(if layout.stacked {
                     right_column.into_any_element()
-                } else if lite_mode {
+                } else if layout.lite_mode {
                     div()
                         .id("overview-lite-scroll")
                         .size_full()
