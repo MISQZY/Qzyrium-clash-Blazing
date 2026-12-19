@@ -22,6 +22,22 @@ OS = platform.system().lower()
 EXT = ".exe" if OS == "windows" else ""
 LOCK = json.loads((ROOT / "scripts/resources.lock.json").read_text())
 VERSION = tomllib.loads((ROOT / "crates/qzyrium-desktop/Cargo.toml").read_text())["package"]["version"]
+DESKTOP_VERSION_CRATES = (
+    "crates/qzyrium-core/Cargo.toml",
+    "crates/qzyrium-service/Cargo.toml",
+    "crates/qzyrium-gpui/Cargo.toml",
+    "crates/qzyrium-desktop/Cargo.toml",
+)
+
+
+def verify_desktop_crate_versions():
+    versions = {
+        rel: tomllib.loads((ROOT / rel).read_text(encoding="utf-8"))["package"]["version"]
+        for rel in DESKTOP_VERSION_CRATES
+    }
+    if len(set(versions.values())) != 1:
+        details = ", ".join(f"{rel}={ver}" for rel, ver in versions.items())
+        raise ValueError(f"Desktop crate version drift detected: {details}")
 NAME = f"Qzyrium-clash-Blazing_{VERSION}_x64"
 CARGO_BIN = "qzyrium-vpn" + EXT
 APP = "Qzyrium - Clash (Blaze).exe" if OS == "windows" else "qzyrium-vpn"
@@ -362,6 +378,7 @@ def main():
     if args.command == "prepare":
         prepare(args.dest, args.mihomo, core_spec, explicit_core_spec=explicit_core_spec)
         return
+    verify_desktop_crate_versions()
     expected_tags = (f"desktop-v{VERSION}", f"v{VERSION}")
     if args.tag not in expected_tags:
         parser.error(f"Expected tag desktop-v{VERSION} (or legacy v{VERSION}), got {args.tag!r}")

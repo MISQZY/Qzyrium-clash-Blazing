@@ -111,7 +111,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           VER=$(python scripts/build-android.py --check-tag "$RELEASE_TAG")
-          python scripts/build-android.py --release --lint --fetch-deps --abis arm64-v8a armeabi-v7a x86_64
+          python scripts/build-android.py --release --test --lint --fetch-deps --abis arm64-v8a armeabi-v7a x86_64
           OUT_DIR="dist/android/${VER}"
           mkdir -p "$OUT_DIR"
           for abi in arm64-v8a armeabi-v7a x86_64 universal; do

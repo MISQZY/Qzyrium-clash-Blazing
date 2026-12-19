@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 import urllib.parse
 import urllib.request
 import zipfile
@@ -314,7 +315,6 @@ def copy_geo_assets() -> None:
     GEO_ASSETS.mkdir(parents=True, exist_ok=True)
     search_dirs = [
         ROOT / "resources" / "files",
-        ROOT / "crates" / "qzyrium-desktop" / "resources" / "files",
     ]
     for item in load_geodata_lock():
         name = item["name"]
@@ -396,13 +396,22 @@ def read_android_version() -> tuple[str, int]:
     version_code = int(code_match.group(1))
     if version_code < 1:
         raise RuntimeError(f"Invalid Android versionCode: {version_code}")
+    mobile_toml = tomllib.loads((ROOT / "crates" / "qzyrium-mobile" / "Cargo.toml").read_text(encoding="utf-8"))
+    mobile_ver = str(mobile_toml["package"]["version"]).strip()
+    if mobile_ver != version_name:
+        raise RuntimeError(
+            f"Version drift: crates/qzyrium-mobile/Cargo.toml has {mobile_ver!r}, "
+            f"but android/app/build.gradle.kts has versionName {version_name!r}"
+        )
     return version_name, version_code
 
 
-def run_gradle(release: bool, lint: bool = False) -> None:
+def run_gradle(release: bool, lint: bool = False, run_tests: bool = False) -> None:
     wrapper = ANDROID_DIR / ("gradlew.bat" if os.name == "nt" else "gradlew")
     gradle_bin = str(wrapper) if wrapper.exists() else ("gradle.bat" if os.name == "nt" else "gradle")
     tasks = []
+    if run_tests:
+        tasks.append(":app:testDebugUnitTest")
     if lint:
         tasks.append(":app:lintDebug")
     tasks.append(":app:assembleRelease" if release else ":app:assembleDebug")
@@ -417,6 +426,7 @@ def main() -> int:
         help="Verify Android release tag (expected android-v<versionName>) against build.gradle.kts and print versionName",
     )
     parser.add_argument("--release", action="store_true", help="Build release APK & Rust libs")
+    parser.add_argument("--test", action="store_true", help="Run Android JVM unit tests (:app:testDebugUnitTest)")
     parser.add_argument("--lint", action="store_true", help="Run Android Lint (:app:lintDebug) during Gradle build")
     parser.add_argument(
         "--fetch-deps",
@@ -479,7 +489,7 @@ def main() -> int:
     copy_mihomo_binaries(args.mihomo_dir, args.abis, asset_prefix=core_spec[1])
     copy_hev_tunnel_libs(args.hev_dir, args.abis)
     if not args.skip_gradle:
-        run_gradle(args.release, lint=args.lint)
+        run_gradle(args.release, lint=args.lint, run_tests=args.test)
     print("Android build pipeline finished successfully.")
     return 0
 
