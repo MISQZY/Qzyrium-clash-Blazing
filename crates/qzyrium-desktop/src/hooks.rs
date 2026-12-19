@@ -19,7 +19,9 @@ use qzyrium_gpui::DesktopHooks;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
+#[cfg(windows)]
+use tracing::info;
 use tracing::warn;
 
 #[derive(Clone)]
@@ -28,6 +30,7 @@ pub(crate) struct DesktopBridgeHooks {
     pub(crate) shutting_down: Arc<std::sync::atomic::AtomicBool>,
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) using_service: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) core_epoch_tx: watch::Sender<Option<u64>>,
     pub(crate) data_dir: PathBuf,
     pub(crate) settings: Arc<SettingService>,
     pub(crate) profiles: Arc<ProfileManager>,
@@ -40,6 +43,14 @@ pub(crate) struct DesktopBridgeHooks {
 }
 
 impl DesktopBridgeHooks {
+    fn mark_core_started(&self) {
+        let next = self.core_epoch_tx.borrow().unwrap_or(0).wrapping_add(1).max(1);
+        let _ = self.core_epoch_tx.send(Some(next));
+    }
+
+    fn mark_core_stopped(&self) {
+        let _ = self.core_epoch_tx.send(None);
+    }
     async fn render_active_config(
         &self,
     ) -> Result<(serde_json::Value, String, u16, u16, Option<String>)> {
@@ -144,23 +155,53 @@ impl DesktopBridgeHooks {
     pub(crate) async fn is_any_core_running(&self) -> bool {
         #[cfg(windows)]
         if self.using_service.load(std::sync::atomic::Ordering::SeqCst) {
-            if qzyrium_service::client::status()
-                .await
-                .is_ok_and(|s| s.core_running)
-            {
-                return true;
+            match qzyrium_service::client::status().await {
+                Ok(s) if s.core_running => return true,
+                Ok(_) => {
+                    self.using_service
+                        .store(false, std::sync::atomic::Ordering::SeqCst);
+                    self.mark_core_stopped();
+                    return false;
+                }
+                Err(first_err) => {
+                    warn!("TUN service status check failed transiently ({first_err}); retrying");
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    match qzyrium_service::client::status().await {
+                        Ok(s) if s.core_running => return true,
+                        Ok(_) => {
+                            self.using_service
+                                .store(false, std::sync::atomic::Ordering::SeqCst);
+                            self.mark_core_stopped();
+                            return false;
+                        }
+                        Err(second_err) => {
+                            // Fall back to direct controller ping before declaring core dead
+                            if self.api_client.get_version().await.is_ok() {
+                                return true;
+                            }
+                            warn!("TUN service unreachable ({second_err}) and controller down");
+                            self.using_service
+                                .store(false, std::sync::atomic::Ordering::SeqCst);
+                            self.mark_core_stopped();
+                            return false;
+                        }
+                    }
+                }
             }
-            self.using_service
-                .store(false, std::sync::atomic::Ordering::SeqCst);
-            return false;
         }
-        self.supervisor.is_running().await
+        let running = self.supervisor.is_running().await;
+        if !running && self.core_epoch_tx.borrow().is_some() {
+            self.mark_core_stopped();
+        }
+        running
     }
 
     #[cfg(windows)]
     async fn ensure_tun_service_ready(&self) -> Result<()> {
         if let Ok(st) = qzyrium_service::client::ping().await {
-            if st.protocol_version == qzyrium_service::protocol::PROTOCOL_VERSION {
+            if st.protocol_version == qzyrium_service::protocol::PROTOCOL_VERSION
+                && st.service_version == env!("CARGO_PKG_VERSION")
+            {
                 return Ok(());
             }
         }
@@ -201,14 +242,36 @@ impl DesktopBridgeHooks {
             .await
     }
 
+    #[cfg(windows)]
+    async fn stop_service_core_if_running(&self, force: bool) -> Result<()> {
+        if force
+            || (qzyrium_service::installer::is_service_running()
+                && qzyrium_service::client::status()
+                    .await
+                    .is_ok_and(|s| s.core_running))
+        {
+            qzyrium_service::client::stop_core().await?;
+            info!("Stopped Mihomo core via Qzyrium TUN Service");
+        }
+        Ok(())
+    }
+
     async fn stop_core_impl(&self) -> Result<()> {
+        self.mark_core_stopped();
         let proxy_result = self.clear_proxy().await;
         #[cfg(windows)]
-        if self
-            .using_service
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            let _ = qzyrium_service::client::stop_core().await;
+            win_sys::stop_proxy_watchdog();
+            let was_service = self
+                .using_service
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            if let Err(e) = self.stop_service_core_if_running(was_service).await {
+                warn!("Failed to stop Qzyrium TUN Service core: {e}");
+                if was_service {
+                    let _ = self.supervisor.stop_graceful(&self.api_client).await;
+                    return Err(e);
+                }
+            }
         }
         self.supervisor.stop_graceful(&self.api_client).await?;
         proxy_result
@@ -283,6 +346,7 @@ impl DesktopBridgeHooks {
             // the admin-only QzyriumTunService safely runs pinned Mihomo for TUN.
             self.ensure_tun_service_ready().await?;
             let _ = self.clear_proxy().await;
+            win_sys::stop_proxy_watchdog();
             self.supervisor.stop_graceful(&self.api_client).await?;
             let handle =
                 qzyrium_service::client::start_core(profile_yaml, s.clone(), custom_rules).await?;
@@ -290,17 +354,24 @@ impl DesktopBridgeHooks {
                 .reconfigure(handle.controller_port, Some(handle.secret));
             self.using_service
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.mark_core_started();
+            info!(
+                "Mihomo core started via Qzyrium TUN Service (PID {}, ctrl 127.0.0.1:{})",
+                handle.pid, handle.controller_port
+            );
             self.restore_saved_proxy_selections(&s).await;
             return Ok(());
         }
 
-        // Switching to local unprivileged core: make sure any prior service core is stopped
+        // Switching to local unprivileged core: make sure any prior/orphaned service core is stopped
         #[cfg(windows)]
-        if self
-            .using_service
-            .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            let _ = qzyrium_service::client::stop_core().await;
+            let was_service = self
+                .using_service
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            if let Err(e) = self.stop_service_core_if_running(was_service).await {
+                warn!("Failed to stop previous Qzyrium TUN Service core: {e}");
+            }
         }
 
         let builder = ActiveConfigBuilder::from_settings(s.clone());
@@ -334,6 +405,7 @@ impl DesktopBridgeHooks {
             return Err(e);
         }
 
+        self.mark_core_started();
         self.restore_saved_proxy_selections(&s).await;
 
         if let Err(e) = self
@@ -355,14 +427,18 @@ impl DesktopBridgeHooks {
 
         #[cfg(windows)]
         if tun_enable && !is_elevated() {
-            // Pre-validate candidate config before stopping the local core or clearing SysProxy
-            // so switching SysProxy -> service TUN with a broken config leaves the session intact.
-            let pre_rendered = ActiveConfigBuilder::from_settings(s.clone())
-                .render_with_rules(&profile_yaml, &custom_rules)?;
-            self.validate_rendered_temp(".validate-svc-", pre_rendered)
-                .await?;
+            // When transitioning from local core -> service TUN, pre-validate locally first so
+            // a broken config never stops the active local core; when already in service mode,
+            // `qzyrium-service` validates `config.candidate.yaml` before touching its live core.
+            if !self.using_service.load(std::sync::atomic::Ordering::SeqCst) {
+                let pre_rendered = ActiveConfigBuilder::from_settings(s.clone())
+                    .render_with_rules(&profile_yaml, &custom_rules)?;
+                self.validate_rendered_temp(".validate-svc-", pre_rendered)
+                    .await?;
+            }
             self.ensure_tun_service_ready().await?;
             let _ = self.clear_proxy().await;
+            win_sys::stop_proxy_watchdog();
             self.supervisor.stop_graceful(&self.api_client).await?;
             let handle =
                 qzyrium_service::client::reload_core(profile_yaml, s.clone(), custom_rules).await?;
@@ -370,6 +446,11 @@ impl DesktopBridgeHooks {
                 .reconfigure(handle.controller_port, Some(handle.secret));
             self.using_service
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.mark_core_started();
+            info!(
+                "Mihomo core reloaded via Qzyrium TUN Service (PID {}, ctrl 127.0.0.1:{})",
+                handle.pid, handle.controller_port
+            );
             if s["general"]["autoCloseConnection"]
                 .as_bool()
                 .unwrap_or(false)
@@ -438,6 +519,7 @@ impl DesktopBridgeHooks {
         {
             let _ = self.api_client.close_all_connections().await;
         }
+        self.mark_core_started();
         self.restore_saved_proxy_selections(&s).await;
         self.apply_sys_proxy_from_settings(sys_proxy_enable && !tun_enable, &s, mixed_port)
             .await
@@ -643,7 +725,7 @@ impl DesktopHooks for DesktopBridgeHooks {
             let _guard = this.operation.lock().await;
             let current = this.supervisor.binary_path().await;
             if current != target && target.exists() {
-                let running = this.supervisor.is_running().await;
+                let running = this.is_any_core_running().await;
                 if running {
                     this.stop_core_impl().await?;
                 }

@@ -3,33 +3,29 @@ use crate::hooks::DesktopBridgeHooks;
 use crate::win_sys;
 use crate::window::UiWindowCmd;
 use qzyrium_core::{LogMessage, MihomoApiClient, TrafficSample};
-use qzyrium_desktop::MihomoSupervisor;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::error;
 
-/// Event-driven `/traffic` WebSocket stream (zero 500ms idle polling; handles Ping/Pong frames cleanly!).
+/// Event-driven `/traffic` WebSocket stream for BOTH local Mihomo and Qzyrium TUN Service
+/// (zero idle polling; immediately reconnects when secret/port rotates or mode switches).
 pub(crate) fn spawn_traffic_ws(
     tokio_handle: &tokio::runtime::Handle,
     api_client: &Arc<MihomoApiClient>,
-    supervisor: &Arc<MihomoSupervisor>,
+    mut core_epoch_rx: tokio::sync::watch::Receiver<Option<u64>>,
     traffic_tx: tokio::sync::mpsc::Sender<TrafficSample>,
 ) {
     let api = api_client.clone();
-    let owner = supervisor.clone();
-    let mut running_rx = supervisor.subscribe_running();
     tokio_handle.spawn(async move {
         let mut backoff = Duration::from_secs(1);
         loop {
-            while !*running_rx.borrow() {
-                if running_rx.changed().await.is_err() {
+            while core_epoch_rx.borrow().is_none() {
+                if core_epoch_rx.changed().await.is_err() {
                     return;
                 }
             }
-            if !owner.is_running().await {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                continue;
-            }
+            // Mark current epoch as seen so subsequent changes wake `changed()` inside select!
+            let _ = *core_epoch_rx.borrow_and_update();
             let mut url = format!("{}/traffic", api.ws_url());
             if let Some(sec) = api.secret() {
                 if !sec.is_empty() {
@@ -40,25 +36,44 @@ pub(crate) fn spawn_traffic_ws(
                 use futures_util::{SinkExt, StreamExt};
                 use tokio_tungstenite::tungstenite::Message;
                 backoff = Duration::from_secs(1);
-                while let Some(frame) = ws.next().await {
-                    match frame {
-                        Ok(Message::Text(text)) => {
-                            if let Ok(sample) = serde_json::from_str::<TrafficSample>(&text) {
-                                if traffic_tx.send(sample).await.is_err() {
-                                    return;
+                loop {
+                    tokio::select! {
+                        changed = core_epoch_rx.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            break;
+                        }
+                        frame = ws.next() => {
+                            match frame {
+                                Some(Ok(Message::Text(text))) => {
+                                    if let Ok(sample) = serde_json::from_str::<TrafficSample>(&text) {
+                                        if traffic_tx.send(sample).await.is_err() {
+                                            return;
+                                        }
+                                    }
                                 }
+                                Some(Ok(Message::Ping(payload))) => {
+                                    let _ = ws.send(Message::Pong(payload)).await;
+                                }
+                                Some(Ok(Message::Pong(_) | Message::Binary(_) | Message::Frame(_))) => {}
+                                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                             }
                         }
-                        Ok(Message::Ping(payload)) => {
-                            let _ = ws.send(Message::Pong(payload)).await;
-                        }
-                        Ok(Message::Pong(_) | Message::Binary(_) | Message::Frame(_)) => {}
-                        Ok(Message::Close(_)) | Err(_) => break,
                     }
                 }
             }
-            tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(Duration::from_secs(6));
+            tokio::select! {
+                changed = core_epoch_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    backoff = Duration::from_secs(1);
+                }
+                _ = tokio::time::sleep(backoff) => {
+                    backoff = (backoff * 2).min(Duration::from_secs(6));
+                }
+            }
         }
     });
 }

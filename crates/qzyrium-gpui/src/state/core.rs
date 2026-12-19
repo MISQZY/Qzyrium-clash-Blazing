@@ -553,6 +553,14 @@ impl AppState {
                     s.settings = v;
                     s.tun_enabled = tun;
                     s.sys_proxy_enabled = proxy;
+                    if running && old.0 != tun {
+                        s.traffic = TrafficSample::default();
+                        s.traffic_accounting.reset();
+                        s.fetch_proxies(cx);
+                        s.fetch_rules(cx);
+                        s.fetch_connections(cx);
+                        s.recompute_globe_locations();
+                    }
                 }
                 s.drain_pending_reload(cx);
                 cx.notify();

@@ -151,6 +151,18 @@ fn run_app() -> Result<()> {
     if let Err(e) = DesktopSysProxy::apply_manual(false, "127.0.0.1", 0, &[], Some(&data_dir)) {
         warn!("Previous proxy settings could not be restored: {e}");
     }
+    #[cfg(windows)]
+    if qzyrium_service::installer::is_service_running() {
+        tokio_rt.block_on(async {
+            if qzyrium_service::client::status()
+                .await
+                .is_ok_and(|st| st.core_running)
+            {
+                warn!("Stopping orphaned Qzyrium TUN Service core from previous session");
+                let _ = qzyrium_service::client::stop_core().await;
+            }
+        });
+    }
     let run_dir = data_dir.join("run");
     std::fs::create_dir_all(&run_dir)?;
     let config_path = run_dir.join("config.yaml");
@@ -190,11 +202,14 @@ fn run_app() -> Result<()> {
     let api_client = Arc::new(MihomoApiClient::new(controller_port, secret));
     let pac_server = Arc::new(Mutex::new(None));
     let (core_only_tx, core_only_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let (core_epoch_tx, core_epoch_rx) = tokio::sync::watch::channel::<Option<u64>>(None);
+    let using_service = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     let hooks = Arc::new(DesktopBridgeHooks {
         operation: Arc::new(Mutex::new(())),
         shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        using_service: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        using_service: using_service.clone(),
+        core_epoch_tx,
         data_dir: data_dir.clone(),
         settings: settings.clone(),
         profiles: profiles.clone(),
@@ -219,8 +234,17 @@ fn run_app() -> Result<()> {
     let (traffic_tx, traffic_rx) = tokio::sync::mpsc::channel::<TrafficSample>(32);
     let (log_tx, log_rx) = tokio::sync::mpsc::channel::<LogMessage>(512);
 
-    logging::spawn_log_pipelines(&tokio_handle, &supervisor, &file_logger, &log_cfg, &log_tx);
-    monitors::spawn_traffic_ws(&tokio_handle, &api_client, &supervisor, traffic_tx);
+    logging::spawn_log_pipelines(
+        &tokio_handle,
+        &supervisor,
+        &api_client,
+        &using_service,
+        core_epoch_rx.clone(),
+        &file_logger,
+        &log_cfg,
+        &log_tx,
+    );
+    monitors::spawn_traffic_ws(&tokio_handle, &api_client, core_epoch_rx, traffic_tx);
 
     // The Linux tray backend needs a GTK event loop which GPUI does not provide.
     let tray = if cfg!(windows) {

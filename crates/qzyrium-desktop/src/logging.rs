@@ -1,7 +1,9 @@
 use crate::paths::get_app_data_dir;
-use qzyrium_core::{LogMessage, LogSource};
+use qzyrium_core::{LogMessage, LogSource, MihomoApiClient};
 use qzyrium_desktop::{FileLogger, MihomoSupervisor};
 use std::sync::{Arc, OnceLock, RwLock};
+#[cfg(windows)]
+use std::time::Duration;
 use tracing::warn;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -125,9 +127,13 @@ pub(crate) fn install_panic_hook() {
     }));
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_log_pipelines(
     tokio_handle: &tokio::runtime::Handle,
     supervisor: &Arc<MihomoSupervisor>,
+    api_client: &Arc<MihomoApiClient>,
+    using_service: &Arc<std::sync::atomic::AtomicBool>,
+    core_epoch_rx: tokio::sync::watch::Receiver<Option<u64>>,
     file_logger: &Arc<FileLogger>,
     log_cfg: &Arc<RwLock<LogRuntimeConfig>>,
     log_tx: &tokio::sync::mpsc::Sender<LogMessage>,
@@ -158,8 +164,7 @@ pub(crate) fn spawn_log_pipelines(
         });
     }
 
-    // Forward Mihomo process stdout/stderr into Mihomo Logs UI & logs/connections/connections.log
-    // (single authoritative Mihomo log pipeline; respects kernel.logLevel with zero WS duplication!)
+    // Forward local Mihomo process stdout/stderr into Mihomo Logs UI & logs/connections/connections.log
     {
         let mut proc_rx = supervisor.subscribe_logs();
         let tx = log_tx.clone();
@@ -190,4 +195,135 @@ pub(crate) fn spawn_log_pipelines(
             }
         });
     }
+
+    // Forward Qzyrium TUN Service Mihomo logs via `/logs` WebSocket (+ initial service boot buffer)
+    #[cfg(windows)]
+    {
+        let api = api_client.clone();
+        let svc_flag = using_service.clone();
+        let mut epoch_rx = core_epoch_rx;
+        let tx = log_tx.clone();
+        let fl = file_logger.clone();
+        let cfg = log_cfg.clone();
+        tokio_handle.spawn(async move {
+            let mut backoff = Duration::from_secs(1);
+            let mut seeded_epoch: Option<u64> = None;
+            loop {
+                while epoch_rx.borrow().is_none()
+                    || !svc_flag.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    if epoch_rx.changed().await.is_err() {
+                        return;
+                    }
+                }
+                let current_epoch = *epoch_rx.borrow_and_update();
+                if current_epoch != seeded_epoch {
+                    seeded_epoch = current_epoch;
+                    if let Ok(lines) = qzyrium_service::client::get_logs().await {
+                        for line in lines {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            let (parsed_level, payload) =
+                                qzyrium_core::log_format::parse_mihomo_log_line(trimmed);
+                            if payload.is_empty() {
+                                continue;
+                            }
+                            let msg = LogMessage {
+                                log_type: parsed_level.unwrap_or("info").to_string(),
+                                payload,
+                                time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                                source: LogSource::Mihomo,
+                                timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                            };
+                            let c = *cfg.read().unwrap_or_else(|e| e.into_inner());
+                            if c.conn_enabled {
+                                fl.write_log_with_retention(
+                                    &msg,
+                                    c.conn_max_mb,
+                                    c.conn_archives,
+                                    c.conn_retention_days,
+                                );
+                            }
+                            if tx.send(msg).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                let mut url = format!("{}/logs", api.ws_url());
+                if let Some(sec) = api.secret() {
+                    if !sec.is_empty() {
+                        url.push_str(&format!("?token={}", urlencoding::encode(&sec)));
+                    }
+                }
+                if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(&url).await {
+                    use futures_util::{SinkExt, StreamExt};
+                    use tokio_tungstenite::tungstenite::Message;
+                    backoff = Duration::from_secs(1);
+                    loop {
+                        tokio::select! {
+                            changed = epoch_rx.changed() => {
+                                if changed.is_err() {
+                                    return;
+                                }
+                                break;
+                            }
+                            frame = ws.next() => {
+                                match frame {
+                                    Some(Ok(Message::Text(text))) => {
+                                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                                            let log_type = val["type"].as_str().unwrap_or("info").to_string();
+                                            let payload = val["payload"].as_str().unwrap_or("").trim().to_string();
+                                            if !payload.is_empty() {
+                                                let msg = LogMessage {
+                                                    log_type,
+                                                    payload,
+                                                    time: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                                                    source: LogSource::Mihomo,
+                                                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                                                };
+                                                let c = *cfg.read().unwrap_or_else(|e| e.into_inner());
+                                                if c.conn_enabled {
+                                                    fl.write_log_with_retention(
+                                                        &msg,
+                                                        c.conn_max_mb,
+                                                        c.conn_archives,
+                                                        c.conn_retention_days,
+                                                    );
+                                                }
+                                                if tx.send(msg).await.is_err() {
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(Message::Ping(payload))) => {
+                                        let _ = ws.send(Message::Pong(payload)).await;
+                                    }
+                                    Some(Ok(Message::Pong(_) | Message::Binary(_) | Message::Frame(_))) => {}
+                                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                                }
+                            }
+                        }
+                    }
+                }
+                tokio::select! {
+                    changed = epoch_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        backoff = Duration::from_secs(1);
+                    }
+                    _ = tokio::time::sleep(backoff) => {
+                        backoff = (backoff * 2).min(Duration::from_secs(6));
+                    }
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (api_client, using_service, core_epoch_rx);
 }
