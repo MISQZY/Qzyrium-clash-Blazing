@@ -1,4 +1,4 @@
-use crate::protocol::{CoreHandleInfo, ServiceStatus, PROTOCOL_VERSION};
+use crate::protocol::{CoreHandleInfo, ServiceStatus, PROTOCOL_VERSION, SERVICE_REVISION};
 use crate::security::{verify_manifest_and_mihomo, KillOnCloseJob};
 use anyhow::{bail, Context, Result};
 use qzyrium_core::config_builder::ActiveConfigBuilder;
@@ -74,6 +74,7 @@ impl CoreManager {
     fn build_status(&self) -> ServiceStatus {
         ServiceStatus {
             protocol_version: PROTOCOL_VERSION,
+            service_revision: SERVICE_REVISION,
             service_version: env!("CARGO_PKG_VERSION").to_string(),
             mihomo_sha256: self.mihomo_sha256.clone(),
             core_running: self.running.is_some(),
@@ -457,6 +458,7 @@ mod tests {
         let logs = Arc::new(Mutex::new(VecDeque::new()));
         let snap = Arc::new(RwLock::new(ServiceStatus {
             protocol_version: PROTOCOL_VERSION,
+            service_revision: SERVICE_REVISION,
             service_version: env!("CARGO_PKG_VERSION").to_string(),
             mihomo_sha256: sha.clone(),
             core_running: false,

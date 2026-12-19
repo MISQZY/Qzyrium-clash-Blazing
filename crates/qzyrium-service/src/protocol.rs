@@ -8,6 +8,10 @@ pub const SERVICE_DESCRIPTION: &str =
     "Privileged TUN core manager for Qzyrium VPN (runs Mihomo safely without elevating the UI).";
 pub const SERVICE_PIPE_NAME: &str = r"\\.\pipe\QzyriumTunServiceV1";
 pub const PROTOCOL_VERSION: u32 = 1;
+/// Monotonic revision of the `qzyrium-service` runtime/security implementation.
+/// Bump ONLY when `qzyrium-service` itself changes so UI-only desktop releases do not
+/// trigger unnecessary UAC reinstall prompts for an already compatible TUN service.
+pub const SERVICE_REVISION: u32 = 1;
 pub const MAX_IPC_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +27,8 @@ pub struct ServiceManifest {
 #[serde(rename_all = "camelCase")]
 pub struct ServiceStatus {
     pub protocol_version: u32,
+    #[serde(default)]
+    pub service_revision: u32,
     pub service_version: String,
     pub mihomo_sha256: String,
     pub core_running: bool,
@@ -120,4 +126,49 @@ where
         );
     }
     serde_json::from_slice(&buf).context("Invalid JSON frame on service IPC")
+}
+
+impl ServiceStatus {
+    /// Returns true if the running TUN service matches the required IPC protocol and
+    /// service binary revision (regardless of UI-only `service_version` bumps).
+    pub fn is_compatible_revision(&self) -> bool {
+        self.protocol_version == PROTOCOL_VERSION && self.service_revision == SERVICE_REVISION
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_status_revision_compat_upgrades_legacy_and_skips_ui_only_bumps() {
+        // Legacy 0.2.4 payload without `serviceRevision` deserializes to 0 -> triggers one-time upgrade.
+        let legacy_json = r#"{
+            "protocolVersion": 1,
+            "serviceVersion": "0.2.4",
+            "mihomoSha256": "abc",
+            "coreRunning": false,
+            "corePid": null,
+            "controllerPort": null,
+            "mixedPort": null,
+            "mihomoVersion": null
+        }"#;
+        let legacy: ServiceStatus = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.service_revision, 0);
+        assert!(!legacy.is_compatible_revision());
+
+        // Matching protocol + revision stays compatible across UI-only app version bumps (e.g. 0.2.5 -> 0.2.6).
+        let current = ServiceStatus {
+            protocol_version: PROTOCOL_VERSION,
+            service_revision: SERVICE_REVISION,
+            service_version: "0.2.5".to_string(),
+            mihomo_sha256: "abc".to_string(),
+            core_running: false,
+            core_pid: None,
+            controller_port: None,
+            mixed_port: None,
+            mihomo_version: None,
+        };
+        assert!(current.is_compatible_revision());
+    }
 }

@@ -26,7 +26,7 @@ impl DesktopBridgeHooks {
     async fn wait_for_service_ready_with_hash(
         &self,
         expected_sha: &str,
-        require_exact_service_version: bool,
+        require_exact_service_revision: bool,
     ) -> Result<()> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while tokio::time::Instant::now() < deadline {
@@ -34,8 +34,7 @@ impl DesktopBridgeHooks {
                 qzyrium_service::client::ping_with_timeout(Duration::from_millis(500)).await
             {
                 let ver_ok = st.protocol_version == qzyrium_service::protocol::PROTOCOL_VERSION
-                    && (!require_exact_service_version
-                        || st.service_version == env!("CARGO_PKG_VERSION"));
+                    && (!require_exact_service_revision || st.is_compatible_revision());
                 if ver_ok && st.mihomo_sha256.eq_ignore_ascii_case(expected_sha) {
                     return Ok(());
                 }
@@ -125,8 +124,7 @@ impl DesktopBridgeHooks {
                 }
             }
             let version_matches = |st: &qzyrium_service::protocol::ServiceStatus| {
-                st.protocol_version == qzyrium_service::protocol::PROTOCOL_VERSION
-                    && st.service_version == env!("CARGO_PKG_VERSION")
+                st.is_compatible_revision()
             };
             if let Ok(ref st) = ping_res {
                 if version_matches(st) && st.mihomo_sha256.eq_ignore_ascii_case(&local_sha) {

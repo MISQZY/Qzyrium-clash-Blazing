@@ -1,7 +1,7 @@
 use super::core_manager::{CoreManager, MAX_LOG_LINES};
 use crate::protocol::{
     read_framed_json, write_framed_json, ServiceRequest, ServiceResponse, ServiceStatus,
-    PROTOCOL_VERSION,
+    PROTOCOL_VERSION, SERVICE_REVISION,
 };
 use crate::security::{load_manifest, pipe_sddl_for_owner, OwnedSecurityDescriptor};
 use anyhow::{Context, Result};
@@ -176,6 +176,7 @@ pub(super) async fn run_ipc_server_with_ready(
     let logs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)));
     let status_snapshot = Arc::new(RwLock::new(ServiceStatus {
         protocol_version: PROTOCOL_VERSION,
+        service_revision: SERVICE_REVISION,
         service_version: env!("CARGO_PKG_VERSION").to_string(),
         mihomo_sha256: manifest.mihomo_sha256.clone(),
         core_running: false,
