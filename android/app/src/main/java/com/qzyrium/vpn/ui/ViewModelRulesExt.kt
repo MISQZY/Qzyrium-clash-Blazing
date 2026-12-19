@@ -3,7 +3,7 @@ package com.qzyrium.vpn.ui
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.CustomRuleItem
-import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
@@ -112,9 +112,7 @@ internal fun QzyriumViewModel.saveRulesAsync(profileId: String, updated: List<Cu
             val (activeId, profiles) = repository.saveCustomRules(profileId, latestRules)
             if (version == rulesSaveVersion.get()) {
                 _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
-                val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
-                    _uiState.value.vpn.state == VpnConnectionState.CONNECTING
-                if (activeVpn) {
+                if (_uiState.value.vpn.state.isActive) {
                     QzyriumVpnService.reloadVpn(getApplication())
                 }
             }

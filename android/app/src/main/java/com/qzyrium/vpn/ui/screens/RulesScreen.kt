@@ -71,11 +71,7 @@ fun RulesScreen(
             .toSet()
     }
 
-    val primaryProxyTarget = remember(state.proxyGroups) {
-        state.proxyGroups.firstOrNull { g ->
-            !g.hidden && g.name != "GLOBAL" && g.name != "DIRECT" && g.name != "REJECT"
-        }?.name ?: "PROXY"
-    }
+    val primaryProxyTarget = remember(state.proxyGroups) { state.primaryProxyTarget }
 
     val splitMode = state.settings.splitTunnelMode
     val selectedPkgCount = state.settings.splitTunnelPackages.size
@@ -199,25 +195,10 @@ fun RulesScreen(
                                 null
                             },
                         )
-                        QzyriumSegmentedControl(
-                            options = listOf(
-                                tr("Все", "All"),
-                                tr("Исключить", "Bypass"),
-                                tr("Выбранные", "Selected"),
-                            ),
-                            selectedIndex = when (splitMode) {
-                                SplitTunnelMode.DISABLED -> 0
-                                SplitTunnelMode.BYPASS_SELECTED -> 1
-                                SplitTunnelMode.PROXY_ONLY_SELECTED -> 2
-                            },
-                            onSelect = { idx ->
-                                val next = when (idx) {
-                                    1 -> SplitTunnelMode.BYPASS_SELECTED
-                                    2 -> SplitTunnelMode.PROXY_ONLY_SELECTED
-                                    else -> SplitTunnelMode.DISABLED
-                                }
-                                onSetSplitMode(next)
-                            },
+                        SplitTunnelModeSelector(
+                            mode = splitMode,
+                            onSelect = onSetSplitMode,
+                            segmented = true,
                         )
                         Text(
                             text = when (splitMode) {
@@ -246,58 +227,33 @@ fun RulesScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         QzyriumSectionLabel(title = tr("БЫСТРЫЕ ПРАВИЛА", "QUICK PRESETS"))
                         if (isPhone) {
-                            QzyriumGroupedSurface {
-                                Column(
-                                    modifier = Modifier.padding(vertical = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    MOBILE_TV_PRESETS.forEach { preset ->
-                                        val enabled = preset.id in activePresetIds
-                                        PresetListRow(
-                                            preset = preset,
-                                            enabled = enabled,
-                                            onToggle = { onTogglePreset(preset.id, preset.buildRules(primaryProxyTarget)) },
-                                        )
-                                    }
-                                }
-                            }
+                            PresetColumnCard(
+                                presets = MOBILE_TV_PRESETS,
+                                activePresetIds = activePresetIds,
+                                primaryProxyTarget = primaryProxyTarget,
+                                onTogglePreset = onTogglePreset,
+                            )
                         } else {
                             val half = (MOBILE_TV_PRESETS.size + 1) / 2
-                            val leftCol = MOBILE_TV_PRESETS.take(half)
-                            val rightCol = MOBILE_TV_PRESETS.drop(half)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
-                                QzyriumGroupedSurface(modifier = Modifier.weight(1f)) {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = 4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        leftCol.forEach { preset ->
-                                            PresetListRow(
-                                                preset = preset,
-                                                enabled = preset.id in activePresetIds,
-                                                onToggle = { onTogglePreset(preset.id, preset.buildRules(primaryProxyTarget)) },
-                                            )
-                                        }
-                                    }
-                                }
-                                QzyriumGroupedSurface(modifier = Modifier.weight(1f)) {
-                                    Column(
-                                        modifier = Modifier.padding(vertical = 4.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        rightCol.forEach { preset ->
-                                            PresetListRow(
-                                                preset = preset,
-                                                enabled = preset.id in activePresetIds,
-                                                onToggle = { onTogglePreset(preset.id, preset.buildRules(primaryProxyTarget)) },
-                                            )
-                                        }
-                                    }
-                                }
+                                PresetColumnCard(
+                                    presets = MOBILE_TV_PRESETS.take(half),
+                                    activePresetIds = activePresetIds,
+                                    primaryProxyTarget = primaryProxyTarget,
+                                    onTogglePreset = onTogglePreset,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PresetColumnCard(
+                                    presets = MOBILE_TV_PRESETS.drop(half),
+                                    activePresetIds = activePresetIds,
+                                    primaryProxyTarget = primaryProxyTarget,
+                                    onTogglePreset = onTogglePreset,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
@@ -387,5 +343,29 @@ fun RulesScreen(
             onReloadApps = onLoadInstalledApps,
             onDismiss = { showAppsDialog = false },
         )
+    }
+}
+
+@Composable
+private fun PresetColumnCard(
+    presets: List<RoutingPresetSpec>,
+    activePresetIds: Set<String>,
+    primaryProxyTarget: String,
+    onTogglePreset: (presetId: String, rules: List<Triple<String, String, String>>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    QzyriumGroupedSurface(modifier = modifier) {
+        Column(
+            modifier = Modifier.padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            presets.forEach { preset ->
+                PresetListRow(
+                    preset = preset,
+                    enabled = preset.id in activePresetIds,
+                    onToggle = { onTogglePreset(preset.id, preset.buildRules(primaryProxyTarget)) },
+                )
+            }
+        }
     }
 }

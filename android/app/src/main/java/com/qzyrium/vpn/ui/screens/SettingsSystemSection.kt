@@ -1,7 +1,6 @@
 package com.qzyrium.vpn.ui.screens
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Refresh
@@ -18,7 +16,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -28,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.BuildConfig
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.data.AppSettings
+import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
@@ -123,15 +121,12 @@ internal fun AppVersionBannerCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
+                QzyriumBadge(
                     text = "Blaze",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
                     color = c.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(c.primary.copy(alpha = 0.14f))
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                    fontSize = 13.sp,
+                    horizontalPadding = 8.dp,
+                    verticalPadding = 2.dp,
                 )
             }
 

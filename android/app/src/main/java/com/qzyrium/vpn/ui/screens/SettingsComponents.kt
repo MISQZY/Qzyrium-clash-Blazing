@@ -6,8 +6,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,16 +33,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.qzyrium.vpn.ui.components.DesktopSwitch
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
+import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.components.dpadClickable
+import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
@@ -77,16 +75,13 @@ internal fun DesktopSelectSettingRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(if (isTv) 46.dp else 42.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        if (focused && isTv) mixColor(c.primary, 0.14f, c.muted) else c.muted.copy(alpha = 0.58f),
-                    )
-                    .then(
-                        if (focused || expanded) {
-                            Modifier.border(1.8.dp, c.primary, RoundedCornerShape(10.dp))
-                        } else {
-                            Modifier
-                        },
+                    .dpadFocusableSurface(
+                        focused = focused || expanded,
+                        shape = RoundedCornerShape(10.dp),
+                        backgroundColor = c.muted.copy(alpha = 0.58f),
+                        focusedBackgroundColor = if (focused && isTv) mixColor(c.primary, 0.14f, c.muted) else c.muted.copy(alpha = 0.58f),
+                        focusedBorderColor = c.primary,
+                        focusedBorderWidth = 1.8.dp,
                     )
                     .dpadClickable(onFocusChange = { focused = it }, onClick = { expanded = true })
                     .padding(horizontal = 12.dp),
@@ -236,15 +231,12 @@ internal fun CollapsibleSettingsGroupCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(headerShape)
-                .then(
-                    if (headerFocused) {
-                        Modifier
-                            .background(mixColor(c.primary, 0.10f, c.card))
-                            .border(1.6.dp, c.primary, headerShape)
-                    } else {
-                        Modifier
-                    },
+                .dpadFocusableSurface(
+                    focused = headerFocused,
+                    shape = headerShape,
+                    focusedBackgroundColor = mixColor(c.primary, 0.10f, c.card),
+                    focusedBorderColor = c.primary,
+                    focusedBorderWidth = 1.6.dp,
                 )
                 .dpadClickable(onFocusChange = { headerFocused = it }, onClick = onToggle)
                 .padding(horizontal = 4.dp, vertical = 4.dp),
@@ -329,43 +321,10 @@ internal fun SettingsToggleRow(
     checked: Boolean,
     onToggle: () -> Unit,
 ) {
-    val c = LocalQzyriumColors.current
-    var focused by remember { mutableStateOf(false) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .then(
-                if (focused) {
-                    Modifier
-                        .background(mixColor(c.primary, 0.08f, c.card))
-                        .border(1.5.dp, c.primary, RoundedCornerShape(8.dp))
-                } else {
-                    Modifier
-                },
-            )
-            .dpadClickable(onFocusChange = { focused = it }, onClick = onToggle)
-            .padding(horizontal = 6.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(
-                text = title,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = c.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = description,
-                fontSize = 13.sp,
-                color = c.mutedForeground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        DesktopSwitch(checked = checked, onCheckedChange = null, focusable = false)
-    }
+    QzyriumToggleRow(
+        title = title,
+        description = description,
+        checked = checked,
+        onToggle = onToggle,
+    )
 }

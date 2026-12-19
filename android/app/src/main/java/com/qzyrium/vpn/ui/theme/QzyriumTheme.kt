@@ -26,9 +26,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.data.CustomThemePack
 import com.qzyrium.vpn.data.ThemePreference
+import com.qzyrium.vpn.data.VpnConnectionState
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -683,3 +685,83 @@ fun QzyriumTheme(
 
 @Composable
 fun tr(ru: String, en: String): String = if (LocalIsRussian.current) ru else en
+
+@Composable
+fun trCount(
+    n: Int,
+    ruOne: String,
+    ruFew: String,
+    ruMany: String,
+    enOne: String,
+    enMany: String,
+): String {
+    return if (LocalIsRussian.current) {
+        val absN = abs(n)
+        val mod100 = absN % 100
+        val mod10 = absN % 10
+        val word = when {
+            mod100 in 11..14 -> ruMany
+            mod10 == 1 -> ruOne
+            mod10 in 2..4 -> ruFew
+            else -> ruMany
+        }
+        "$n $word"
+    } else {
+        "$n ${if (n == 1) enOne else enMany}"
+    }
+}
+
+enum class VpnStatusStyle {
+    DASHBOARD,
+    DASHBOARD_COMPACT,
+    TV_HERO,
+    SIDEBAR,
+    TOP_BAR,
+}
+
+@Immutable
+data class VpnStatusPresentation(
+    val label: String,
+    val color: Color,
+)
+
+@Composable
+fun vpnStatusPresentation(
+    state: VpnConnectionState,
+    style: VpnStatusStyle = VpnStatusStyle.DASHBOARD,
+    enableTun: Boolean = true,
+    errorMessage: String? = null,
+): VpnStatusPresentation {
+    val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
+    val color = when (state) {
+        VpnConnectionState.CONNECTED, VpnConnectionState.CONNECTING -> c.primary
+        VpnConnectionState.ERROR -> c.destructive
+        VpnConnectionState.DISCONNECTED -> c.mutedForeground
+    }
+    val label = when (state) {
+        VpnConnectionState.CONNECTED -> when (style) {
+            VpnStatusStyle.SIDEBAR -> if (enableTun) tr("TUN-режим", "TUN mode") else tr("VPN вкл.", "VPN on")
+            VpnStatusStyle.TOP_BAR -> if (enableTun) "TUN" else "VPN"
+            VpnStatusStyle.TV_HERO -> tr("Защищено", "Connected")
+            VpnStatusStyle.DASHBOARD, VpnStatusStyle.DASHBOARD_COMPACT -> tr("Подключено", "Connected")
+        }
+        VpnConnectionState.CONNECTING -> when (style) {
+            VpnStatusStyle.SIDEBAR, VpnStatusStyle.TOP_BAR -> tr("Запуск…", "Starting…")
+            VpnStatusStyle.TV_HERO -> tr("Подключение…", "Connecting…")
+            VpnStatusStyle.DASHBOARD, VpnStatusStyle.DASHBOARD_COMPACT -> tr("Подождите…", "Please wait…")
+        }
+        VpnConnectionState.ERROR -> when (style) {
+            VpnStatusStyle.DASHBOARD, VpnStatusStyle.TV_HERO ->
+                errorMessage?.let { NativeCore.localizeCoreError(it, isRu) }
+                    ?: tr("Ошибка подключения", "Connection error")
+            VpnStatusStyle.DASHBOARD_COMPACT, VpnStatusStyle.SIDEBAR, VpnStatusStyle.TOP_BAR ->
+                tr("Ошибка", "Error")
+        }
+        VpnConnectionState.DISCONNECTED -> when (style) {
+            VpnStatusStyle.TOP_BAR -> tr("Отключено", "Offline")
+            else -> tr("Отключено", "Disconnected")
+        }
+    }
+    return VpnStatusPresentation(label = label, color = color)
+}

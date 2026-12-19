@@ -4,7 +4,6 @@ import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
-import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -75,6 +74,46 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
     }
 }
 
+private fun QzyriumViewModel.applyProxyDelayResults(
+    results: Map<String, Int>,
+    finishedGroup: String? = null,
+) {
+    _uiState.update { cur ->
+        val updatedNodes = cur.proxyNodes.toMutableMap()
+        for ((nodeName, delay) in results) {
+            val existing = updatedNodes[nodeName] ?: ProxyNodeInfo(name = nodeName)
+            updatedNodes[nodeName] = existing.copy(delay = delay)
+        }
+        cur.copy(
+            proxyNodes = updatedNodes,
+            testingGroups = if (finishedGroup != null) cur.testingGroups - finishedGroup else cur.testingGroups,
+        )
+    }
+}
+
+private fun QzyriumViewModel.applyLoadedProxies(
+    groups: List<ProxyGroup>,
+    nodes: Map<String, ProxyNodeInfo>,
+) {
+    _uiState.update { cur ->
+        val sel = cur.selectedGroupName?.takeIf { name -> groups.any { it.name == name } }
+            ?: groups.firstOrNull()?.name
+        cur.copy(proxyGroups = groups, proxyNodes = nodes, selectedGroupName = sel)
+    }
+}
+
+private fun parseProxyNodeJson(name: String, o: JsonObject): ProxyNodeInfo = ProxyNodeInfo(
+    name = name,
+    type = (o["node_type"] as? JsonPrimitive)?.contentOrNull
+        ?: (o["type"] as? JsonPrimitive)?.contentOrNull
+        ?: "",
+    udp = (o["udp"] as? JsonPrimitive)?.booleanOrNull ?: false,
+    delay = (o["delay"] as? JsonPrimitive)?.intOrNull,
+    icon = (o["icon"] as? JsonPrimitive)?.contentOrNull
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() },
+)
+
 internal fun QzyriumViewModel.performTestGroupDelays(groupName: String) {
     if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
         showToast(msg("Подключите VPN для замера задержки", "Connect VPN to run latency tests"))
@@ -87,14 +126,7 @@ internal fun QzyriumViewModel.performTestGroupDelays(groupName: String) {
             val st = _uiState.value.settings
             val results = apiClient.testGroupDelay(groupName, st.delayTestUrl, st.delayTestTimeoutMs)
             if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@launch
-            _uiState.update { cur ->
-                val updatedNodes = cur.proxyNodes.toMutableMap()
-                for ((nodeName, delay) in results) {
-                    val existing = updatedNodes[nodeName] ?: ProxyNodeInfo(name = nodeName)
-                    updatedNodes[nodeName] = existing.copy(delay = delay)
-                }
-                cur.copy(proxyNodes = updatedNodes)
-            }
+            applyProxyDelayResults(results)
         } finally {
             _uiState.update { cur -> cur.copy(testingGroups = cur.testingGroups - groupName) }
         }
@@ -107,15 +139,8 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
         return
     }
     if (_uiState.value.testingAllGroups) return
-    val mode = _uiState.value.settings.mode
     val alreadyTesting = _uiState.value.testingGroups
-    val visibleGroups = _uiState.value.proxyGroups.filter { g ->
-        !g.hidden &&
-            g.name !in alreadyTesting &&
-            g.name != "DIRECT" &&
-            g.name != "REJECT" &&
-            (mode == RoutingMode.GLOBAL || g.name != "GLOBAL")
-    }
+    val visibleGroups = _uiState.value.visibleProxyGroups().filter { it.name !in alreadyTesting }
     if (visibleGroups.isEmpty()) return
 
     viewModelScope.launch {
@@ -136,17 +161,7 @@ internal fun QzyriumViewModel.performTestAllGroupsDelays() {
                             if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@withPermit
                             val results = apiClient.testGroupDelay(group.name, st.delayTestUrl, st.delayTestTimeoutMs)
                             if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return@withPermit
-                            _uiState.update { cur ->
-                                val updatedNodes = cur.proxyNodes.toMutableMap()
-                                for ((nodeName, delay) in results) {
-                                    val existing = updatedNodes[nodeName] ?: ProxyNodeInfo(name = nodeName)
-                                    updatedNodes[nodeName] = existing.copy(delay = delay)
-                                }
-                                cur.copy(
-                                    proxyNodes = updatedNodes,
-                                    testingGroups = cur.testingGroups - group.name,
-                                )
-                            }
+                            applyProxyDelayResults(results, finishedGroup = group.name)
                         }
                     }
                 }.awaitAll()
@@ -172,11 +187,7 @@ internal fun QzyriumViewModel.refreshLiveProxiesWithRetry() {
             nodes = retry.second
         }
         if (groups.isNotEmpty()) {
-            _uiState.update { cur ->
-                val sel = cur.selectedGroupName?.takeIf { name -> groups.any { it.name == name } }
-                    ?: groups.firstOrNull()?.name
-                cur.copy(proxyGroups = groups, proxyNodes = nodes, selectedGroupName = sel)
-            }
+            applyLoadedProxies(groups, nodes)
             recomputeGlobeLocations()
         }
     }
@@ -186,11 +197,7 @@ internal fun QzyriumViewModel.performRefreshLiveProxies() {
     viewModelScope.launch {
         val (groups, nodes) = apiClient.getProxies()
         if (groups.isNotEmpty()) {
-            _uiState.update { cur ->
-                val sel = cur.selectedGroupName?.takeIf { name -> groups.any { it.name == name } }
-                    ?: groups.firstOrNull()?.name
-                cur.copy(proxyGroups = groups, proxyNodes = nodes, selectedGroupName = sel)
-            }
+            applyLoadedProxies(groups, nodes)
             if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
                 recomputeGlobeLocations()
             }
@@ -246,44 +253,20 @@ internal fun QzyriumViewModel.refreshOfflineProxies() {
                     for (el in nodesEl) {
                         val o = el as? JsonObject ?: continue
                         val name = (o["name"] as? JsonPrimitive)?.contentOrNull ?: continue
-                        nodes[name] = ProxyNodeInfo(
-                            name = name,
-                            type = (o["node_type"] as? JsonPrimitive)?.contentOrNull
-                                ?: (o["type"] as? JsonPrimitive)?.contentOrNull
-                                ?: "",
-                            udp = (o["udp"] as? JsonPrimitive)?.booleanOrNull ?: false,
-                            delay = (o["delay"] as? JsonPrimitive)?.intOrNull,
-                            icon = (o["icon"] as? JsonPrimitive)?.contentOrNull
-                                ?.trim()
-                                ?.takeIf { it.isNotEmpty() },
-                        )
+                        nodes[name] = parseProxyNodeJson(name, o)
                     }
                 }
                 is JsonObject -> {
                     for ((name, el) in nodesEl) {
                         val o = el as? JsonObject ?: continue
-                        nodes[name] = ProxyNodeInfo(
-                            name = name,
-                            type = (o["node_type"] as? JsonPrimitive)?.contentOrNull
-                                ?: (o["type"] as? JsonPrimitive)?.contentOrNull
-                                ?: "",
-                            udp = (o["udp"] as? JsonPrimitive)?.booleanOrNull ?: false,
-                            delay = (o["delay"] as? JsonPrimitive)?.intOrNull,
-                            icon = (o["icon"] as? JsonPrimitive)?.contentOrNull
-                                ?.trim()
-                                ?.takeIf { it.isNotEmpty() },
-                        )
+                        nodes[name] = parseProxyNodeJson(name, o)
                     }
                 }
                 else -> Unit
             }
 
             if (isActive && _uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
-                _uiState.update { cur ->
-                    val sel = cur.selectedGroupName?.takeIf { n -> groups.any { it.name == n } }
-                        ?: groups.firstOrNull()?.name
-                    cur.copy(proxyGroups = groups, proxyNodes = nodes.toMap(), selectedGroupName = sel)
-                }
+                applyLoadedProxies(groups, nodes.toMap())
             }
         }
     }

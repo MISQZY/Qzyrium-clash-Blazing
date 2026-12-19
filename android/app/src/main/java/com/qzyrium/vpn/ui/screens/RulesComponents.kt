@@ -1,8 +1,5 @@
 package com.qzyrium.vpn.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,8 +9,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -26,15 +25,10 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -44,16 +38,103 @@ import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.RuleEntry
+import com.qzyrium.vpn.data.SplitTunnelMode
+import com.qzyrium.vpn.data.isHttpUrl
 import com.qzyrium.vpn.ui.components.DesktopSwitch
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
+import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
-import com.qzyrium.vpn.ui.components.dpadClickable
+import com.qzyrium.vpn.ui.components.QzyriumSectionLabel
+import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
+import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
-import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
 
-internal enum class RuleActionChoice { VPN, DIRECT, BLOCK }
+internal enum class RuleActionChoice {
+    VPN,
+    DIRECT,
+    BLOCK;
+
+    fun resolveTarget(primaryProxyTarget: String): String = when (this) {
+        VPN -> primaryProxyTarget
+        DIRECT -> "DIRECT"
+        BLOCK -> "REJECT"
+    }
+}
+
+@Composable
+internal fun RuleActionPicker(
+    selected: RuleActionChoice,
+    onSelect: (RuleActionChoice) -> Unit,
+) {
+    QzyriumSectionLabel(title = tr("ДЕЙСТВИЕ", "ACTION"))
+    QzyriumSegmentedControl(
+        options = listOf(
+            tr("Через VPN", "Via VPN"),
+            tr("Напрямую", "Direct"),
+            tr("Блок", "Block"),
+        ),
+        selectedIndex = selected.ordinal,
+        onSelect = { idx -> onSelect(RuleActionChoice.entries.getOrElse(idx) { RuleActionChoice.BLOCK }) },
+        accentSelected = true,
+    )
+}
+
+@Composable
+internal fun SplitTunnelModeSelector(
+    mode: SplitTunnelMode,
+    onSelect: (SplitTunnelMode) -> Unit,
+    segmented: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    val orderedModes = remember {
+        listOf(
+            SplitTunnelMode.DISABLED,
+            SplitTunnelMode.BYPASS_SELECTED,
+            SplitTunnelMode.PROXY_ONLY_SELECTED,
+        )
+    }
+    if (segmented) {
+        QzyriumSegmentedControl(
+            options = listOf(
+                tr("Все", "All"),
+                tr("Исключить", "Bypass"),
+                tr("Выбранные", "Selected"),
+            ),
+            selectedIndex = orderedModes.indexOf(mode).coerceAtLeast(0),
+            onSelect = { idx -> onSelect(orderedModes.getOrElse(idx) { SplitTunnelMode.DISABLED }) },
+            modifier = modifier,
+        )
+    } else {
+        LazyRow(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            item(key = "split-off") {
+                QzyriumFocusableChip(
+                    label = tr("Выкл", "Off"),
+                    active = mode == SplitTunnelMode.DISABLED,
+                    onClick = { onSelect(SplitTunnelMode.DISABLED) },
+                )
+            }
+            item(key = "split-bypass") {
+                QzyriumFocusableChip(
+                    label = tr("Исключить", "Bypass"),
+                    active = mode == SplitTunnelMode.BYPASS_SELECTED,
+                    onClick = { onSelect(SplitTunnelMode.BYPASS_SELECTED) },
+                )
+            }
+            item(key = "split-only") {
+                QzyriumFocusableChip(
+                    label = tr("Только выбранные", "Proxy Only"),
+                    active = mode == SplitTunnelMode.PROXY_ONLY_SELECTED,
+                    onClick = { onSelect(SplitTunnelMode.PROXY_ONLY_SELECTED) },
+                )
+            }
+        }
+    }
+}
 
 internal data class RoutingPresetSpec(
     val id: String,
@@ -158,9 +239,13 @@ internal val MOBILE_TV_PRESETS = listOf(
 private val IPV4_CIDR_REGEX = Regex("""^(\d{1,3}\.){3}\d{1,3}(/\d{1,2})?$""")
 private val IPV6_CIDR_REGEX = Regex("""^[0-9a-f:]+(/\d{1,3})?$""")
 
-internal fun parseSimpleDomainOrIp(raw: String): Pair<String, String> {
+internal fun classifyHostToRule(
+    raw: String,
+    fallbackIp: String? = null,
+    stripWww: Boolean = true,
+): Pair<String, String> {
     var cleaned = raw.trim().lowercase()
-    val hadScheme = cleaned.startsWith("https://") || cleaned.startsWith("http://")
+    val hadScheme = cleaned.isHttpUrl()
     if (hadScheme) {
         cleaned = cleaned.removePrefix("https://").removePrefix("http://")
     }
@@ -184,13 +269,17 @@ internal fun parseSimpleDomainOrIp(raw: String): Pair<String, String> {
         return "IP-CIDR6" to cidr
     }
 
+    if (cleaned.isEmpty() && !fallbackIp.isNullOrBlank()) {
+        return classifyHostToRule(fallbackIp, fallbackIp = null, stripWww = false)
+    }
+
     cleaned = cleaned.substringBefore('/')
     // Strip trailing :port from hostnames (e.g. example.com:8443 -> example.com)
     val hostOnly = cleaned.substringBefore(':')
     if (IPV4_CIDR_REGEX.matches(hostOnly)) {
         return "IP-CIDR" to "$hostOnly/32"
     }
-    val domain = hostOnly.removePrefix("www.").trimStart('.')
+    val domain = if (stripWww) hostOnly.removePrefix("www.").trimStart('.') else hostOnly.trimStart('.')
     return "DOMAIN-SUFFIX" to domain
 }
 
@@ -257,24 +346,12 @@ internal fun LiveRulesInspectorTab(
                 items = filteredLiveRules,
                 key = { idx, r -> "$idx:${r.type}:${r.payload}:${r.proxy}" },
             ) { _, r ->
-                var focused by remember { mutableStateOf(false) }
-                val rowShape = RoundedCornerShape(8.dp)
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(rowShape)
-                        .background(if (focused) mixColor(c.primary, 0.14f, c.card) else Color.Transparent)
-                        .then(
-                            if (focused) Modifier.border(1.5.dp, c.primary, rowShape) else Modifier,
-                        )
-                        .then(
-                            if (isTv) {
-                                Modifier
-                                    .onFocusChanged { focused = it.isFocused }
-                                    .focusable()
-                            } else {
-                                Modifier
-                            },
+                        .tvFocusableListRow(
+                            focusableWhenReadOnly = isTv,
+                            cornerRadius = 8.dp,
+                            focusedBorderWidth = 1.5.dp,
                         )
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -327,23 +404,15 @@ internal fun PresetListRow(
     onToggle: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    var focused by remember { mutableStateOf(false) }
     val (actionLabel, actionColor) = when (preset.action) {
         RuleActionChoice.VPN -> tr("Через VPN", "VPN") to c.primary
         RuleActionChoice.DIRECT -> tr("Напрямую", "Direct") to c.success
         RuleActionChoice.BLOCK -> tr("Блок", "Block") to c.destructive
     }
 
-    val rowShape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(rowShape)
-            .background(if (focused) mixColor(c.primary, 0.14f, c.card) else Color.Transparent)
-            .then(
-                if (focused) Modifier.border(1.8.dp, c.primary, rowShape) else Modifier,
-            )
-            .dpadClickable(onFocusChange = { focused = it }, onClick = onToggle)
+            .tvFocusableListRow(onClick = onToggle)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -399,7 +468,6 @@ internal fun CustomSiteListRow(
     onRemove: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    var focused by remember { mutableStateOf(false) }
     val localizedError = remember(item.validationError, isRu) {
         item.validationError
             ?.takeIf { it.isNotBlank() }
@@ -414,16 +482,9 @@ internal fun CustomSiteListRow(
         else -> tr("Через VPN", "VPN") to c.primary
     }
 
-    val rowShape = RoundedCornerShape(10.dp)
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(rowShape)
-            .background(if (focused) mixColor(c.primary, 0.14f, c.card) else Color.Transparent)
-            .then(
-                if (focused) Modifier.border(1.8.dp, c.primary, rowShape) else Modifier,
-            )
-            .dpadClickable(onFocusChange = { focused = it }, onClick = onToggle)
+            .tvFocusableListRow(onClick = onToggle)
             .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

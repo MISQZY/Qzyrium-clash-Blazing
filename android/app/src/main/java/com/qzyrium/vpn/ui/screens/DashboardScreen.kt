@@ -71,9 +71,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.R
-import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -91,11 +89,14 @@ import com.qzyrium.vpn.ui.components.QzyriumGlobe
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.components.SubscriptionUsageBar
 import com.qzyrium.vpn.ui.components.dpadClickable
+import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,14 +130,7 @@ fun DashboardScreen(
     }
 
     val connected = state.vpn.state == VpnConnectionState.CONNECTED
-    val primaryGroup = remember(state.proxyGroups) {
-        val visible = state.proxyGroups.filter { g ->
-            !g.hidden && g.name != "GLOBAL" && g.name != "DIRECT" && g.name != "REJECT"
-        }
-        visible.firstOrNull { it.type.equals("Selector", ignoreCase = true) }
-            ?: visible.firstOrNull()
-            ?: state.proxyGroups.firstOrNull()
-    }
+    val primaryGroup = remember(state.proxyGroups) { state.primaryProxyGroup() }
     val selectedNodeName = primaryGroup?.now?.takeIf { it.isNotBlank() }
     val selectedNodeDelay = selectedNodeName?.let { state.proxyNodes[it]?.delay }
     val groupIconsByName = remember(state.proxyGroups) {
@@ -552,20 +546,12 @@ private fun CollapsedControlBar(
 ) {
     val c = LocalQzyriumColors.current
     val running = state.vpn.state == VpnConnectionState.CONNECTED
-    val switching = state.vpn.state == VpnConnectionState.CONNECTING
-    val isError = state.vpn.state == VpnConnectionState.ERROR
-
-    val statusLabel = when (state.vpn.state) {
-        VpnConnectionState.CONNECTING -> tr("Подождите…", "Please wait…")
-        VpnConnectionState.ERROR -> tr("Ошибка", "Error")
-        VpnConnectionState.CONNECTED -> tr("Подключено", "Connected")
-        VpnConnectionState.DISCONNECTED -> tr("Отключено", "Disconnected")
-    }
-    val statusColor = when {
-        switching || running -> c.primary
-        isError -> c.destructive
-        else -> c.mutedForeground
-    }
+    val status = vpnStatusPresentation(
+        state = state.vpn.state,
+        style = VpnStatusStyle.DASHBOARD_COMPACT,
+    )
+    val statusLabel = status.label
+    val statusColor = status.color
 
     Row(
         modifier = Modifier
@@ -698,23 +684,14 @@ private fun DesktopControlPanelBody(
     liveMetricsActive: Boolean = true,
 ) {
     val c = LocalQzyriumColors.current
-    val isRu = LocalIsRussian.current
     val running = state.vpn.state == VpnConnectionState.CONNECTED
-    val switching = state.vpn.state == VpnConnectionState.CONNECTING
-    val isError = state.vpn.state == VpnConnectionState.ERROR
-
-    val statusLabel = when (state.vpn.state) {
-        VpnConnectionState.CONNECTING -> tr("Подождите…", "Please wait…")
-        VpnConnectionState.ERROR -> state.vpn.errorMessage?.let { NativeCore.localizeCoreError(it, isRu) }
-            ?: tr("Ошибка подключения", "Connection error")
-        VpnConnectionState.CONNECTED -> tr("Подключено", "Connected")
-        VpnConnectionState.DISCONNECTED -> tr("Отключено", "Disconnected")
-    }
-    val statusColor = when {
-        switching || running -> c.primary
-        isError -> c.destructive
-        else -> c.mutedForeground
-    }
+    val status = vpnStatusPresentation(
+        state = state.vpn.state,
+        style = VpnStatusStyle.DASHBOARD,
+        errorMessage = state.vpn.errorMessage,
+    )
+    val statusLabel = status.label
+    val statusColor = status.color
 
     Column(modifier = modifier) {
         Column(
@@ -1005,15 +982,20 @@ private fun PanelRouteSelectorRow(
 ) {
     val c = LocalQzyriumColors.current
     var focused by remember { mutableStateOf(false) }
-    val bgColor = if (focused) mixColor(c.primary, 0.14f, c.secondary) else c.secondary
-    val borderColor = if (focused) c.primary else c.border
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .dpadFocusableSurface(
+                focused = focused,
+                shape = RoundedCornerShape(12.dp),
+                backgroundColor = c.secondary,
+                focusedBackgroundColor = mixColor(c.primary, 0.14f, c.secondary),
+                borderColor = c.border,
+                focusedBorderColor = c.primary,
+                borderWidth = 1.dp,
+                focusedBorderWidth = 1.dp,
+            )
             .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1094,21 +1076,13 @@ private fun TvDashboardLayout(
     onOpenTvImport: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    val isRu = LocalIsRussian.current
-    val switching = state.vpn.state == VpnConnectionState.CONNECTING
-    val isError = state.vpn.state == VpnConnectionState.ERROR
-    val statusLabel = when (state.vpn.state) {
-        VpnConnectionState.CONNECTING -> tr("Подключение…", "Connecting…")
-        VpnConnectionState.ERROR -> state.vpn.errorMessage?.let { NativeCore.localizeCoreError(it, isRu) }
-            ?: tr("Ошибка подключения", "Connection error")
-        VpnConnectionState.CONNECTED -> tr("Защищено", "Connected")
-        VpnConnectionState.DISCONNECTED -> tr("Отключено", "Disconnected")
-    }
-    val statusColor = when {
-        switching || connected -> c.primary
-        isError -> c.destructive
-        else -> c.mutedForeground
-    }
+    val status = vpnStatusPresentation(
+        state = state.vpn.state,
+        style = VpnStatusStyle.TV_HERO,
+        errorMessage = state.vpn.errorMessage,
+    )
+    val statusLabel = status.label
+    val statusColor = status.color
     val mode = state.settings.mode
     val isGlobal = mode == RoutingMode.GLOBAL
     val modeSubtitle = when (mode) {

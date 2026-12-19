@@ -21,7 +21,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -31,6 +30,7 @@ import com.qzyrium.vpn.R
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DesktopTextField
+import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
@@ -95,15 +95,10 @@ internal fun SettingsMihomoCoreCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
+            QzyriumBadge(
                 text = if (NativeCore.isLoaded) "JNI" else tr("Резерв", "Fallback"),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
                 color = c.primary,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(c.primarySoft)
-                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                backgroundColor = c.primarySoft,
             )
         }
 
@@ -117,37 +112,16 @@ internal fun SettingsMihomoCoreCard(
                 modifier = Modifier.fillMaxWidth(),
             )
         } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DesktopTextField(
-                    value = mixedPortText,
-                    onValueChange = { onMixedPortTextChange(it.filter(Char::isDigit).take(5)) },
-                    label = tr("Порт прокси (Mixed)", "Mixed Port"),
-                    monospace = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f),
-                )
-                DesktopTextField(
-                    value = ctrlPortText,
-                    onValueChange = { onCtrlPortTextChange(it.filter(Char::isDigit).take(5)) },
-                    label = tr("Порт API (Controller)", "Controller Port"),
-                    monospace = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            DesktopTextField(
-                value = delayUrlText,
-                onValueChange = onDelayUrlTextChange,
-                label = tr("URL теста задержки", "Delay Test URL"),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            DesktopTextField(
-                value = uaText,
-                onValueChange = onUaTextChange,
-                label = "User-Agent",
-                modifier = Modifier.fillMaxWidth(),
+            NetworkPortsFormFields(
+                mixedPortText = mixedPortText,
+                ctrlPortText = ctrlPortText,
+                delayUrlText = delayUrlText,
+                uaText = uaText,
+                onMixedPortTextChange = onMixedPortTextChange,
+                onCtrlPortTextChange = onCtrlPortTextChange,
+                onDelayUrlTextChange = onDelayUrlTextChange,
+                onUaTextChange = onUaTextChange,
+                fieldSpacing = 8.dp,
             )
             Spacer(Modifier.height(10.dp))
             QzyriumFocusableChip(
@@ -163,6 +137,65 @@ internal fun SettingsMihomoCoreCard(
                 },
             )
         }
+    }
+}
+
+@Composable
+private fun NetworkPortsFormFields(
+    mixedPortText: String,
+    ctrlPortText: String,
+    delayUrlText: String,
+    uaText: String,
+    onMixedPortTextChange: (String) -> Unit,
+    onCtrlPortTextChange: (String) -> Unit,
+    onDelayUrlTextChange: (String) -> Unit,
+    onUaTextChange: (String) -> Unit,
+    fieldSpacing: androidx.compose.ui.unit.Dp = 12.dp,
+    onAnyFieldChanged: () -> Unit = {},
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(fieldSpacing)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DesktopTextField(
+                value = mixedPortText,
+                onValueChange = {
+                    onMixedPortTextChange(it.filter(Char::isDigit).take(5))
+                    onAnyFieldChanged()
+                },
+                label = tr("Порт прокси (Mixed)", "Mixed Port"),
+                monospace = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+            DesktopTextField(
+                value = ctrlPortText,
+                onValueChange = {
+                    onCtrlPortTextChange(it.filter(Char::isDigit).take(5))
+                    onAnyFieldChanged()
+                },
+                label = tr("Порт API (Controller)", "Controller Port"),
+                monospace = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.weight(1f),
+            )
+        }
+        DesktopTextField(
+            value = delayUrlText,
+            onValueChange = {
+                onDelayUrlTextChange(it)
+                onAnyFieldChanged()
+            },
+            label = tr("URL теста задержки", "Delay Test URL"),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DesktopTextField(
+            value = uaText,
+            onValueChange = {
+                onUaTextChange(it)
+                onAnyFieldChanged()
+            },
+            label = "User-Agent",
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -213,47 +246,16 @@ internal fun TvPortsEditDialog(
             }
         },
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DesktopTextField(
-                value = mixedPortText,
-                onValueChange = {
-                    onMixedPortTextChange(it.filter(Char::isDigit).take(5))
-                    tvPortsError = null
-                },
-                label = tr("Порт прокси (Mixed)", "Mixed Port"),
-                monospace = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f),
-            )
-            DesktopTextField(
-                value = ctrlPortText,
-                onValueChange = {
-                    onCtrlPortTextChange(it.filter(Char::isDigit).take(5))
-                    tvPortsError = null
-                },
-                label = tr("Порт API (Controller)", "Controller Port"),
-                monospace = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f),
-            )
-        }
-        DesktopTextField(
-            value = delayUrlText,
-            onValueChange = {
-                onDelayUrlTextChange(it)
-                tvPortsError = null
-            },
-            label = tr("URL теста задержки", "Delay Test URL"),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        DesktopTextField(
-            value = uaText,
-            onValueChange = {
-                onUaTextChange(it)
-                tvPortsError = null
-            },
-            label = "User-Agent",
-            modifier = Modifier.fillMaxWidth(),
+        NetworkPortsFormFields(
+            mixedPortText = mixedPortText,
+            ctrlPortText = ctrlPortText,
+            delayUrlText = delayUrlText,
+            uaText = uaText,
+            onMixedPortTextChange = onMixedPortTextChange,
+            onCtrlPortTextChange = onCtrlPortTextChange,
+            onDelayUrlTextChange = onDelayUrlTextChange,
+            onUaTextChange = onUaTextChange,
+            onAnyFieldChanged = { tvPortsError = null },
         )
         tvPortsError?.let { err ->
             Text(text = err, fontSize = 14.sp, color = c.destructive)

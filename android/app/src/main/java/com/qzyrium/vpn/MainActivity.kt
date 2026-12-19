@@ -70,7 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import java.io.ByteArrayOutputStream
+import com.qzyrium.vpn.core.FileIoUtils
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -81,11 +81,14 @@ import kotlinx.coroutines.launch
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.QzyriumViewModel
 import com.qzyrium.vpn.ui.components.DesktopRoutingToggle
+import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.VpnStatusDot
 import com.qzyrium.vpn.ui.components.dpadClickable
+import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.screens.ConnectionsScreen
 import com.qzyrium.vpn.ui.screens.DashboardScreen
 import com.qzyrium.vpn.ui.screens.LogsScreen
@@ -98,7 +101,9 @@ import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.QzyriumTheme
 import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import com.qzyrium.vpn.vpn.VpnIpcClient
 
@@ -128,17 +133,7 @@ class MainActivity : ComponentActivity() {
             if (wasTunSwitch) {
                 viewModel.setEnableTun(true)
             } else {
-                val started = QzyriumVpnService.startVpn(this)
-                if (started) {
-                    VpnIpcClient.bind(this, forceRebindIfNotConnected = true)
-                } else {
-                    viewModel.showToast(
-                        localizedMsg(
-                            "Не удалось запустить VPN-сервис",
-                            "Failed to start VPN service",
-                        ),
-                    )
-                }
+                startVpnServiceAndBind()
             }
         } else {
             viewModel.showToast(localizedMsg("Разрешение VPN отклонено", "VPN permission denied"))
@@ -170,96 +165,92 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { /* optional notification permission on Android 13+ */ }
 
-    private val exportBackupLauncher = registerForActivityResult(
+    private fun registerJsonExportLauncher(
+        successRu: String,
+        successEn: String,
+        loadPayload: suspend () -> String,
+    ) = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                val payload = viewModel.exportBackupJsonAsync()
+                val payload = loadPayload()
                 val out = contentResolver.openOutputStream(uri)
                     ?: throw java.io.IOException(localizedMsg("Не удалось открыть файл для записи", "Could not open destination file"))
                 out.use { stream ->
                     stream.write(payload.toByteArray(Charsets.UTF_8))
                 }
-                viewModel.showToast(localizedMsg("Резервная копия экспортирована", "Backup exported"))
+                viewModel.showToast(localizedMsg(successRu, successEn))
             }.onFailure { err ->
                 viewModel.showToast(err.message ?: localizedMsg("Ошибка экспорта", "Export failed"))
             }
         }
     }
 
-    private val importBackupLauncher = registerForActivityResult(
+    private fun registerJsonImportLauncher(
+        maxBytes: Int,
+        limitLabel: String,
+        readErrRu: String,
+        readErrEn: String,
+        failErrRu: String,
+        failErrEn: String,
+        onImport: (String) -> Unit,
+    ) = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@registerForActivityResult
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                val raw = readUriUtf8Bounded(uri, MAX_BACKUP_IMPORT_BYTES, "20 MiB")
-                    ?: throw java.io.IOException(localizedMsg("Не удалось прочитать выбранный файл", "Could not read selected file"))
-                viewModel.importBackupJson(raw)
-            }.onFailure { err ->
-                viewModel.showToast(err.message ?: localizedMsg("Ошибка импорта", "Import failed"))
-            }
-        }
-    }
-
-    private val importThemeFileLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) return@registerForActivityResult
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
-                val raw = readUriUtf8Bounded(uri, MAX_THEME_IMPORT_BYTES, "256 KiB")
-                    ?: throw java.io.IOException(localizedMsg("Не удалось прочитать файл темы", "Could not read theme file"))
-                viewModel.importCustomThemeJson(raw)
-            }.onFailure { err ->
-                viewModel.showToast(err.message ?: localizedMsg("Ошибка импорта темы", "Theme import failed"))
-            }
-        }
-    }
-
-    private fun readUriUtf8Bounded(uri: Uri, maxBytes: Int, limitLabel: String): String? {
-        return contentResolver.openInputStream(uri)?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0
-            while (true) {
-                val n = input.read(buf)
-                if (n <= 0) break
-                total += n
-                if (total > maxBytes) {
-                    throw IllegalArgumentException(
+                val raw = FileIoUtils.readUriUtf8Bounded(
+                    contentResolver = contentResolver,
+                    uri = uri,
+                    maxBytes = maxBytes.toLong(),
+                    limitErrorMessage = {
                         localizedMsg(
                             "Файл превышает лимит $limitLabel",
                             "File exceeds $limitLabel limit",
-                        ),
-                    )
-                }
-                out.write(buf, 0, n)
+                        )
+                    },
+                ) ?: throw java.io.IOException(localizedMsg(readErrRu, readErrEn))
+                onImport(raw)
+            }.onFailure { err ->
+                viewModel.showToast(err.message ?: localizedMsg(failErrRu, failErrEn))
             }
-            out.toByteArray().toString(Charsets.UTF_8)
         }
     }
 
-    private val exportThemeTemplateLauncher = registerForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri ->
-        if (uri == null) return@registerForActivityResult
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
-                val payload = viewModel.sampleThemeTemplateJson()
-                val out = contentResolver.openOutputStream(uri)
-                    ?: throw java.io.IOException(localizedMsg("Не удалось открыть файл для записи", "Could not open destination file"))
-                out.use { stream ->
-                    stream.write(payload.toByteArray(Charsets.UTF_8))
-                }
-                viewModel.showToast(localizedMsg("Шаблон темы сохранён", "Theme template saved"))
-            }.onFailure { err ->
-                viewModel.showToast(err.message ?: localizedMsg("Ошибка экспорта", "Export failed"))
-            }
-        }
-    }
+    private val exportBackupLauncher = registerJsonExportLauncher(
+        successRu = "Резервная копия экспортирована",
+        successEn = "Backup exported",
+        loadPayload = { viewModel.exportBackupJsonAsync() },
+    )
+
+    private val importBackupLauncher = registerJsonImportLauncher(
+        maxBytes = MAX_BACKUP_IMPORT_BYTES,
+        limitLabel = "20 MiB",
+        readErrRu = "Не удалось прочитать выбранный файл",
+        readErrEn = "Could not read selected file",
+        failErrRu = "Ошибка импорта",
+        failErrEn = "Import failed",
+        onImport = { viewModel.importBackupJson(it) },
+    )
+
+    private val importThemeFileLauncher = registerJsonImportLauncher(
+        maxBytes = MAX_THEME_IMPORT_BYTES,
+        limitLabel = "256 KiB",
+        readErrRu = "Не удалось прочитать файл темы",
+        readErrEn = "Could not read theme file",
+        failErrRu = "Ошибка импорта темы",
+        failErrEn = "Theme import failed",
+        onImport = { viewModel.importCustomThemeJson(it) },
+    )
+
+    private val exportThemeTemplateLauncher = registerJsonExportLauncher(
+        successRu = "Шаблон темы сохранён",
+        successEn = "Theme template saved",
+        loadPayload = { viewModel.sampleThemeTemplateJson() },
+    )
 
     private fun launchDocumentAction(action: () -> Unit) {
         runCatching(action).onFailure {
@@ -408,34 +399,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleVpn(currentState: VpnConnectionState) {
-        if (currentState == VpnConnectionState.CONNECTED || currentState == VpnConnectionState.CONNECTING) {
+        if (currentState.isActive) {
             QzyriumVpnService.stopVpn(this)
         } else {
             startVpnWithPermissionCheck()
         }
     }
 
-    private fun startVpnWithPermissionCheck() {
-        val state = viewModel.uiState.value
-        if (state.activeProfile == null) {
-            viewModel.selectDestination(NavDestination.PROFILES)
-            viewModel.showToast(localizedMsg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
-            return
-        }
-        if (state.settings.enableTun) {
-            val prepareIntent = runCatching { VpnService.prepare(this) }.getOrNull()
-            if (prepareIntent != null) {
-                runCatching { vpnPermissionLauncher.launch(prepareIntent) }.onFailure {
-                    viewModel.showToast(
-                        localizedMsg(
-                            "Системный диалог VPN недоступен на этом устройстве",
-                            "System VPN permission dialog is unavailable on this device",
-                        ),
-                    )
-                }
-                return
-            }
-        }
+    private fun startVpnServiceAndBind() {
         val started = QzyriumVpnService.startVpn(this)
         if (started) {
             VpnIpcClient.bind(this, forceRebindIfNotConnected = true)
@@ -449,25 +420,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestEnableTun(enabled: Boolean) {
+    /**
+     * Launches Android's system VPN consent dialog if needed. Returns `true` when permission
+     * flow was started (caller should defer the VPN action until `vpnPermissionLauncher` completes).
+     */
+    private fun prepareVpnPermissionIfNeeded(forTunSwitch: Boolean = false): Boolean {
+        val prepareIntent = runCatching { VpnService.prepare(this) }.getOrNull() ?: return false
+        pendingEnableTunSwitch = forTunSwitch
+        runCatching { vpnPermissionLauncher.launch(prepareIntent) }.onFailure {
+            pendingEnableTunSwitch = false
+            viewModel.showToast(
+                localizedMsg(
+                    "Системный диалог VPN недоступен на этом устройстве",
+                    "System VPN permission dialog is unavailable on this device",
+                ),
+            )
+        }
+        return true
+    }
+
+    private fun startVpnWithPermissionCheck() {
         val state = viewModel.uiState.value
-        val activeVpn = state.vpn.state == VpnConnectionState.CONNECTED ||
-            state.vpn.state == VpnConnectionState.CONNECTING
-        if (enabled && activeVpn) {
-            val prepareIntent = runCatching { VpnService.prepare(this) }.getOrNull()
-            if (prepareIntent != null) {
-                pendingEnableTunSwitch = true
-                runCatching { vpnPermissionLauncher.launch(prepareIntent) }.onFailure {
-                    pendingEnableTunSwitch = false
-                    viewModel.showToast(
-                        localizedMsg(
-                            "Системный диалог VPN недоступен на этом устройстве",
-                            "System VPN permission dialog is unavailable on this device",
-                        ),
-                    )
-                }
-                return
-            }
+        if (state.activeProfile == null) {
+            viewModel.selectDestination(NavDestination.PROFILES)
+            viewModel.showToast(localizedMsg("Сначала добавьте профиль подписки", "Add a subscription profile first"))
+            return
+        }
+        if (state.settings.enableTun && prepareVpnPermissionIfNeeded(forTunSwitch = false)) {
+            return
+        }
+        startVpnServiceAndBind()
+    }
+
+    private fun requestEnableTun(enabled: Boolean) {
+        if (enabled && viewModel.uiState.value.vpn.state.isActive && prepareVpnPermissionIfNeeded(forTunSwitch = true)) {
+            return
         }
         viewModel.setEnableTun(enabled)
     }
@@ -632,119 +619,33 @@ private fun AdaptiveQzyriumShell(
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = c.foreground.copy(alpha = 0.06f))
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            when (state.activeDestination) {
-                                NavDestination.CONNECTIONS -> ConnectionsScreen(
-                                    state = state,
-                                    onRefresh = viewModel::refreshConnections,
-                                    onCloseConnection = viewModel::closeConnection,
-                                    onCloseAll = viewModel::closeAllConnections,
-                                    onAddQuickRule = viewModel::addCustomRule,
-                                )
-                                NavDestination.LOGS -> LogsScreen(
-                                    state = state,
-                                    onTogglePause = viewModel::toggleLogsPaused,
-                                    onClear = viewModel::clearLogs,
-                                )
-                                else -> RulesScreen(
-                                    state = state,
-                                    onSelectMode = viewModel::setRoutingMode,
-                                    onTogglePreset = viewModel::toggleRulePreset,
-                                    onSetSplitMode = viewModel::setSplitTunnelMode,
-                                    onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
-                                    onLoadInstalledApps = viewModel::loadInstalledApps,
-                                    onAddRule = viewModel::addCustomRule,
-                                    onToggleRule = viewModel::toggleCustomRule,
-                                    onRemoveRule = viewModel::removeCustomRule,
-                                )
-                            }
+                            QzyriumDestinationContent(
+                                destination = state.activeDestination,
+                                state = state,
+                                viewModel = viewModel,
+                                onToggleVpn = onToggleVpn,
+                                onSetTun = onSetTun,
+                                onExportBackup = onExportBackup,
+                                onImportBackup = onImportBackup,
+                                onImportThemeFile = onImportThemeFile,
+                                onExportThemeTemplate = onExportThemeTemplate,
+                                onDownloadAppUpdate = onDownloadAppUpdate,
+                            )
                         }
                     }
                 } else {
-                    when (state.activeDestination) {
-                        NavDestination.DASHBOARD -> DashboardScreen(
-                            state = state,
-                            onToggleVpn = onToggleVpn,
-                            onSelectMode = viewModel::setRoutingMode,
-                            onNavigate = viewModel::selectDestination,
-                            onSetSheetCollapsed = viewModel::setDashboardSheetCollapsed,
-                            onOpenTvImport = {
-                                viewModel.selectDestination(NavDestination.PROFILES)
-                                viewModel.startTvWebImport()
-                            },
-                        )
-                        NavDestination.PROXIES -> ProxiesScreen(
-                            state = state,
-                            onSelectNode = viewModel::selectProxyNode,
-                            onTestGroupDelays = viewModel::testGroupDelays,
-                            onTestAllDelays = viewModel::testAllGroupsDelays,
-                            onOpenServiceCheck = viewModel::openAndRunServiceCheck,
-                            onCloseServiceCheck = viewModel::closeServiceCheck,
-                        )
-                        NavDestination.PROFILES -> ProfilesScreen(
-                            state = state,
-                            onSelectProfile = viewModel::selectProfile,
-                            onRefreshProfile = viewModel::refreshProfile,
-                            onDeleteProfile = viewModel::deleteProfile,
-                            onReadProfileYaml = viewModel::readProfileYamlAsync,
-                            onSaveProfileYaml = viewModel::saveProfileYamlChecked,
-                            onImportUrl = viewModel::importSubscription,
-                            onImportYaml = viewModel::importLocalYaml,
-                            onDismissDeepLink = viewModel::dismissPendingDeepLink,
-                            onStartTvImport = viewModel::startTvWebImport,
-                            onStopTvImport = viewModel::stopTvWebImport,
-                        )
-                        NavDestination.CONNECTIONS -> ConnectionsScreen(
-                            state = state,
-                            onRefresh = viewModel::refreshConnections,
-                            onCloseConnection = viewModel::closeConnection,
-                            onCloseAll = viewModel::closeAllConnections,
-                            onAddQuickRule = viewModel::addCustomRule,
-                        )
-                        NavDestination.RULES -> RulesScreen(
-                            state = state,
-                            onSelectMode = viewModel::setRoutingMode,
-                            onTogglePreset = viewModel::toggleRulePreset,
-                            onSetSplitMode = viewModel::setSplitTunnelMode,
-                            onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
-                            onLoadInstalledApps = viewModel::loadInstalledApps,
-                            onAddRule = viewModel::addCustomRule,
-                            onToggleRule = viewModel::toggleCustomRule,
-                            onRemoveRule = viewModel::removeCustomRule,
-                        )
-                        NavDestination.LOGS -> LogsScreen(
-                            state = state,
-                            onTogglePause = viewModel::toggleLogsPaused,
-                            onClear = viewModel::clearLogs,
-                        )
-                        NavDestination.SETTINGS -> SettingsScreen(
-                            state = state,
-                            onSetLanguage = viewModel::setLanguage,
-                            onSelectThemeId = viewModel::selectThemeId,
-                            onSelectAppIcon = viewModel::selectAppIcon,
-                            onImportThemeJson = viewModel::importCustomThemeJson,
-                            onImportThemeFile = onImportThemeFile,
-                            onExportThemeTemplate = onExportThemeTemplate,
-                            onDeleteCustomTheme = viewModel::deleteCustomTheme,
-                            onSetTun = onSetTun,
-                            onSetIpv6 = viewModel::setIpv6,
-                            onSetAllowLan = viewModel::setAllowLan,
-                            onSetAutoConnectBoot = viewModel::setAutoConnectOnBoot,
-                            onSetTvOverscan = viewModel::setTvOverscan,
-                            onSetSplitMode = viewModel::setSplitTunnelMode,
-                            onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
-                            onLoadInstalledApps = viewModel::loadInstalledApps,
-                            onSetDnsOverride = viewModel::setDnsOverride,
-                            onSetDnsFakeIp = viewModel::setDnsFakeIp,
-                            onSetSnifferOverride = viewModel::setSnifferOverride,
-                            onSetSnifferEnabled = viewModel::setSnifferEnabled,
-                            onSaveNetworkPorts = viewModel::updateNetworkPorts,
-                            onDownloadGeo = viewModel::downloadGeodata,
-                            onExportBackup = onExportBackup,
-                            onImportBackup = onImportBackup,
-                            onCheckAppUpdate = viewModel::checkAppUpdate,
-                            onDownloadAppUpdate = onDownloadAppUpdate,
-                        )
-                    }
+                    QzyriumDestinationContent(
+                        destination = state.activeDestination,
+                        state = state,
+                        viewModel = viewModel,
+                        onToggleVpn = onToggleVpn,
+                        onSetTun = onSetTun,
+                        onExportBackup = onExportBackup,
+                        onImportBackup = onImportBackup,
+                        onImportThemeFile = onImportThemeFile,
+                        onExportThemeTemplate = onExportThemeTemplate,
+                        onDownloadAppUpdate = onDownloadAppUpdate,
+                    )
                 }
             }
         }
@@ -845,6 +746,106 @@ private fun AdaptiveQzyriumShell(
 }
 
 @Composable
+private fun QzyriumDestinationContent(
+    destination: NavDestination,
+    state: QzyriumUiState,
+    viewModel: QzyriumViewModel,
+    onToggleVpn: () -> Unit,
+    onSetTun: (Boolean) -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+    onImportThemeFile: () -> Unit,
+    onExportThemeTemplate: () -> Unit,
+    onDownloadAppUpdate: () -> Unit,
+) {
+    when (destination) {
+        NavDestination.DASHBOARD -> DashboardScreen(
+            state = state,
+            onToggleVpn = onToggleVpn,
+            onSelectMode = viewModel::setRoutingMode,
+            onNavigate = viewModel::selectDestination,
+            onSetSheetCollapsed = viewModel::setDashboardSheetCollapsed,
+            onOpenTvImport = {
+                viewModel.selectDestination(NavDestination.PROFILES)
+                viewModel.startTvWebImport()
+            },
+        )
+        NavDestination.PROXIES -> ProxiesScreen(
+            state = state,
+            onSelectNode = viewModel::selectProxyNode,
+            onTestGroupDelays = viewModel::testGroupDelays,
+            onTestAllDelays = viewModel::testAllGroupsDelays,
+            onOpenServiceCheck = viewModel::openAndRunServiceCheck,
+            onCloseServiceCheck = viewModel::closeServiceCheck,
+        )
+        NavDestination.PROFILES -> ProfilesScreen(
+            state = state,
+            onSelectProfile = viewModel::selectProfile,
+            onRefreshProfile = viewModel::refreshProfile,
+            onDeleteProfile = viewModel::deleteProfile,
+            onReadProfileYaml = viewModel::readProfileYamlAsync,
+            onSaveProfileYaml = viewModel::saveProfileYamlChecked,
+            onImportUrl = viewModel::importSubscription,
+            onImportYaml = viewModel::importLocalYaml,
+            onDismissDeepLink = viewModel::dismissPendingDeepLink,
+            onStartTvImport = viewModel::startTvWebImport,
+            onStopTvImport = viewModel::stopTvWebImport,
+        )
+        NavDestination.CONNECTIONS -> ConnectionsScreen(
+            state = state,
+            onRefresh = viewModel::refreshConnections,
+            onCloseConnection = viewModel::closeConnection,
+            onCloseAll = viewModel::closeAllConnections,
+            onAddQuickRule = viewModel::addCustomRule,
+        )
+        NavDestination.RULES -> RulesScreen(
+            state = state,
+            onSelectMode = viewModel::setRoutingMode,
+            onTogglePreset = viewModel::toggleRulePreset,
+            onSetSplitMode = viewModel::setSplitTunnelMode,
+            onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
+            onLoadInstalledApps = viewModel::loadInstalledApps,
+            onAddRule = viewModel::addCustomRule,
+            onToggleRule = viewModel::toggleCustomRule,
+            onRemoveRule = viewModel::removeCustomRule,
+        )
+        NavDestination.LOGS -> LogsScreen(
+            state = state,
+            onTogglePause = viewModel::toggleLogsPaused,
+            onClear = viewModel::clearLogs,
+        )
+        NavDestination.SETTINGS -> SettingsScreen(
+            state = state,
+            onSetLanguage = viewModel::setLanguage,
+            onSelectThemeId = viewModel::selectThemeId,
+            onSelectAppIcon = viewModel::selectAppIcon,
+            onImportThemeJson = viewModel::importCustomThemeJson,
+            onImportThemeFile = onImportThemeFile,
+            onExportThemeTemplate = onExportThemeTemplate,
+            onDeleteCustomTheme = viewModel::deleteCustomTheme,
+            onSetTun = onSetTun,
+            onSetIpv6 = viewModel::setIpv6,
+            onSetAllowLan = viewModel::setAllowLan,
+            onSetAutoConnectBoot = viewModel::setAutoConnectOnBoot,
+            onSetTvOverscan = viewModel::setTvOverscan,
+            onSetSplitMode = viewModel::setSplitTunnelMode,
+            onToggleSplitPackage = viewModel::toggleSplitTunnelPackage,
+            onLoadInstalledApps = viewModel::loadInstalledApps,
+            onSetDnsOverride = viewModel::setDnsOverride,
+            onSetDnsFakeIp = viewModel::setDnsFakeIp,
+            onSetSnifferOverride = viewModel::setSnifferOverride,
+            onSetSnifferEnabled = viewModel::setSnifferEnabled,
+            onSaveNetworkPorts = viewModel::updateNetworkPorts,
+            onDownloadGeo = viewModel::downloadGeodata,
+            onExportBackup = onExportBackup,
+            onImportBackup = onImportBackup,
+            onCheckAppUpdate = viewModel::checkAppUpdate,
+            onDownloadAppUpdate = onDownloadAppUpdate,
+        )
+    }
+}
+
+@Composable
 private fun DesktopSidebar(
     active: NavDestination,
     vpnState: VpnConnectionState,
@@ -868,13 +869,11 @@ private fun DesktopSidebar(
         label = "tvRailWidth",
     )
     val showLabels = sidebarWidth >= (150.dp + extraStartPadding)
-
-    val statusText = when (vpnState) {
-        VpnConnectionState.CONNECTED -> if (enableTun) tr("TUN-режим", "TUN mode") else tr("VPN вкл.", "VPN on")
-        VpnConnectionState.CONNECTING -> tr("Запуск…", "Starting…")
-        VpnConnectionState.ERROR -> tr("Ошибка", "Error")
-        VpnConnectionState.DISCONNECTED -> tr("Отключено", "Disconnected")
-    }
+    val statusText = vpnStatusPresentation(
+        state = vpnState,
+        style = VpnStatusStyle.SIDEBAR,
+        enableTun = enableTun,
+    ).label
 
     Column(
         modifier = Modifier
@@ -942,14 +941,15 @@ private fun DesktopSidebar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(40.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (updFocused) c.primary.copy(alpha = 0.24f) else c.primary.copy(alpha = 0.14f),
-                    )
-                    .border(
-                        width = if (updFocused) 2.dp else 1.dp,
-                        color = if (updFocused) c.primary else c.primary.copy(alpha = 0.35f),
+                    .dpadFocusableSurface(
+                        focused = updFocused,
                         shape = RoundedCornerShape(8.dp),
+                        backgroundColor = c.primary.copy(alpha = 0.14f),
+                        focusedBackgroundColor = c.primary.copy(alpha = 0.24f),
+                        borderColor = c.primary.copy(alpha = 0.35f),
+                        focusedBorderColor = c.primary,
+                        borderWidth = 1.dp,
+                        focusedBorderWidth = 2.dp,
                     )
                     .dpadClickable(
                         onFocusChange = { updFocused = it },
@@ -1053,22 +1053,15 @@ private fun DesktopSidebarNavRow(
         modifier = baseMod
             .fillMaxWidth()
             .height(42.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                when {
-                    focused -> c.primary.copy(alpha = 0.18f)
-                    selected -> c.sidebarAccent
-                    else -> Color.Transparent
-                },
-            )
-            .then(
-                if (focused) {
-                    Modifier.border(2.dp, c.primary, RoundedCornerShape(8.dp))
-                } else if (selected && !showLabel) {
-                    Modifier.border(1.dp, c.primary.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                } else {
-                    Modifier
-                },
+            .dpadFocusableSurface(
+                focused = focused,
+                shape = RoundedCornerShape(8.dp),
+                backgroundColor = if (selected) c.sidebarAccent else Color.Transparent,
+                focusedBackgroundColor = c.primary.copy(alpha = 0.18f),
+                borderColor = if (selected && !showLabel) c.primary.copy(alpha = 0.45f) else null,
+                focusedBorderColor = c.primary,
+                borderWidth = 1.dp,
+                focusedBorderWidth = 2.dp,
             )
             .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
             .padding(horizontal = if (showLabel) 10.dp else 0.dp),
@@ -1105,12 +1098,11 @@ private fun PhoneDesktopTopBar(
     onOpenUpdate: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    val statusText = when (vpnState) {
-        VpnConnectionState.CONNECTED -> if (enableTun) "TUN" else "VPN"
-        VpnConnectionState.CONNECTING -> tr("Запуск…", "Starting…")
-        VpnConnectionState.ERROR -> tr("Ошибка", "Error")
-        VpnConnectionState.DISCONNECTED -> tr("Отключено", "Offline")
-    }
+    val statusText = vpnStatusPresentation(
+        state = vpnState,
+        style = VpnStatusStyle.TOP_BAR,
+        enableTun = enableTun,
+    ).label
 
     Column(
         modifier = Modifier
@@ -1160,30 +1152,21 @@ private fun PhoneDesktopTopBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (!updateVersion.isNullOrBlank()) {
-                    Row(
+                    QzyriumBadge(
+                        text = "v$updateVersion",
+                        color = c.primary,
+                        cornerRadius = 99.dp,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        horizontalPadding = 8.dp,
+                        verticalPadding = 4.dp,
+                        icon = Icons.Rounded.Download,
+                        iconContentDescription = tr("Доступно обновление", "Update available"),
                         modifier = Modifier
                             .clip(RoundedCornerShape(99.dp))
-                            .background(c.primary.copy(alpha = 0.14f))
                             .border(1.dp, c.primary.copy(alpha = 0.35f), RoundedCornerShape(99.dp))
-                            .clickable(onClick = onOpenUpdate)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = tr("Доступно обновление", "Update available"),
-                            tint = c.primary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = "v$updateVersion",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = c.primary,
-                            maxLines = 1,
-                        )
-                    }
+                            .clickable(onClick = onOpenUpdate),
+                    )
                 }
                 // Only the Desktop Rule/Global mode toggle — zero duplicate navigation icons
                 DesktopRoutingToggle(

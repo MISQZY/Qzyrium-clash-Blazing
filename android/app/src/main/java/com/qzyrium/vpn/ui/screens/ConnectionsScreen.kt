@@ -1,7 +1,6 @@
 package com.qzyrium.vpn.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,14 +40,12 @@ import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
-import com.qzyrium.vpn.ui.components.QzyriumSectionLabel
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.SectionTitle
-import com.qzyrium.vpn.ui.components.dpadClickable
+import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
-import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
 
 @Composable
@@ -67,14 +63,10 @@ fun ConnectionsScreen(
     var query by remember { mutableStateOf("") }
     var protoIdx by remember { mutableIntStateOf(0) } // 0 = all, 1 = tcp, 2 = udp
     var quickRuleConn by remember { mutableStateOf<ConnectionEntry?>(null) }
-    var quickRuleActionIdx by remember { mutableIntStateOf(1) } // 0 = VPN, 1 = Direct, 2 = Block
+    var quickRuleAction by remember { mutableStateOf(RuleActionChoice.DIRECT) }
     var showConfirmCloseAll by remember { mutableStateOf(false) }
 
-    val primaryProxyTarget = remember(state.proxyGroups) {
-        state.proxyGroups.firstOrNull { g ->
-            !g.hidden && g.name != "GLOBAL" && g.name != "DIRECT" && g.name != "REJECT"
-        }?.name ?: "PROXY"
-    }
+    val primaryProxyTarget = remember(state.proxyGroups) { state.primaryProxyTarget }
 
     val protoFilter = when (protoIdx) {
         1 -> "tcp"
@@ -183,24 +175,15 @@ fun ConnectionsScreen(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 itemsIndexed(filtered, key = { idx, conn -> "${conn.id}:$idx" }) { _, conn ->
-                    var focused by remember { mutableStateOf(false) }
                     val endpoint = if (conn.destinationPort.isNotBlank()) "${conn.host}:${conn.destinationPort}" else conn.host
                     val chainText = remember(conn.chains, conn.network) {
                         "${conn.network.uppercase()} · ${conn.chains.reversed().joinToString(" → ")}"
                     }
-                    val rowShape = RoundedCornerShape(10.dp)
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(rowShape)
-                            .background(if (focused) mixColor(c.primary, 0.14f, c.card) else Color.Transparent)
-                            .then(
-                                if (focused) Modifier.border(1.8.dp, c.primary, rowShape) else Modifier,
-                            )
-                            .dpadClickable(
-                                onFocusChange = { focused = it },
+                            .tvFocusableListRow(
                                 onClick = {
-                                    quickRuleActionIdx = 1
+                                    quickRuleAction = RuleActionChoice.DIRECT
                                     quickRuleConn = conn
                                 },
                             )
@@ -271,32 +254,16 @@ fun ConnectionsScreen(
 
     quickRuleConn?.let { conn ->
         var quickRuleError by remember(conn.id) { mutableStateOf<String?>(null) }
-        val trimmedHost = conn.host.trim()
-        val hostLooksLikeIpv4 = Regex("""^(\d{1,3}\.){3}\d{1,3}$""").matches(trimmedHost)
-        val hostLooksLikeIpv6 = trimmedHost.contains(':')
-        val isDomain = trimmedHost.isNotBlank() &&
-            trimmedHost != conn.destinationIp &&
-            !hostLooksLikeIpv4 &&
-            !hostLooksLikeIpv6
-        val rawIp = conn.destinationIp.ifBlank { trimmedHost }.trim().removePrefix("[").substringBefore(']')
-        val isIpv6 = !isDomain && rawIp.contains(':')
-        val ruleType = when {
-            isDomain -> "DOMAIN-SUFFIX"
-            isIpv6 -> "IP-CIDR6"
-            else -> "IP-CIDR"
+        val (ruleType, payloadVal) = remember(conn.host, conn.destinationIp) {
+            val trimmedHost = conn.host.trim()
+            val candidate = if (trimmedHost.isNotBlank() && trimmedHost != conn.destinationIp) {
+                trimmedHost
+            } else {
+                conn.destinationIp.ifBlank { trimmedHost }
+            }
+            classifyHostToRule(candidate, fallbackIp = conn.destinationIp, stripWww = false)
         }
-        val payloadVal = when {
-            isDomain -> trimmedHost
-            rawIp.isBlank() -> ""
-            rawIp.contains("/") -> rawIp
-            isIpv6 -> "$rawIp/128"
-            else -> "$rawIp/32"
-        }
-        val target = when (quickRuleActionIdx) {
-            0 -> primaryProxyTarget
-            1 -> "DIRECT"
-            else -> "REJECT"
-        }
+        val target = quickRuleAction.resolveTarget(primaryProxyTarget)
         val invalidRuleErr = tr("Не удалось добавить правило", "Failed to add routing rule")
         QzyriumModalDialog(
             title = tr("Быстрое правило", "Quick Routing Rule"),
@@ -324,16 +291,9 @@ fun ConnectionsScreen(
             quickRuleError?.let { err ->
                 Text(text = err, fontSize = 14.sp, color = c.destructive)
             }
-            QzyriumSectionLabel(title = tr("ДЕЙСТВИЕ", "ACTION"))
-            QzyriumSegmentedControl(
-                options = listOf(
-                    tr("Через VPN", "Via VPN"),
-                    tr("Напрямую", "Direct"),
-                    tr("Блок", "Block"),
-                ),
-                selectedIndex = quickRuleActionIdx,
-                onSelect = { quickRuleActionIdx = it },
-                accentSelected = true,
+            RuleActionPicker(
+                selected = quickRuleAction,
+                onSelect = { quickRuleAction = it },
             )
         }
     }

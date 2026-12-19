@@ -45,50 +45,39 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.NativeCore
-import com.qzyrium.vpn.R
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.SubscriptionUsage
 import com.qzyrium.vpn.data.formatBytes
+import com.qzyrium.vpn.data.isHttpUrl
 import com.qzyrium.vpn.ui.QzyriumUiState
-import com.qzyrium.vpn.ui.components.DesktopSwitch
 import com.qzyrium.vpn.ui.components.DesktopTextField
+import com.qzyrium.vpn.ui.components.ProfileAvatar
 import com.qzyrium.vpn.ui.components.QrCodeCanvas
 import com.qzyrium.vpn.ui.components.QrScannerDialog
-import com.qzyrium.vpn.ui.components.ProfileAvatar
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
+import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.components.SectionTitle
+import com.qzyrium.vpn.ui.components.UsageProgressBar
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.trCount
 import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-private fun formatProfilesCountRu(n: Int): String {
-    val mod100 = n % 100
-    val mod10 = n % 10
-    val word = when {
-        mod100 in 11..14 -> "профилей"
-        mod10 == 1 -> "профиль"
-        mod10 in 2..4 -> "профиля"
-        else -> "профилей"
-    }
-    return "$n $word"
-}
 
 private fun extractProfileHost(url: String?): String? {
     if (url.isNullOrBlank()) return null
@@ -156,10 +145,7 @@ fun ProfilesScreen(
         }
     }
 
-    val subtitle = tr(
-        formatProfilesCountRu(state.profiles.size),
-        "${state.profiles.size} ${if (state.profiles.size == 1) "profile" else "profiles"}",
-    )
+    val subtitle = trCount(state.profiles.size, "профиль", "профиля", "профилей", "profile", "profiles")
 
     Column(
         modifier = Modifier
@@ -424,9 +410,7 @@ fun ProfilesScreen(
                     val trimmedUrl = urlInput.trim()
                     if (trimmedUrl.isBlank()) {
                         addDialogError = emptyUrlMsg
-                    } else if (!trimmedUrl.startsWith("http://", ignoreCase = true) &&
-                        !trimmedUrl.startsWith("https://", ignoreCase = true)
-                    ) {
+                    } else if (!trimmedUrl.isHttpUrl()) {
                         addDialogError = invalidUrlMsg
                     } else {
                         onImportUrl(trimmedUrl, nameInput.trim().ifBlank { null }, sendHwid)
@@ -475,21 +459,15 @@ fun ProfilesScreen(
                     label = "https://...",
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = tr("Отправлять HWID устройства", "Send device HWID"),
-                        fontSize = 15.sp,
-                        color = c.mutedForeground,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 10.dp),
-                    )
-                    DesktopSwitch(checked = sendHwid, onCheckedChange = { sendHwid = it })
-                }
+                QzyriumToggleRow(
+                    title = tr("Отправлять HWID устройства", "Send device HWID"),
+                    checked = sendHwid,
+                    onToggle = { sendHwid = !sendHwid },
+                    titleColor = c.mutedForeground,
+                    titleFontWeight = FontWeight.Normal,
+                    horizontalPadding = 4.dp,
+                    verticalPadding = 4.dp,
+                )
             } else {
                 DesktopTextField(
                     value = yamlInput,
@@ -599,7 +577,7 @@ fun ProfilesScreen(
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)))
                         }
                     }
-                    trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> {
+                    trimmed.isHttpUrl() -> {
                         urlInput = trimmed
                         nameInput = ""
                         isLocalYamlMode = false
@@ -817,11 +795,6 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
     val hasTotal = usage != null && usage.total > 0L
     val remainingBytes = if (hasTotal) (usage!!.total - usage.used).coerceAtLeast(0L) else 0L
     val ratio = usage?.ratio ?: 0f
-    val barColor = when {
-        ratio >= 0.9f -> c.destructive
-        ratio >= 0.75f -> c.warning
-        else -> c.primary
-    }
 
     val expireSec = usage?.expire?.takeIf { it > 0L }
     val nowSec = System.currentTimeMillis() / 1000L
@@ -902,21 +875,7 @@ private fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
         }
 
         if (hasTotal) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(c.muted),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(ratio.coerceIn(0.02f, 1f))
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(barColor),
-                )
-            }
+            UsageProgressBar(ratio = ratio)
         }
     }
 }

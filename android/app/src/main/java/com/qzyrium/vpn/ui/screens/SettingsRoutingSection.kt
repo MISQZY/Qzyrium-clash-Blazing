@@ -1,10 +1,8 @@
 package com.qzyrium.vpn.ui.screens
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -49,29 +47,11 @@ internal fun SettingsSplitTunnelCard(
             color = c.mutedForeground,
         )
         Spacer(Modifier.height(10.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            item(key = "split-off") {
-                QzyriumFocusableChip(
-                    label = tr("Выкл", "Off"),
-                    active = settings.splitTunnelMode == SplitTunnelMode.DISABLED,
-                    onClick = { onSetSplitMode(SplitTunnelMode.DISABLED) },
-                )
-            }
-            item(key = "split-bypass") {
-                QzyriumFocusableChip(
-                    label = tr("Исключить", "Bypass"),
-                    active = settings.splitTunnelMode == SplitTunnelMode.BYPASS_SELECTED,
-                    onClick = { onSetSplitMode(SplitTunnelMode.BYPASS_SELECTED) },
-                )
-            }
-            item(key = "split-only") {
-                QzyriumFocusableChip(
-                    label = tr("Только выбранные", "Proxy Only"),
-                    active = settings.splitTunnelMode == SplitTunnelMode.PROXY_ONLY_SELECTED,
-                    onClick = { onSetSplitMode(SplitTunnelMode.PROXY_ONLY_SELECTED) },
-                )
-            }
-        }
+        SplitTunnelModeSelector(
+            mode = settings.splitTunnelMode,
+            onSelect = onSetSplitMode,
+            segmented = false,
+        )
         if (settings.splitTunnelMode != SplitTunnelMode.DISABLED) {
             Spacer(Modifier.height(10.dp))
             QzyriumFocusableChip(

@@ -1,8 +1,6 @@
 package com.qzyrium.vpn.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,14 +21,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -44,23 +39,12 @@ import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.SectionTitle
+import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
-import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
-
-private fun formatEntriesCountRu(n: Int): String {
-    val mod100 = n % 100
-    val mod10 = n % 10
-    val word = when {
-        mod100 in 11..14 -> "записей"
-        mod10 == 1 -> "запись"
-        mod10 in 2..4 -> "записи"
-        else -> "записей"
-    }
-    return "$n $word"
-}
+import com.qzyrium.vpn.ui.theme.trCount
 
 @Composable
 fun LogsScreen(
@@ -91,10 +75,7 @@ fun LogsScreen(
         base.asReversed()
     }
 
-    val countText = tr(
-        formatEntriesCountRu(filtered.size),
-        "${filtered.size} ${if (filtered.size == 1) "entry" else "entries"}",
-    )
+    val countText = trCount(filtered.size, "запись", "записи", "записей", "entry", "entries")
     val pausedSuffix = if (state.logsPaused) " · ${tr("пауза", "paused")}" else ""
     val subtitleText = "$countText$pausedSuffix"
 
@@ -177,24 +158,12 @@ fun LogsScreen(
                             "debug" -> "DEBUG" to c.logDebug
                             else -> "INFO" to c.logInfo
                         }
-                        var focused by remember { mutableStateOf(false) }
-                        val rowShape = RoundedCornerShape(8.dp)
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(rowShape)
-                                .background(if (focused) mixColor(c.primary, 0.14f, c.card) else Color.Transparent)
-                                .then(
-                                    if (focused) Modifier.border(1.5.dp, c.primary, rowShape) else Modifier,
-                                )
-                                .then(
-                                    if (isTv) {
-                                        Modifier
-                                            .onFocusChanged { focused = it.isFocused }
-                                            .focusable()
-                                    } else {
-                                        Modifier
-                                    },
+                                .tvFocusableListRow(
+                                    focusableWhenReadOnly = isTv,
+                                    cornerRadius = 8.dp,
+                                    focusedBorderWidth = 1.5.dp,
                                 )
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -7,7 +7,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,12 +55,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
-import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.countryCodeToFlag
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DelayBadge
 import com.qzyrium.vpn.ui.components.ProxyIconImage
+import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
@@ -70,11 +69,13 @@ import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.components.dpadClickable
+import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
+import com.qzyrium.vpn.ui.theme.trCount
 
 private data class PreparedProxyGroup(
     val group: ProxyGroup,
@@ -106,12 +107,7 @@ fun ProxiesScreen(
     var didAutoExpandFirst by remember { mutableStateOf(false) }
 
     val visibleGroups = remember(state.proxyGroups, state.settings.mode) {
-        state.proxyGroups.filter { g ->
-            !g.hidden &&
-                g.name != "DIRECT" &&
-                g.name != "REJECT" &&
-                (state.settings.mode == RoutingMode.GLOBAL || g.name != "GLOBAL")
-        }
+        state.visibleProxyGroups()
     }
     val proxyPort = if (state.vpn.state == VpnConnectionState.CONNECTED) state.settings.mixedPort else null
     val groupIconsByName = remember(state.proxyGroups) {
@@ -165,20 +161,9 @@ fun ProxiesScreen(
     val allExpanded = visibleGroups.isNotEmpty() && visibleGroups.all { it.name in expandedGroups }
     val subtitle = if (visibleGroups.isNotEmpty()) {
         val totalNodes = visibleGroups.sumOf { it.all.size }
-        fun ruPlural(n: Int, one: String, few: String, many: String): String {
-            val mod100 = n % 100
-            val mod10 = n % 10
-            return when {
-                mod100 in 11..14 -> many
-                mod10 == 1 -> one
-                mod10 in 2..4 -> few
-                else -> many
-            }
-        }
-        tr(
-            "${visibleGroups.size} ${ruPlural(visibleGroups.size, "группа", "группы", "групп")} · $totalNodes ${ruPlural(totalNodes, "узел", "узла", "узлов")}",
-            "${visibleGroups.size} ${if (visibleGroups.size == 1) "group" else "groups"} · $totalNodes ${if (totalNodes == 1) "node" else "nodes"}",
-        )
+        val groupsLabel = trCount(visibleGroups.size, "группа", "группы", "групп", "group", "groups")
+        val nodesLabel = trCount(totalNodes, "узел", "узла", "узлов", "node", "nodes")
+        "$groupsLabel · $nodesLabel"
     } else {
         null
     }
@@ -473,21 +458,10 @@ fun ProxiesScreen(
                             maxLines = 1,
                             softWrap = false,
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(badgeColor.copy(alpha = 0.14f))
-                                .padding(horizontal = 7.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = badgeText,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = badgeColor,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        QzyriumBadge(
+                            text = badgeText,
+                            color = badgeColor,
+                        )
                     }
                 }
             }
@@ -532,15 +506,13 @@ private fun ProxyGroupHeaderRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                when {
-                    headerFocused -> mixColor(c.primary, 0.14f, c.card)
-                    else -> Color.Transparent
-                },
-            )
-            .then(
-                if (headerFocused) Modifier.border(1.8.dp, c.primary, RoundedCornerShape(12.dp)) else Modifier,
+            .dpadFocusableSurface(
+                focused = headerFocused,
+                shape = RoundedCornerShape(12.dp),
+                backgroundColor = Color.Transparent,
+                focusedBackgroundColor = mixColor(c.primary, 0.14f, c.card),
+                focusedBorderColor = c.primary,
+                focusedBorderWidth = 1.8.dp,
             )
             .padding(horizontal = 4.dp, vertical = if (isTv) 10.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,

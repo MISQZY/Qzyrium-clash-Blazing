@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,12 +32,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
@@ -57,6 +60,124 @@ fun Modifier.dpadClickable(
 ): Modifier = this
     .onFocusChanged { onFocusChange(it.isFocused || it.hasFocus) }
     .clickable(enabled = enabled, onClick = onClick)
+
+/**
+ * Clips, fills background, and draws an optional D-pad focus/resting border for interactive surfaces.
+ */
+fun Modifier.dpadFocusableSurface(
+    focused: Boolean,
+    shape: Shape = RoundedCornerShape(10.dp),
+    backgroundColor: Color = Color.Transparent,
+    focusedBackgroundColor: Color = backgroundColor,
+    borderColor: Color? = null,
+    focusedBorderColor: Color? = null,
+    borderWidth: Dp = 1.dp,
+    focusedBorderWidth: Dp = 1.8.dp,
+): Modifier {
+    val activeBorderColor = if (focused) focusedBorderColor else borderColor
+    val activeBorderWidth = if (focused) focusedBorderWidth else borderWidth
+    return this
+        .clip(shape)
+        .background(if (focused) focusedBackgroundColor else backgroundColor)
+        .then(
+            if (activeBorderColor != null) {
+                Modifier.border(activeBorderWidth, activeBorderColor, shape)
+            } else {
+                Modifier
+            },
+        )
+}
+
+/**
+ * Reusable TV/touch list row modifier with D-pad focus highlight, border, and click or read-only focus support.
+ */
+@Composable
+fun Modifier.tvFocusableListRow(
+    onClick: (() -> Unit)? = null,
+    focusableWhenReadOnly: Boolean = false,
+    cornerRadius: Dp = 10.dp,
+    baseColor: Color = Color.Transparent,
+    surfaceColor: Color = LocalQzyriumColors.current.card,
+    focusedMixWeight: Float = 0.14f,
+    focusedBorderWidth: Dp = 1.8.dp,
+): Modifier {
+    val c = LocalQzyriumColors.current
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(cornerRadius)
+    val interactive = when {
+        onClick != null -> Modifier.dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
+        focusableWhenReadOnly -> Modifier
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+        else -> Modifier
+    }
+    return this
+        .fillMaxWidth()
+        .dpadFocusableSurface(
+            focused = focused,
+            shape = shape,
+            backgroundColor = baseColor,
+            focusedBackgroundColor = mixColor(c.primary, focusedMixWeight, surfaceColor),
+            focusedBorderColor = c.primary,
+            focusedBorderWidth = focusedBorderWidth,
+        )
+        .then(interactive)
+}
+
+/**
+ * Reusable D-pad focusable toggle row with title, optional description, and non-focusable switch.
+ */
+@Composable
+fun QzyriumToggleRow(
+    title: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+    titleColor: Color = LocalQzyriumColors.current.foreground,
+    titleFontSize: TextUnit = 15.sp,
+    titleFontWeight: FontWeight = FontWeight.Medium,
+    horizontalPadding: Dp = 6.dp,
+    verticalPadding: Dp = 8.dp,
+    focusedMixWeight: Float = 0.08f,
+    focusedBorderWidth: Dp = 1.5.dp,
+    cornerRadius: Dp = 8.dp,
+) {
+    val c = LocalQzyriumColors.current
+    Row(
+        modifier = modifier
+            .tvFocusableListRow(
+                onClick = onToggle,
+                cornerRadius = cornerRadius,
+                focusedMixWeight = focusedMixWeight,
+                focusedBorderWidth = focusedBorderWidth,
+            )
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = title,
+                fontSize = titleFontSize,
+                fontWeight = titleFontWeight,
+                color = titleColor,
+                maxLines = if (description == null) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!description.isNullOrBlank()) {
+                Text(
+                    text = description,
+                    fontSize = 13.sp,
+                    color = c.mutedForeground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        DesktopSwitch(checked = checked, onCheckedChange = null, focusable = false)
+    }
+}
 
 /**
  * Quiet section label sitting directly on the canvas above a grouped surface or control.
@@ -225,10 +346,13 @@ fun QzyriumIconButton(
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .background(bg)
-            .then(
-                if (focused) Modifier.border(1.8.dp, c.primary, CircleShape) else Modifier,
+            .dpadFocusableSurface(
+                focused = focused,
+                shape = CircleShape,
+                backgroundColor = bg,
+                focusedBackgroundColor = bg,
+                focusedBorderColor = c.primary,
+                focusedBorderWidth = 1.8.dp,
             )
             .dpadClickable(
                 enabled = enabled,
@@ -343,18 +467,13 @@ fun QzyriumFocusableChip(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(bgColor)
-            .then(
-                if (focused) {
-                    Modifier.border(
-                        width = 1.8.dp,
-                        color = if (active && !ghost) c.foreground else c.primary,
-                        shape = RoundedCornerShape(10.dp),
-                    )
-                } else {
-                    Modifier
-                },
+            .dpadFocusableSurface(
+                focused = focused,
+                shape = RoundedCornerShape(10.dp),
+                backgroundColor = bgColor,
+                focusedBackgroundColor = bgColor,
+                focusedBorderColor = if (active && !ghost) c.foreground else c.primary,
+                focusedBorderWidth = 1.8.dp,
             )
             .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
             .padding(

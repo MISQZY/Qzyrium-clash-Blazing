@@ -105,18 +105,13 @@ fun QzyriumSegmentedControl(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(bg)
-                    .then(
-                        if (focused) {
-                            Modifier.border(
-                                1.8.dp,
-                                if (selected && accentSelected) c.foreground else c.primary,
-                                RoundedCornerShape(8.dp),
-                            )
-                        } else {
-                            Modifier
-                        },
+                    .dpadFocusableSurface(
+                        focused = focused,
+                        shape = RoundedCornerShape(8.dp),
+                        backgroundColor = bg,
+                        focusedBackgroundColor = bg,
+                        focusedBorderColor = if (selected && accentSelected) c.foreground else c.primary,
+                        focusedBorderWidth = 1.8.dp,
                     )
                     .dpadClickable(
                         onFocusChange = { focused = it },
@@ -347,14 +342,13 @@ private fun RoutingToggleIconButton(
     Box(
         modifier = Modifier
             .size(width = 32.dp, height = 28.dp)
-            .clip(RoundedCornerShape(7.dp))
-            .background(if (active) c.card else Color.Transparent)
-            .then(
-                if (focused) {
-                    Modifier.border(1.5.dp, c.primary, RoundedCornerShape(7.dp))
-                } else {
-                    Modifier
-                },
+            .dpadFocusableSurface(
+                focused = focused,
+                shape = RoundedCornerShape(7.dp),
+                backgroundColor = if (active) c.card else Color.Transparent,
+                focusedBackgroundColor = if (active) c.card else Color.Transparent,
+                focusedBorderColor = c.primary,
+                focusedBorderWidth = 1.5.dp,
             )
             .dpadClickable(onFocusChange = { focused = it }, onClick = onClick),
         contentAlignment = Alignment.Center,

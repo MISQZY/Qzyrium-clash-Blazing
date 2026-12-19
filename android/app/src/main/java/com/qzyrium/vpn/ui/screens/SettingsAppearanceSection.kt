@@ -50,6 +50,7 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.dpadClickable
+import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
@@ -115,12 +116,11 @@ internal fun SettingsInterfaceCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (headerFocused) {
-                            Modifier.border(1.5.dp, c.primary, RoundedCornerShape(8.dp))
-                        } else {
-                            Modifier
-                        },
+                    .dpadFocusableSurface(
+                        focused = headerFocused,
+                        shape = RoundedCornerShape(8.dp),
+                        focusedBorderColor = c.primary,
+                        focusedBorderWidth = 1.5.dp,
                     )
                     .dpadClickable(
                         onFocusChange = { headerFocused = it },
@@ -223,16 +223,15 @@ internal fun SettingsInterfaceCard(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(rowShape)
-                                        .background(if (rowFocused) mixColor(c.primary, 0.14f, c.card) else c.card)
-                                        .border(
-                                            if (rowFocused) 1.8.dp else 1.dp,
-                                            when {
-                                                rowFocused -> c.primary
-                                                isActive -> c.primary
-                                                else -> c.border
-                                            },
-                                            rowShape,
+                                        .dpadFocusableSurface(
+                                            focused = rowFocused,
+                                            shape = rowShape,
+                                            backgroundColor = c.card,
+                                            focusedBackgroundColor = mixColor(c.primary, 0.14f, c.card),
+                                            borderColor = if (isActive) c.primary else c.border,
+                                            focusedBorderColor = c.primary,
+                                            borderWidth = 1.dp,
+                                            focusedBorderWidth = 1.8.dp,
                                         )
                                         .padding(horizontal = 10.dp, vertical = 7.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -308,18 +307,15 @@ internal fun SettingsInterfaceCard(
                     Column(
                         modifier = Modifier
                             .width(if (isTv) 100.dp else 88.dp)
-                            .clip(tileShape)
-                            .background(
-                                when {
-                                    tileFocused -> mixColor(c.primary, 0.16f, c.muted)
-                                    selected -> c.primarySoft
-                                    else -> c.muted.copy(alpha = 0.42f)
-                                },
-                            )
-                            .border(
-                                width = if (tileFocused || selected) 1.8.dp else 1.dp,
-                                color = if (tileFocused || selected) c.primary else c.border.copy(alpha = 0.45f),
+                            .dpadFocusableSurface(
+                                focused = tileFocused,
                                 shape = tileShape,
+                                backgroundColor = if (selected) c.primarySoft else c.muted.copy(alpha = 0.42f),
+                                focusedBackgroundColor = mixColor(c.primary, 0.16f, c.muted),
+                                borderColor = if (selected) c.primary else c.border.copy(alpha = 0.45f),
+                                focusedBorderColor = c.primary,
+                                borderWidth = if (selected) 1.8.dp else 1.dp,
+                                focusedBorderWidth = 1.8.dp,
                             )
                             .dpadClickable(
                                 onFocusChange = { tileFocused = it },

@@ -1,7 +1,5 @@
 package com.qzyrium.vpn.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
@@ -24,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -35,17 +31,14 @@ import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.InstalledAppItem
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.ui.QzyriumUiState
-import com.qzyrium.vpn.ui.components.DesktopSwitch
 import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
-import com.qzyrium.vpn.ui.components.QzyriumSectionLabel
-import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
-import com.qzyrium.vpn.ui.components.dpadClickable
+import com.qzyrium.vpn.ui.components.QzyriumToggleRow
+import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
-import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
 
 @Composable
@@ -71,17 +64,13 @@ internal fun AddSiteRuleDialog(
         onDismiss = onDismiss,
         primaryActionLabel = tr("Сохранить", "Save"),
         onPrimaryAction = {
-            val (ruleType, cleanedPayload) = parseSimpleDomainOrIp(siteInput)
+            val (ruleType, cleanedPayload) = classifyHostToRule(siteInput)
             if (cleanedPayload.isBlank()) {
                 onSiteErrorChange(emptyMsg)
             } else if (state.activeProfile == null) {
                 onSiteErrorChange(noProfileMsg)
             } else {
-                val target = when (siteAction) {
-                    RuleActionChoice.VPN -> primaryProxyTarget
-                    RuleActionChoice.DIRECT -> "DIRECT"
-                    RuleActionChoice.BLOCK -> "REJECT"
-                }
+                val target = siteAction.resolveTarget(primaryProxyTarget)
                 if (onAddRule("prepend", ruleType, cleanedPayload, target)) {
                     onDismiss()
                 } else {
@@ -106,28 +95,9 @@ internal fun AddSiteRuleDialog(
         siteError?.let { err ->
             Text(text = err, fontSize = 14.sp, color = c.destructive)
         }
-        QzyriumSectionLabel(title = tr("ДЕЙСТВИЕ", "ACTION"))
-        QzyriumSegmentedControl(
-            options = listOf(
-                tr("Через VPN", "Via VPN"),
-                tr("Напрямую", "Direct"),
-                tr("Блок", "Block"),
-            ),
-            selectedIndex = when (siteAction) {
-                RuleActionChoice.VPN -> 0
-                RuleActionChoice.DIRECT -> 1
-                RuleActionChoice.BLOCK -> 2
-            },
-            onSelect = { idx ->
-                onSiteActionChange(
-                    when (idx) {
-                        0 -> RuleActionChoice.VPN
-                        1 -> RuleActionChoice.DIRECT
-                        else -> RuleActionChoice.BLOCK
-                    },
-                )
-            },
-            accentSelected = true,
+        RuleActionPicker(
+            selected = siteAction,
+            onSelect = onSiteActionChange,
         )
         Text(
             text = tr(
@@ -152,7 +122,6 @@ fun SplitTunnelAppsDialog(
     var appSearch by remember { mutableStateOf("") }
     // Default to showing system apps on Android TV so preinstalled streaming apps (YouTube, Netflix, etc.) are selectable!
     var showSystemApps by remember(isTv) { mutableStateOf(isTv) }
-    var sysRowFocused by remember { mutableStateOf(false) }
     val splitMode = state.settings.splitTunnelMode
 
     // Automatically reload if list was evicted by onTrimMemory while dialog remained open
@@ -195,31 +164,17 @@ fun SplitTunnelAppsDialog(
                 placeholder = tr("Поиск приложений…", "Search apps…"),
             )
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(if (sysRowFocused) c.muted.copy(alpha = 0.55f) else Color.Transparent)
-                .then(
-                    if (sysRowFocused) Modifier.border(1.5.dp, c.primary, RoundedCornerShape(10.dp))
-                    else Modifier,
-                )
-                .dpadClickable(
-                    onFocusChange = { sysRowFocused = it },
-                    onClick = { showSystemApps = !showSystemApps },
-                )
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = tr("Системные приложения", "Show system apps"),
-                fontSize = 14.sp,
-                color = c.mutedForeground,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-            )
-            DesktopSwitch(checked = showSystemApps, onCheckedChange = null, focusable = false)
-        }
+        QzyriumToggleRow(
+            title = tr("Системные приложения", "Show system apps"),
+            checked = showSystemApps,
+            onToggle = { showSystemApps = !showSystemApps },
+            titleColor = c.mutedForeground,
+            titleFontSize = 14.sp,
+            titleFontWeight = FontWeight.Normal,
+            horizontalPadding = 8.dp,
+            verticalPadding = 6.dp,
+            cornerRadius = 10.dp,
+        )
 
         if (state.loadingInstalledApps && state.installedApps.isEmpty()) {
             Text(
@@ -242,25 +197,14 @@ fun SplitTunnelAppsDialog(
             ) {
                 items(visibleApps, key = { it.packageName }) { app ->
                     val checked = app.packageName in state.settings.splitTunnelPackages
-                    var focused by remember { mutableStateOf(false) }
-                    val rowShape = RoundedCornerShape(8.dp)
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(rowShape)
-                            .background(
-                                when {
-                                    focused -> mixColor(c.primary, 0.16f, c.popover)
-                                    checked -> c.primarySoft.copy(alpha = 0.55f)
-                                    else -> Color.Transparent
-                                },
-                            )
-                            .then(
-                                if (focused) Modifier.border(1.8.dp, c.primary, rowShape) else Modifier,
-                            )
-                            .dpadClickable(
-                                onFocusChange = { focused = it },
+                            .tvFocusableListRow(
                                 onClick = { onTogglePackage(app.packageName) },
+                                cornerRadius = 8.dp,
+                                baseColor = if (checked) c.primarySoft.copy(alpha = 0.55f) else Color.Transparent,
+                                surfaceColor = c.popover,
+                                focusedMixWeight = 0.16f,
                             )
                             .padding(horizontal = 10.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,

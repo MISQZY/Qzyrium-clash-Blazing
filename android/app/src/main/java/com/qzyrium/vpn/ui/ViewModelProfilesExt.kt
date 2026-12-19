@@ -5,8 +5,8 @@ import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.isHttpUrl
 import com.qzyrium.vpn.tv.TvWebImportServer
-import com.qzyrium.vpn.vpn.QzyriumVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -17,17 +17,9 @@ import kotlinx.serialization.encodeToString
 internal fun QzyriumViewModel.performSelectProfile(profileId: String) {
     viewModelScope.launch(Dispatchers.IO) {
         val (activeId, profiles) = repository.setActiveProfile(profileId)
-        cachedProfileYamlId = null
-        cachedProfileYamlText = ""
-        lastGlobeResolveSignature = 0
+        invalidateProfileYamlCache(clearGlobeSignature = true)
         _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
-        val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
-            _uiState.value.vpn.state == VpnConnectionState.CONNECTING
-        if (activeVpn) {
-            QzyriumVpnService.reloadVpn(getApplication())
-        } else {
-            refreshOfflineProxies()
-        }
+        reloadVpnOrRefreshOffline()
     }
 }
 
@@ -36,17 +28,11 @@ internal fun QzyriumViewModel.performDeleteProfile(profileId: String) {
         val wasActive = _uiState.value.activeProfile?.id == profileId
         val (activeId, profiles) = repository.deleteProfile(profileId)
         _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
-        val connected = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
-            _uiState.value.vpn.state == VpnConnectionState.CONNECTING
-        if (connected && wasActive) {
-            if (activeId == null) {
-                QzyriumVpnService.stopVpn(getApplication())
-            } else {
-                QzyriumVpnService.reloadVpn(getApplication())
-            }
-        } else if (!connected) {
-            refreshOfflineProxies()
-        }
+        reloadVpnOrRefreshOffline(
+            shouldReloadWhenActive = wasActive,
+            stopIfNoActiveProfile = true,
+            activeProfileId = activeId,
+        )
     }
 }
 
@@ -90,7 +76,7 @@ internal suspend fun QzyriumViewModel.performSaveProfileYamlChecked(
     }
     val saved = repository.saveProfileYaml(profileId, yaml)
     if (saved.isSuccess) {
-        cachedProfileYamlId = null
+        invalidateProfileYamlCache()
         val (activeId, profiles) = repository.loadProfiles()
         _uiState.update {
             it.copy(
@@ -99,13 +85,7 @@ internal suspend fun QzyriumViewModel.performSaveProfileYamlChecked(
                 toastMessage = msg("YAML профиля сохранён", "Profile YAML saved"),
             )
         }
-        val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
-            _uiState.value.vpn.state == VpnConnectionState.CONNECTING
-        if (activeId == profileId && activeVpn) {
-            QzyriumVpnService.reloadVpn(getApplication())
-        } else if (!activeVpn) {
-            refreshOfflineProxies()
-        }
+        reloadVpnOrRefreshOffline(shouldReloadWhenActive = activeId == profileId)
         null
     } else {
         val rawErr = saved.exceptionOrNull()?.message
@@ -116,37 +96,36 @@ internal suspend fun QzyriumViewModel.performSaveProfileYamlChecked(
     }
 }
 
-internal fun QzyriumViewModel.performImportSubscription(
-    url: String,
-    name: String?,
-    sendHwid: Boolean,
+private fun QzyriumViewModel.runProfileImportOp(
+    clearDeepLink: Boolean = false,
+    clearGlobeSignature: Boolean = false,
+    reloadActiveIfMatches: Boolean = false,
+    failureFallbackMsg: () -> String,
+    successMsg: (ProfileItem) -> String,
+    operation: suspend () -> Result<ProfileItem>,
 ) {
     viewModelScope.launch {
         _uiState.update { it.copy(importingProfile = true) }
         try {
-            val result = repository.importRemoteSubscription(
-                url = url,
-                customName = name,
-                sendHwid = sendHwid,
-                proxyPort = activeVpnMixedPort(),
-            )
-            result.onSuccess { item ->
-                cachedProfileYamlId = null
+            operation().onSuccess { item ->
+                invalidateProfileYamlCache(clearGlobeSignature = clearGlobeSignature)
                 val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { cur ->
+                    cur.copy(
                         activeProfileId = activeId,
                         profiles = profiles,
-                        pendingDeepLinkUrl = null,
-                        pendingDeepLinkName = null,
-                        toastMessage = msg("Импортировано: ${item.name}", "Imported: ${item.name}"),
+                        pendingDeepLinkUrl = if (clearDeepLink) null else cur.pendingDeepLinkUrl,
+                        pendingDeepLinkName = if (clearDeepLink) null else cur.pendingDeepLinkName,
+                        toastMessage = successMsg(item),
                     )
                 }
-                if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
+                if (reloadActiveIfMatches) {
+                    reloadVpnOrRefreshOffline(shouldReloadWhenActive = activeId == item.id)
+                } else if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
                     refreshOfflineProxies()
                 }
             }.onFailure { err ->
-                showToast(err.message ?: msg("Ошибка импорта", "Import failed"))
+                showToast(err.message ?: failureFallbackMsg())
             }
         } finally {
             _uiState.update { it.copy(importingProfile = false) }
@@ -154,72 +133,46 @@ internal fun QzyriumViewModel.performImportSubscription(
     }
 }
 
-internal fun QzyriumViewModel.performImportLocalYaml(name: String, yaml: String) {
-    viewModelScope.launch {
-        _uiState.update { it.copy(importingProfile = true) }
-        try {
-            val result = repository.importLocalYaml(name, yaml)
-            result.onSuccess { item ->
-                cachedProfileYamlId = null
-                val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
-                _uiState.update {
-                    it.copy(
-                        activeProfileId = activeId,
-                        profiles = profiles,
-                        pendingDeepLinkUrl = null,
-                        pendingDeepLinkName = null,
-                        toastMessage = msg("Добавлено: ${item.name}", "Added: ${item.name}"),
-                    )
-                }
-                if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
-                    refreshOfflineProxies()
-                }
-            }.onFailure { err ->
-                showToast(err.message ?: msg("Некорректная конфигурация", "Invalid configuration"))
-            }
-        } finally {
-            _uiState.update { it.copy(importingProfile = false) }
-        }
-    }
+internal fun QzyriumViewModel.performImportSubscription(
+    url: String,
+    name: String?,
+    sendHwid: Boolean,
+) = runProfileImportOp(
+    clearDeepLink = true,
+    failureFallbackMsg = { msg("Ошибка импорта", "Import failed") },
+    successMsg = { item -> msg("Импортировано: ${item.name}", "Imported: ${item.name}") },
+) {
+    repository.importRemoteSubscription(
+        url = url,
+        customName = name,
+        sendHwid = sendHwid,
+        proxyPort = activeVpnMixedPort(),
+    )
+}
+
+internal fun QzyriumViewModel.performImportLocalYaml(name: String, yaml: String) = runProfileImportOp(
+    clearDeepLink = true,
+    failureFallbackMsg = { msg("Некорректная конфигурация", "Invalid configuration") },
+    successMsg = { item -> msg("Добавлено: ${item.name}", "Added: ${item.name}") },
+) {
+    repository.importLocalYaml(name, yaml)
 }
 
 internal fun QzyriumViewModel.performRefreshProfile(profile: ProfileItem) {
     val url = profile.url ?: return
-    viewModelScope.launch {
-        _uiState.update { it.copy(importingProfile = true) }
-        try {
-            val result = repository.importRemoteSubscription(
-                url = url,
-                customName = profile.name,
-                sendHwid = profile.sendHwid,
-                existingId = profile.id,
-                proxyPort = activeVpnMixedPort(),
-            )
-            result.onSuccess { item ->
-                cachedProfileYamlId = null
-                cachedProfileYamlText = ""
-                lastGlobeResolveSignature = 0
-                val (activeId, profiles) = withContext(Dispatchers.IO) { repository.loadProfiles() }
-                _uiState.update {
-                    it.copy(
-                        activeProfileId = activeId,
-                        profiles = profiles,
-                        toastMessage = msg("Обновлено: ${item.name}", "Updated: ${item.name}"),
-                    )
-                }
-                val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
-                    _uiState.value.vpn.state == VpnConnectionState.CONNECTING
-                if (activeId == item.id && activeVpn) {
-                    QzyriumVpnService.reloadVpn(getApplication())
-                } else if (!activeVpn) {
-                    refreshOfflineProxies()
-                }
-            }.onFailure { err ->
-                showToast(err.message ?: msg("Ошибка обновления", "Update failed"))
-            }
-        } finally {
-            _uiState.update { it.copy(importingProfile = false) }
-        }
+    runProfileImportOp(
+        clearGlobeSignature = true,
+        reloadActiveIfMatches = true,
+        failureFallbackMsg = { msg("Ошибка обновления", "Update failed") },
+        successMsg = { item -> msg("Обновлено: ${item.name}", "Updated: ${item.name}") },
+    ) {
+        repository.importRemoteSubscription(
+            url = url,
+            customName = profile.name,
+            sendHwid = profile.sendHwid,
+            existingId = profile.id,
+            proxyPort = activeVpnMixedPort(),
+        )
     }
 }
 
@@ -248,7 +201,7 @@ internal fun QzyriumViewModel.performStartTvWebImport() {
             val server = TvWebImportServer(
                 onImportUrl = { url, name ->
                     val trimmed = url.trim()
-                    if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                    if (trimmed.isHttpUrl()) {
                         importSubscription(trimmed, name, sendHwid = false)
                     } else {
                         // Support pasting vless://, ss://, trojan://, vmess:// share links in URL box

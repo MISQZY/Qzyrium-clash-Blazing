@@ -35,13 +35,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.R
@@ -114,17 +117,109 @@ fun VpnStatusDot(
 }
 
 @Composable
+fun QzyriumBadge(
+    text: String,
+    color: Color = LocalQzyriumColors.current.primary,
+    modifier: Modifier = Modifier,
+    backgroundColor: Color = color.copy(alpha = 0.14f),
+    cornerRadius: Dp = 6.dp,
+    fontSize: TextUnit = 12.sp,
+    fontWeight: FontWeight = FontWeight.Medium,
+    horizontalPadding: Dp = 7.dp,
+    verticalPadding: Dp = 3.dp,
+    icon: ImageVector? = null,
+    iconContentDescription: String? = null,
+    iconSize: Dp = 13.dp,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(backgroundColor)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = iconContentDescription,
+                tint = color,
+                modifier = Modifier.size(iconSize),
+            )
+        }
+        Text(
+            text = text,
+            fontSize = fontSize,
+            fontWeight = fontWeight,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+fun usageRatioColor(ratio: Float): Color {
+    val c = LocalQzyriumColors.current
+    return when {
+        ratio >= 0.9f -> c.destructive
+        ratio >= 0.75f -> c.warning
+        else -> c.primary
+    }
+}
+
+@Composable
+fun UsageProgressBar(
+    ratio: Float,
+    modifier: Modifier = Modifier,
+    height: Dp = 4.dp,
+    barColor: Color = usageRatioColor(ratio),
+) {
+    val c = LocalQzyriumColors.current
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(99.dp))
+            .background(c.muted),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(ratio.coerceIn(0.02f, 1f))
+                .height(height)
+                .clip(RoundedCornerShape(99.dp))
+                .background(barColor),
+        )
+    }
+}
+
+@Composable
+fun rememberCachedLogoBitmap(
+    source: String?,
+    proxyPort: Int? = null,
+): ImageBitmap? {
+    val context = LocalContext.current
+    var bitmap by remember(source) { mutableStateOf(ProfileLogoCache.peek(source)) }
+    LaunchedEffect(source, proxyPort) {
+        if (!source.isNullOrBlank() && bitmap == null) {
+            bitmap = ProfileLogoCache.loadOrFetch(
+                context = context,
+                logoSource = source,
+                proxyPort = proxyPort,
+            )
+        }
+    }
+    return bitmap
+}
+
+@Composable
 fun SubscriptionUsageBar(
     usage: SubscriptionUsage,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
     val ratio = usage.ratio
-    val barColor = when {
-        ratio >= 0.9f -> c.destructive
-        ratio >= 0.75f -> c.warning
-        else -> c.primary
-    }
+    val barColor = usageRatioColor(ratio)
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -151,21 +246,7 @@ fun SubscriptionUsageBar(
         }
         if (usage.total > 0) {
             Spacer(Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(99.dp))
-                    .background(c.muted),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(ratio.coerceIn(0.02f, 1f))
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(barColor),
-                )
-            }
+            UsageProgressBar(ratio = ratio, barColor = barColor)
         }
     }
 }
@@ -249,16 +330,7 @@ fun ProfileAvatar(
     showBadgeBackground: Boolean = false,
 ) {
     val c = LocalQzyriumColors.current
-    val context = LocalContext.current
-    var bitmap by remember(logo) { mutableStateOf(ProfileLogoCache.peek(logo)) }
-
-    LaunchedEffect(logo) {
-        if (!logo.isNullOrBlank() && bitmap == null) {
-            bitmap = ProfileLogoCache.loadOrFetch(context, logo)
-        }
-    }
-
-    val loaded = bitmap
+    val loaded = rememberCachedLogoBitmap(source = logo)
     if (loaded != null) {
         Image(
             bitmap = loaded,
@@ -323,20 +395,7 @@ fun ProxyIconImage(
     showFallbackPlaceholder: Boolean = false,
 ) {
     val c = LocalQzyriumColors.current
-    val context = LocalContext.current
-    var bitmap by remember(iconUrl) { mutableStateOf(ProfileLogoCache.peek(iconUrl)) }
-
-    LaunchedEffect(iconUrl, proxyPort) {
-        if (!iconUrl.isNullOrBlank() && bitmap == null) {
-            bitmap = ProfileLogoCache.loadOrFetch(
-                context = context,
-                logoSource = iconUrl,
-                proxyPort = proxyPort,
-            )
-        }
-    }
-
-    val loaded = bitmap
+    val loaded = rememberCachedLogoBitmap(source = iconUrl, proxyPort = proxyPort)
     if (loaded != null) {
         Image(
             bitmap = loaded,

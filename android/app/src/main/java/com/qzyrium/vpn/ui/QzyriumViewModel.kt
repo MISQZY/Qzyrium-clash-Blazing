@@ -2,10 +2,13 @@ package com.qzyrium.vpn.ui
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.AppIconManager
+import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.core.ProfileLogoCache
@@ -30,7 +33,9 @@ import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.VpnServiceSnapshot
+import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.tv.TvWebImportServer
+import com.qzyrium.vpn.vpn.QzyriumVpnService
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -92,6 +97,24 @@ data class QzyriumUiState(
 
     val activeProfile: ProfileItem?
         get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.firstOrNull()
+
+    fun visibleProxyGroups(respectGlobalMode: Boolean = true): List<ProxyGroup> =
+        proxyGroups.filter { g ->
+            !g.hidden &&
+                g.name != "DIRECT" &&
+                g.name != "REJECT" &&
+                ((respectGlobalMode && settings.mode == RoutingMode.GLOBAL) || g.name != "GLOBAL")
+        }
+
+    fun primaryProxyGroup(): ProxyGroup? {
+        val visible = visibleProxyGroups(respectGlobalMode = false)
+        return visible.firstOrNull { it.type.equals("Selector", ignoreCase = true) }
+            ?: visible.firstOrNull()
+            ?: proxyGroups.firstOrNull()
+    }
+
+    val primaryProxyTarget: String
+        get() = visibleProxyGroups(respectGlobalMode = false).firstOrNull()?.name ?: "PROXY"
 }
 
 class QzyriumViewModel(application: Application) : AndroidViewModel(application) {
@@ -102,7 +125,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
 
     internal val repository = AppRepository(application.applicationContext)
     internal val apiClient = MihomoApiClient()
-    internal val json = Json { ignoreUnknownKeys = true }
+    internal val json: Json get() = JsonFormats.Default
+    internal val cachePrefs: SharedPreferences by lazy {
+        getApplication<Application>().getSharedPreferences(PREFS_CACHE_NAME, Context.MODE_PRIVATE)
+    }
 
     internal val updateHttpClient = NetworkClients.sharedHttpClient.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -160,6 +186,32 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
 
     internal fun isRu(): Boolean = _uiState.value.settings.language.startsWith("ru", ignoreCase = true)
     internal fun msg(ru: String, en: String): String = if (isRu()) ru else en
+
+    internal fun invalidateProfileYamlCache(clearGlobeSignature: Boolean = false) {
+        cachedProfileYamlId = null
+        cachedProfileYamlText = ""
+        if (clearGlobeSignature) {
+            lastGlobeResolveSignature = 0
+        }
+    }
+
+    internal fun reloadVpnOrRefreshOffline(
+        shouldReloadWhenActive: Boolean = true,
+        stopIfNoActiveProfile: Boolean = false,
+        activeProfileId: String? = _uiState.value.activeProfileId,
+    ) {
+        if (_uiState.value.vpn.state.isActive) {
+            if (shouldReloadWhenActive) {
+                if (stopIfNoActiveProfile && activeProfileId == null) {
+                    QzyriumVpnService.stopVpn(getApplication())
+                } else {
+                    QzyriumVpnService.reloadVpn(getApplication())
+                }
+            }
+        } else {
+            refreshOfflineProxies()
+        }
+    }
 
     private fun loadInitialData() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -315,7 +367,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
+                NetworkClients.evictSharedPool()
             }
         }
     }
@@ -331,7 +383,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
-                runCatching { NetworkClients.sharedHttpClient.connectionPool.evictAll() }
+                NetworkClients.evictSharedPool()
             }
         }
     }

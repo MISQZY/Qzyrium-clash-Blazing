@@ -5,7 +5,7 @@ import com.qzyrium.vpn.core.AppIconManager
 import com.qzyrium.vpn.core.AppIconStyle
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.ThemePreference
-import com.qzyrium.vpn.data.VpnConnectionState
+import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
@@ -145,13 +145,9 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String) {
                 }
                 val ver = settingsVersion.incrementAndGet()
                 lastPersistedSettingsVersion = ver
-                cachedProfileYamlId = null
-                cachedProfileYamlText = ""
-                lastGlobeResolveSignature = 0
+                invalidateProfileYamlCache(clearGlobeSignature = true)
                 val (activeId, profiles) = repository.loadProfiles()
-                val activeVpn = _uiState.value.vpn.state == VpnConnectionState.CONNECTED ||
-                    _uiState.value.vpn.state == VpnConnectionState.CONNECTING
-                if (!activeVpn) {
+                if (!_uiState.value.vpn.state.isActive) {
                     apiClient.port = settings.controllerPort
                 }
                 val restoredRu = settings.language.startsWith("ru", ignoreCase = true)
@@ -169,15 +165,7 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String) {
                         toastMessage = restoredMsg,
                     )
                 }
-                if (activeVpn) {
-                    if (activeId == null) {
-                        QzyriumVpnService.stopVpn(getApplication())
-                    } else {
-                        QzyriumVpnService.reloadVpn(getApplication())
-                    }
-                } else {
-                    refreshOfflineProxies()
-                }
+                reloadVpnOrRefreshOffline(stopIfNoActiveProfile = true, activeProfileId = activeId)
             }.onFailure { err ->
                 showToast(err.message ?: msg("Ошибка восстановления бэкапа", "Backup restore failed"))
             }
@@ -236,8 +224,7 @@ internal fun QzyriumViewModel.updateSettings(
         cur.copy(settings = updated)
     }
     val toPersist = nextSettings ?: return
-    val vpnNow = _uiState.value.vpn.state
-    if (vpnNow != VpnConnectionState.CONNECTED && vpnNow != VpnConnectionState.CONNECTING) {
+    if (!_uiState.value.vpn.state.isActive) {
         apiClient.port = toPersist.controllerPort
     }
     val version = settingsVersion.incrementAndGet()
@@ -250,11 +237,8 @@ internal fun QzyriumViewModel.updateSettings(
                 lastPersistedSettingsVersion = latestVersion
             }
         }
-        if (reloadVpn) {
-            val vpnState = _uiState.value.vpn.state
-            if (vpnState == VpnConnectionState.CONNECTED || vpnState == VpnConnectionState.CONNECTING) {
-                QzyriumVpnService.reloadVpn(getApplication())
-            }
+        if (reloadVpn && _uiState.value.vpn.state.isActive) {
+            QzyriumVpnService.reloadVpn(getApplication())
         }
     }
 }

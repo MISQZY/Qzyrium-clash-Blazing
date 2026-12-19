@@ -1,7 +1,5 @@
 package com.qzyrium.vpn.ui
 
-import android.app.Application
-import android.content.Context
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.data.ConnectionEntry
@@ -58,8 +56,7 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
     if (globeOriginFetched || _uiState.value.vpn.state == VpnConnectionState.CONNECTED) return
     globeOriginFetched = true
     viewModelScope.launch(Dispatchers.IO) {
-        val prefs = getApplication<Application>()
-            .getSharedPreferences(QzyriumViewModel.PREFS_CACHE_NAME, Context.MODE_PRIVATE)
+        val prefs = cachePrefs
         val cachedTs = prefs.getLong(KEY_ORIGIN_TS_MS, 0L)
         val cachedRaw = prefs.getString(KEY_ORIGIN_JSON, null)
         val cachedPoint = if (!cachedRaw.isNullOrBlank() && System.currentTimeMillis() - cachedTs < ORIGIN_CACHE_TTL_MS) {
@@ -90,73 +87,56 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
     }
 }
 
-private fun QzyriumViewModel.fetchOriginFromEndpoints(): GlobePoint? {
-    runCatching {
-        val req = Request.Builder().url("https://ipwho.is/").build()
-        executeUpdateRequest(req).use { resp ->
-            if (!resp.isSuccessful) return@use
-            val body = resp.body?.string().orEmpty()
-            val obj = json.decodeFromString<JsonObject>(body)
-            if (obj["success"]?.jsonPrimitive?.booleanOrNull == true) {
-                val lat = obj["latitude"]?.jsonPrimitive?.doubleOrNull
-                val lon = obj["longitude"]?.jsonPrimitive?.doubleOrNull
-                if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
-                    val city = obj["city"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                    val country = obj["country"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                    val code = obj["country_code"]?.jsonPrimitive?.contentOrNull
-                        ?.trim()
-                        ?.uppercase(Locale.US)
-                        ?.takeIf { it.length == 2 }
-                    val label = when {
-                        city != null && country != null -> "$city, $country"
-                        country != null -> country
-                        code != null -> code
-                        else -> "Origin"
-                    }
-                    return GlobePoint(
-                        lat = lat.toFloat(),
-                        lon = lon.toFloat(),
-                        label = label,
-                        countryCode = code,
-                        city = city,
-                    )
-                }
-            }
+private fun QzyriumViewModel.fetchOriginFromEndpoints(): GlobePoint? =
+    fetchOriginEndpoint(
+        url = "https://ipwho.is/",
+        countryKey = "country",
+        requireSuccessFlag = true,
+    ) ?: fetchOriginEndpoint(
+        url = "https://ipapi.co/json/",
+        countryKey = "country_name",
+        requireSuccessFlag = false,
+    )
+
+private fun QzyriumViewModel.fetchOriginEndpoint(
+    url: String,
+    countryKey: String,
+    requireSuccessFlag: Boolean,
+): GlobePoint? = runCatching {
+    val req = Request.Builder().url(url).build()
+    executeUpdateRequest(req).use { resp ->
+        if (!resp.isSuccessful) return@use null
+        val body = resp.body?.string().orEmpty()
+        val obj = json.decodeFromString<JsonObject>(body)
+        if (requireSuccessFlag && obj["success"]?.jsonPrimitive?.booleanOrNull != true) {
+            return@use null
         }
-    }
-    runCatching {
-        val req = Request.Builder().url("https://ipapi.co/json/").build()
-        executeUpdateRequest(req).use { resp ->
-            if (!resp.isSuccessful) return@use
-            val body = resp.body?.string().orEmpty()
-            val obj = json.decodeFromString<JsonObject>(body)
-            val lat = obj["latitude"]?.jsonPrimitive?.doubleOrNull
-            val lon = obj["longitude"]?.jsonPrimitive?.doubleOrNull
-            if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0) {
-                val city = obj["city"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                val country = obj["country_name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                val code = obj["country_code"]?.jsonPrimitive?.contentOrNull
-                    ?.trim()
-                    ?.uppercase(Locale.US)
-                    ?.takeIf { it.length == 2 }
-                val label = when {
-                    city != null && country != null -> "$city, $country"
-                    country != null -> country
-                    code != null -> code
-                    else -> "Origin"
-                }
-                return GlobePoint(
-                    lat = lat.toFloat(),
-                    lon = lon.toFloat(),
-                    label = label,
-                    countryCode = code,
-                    city = city,
-                )
-            }
+        val lat = obj["latitude"]?.jsonPrimitive?.doubleOrNull
+        val lon = obj["longitude"]?.jsonPrimitive?.doubleOrNull
+        if (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0) {
+            return@use null
         }
+        val city = obj["city"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val country = obj[countryKey]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val code = obj["country_code"]?.jsonPrimitive?.contentOrNull
+            ?.trim()
+            ?.uppercase(Locale.US)
+            ?.takeIf { it.length == 2 }
+        val label = when {
+            city != null && country != null -> "$city, $country"
+            country != null -> country
+            code != null -> code
+            else -> "Origin"
+        }
+        GlobePoint(
+            lat = lat.toFloat(),
+            lon = lon.toFloat(),
+            label = label,
+            countryCode = code,
+            city = city,
+        )
     }
-    return null
-}
+}.getOrNull()
 
 internal fun QzyriumViewModel.startDashboardGlobePolling() {
     globePollJob?.cancel()
