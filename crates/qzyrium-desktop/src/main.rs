@@ -305,8 +305,8 @@ fn run_app() -> Result<()> {
         };
 
         // Trim initial startup working set once silent headless launch settles
+        #[cfg(windows)]
         if hidden {
-            #[cfg(windows)]
             cx.spawn(async move |cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(600))

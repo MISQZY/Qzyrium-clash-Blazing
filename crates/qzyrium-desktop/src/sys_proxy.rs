@@ -123,6 +123,7 @@ impl Drop for SysProxyMutexGuard {
     }
 }
 
+#[cfg(any(windows, test))]
 fn restore(
     dir: &Path,
     current: &ProxyRecoverySnapshot,
