@@ -130,6 +130,8 @@ jobs:
             platform: windows
           - os: ubuntu-24.04
             platform: linux
+          - os: macos-14
+            platform: darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env:
@@ -182,7 +184,7 @@ jobs:
           VER="${RELEASE_TAG#desktop-v}"
           VER="${VER#v}"
           cd "release-assets/${VER}"
-          sha256sum --check SHA256SUMS-windows SHA256SUMS-linux
+          sha256sum --check SHA256SUMS-windows SHA256SUMS-linux SHA256SUMS-darwin
           flags=()
           if [[ "$VER" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "$RELEASE_TAG" ./* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Desktop v${VER}" --generate-notes "${flags[@]}"

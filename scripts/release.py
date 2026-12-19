@@ -19,6 +19,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OS = platform.system().lower()
+MACHINE = platform.machine().lower()
+ARCH_TAG = "arm64" if MACHINE in ("arm64", "aarch64") else "x64"
+CORE_ARCH = "arm64" if ARCH_TAG == "arm64" else "amd64"
 EXT = ".exe" if OS == "windows" else ""
 LOCK = json.loads((ROOT / "scripts/resources.lock.json").read_text())
 VERSION = tomllib.loads((ROOT / "crates/qzyrium-desktop/Cargo.toml").read_text())["package"]["version"]
@@ -38,7 +41,7 @@ def verify_desktop_crate_versions():
     if len(set(versions.values())) != 1:
         details = ", ".join(f"{rel}={ver}" for rel, ver in versions.items())
         raise ValueError(f"Desktop crate version drift detected: {details}")
-NAME = f"Qzyrium-clash-Blazing_{VERSION}_x64"
+NAME = f"Qzyrium-clash-Blazing_{VERSION}_{ARCH_TAG}"
 CARGO_BIN = "qzyrium-vpn" + EXT
 APP = "Qzyrium - Clash (Blaze).exe" if OS == "windows" else "qzyrium-vpn"
 CORE = "mihomo" + EXT
@@ -109,10 +112,10 @@ def _is_official_repo_download_url(url, repo):
     )
 
 
-def _pick_desktop_asset(assets, asset_prefix):
+def _pick_desktop_asset(assets, asset_prefix, os_name=OS, arch_name=CORE_ARCH):
     pref = asset_prefix.lower()
-    ext = ".zip" if OS == "windows" else ".gz"
-    base = f"{pref}-{OS}-amd64-"
+    ext = ".zip" if os_name == "windows" else ".gz"
+    base = f"{pref}-{os_name}-{arch_name}-"
     candidates = [
         a for a in assets
         if a.get("name", "").lower().startswith(base) and a.get("name", "").lower().endswith(ext)
@@ -178,7 +181,7 @@ def latest_core(core_spec=None):
     assets = release.get("assets") or []
     asset = _pick_desktop_asset(assets, asset_prefix)
     if not asset:
-        raise ValueError(f"No matching {asset_prefix}-{OS}-amd64 asset available in {repo}. Supply --mihomo PATH.")
+        raise ValueError(f"No matching {asset_prefix}-{OS}-{CORE_ARCH} asset available in {repo}. Supply --mihomo PATH.")
     expected_sha = None
     if (asset.get("digest") or "").startswith("sha256:"):
         expected_sha = asset["digest"][7:].lower()
@@ -357,6 +360,93 @@ cp -a "{root}/." "%{{buildroot}}/"
     run("rpm", "-qpl", out / (NAME + ".rpm"))
 
 
+def render_macos_info_plist(version):
+    schemes = ("clash", "clash-meta", "clashmeta", "qzyrium", "mihomo")
+    scheme_xml = "\n".join(f"        <string>{s}</string>" for s in schemes)
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Qzyrium - Clash (Blaze)</string>
+  <key>CFBundleDisplayName</key>
+  <string>Qzyrium - Clash (Blaze)</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.misqzy.qzyrium.clash.blaze</string>
+  <key>CFBundleVersion</key>
+  <string>{version}</string>
+  <key>CFBundleShortVersionString</key>
+  <string>{version}</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleExecutable</key>
+  <string>qzyrium-vpn</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>Qzyrium Subscription URL</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+{scheme_xml}
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>
+"""
+
+
+def build_macos_icns(work, src_png, dst_icns):
+    iconset = work / "AppIcon.iconset"
+    iconset.mkdir(parents=True, exist_ok=True)
+    sizes = (
+        (16, "icon_16x16.png"),
+        (32, "icon_16x16@2x.png"),
+        (32, "icon_32x32.png"),
+        (64, "icon_32x32@2x.png"),
+        (128, "icon_128x128.png"),
+        (256, "icon_128x128@2x.png"),
+        (256, "icon_256x256.png"),
+        (512, "icon_256x256@2x.png"),
+        (512, "icon_512x512.png"),
+        (1024, "icon_512x512@2x.png"),
+    )
+    for px, fname in sizes:
+        run("sips", "-z", str(px), str(px), str(src_png), "--out", str(iconset / fname))
+    run("iconutil", "-c", "icns", str(iconset), "-o", str(dst_icns))
+
+
+def macos(work, out, source, core_spec=None, explicit_core_spec=False):
+    dmg_root = work / "dmg-root"
+    app_bundle = dmg_root / "Qzyrium - Clash (Blaze).app"
+    contents = app_bundle / "Contents"
+    macos_dir = contents / "MacOS"
+    res_dir = contents / "Resources"
+    res_dir.mkdir(parents=True, exist_ok=True)
+    bundle(macos_dir, source, core_spec=core_spec, explicit_core_spec=explicit_core_spec)
+    (contents / "Info.plist").write_text(render_macos_info_plist(VERSION), encoding="utf-8")
+    build_macos_icns(work, ROOT / "resources/icon.png", res_dir / "AppIcon.icns")
+    run("codesign", "--force", "--deep", "--sign", "-", str(app_bundle))
+    (dmg_root / "Applications").symlink_to("/Applications")
+    dmg_path = out / (NAME + ".dmg")
+    run(
+        "hdiutil", "create",
+        "-volname", "Qzyrium - Clash (Blaze)",
+        "-srcfolder", str(dmg_root),
+        "-ov",
+        "-format", "UDZO",
+        str(dmg_path),
+    )
+    print("Verified", dmg_path.name, flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["prepare", "version", "package"])
@@ -385,8 +475,9 @@ def main():
     if args.command == "version":
         print(VERSION)
         return
-    if platform.machine().lower() not in ("amd64", "x86_64"):
-        parser.error("Packages require an x64 build host")
+    supported_arches = ("amd64", "x86_64", "arm64", "aarch64") if OS == "darwin" else ("amd64", "x86_64")
+    if MACHINE not in supported_arches:
+        parser.error(f"Unsupported build host architecture {MACHINE!r} for {OS}")
     out = ROOT / "dist" / OS / VERSION
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -397,6 +488,8 @@ def main():
             windows(work, stage, args.mihomo, core_spec=core_spec, explicit_core_spec=explicit_core_spec)
         elif OS == "linux":
             linux(work, stage, args.mihomo, core_spec=core_spec, explicit_core_spec=explicit_core_spec)
+        elif OS == "darwin":
+            macos(work, stage, args.mihomo, core_spec=core_spec, explicit_core_spec=explicit_core_spec)
         else:
             raise ValueError(f"Unsupported desktop packaging host OS: {OS}")
         files = sorted(stage.iterdir())
