@@ -9,10 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.core.NormalizedCropRect
@@ -83,7 +85,7 @@ fun BackgroundCropDialog(
     var activeAspect by remember(prepared.sourceUri) { mutableStateOf<Float?>(null) }
 
     val imageAspect = (prepared.sourceWidth.toFloat() / max(1, prepared.sourceHeight).toFloat())
-        .coerceIn(0.45f, 2.4f)
+        .coerceIn(0.35f, 3.0f)
 
     fun applyAspectPreset(ratio: Float?) {
         activeAspect = ratio
@@ -112,6 +114,7 @@ fun BackgroundCropDialog(
         onDismiss = onDismiss,
         primaryActionLabel = tr("Применить", "Apply"),
         onPrimaryAction = { onApply(cropState.value) },
+        scrollable = false,
     ) {
         Text(
             text = tr(
@@ -119,6 +122,7 @@ fun BackgroundCropDialog(
                 "Drag the frame or corners to select the visible wallpaper area",
             ),
             fontSize = 13.sp,
+            lineHeight = 18.sp,
             color = c.mutedForeground,
         )
 
@@ -133,29 +137,40 @@ fun BackgroundCropDialog(
             }
         }
 
+        val stagePadding = 12.dp
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 200.dp, max = 360.dp)
+                .weight(1f, fill = false)
+                .heightIn(min = 180.dp, max = 330.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(0xFF0A0D12)),
             contentAlignment = Alignment.Center,
         ) {
+            val availW = (maxWidth - stagePadding * 2).coerceAtLeast(80.dp)
+            val availH = (maxHeight - stagePadding * 2).coerceAtLeast(80.dp)
+            val containerAspect = availW / availH
+            val (stageW, stageH) = if (imageAspect >= containerAspect) {
+                availW to (availW / imageAspect)
+            } else {
+                (availH * imageAspect) to availH
+            }
+
             var dragMode by remember { mutableStateOf(CropDragMode.NONE) }
             val primaryColor = c.primary
 
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(imageAspect, matchHeightConstraintsFirst = true)
+                    .size(width = stageW + stagePadding * 2, height = stageH + stagePadding * 2)
                     .pointerInput(prepared.sourceUri, activeAspect) {
                         detectDragGestures(
                             onDragStart = { offset ->
-                                val w = size.width.toFloat().coerceAtLeast(1f)
-                                val h = size.height.toFloat().coerceAtLeast(1f)
-                                val nx = offset.x / w
-                                val ny = offset.y / h
-                                val hit = max(0.08f, 28f / min(w, h))
+                                val padPx = stagePadding.toPx()
+                                val w = (size.width - padPx * 2f).coerceAtLeast(1f)
+                                val h = (size.height - padPx * 2f).coerceAtLeast(1f)
+                                val nx = (offset.x - padPx) / w
+                                val ny = (offset.y - padPx) / h
+                                val hit = max(0.09f, 32.dp.toPx() / min(w, h))
                                 val cur = cropState.value
                                 val left = cur.x
                                 val top = cur.y
@@ -175,8 +190,9 @@ fun BackgroundCropDialog(
                             onDrag = { change, dragAmount ->
                                 if (dragMode == CropDragMode.NONE) return@detectDragGestures
                                 change.consume()
-                                val w = size.width.toFloat().coerceAtLeast(1f)
-                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                val padPx = stagePadding.toPx()
+                                val w = (size.width - padPx * 2f).coerceAtLeast(1f)
+                                val h = (size.height - padPx * 2f).coerceAtLeast(1f)
                                 val dx = dragAmount.x / w
                                 val dy = dragAmount.y / h
                                 cropState.value = updateCropRect(
@@ -189,7 +205,8 @@ fun BackgroundCropDialog(
                                 )
                             },
                         )
-                    },
+                    }
+                    .padding(stagePadding),
             ) {
                 Image(
                     bitmap = prepared.previewBitmap,
@@ -287,6 +304,7 @@ private fun CropDimensionsLabel(
     Text(
         text = "${outW} × ${outH} px",
         fontSize = 12.sp,
+        fontFamily = FontFamily.Monospace,
         color = c.mutedForeground,
     )
 }
