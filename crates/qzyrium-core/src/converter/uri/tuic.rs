@@ -10,16 +10,9 @@ pub(super) fn parse(ctx: &UrlContext, node: &mut Value) -> Option<()> {
     if let Some(pw) = ctx.url.password() {
         node["password"] = json!(decode_url(pw));
     }
-    if !ctx.param("congestion_control").is_empty() {
-        node["congestion-controller"] = json!(ctx.param("congestion_control"));
-    }
-    if !ctx.param("udp_relay_mode").is_empty() {
-        node["udp-relay-mode"] = json!(ctx.param("udp_relay_mode"));
-    }
-    if ctx.param("disable_sni") == "1"
-        || ctx.param("disable_sni") == "true"
-        || ctx.param("disable-sni") == "true"
-    {
+    ctx.copy_param(node, "congestion_control", "congestion-controller");
+    ctx.copy_param(node, "udp_relay_mode", "udp-relay-mode");
+    if ctx.is_truthy("disable_sni") || ctx.is_truthy("disable-sni") {
         node["disable-sni"] = json!(true);
     }
     apply_alpn(node, ctx.param("alpn"));

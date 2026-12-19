@@ -302,6 +302,22 @@ pub fn redact_diagnostic_text(input: &str) -> String {
     out
 }
 
+fn write_redacted_log_entry<W: Write + std::io::Seek>(
+    zip: &mut ZipWriter<W>,
+    filename: &str,
+    options: SimpleFileOptions,
+    logs: &[LogMessage],
+) -> Result<()> {
+    let txt: String = logs
+        .iter()
+        .map(|l| format!("[{}] [{}] {}", l.time, l.log_type.to_uppercase(), l.payload))
+        .collect::<Vec<_>>()
+        .join("\n");
+    zip.start_file(filename, options)?;
+    zip.write_all(redact_diagnostic_text(&txt).as_bytes())?;
+    Ok(())
+}
+
 pub fn export_diagnostics_zip(
     dest_path: &Path,
     settings: &Value,
@@ -366,23 +382,9 @@ pub fn export_diagnostics_zip(
     zip.start_file("settings-redacted.json", options)?;
     zip.write_all(serde_json::to_string_pretty(&redacted_settings)?.as_bytes())?;
 
-    // 3. mihomo-logs.txt
-    let mihomo_txt: String = mihomo_logs
-        .iter()
-        .map(|l| format!("[{}] [{}] {}", l.time, l.log_type.to_uppercase(), l.payload))
-        .collect::<Vec<_>>()
-        .join("\n");
-    zip.start_file("mihomo-logs.txt", options)?;
-    zip.write_all(redact_diagnostic_text(&mihomo_txt).as_bytes())?;
-
-    // 4. app-logs.txt
-    let app_txt: String = app_logs
-        .iter()
-        .map(|l| format!("[{}] [{}] {}", l.time, l.log_type.to_uppercase(), l.payload))
-        .collect::<Vec<_>>()
-        .join("\n");
-    zip.start_file("app-logs.txt", options)?;
-    zip.write_all(redact_diagnostic_text(&app_txt).as_bytes())?;
+    // 3. mihomo-logs.txt & 4. app-logs.txt
+    write_redacted_log_entry(&mut zip, "mihomo-logs.txt", options, mihomo_logs)?;
+    write_redacted_log_entry(&mut zip, "app-logs.txt", options, app_logs)?;
 
     zip.finish()?;
     Ok(())

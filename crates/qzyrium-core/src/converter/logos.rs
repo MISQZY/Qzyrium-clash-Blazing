@@ -1,17 +1,17 @@
-use crate::atomic::write_atomic;
+use crate::atomic::{sha256_short_16, write_atomic};
+use crate::net::{
+    fetch_external_safe, read_response_capped, validate_external_url, SafeFetchOpts, APP_USER_AGENT,
+};
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose, Engine};
+use reqwest::header::HeaderMap;
 use reqwest::Url;
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Deterministic local cache path for a subscription logo URL (e.g. `<logos_dir>/<sha256_16>.<ext>`).
 pub fn logo_cache_path(url: &str, logos_dir: &Path) -> PathBuf {
-    let mut hasher = Sha256::new();
-    hasher.update(url.as_bytes());
-    let hash = hex::encode(hasher.finalize());
-    let short = &hash[..16];
+    let short = sha256_short_16(url.as_bytes());
     let lower = url.to_ascii_lowercase();
     let ext = if lower.starts_with("data:image/svg") || lower.contains(".svg") {
         "svg"
@@ -108,70 +108,21 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
         decoded
     } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
         let initial_url = Url::parse(trimmed).context("Invalid profile logo URL")?;
-        let mut current_url = initial_url.clone();
-        let mut final_resp = None;
-        for hop in 0..=5 {
-            let addrs =
-                crate::profile_manager::resolve_and_validate_external_url(&current_url, true)
-                    .await?;
-            let mut builder = reqwest::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")));
-            if let Some(host) = current_url.host_str() {
-                if host
-                    .trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_err()
-                {
-                    builder = builder.resolve_to_addrs(host, &addrs);
-                }
-            }
-            let client = builder
-                .build()
-                .context("Failed to create profile logo HTTP client")?;
-            let resp = client.get(current_url.clone()).send().await?;
-            if resp.status().is_redirection() {
-                if hop == 5 {
-                    bail!("Too many redirects while fetching profile logo");
-                }
-                let Some(loc) = resp
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                else {
-                    final_resp = Some(resp);
-                    break;
-                };
-                let next_url = current_url
-                    .join(loc)
-                    .context("Invalid redirect URL in profile logo response")?;
-                if initial_url.scheme() == "https" && next_url.scheme() == "http" {
-                    bail!("Refused insecure HTTPS to HTTP redirect for profile logo");
-                }
-                current_url = next_url;
-                continue;
-            }
-            final_resp = Some(resp);
-            break;
-        }
-        let mut resp = final_resp
-            .context("Missing profile logo HTTP response")?
-            .error_for_status()?;
-        if resp
-            .content_length()
-            .is_some_and(|n| n as usize > MAX_LOGO_BYTES)
-        {
-            bail!("Profile logo size out of bounds");
-        }
-        let mut raw = Vec::new();
-        while let Some(chunk) = resp.chunk().await? {
-            if raw.len().saturating_add(chunk.len()) > MAX_LOGO_BYTES {
-                bail!("Profile logo size out of bounds");
-            }
-            raw.extend_from_slice(&chunk);
-        }
+        let resp = fetch_external_safe(
+            &initial_url,
+            SafeFetchOpts {
+                allow_http: true,
+                max_redirects: 5,
+                timeout: Duration::from_secs(10),
+                proxy_url: None,
+                user_agent: Some(APP_USER_AGENT),
+            },
+            |u| validate_external_url(u, true),
+            |_| HeaderMap::new(),
+        )
+        .await?
+        .error_for_status()?;
+        let raw = read_response_capped(resp, MAX_LOGO_BYTES).await?;
         if raw.is_empty() {
             bail!("Profile logo size out of bounds");
         }

@@ -2,10 +2,10 @@ use super::parser::parse_rule_string_with_id;
 use super::types::VisualRuleItem;
 use super::validator::validate_visual_rule;
 use crate::models::CustomRuleItem;
+use crate::process::run_mihomo_config_test;
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -116,28 +116,9 @@ pub async fn validate_rules_with_mihomo(
             .await
             .context("Failed to write temporary validation config")?;
 
-        let mut cmd = tokio::process::Command::new(mihomo_binary);
-        cmd.kill_on_drop(true);
-        cmd.arg("-t")
-            .arg("-d")
-            .arg(run_dir)
-            .arg("-f")
-            .arg(&temp_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-
-        let child = cmd
-            .spawn()
-            .with_context(|| format!("Failed to spawn Mihomo validator {:?}", mihomo_binary))?;
-        let output = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
-            .await
-            .map_err(|_| anyhow::anyhow!("Mihomo config validation timed out after 15s"))?
-            .context("Failed to wait for Mihomo validation process")?;
+        let output =
+            run_mihomo_config_test(mihomo_binary, run_dir, &temp_path, Duration::from_secs(15))
+                .await?;
 
         if output.status.success() {
             return Ok(rules);

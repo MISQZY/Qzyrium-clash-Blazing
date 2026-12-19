@@ -1,10 +1,11 @@
-use super::http::{apply_mirror, read_response_capped, shared_http_client};
-use crate::atomic::write_atomic;
+use super::http::{apply_mirror, github_json};
+use super::types::{extract_github_asset_sha256, parse_sha256sums_entry};
+use crate::atomic::{verify_sha256, write_atomic_executable};
 use crate::models::CoreVersionInfo;
+use crate::net::{read_response_capped, shared_client};
 use anyhow::{bail, Context, Result};
 use reqwest::Client;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
@@ -97,7 +98,7 @@ pub async fn check_core_release(
     channel: &str,
     mirror: &str,
 ) -> Result<CoreVersionInfo> {
-    let client = shared_http_client()?;
+    let client = shared_client()?;
     let api_url = if channel == "alpha" {
         format!(
             "https://api.github.com/repos/{}/releases/tags/Prerelease-Alpha",
@@ -110,15 +111,7 @@ pub async fn check_core_release(
         )
     };
 
-    let resp = client
-        .get(&api_url)
-        .timeout(Duration::from_secs(15))
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<Value>()
-        .await?;
+    let resp: Value = github_json(client, api_url, Duration::from_secs(15)).await?;
 
     let mut latest = resp["tag_name"]
         .as_str()
@@ -181,36 +174,19 @@ async fn fetch_official_mihomo_sha256(client: &Client, asset_name: &str) -> Resu
         ),
     ];
     for ep in endpoints {
-        let Ok(resp) = client
-            .get(&ep)
-            .timeout(Duration::from_secs(15))
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-        else {
-            continue;
-        };
-        let Ok(release) = resp.error_for_status() else {
-            continue;
-        };
-        let Ok(json) = release.json::<Value>().await else {
+        let Ok(json) = github_json::<Value>(client, ep, Duration::from_secs(15)).await else {
             continue;
         };
         let Some(assets) = json["assets"].as_array() else {
             continue;
         };
         // 1. Check GitHub native asset digest (`sha256:...`)
-        if let Some(asset) = assets
+        if let Some(hash) = assets
             .iter()
             .find(|a| a["name"].as_str() == Some(asset_name))
+            .and_then(extract_github_asset_sha256)
         {
-            if let Some(digest) = asset["digest"].as_str() {
-                if let Some(hash) = digest.strip_prefix("sha256:") {
-                    if hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
-                        return Ok(hash.to_ascii_lowercase());
-                    }
-                }
-            }
+            return Ok(hash);
         }
         // 2. Fallback: fetch checksums.txt directly from official github.com (never via mirror)
         if let Some(cs_url) = assets
@@ -227,17 +203,8 @@ async fn fetch_official_mihomo_sha256(client: &Client, asset_name: &str) -> Resu
                 {
                     if let Ok(r) = r.error_for_status() {
                         if let Ok(text) = r.text().await {
-                            for line in text.lines() {
-                                let mut parts = line.split_whitespace();
-                                if let (Some(hash), Some(file)) = (parts.next(), parts.next()) {
-                                    let file_clean = file.trim_start_matches('*');
-                                    if file_clean == asset_name
-                                        && hash.len() == 64
-                                        && hash.chars().all(|c| c.is_ascii_hexdigit())
-                                    {
-                                        return Ok(hash.to_ascii_lowercase());
-                                    }
-                                }
+                            if let Some(hash) = parse_sha256sums_entry(&text, asset_name) {
+                                return Ok(hash);
                             }
                         }
                     }
@@ -265,7 +232,7 @@ pub async fn download_and_install_core(download_url: &str, dest_binary: &Path) -
         .context("Core download URL does not point to a recognized Mihomo archive")?
         .to_string();
 
-    let client = shared_http_client()?;
+    let client = shared_client()?;
     let expected_sha256 = fetch_official_mihomo_sha256(client, &asset_name).await?;
 
     let resp = client
@@ -276,14 +243,7 @@ pub async fn download_and_install_core(download_url: &str, dest_binary: &Path) -
         .error_for_status()?;
     let bytes = read_response_capped(resp, MAX_CORE_ARCHIVE_BYTES).await?;
 
-    let actual_sha256 = hex::encode(Sha256::digest(&bytes));
-    if actual_sha256 != expected_sha256 {
-        bail!(
-            "Mihomo archive SHA-256 mismatch (expected {}, got {})",
-            expected_sha256,
-            actual_sha256
-        );
-    }
+    verify_sha256(&bytes, &expected_sha256, "Mihomo archive")?;
 
     let dest = dest_binary.to_path_buf();
     let is_zip = asset_name.ends_with(".zip");
@@ -307,15 +267,7 @@ pub async fn download_and_install_core(download_url: &str, dest_binary: &Path) -
                     if bin_bytes.len() > MAX_CORE_BINARY_BYTES {
                         bail!("Mihomo binary inside archive exceeds size limit");
                     }
-                    write_atomic(&dest, &bin_bytes, true)?;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = std::fs::set_permissions(
-                            &dest,
-                            std::fs::Permissions::from_mode(0o755),
-                        );
-                    }
+                    write_atomic_executable(&dest, &bin_bytes, true)?;
                     return Ok(());
                 }
             }
@@ -335,13 +287,7 @@ pub async fn download_and_install_core(download_url: &str, dest_binary: &Path) -
             if bin_bytes.len() > MAX_CORE_BINARY_BYTES {
                 bail!("Decompressed Mihomo binary exceeds size limit");
             }
-            write_atomic(&dest, &bin_bytes, true)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
-            }
-            Ok(())
+            write_atomic_executable(&dest, &bin_bytes, true)
         }
     })
     .await

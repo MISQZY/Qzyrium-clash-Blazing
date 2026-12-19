@@ -133,7 +133,22 @@ pub struct AppUpdateStatus {
     pub notes: String,
 }
 
-#[derive(serde::Deserialize)]
+impl AppUpdateStatus {
+    pub fn up_to_date(current: impl Into<String>) -> Self {
+        let current = current.into();
+        Self {
+            latest_version: current.clone(),
+            current_version: current,
+            update_available: false,
+            release_url: None,
+            installer_url: None,
+            installer_sha256: None,
+            notes: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, serde::Deserialize)]
 pub(super) struct GithubRelease {
     pub tag_name: String,
     pub draft: bool,
@@ -194,4 +209,25 @@ pub(super) fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
         (maj, min, pat)
     };
     parse(a).cmp(&parse(b))
+}
+
+pub(super) fn extract_github_asset_sha256(asset: &Value) -> Option<String> {
+    asset["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|h| crate::atomic::is_valid_sha256_hex(h))
+        .map(|h| h.to_ascii_lowercase())
+}
+
+pub(super) fn parse_sha256sums_entry(text: &str, asset_name: &str) -> Option<String> {
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(hash), Some(file)) = (parts.next(), parts.next()) {
+            let clean = file.trim_start_matches('*').trim_start_matches("./");
+            if clean.eq_ignore_ascii_case(asset_name) && crate::atomic::is_valid_sha256_hex(hash) {
+                return Some(hash.to_ascii_lowercase());
+            }
+        }
+    }
+    None
 }

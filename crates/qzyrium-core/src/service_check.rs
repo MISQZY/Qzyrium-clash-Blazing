@@ -1,7 +1,11 @@
 use crate::api_client::MihomoApiClient;
+use crate::atomic::is_safe_identifier;
+use crate::config_builder::{parse_yaml_to_json, UNTRUSTED_PROFILE_STRIP_KEYS};
 use crate::models::{ProxyIpInfo, ServiceCheckResult, ServiceCheckTarget};
+use crate::net::{build_client, HttpClientOpts};
+use crate::process::hidden_tokio_command;
 use anyhow::{bail, Context, Result};
-use reqwest::{Client, Proxy, Url};
+use reqwest::{Client, Url};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -10,164 +14,28 @@ pub const MAX_SERVICE_CHECK_TARGETS: usize = 32;
 
 pub fn remnawave_geocheck_targets() -> Vec<ServiceCheckTarget> {
     vec![
-        ServiceCheckTarget {
-            id: "netflix".into(),
-            name: "Netflix".into(),
-            url: "https://www.netflix.com/title/70143836".into(),
-            expected: "200".into(),
-            kind: Some("regional".into()),
-            preset: Some("netflix".into()),
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "youtube-premium".into(),
-            name: "YouTube Premium".into(),
-            url: "https://www.youtube.com/premium".into(),
-            expected: "200".into(),
-            kind: Some("regional".into()),
-            preset: Some("youtube-premium".into()),
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "chatgpt".into(),
-            name: "ChatGPT".into(),
-            url: "https://api.openai.com/compliance/cookie_requirements".into(),
-            expected: "200".into(),
-            kind: Some("regional".into()),
-            preset: Some("chatgpt".into()),
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "gemini".into(),
-            name: "Google Gemini".into(),
-            url: "https://gemini.google.com/".into(),
-            expected: "200-399".into(),
-            kind: Some("regional".into()),
-            preset: Some("gemini".into()),
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "claude".into(),
-            name: "Claude".into(),
-            url: "https://claude.ai/login".into(),
-            expected: "200-399".into(),
-            kind: Some("regional".into()),
-            preset: Some("claude".into()),
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "google-search".into(),
-            name: "Google Search".into(),
-            url: "https://www.google.com/search?q=google".into(),
-            expected: "200".into(),
-            kind: Some("regional".into()),
-            preset: Some("google-search".into()),
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "tiktok".into(),
-            name: "TikTok".into(),
-            url: "https://www.tiktok.com/".into(),
-            expected: "200-399".into(),
-            kind: Some("regional".into()),
-            preset: Some("tiktok".into()),
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "spotify".into(),
-            name: "Spotify".into(),
-            url: "https://open.spotify.com/".into(),
-            expected: "200-399".into(),
-            kind: Some("regional".into()),
-            preset: Some("spotify".into()),
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "disney".into(),
-            name: "Disney+".into(),
-            url: "https://www.disneyplus.com/".into(),
-            expected: "200-399".into(),
-            kind: Some("regional".into()),
-            preset: Some("disney".into()),
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "telegram".into(),
-            name: "Telegram".into(),
-            url: "https://web.telegram.org/".into(),
-            expected: "200-399".into(),
-            kind: Some("http".into()),
-            preset: None,
-            content: None,
-        },
+        ServiceCheckTarget::regional("netflix", "Netflix", "https://www.netflix.com/title/70143836", "200"),
+        ServiceCheckTarget::regional("youtube-premium", "YouTube Premium", "https://www.youtube.com/premium", "200"),
+        ServiceCheckTarget::regional("chatgpt", "ChatGPT", "https://api.openai.com/compliance/cookie_requirements", "200"),
+        ServiceCheckTarget::regional("gemini", "Google Gemini", "https://gemini.google.com/", "200-399"),
+        ServiceCheckTarget::regional("claude", "Claude", "https://claude.ai/login", "200-399"),
+        ServiceCheckTarget::regional("google-search", "Google Search", "https://www.google.com/search?q=google", "200"),
+        ServiceCheckTarget::regional("tiktok", "TikTok", "https://www.tiktok.com/", "200-399"),
+        ServiceCheckTarget::regional("spotify", "Spotify", "https://open.spotify.com/", "200-399"),
+        ServiceCheckTarget::regional("disney", "Disney+", "https://www.disneyplus.com/", "200-399"),
+        ServiceCheckTarget::http("telegram", "Telegram", "https://web.telegram.org/", "200-399"),
     ]
 }
 
 pub fn default_service_check_targets() -> Vec<ServiceCheckTarget> {
     vec![
-        ServiceCheckTarget {
-            id: "cloudflare".into(),
-            name: "Cloudflare".into(),
-            url: "https://cp.cloudflare.com/generate_204".into(),
-            expected: "204".into(),
-            kind: Some("http".into()),
-            preset: None,
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "aws".into(),
-            name: "AWS".into(),
-            url: "https://aws.amazon.com/".into(),
-            expected: "200-399".into(),
-            kind: Some("http".into()),
-            preset: None,
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "discord".into(),
-            name: "Discord".into(),
-            url: "https://discord.com/api/v10/gateway".into(),
-            expected: "200".into(),
-            kind: Some("http".into()),
-            preset: None,
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "youtube".into(),
-            name: "YouTube".into(),
-            url: "https://www.youtube.com/".into(),
-            expected: "200-399".into(),
-            kind: Some("http".into()),
-            preset: None,
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "google".into(),
-            name: "Google".into(),
-            url: "https://www.gstatic.com/generate_204".into(),
-            expected: "204".into(),
-            kind: Some("http".into()),
-            preset: None,
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "github".into(),
-            name: "GitHub".into(),
-            url: "https://github.com/".into(),
-            expected: "200".into(),
-            kind: Some("http".into()),
-            preset: None,
-            content: None,
-        },
-        ServiceCheckTarget {
-            id: "telegram".into(),
-            name: "Telegram".into(),
-            url: "https://web.telegram.org/".into(),
-            expected: "200-399".into(),
-            kind: Some("http".into()),
-            preset: None,
-            content: None,
-        },
+        ServiceCheckTarget::http("cloudflare", "Cloudflare", "https://cp.cloudflare.com/generate_204", "204"),
+        ServiceCheckTarget::http("aws", "AWS", "https://aws.amazon.com/", "200-399"),
+        ServiceCheckTarget::http("discord", "Discord", "https://discord.com/api/v10/gateway", "200"),
+        ServiceCheckTarget::http("youtube", "YouTube", "https://www.youtube.com/", "200-399"),
+        ServiceCheckTarget::http("google", "Google", "https://www.gstatic.com/generate_204", "204"),
+        ServiceCheckTarget::http("github", "GitHub", "https://github.com/", "200"),
+        ServiceCheckTarget::http("telegram", "Telegram", "https://web.telegram.org/", "200-399"),
     ]
 }
 
@@ -210,11 +78,7 @@ pub fn validate_service_check_targets(targets: &[ServiceCheckTarget]) -> Result<
     let mut ids = HashSet::new();
     let mut urls = HashSet::new();
     for t in targets {
-        if t.id.is_empty()
-            || t.id.len() > 128
-            || !t.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            || !ids.insert(t.id.clone())
-        {
+        if !is_safe_identifier(&t.id) || !ids.insert(t.id.clone()) {
             bail!("Invalid or duplicate service id: {}", t.id);
         }
         if t.name.trim().is_empty() || t.name.len() > 80 {
@@ -307,6 +171,23 @@ pub async fn fetch_proxy_ip_info(client: &Client) -> Option<ProxyIpInfo> {
     })
 }
 
+async fn restore_routing(
+    api: MihomoApiClient,
+    prev_global_now: Option<String>,
+    prev_mode: Option<String>,
+) {
+    if let Some(prev_now) = prev_global_now {
+        if !prev_now.is_empty() {
+            let _ = api.select_proxy("GLOBAL", &prev_now).await;
+        }
+    }
+    if let Some(pm) = prev_mode {
+        if pm != "global" {
+            let _ = api.patch_configs(serde_json::json!({ "mode": pm })).await;
+        }
+    }
+}
+
 struct RoutingRestoreGuard {
     api: MihomoApiClient,
     prev_global_now: Option<String>,
@@ -320,19 +201,12 @@ impl RoutingRestoreGuard {
             return;
         }
         self.active = false;
-        if let Some(ref prev_now) = self.prev_global_now {
-            if !prev_now.is_empty() {
-                let _ = self.api.select_proxy("GLOBAL", prev_now).await;
-            }
-        }
-        if let Some(ref pm) = self.prev_mode {
-            if pm != "global" {
-                let _ = self
-                    .api
-                    .patch_configs(serde_json::json!({ "mode": pm }))
-                    .await;
-            }
-        }
+        restore_routing(
+            self.api.clone(),
+            self.prev_global_now.take(),
+            self.prev_mode.take(),
+        )
+        .await;
     }
 }
 
@@ -346,24 +220,64 @@ impl Drop for RoutingRestoreGuard {
         let prev_now = self.prev_global_now.take();
         let prev_mode = self.prev_mode.take();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                if let Some(now) = prev_now {
-                    if !now.is_empty() {
-                        let _ = api.select_proxy("GLOBAL", &now).await;
-                    }
-                }
-                if let Some(pm) = prev_mode {
-                    if pm != "global" {
-                        let _ = api.patch_configs(serde_json::json!({ "mode": pm })).await;
-                    }
-                }
-            });
+            handle.spawn(restore_routing(api, prev_now, prev_mode));
         }
     }
 }
 
 const MAX_CHECK_BODY_BYTES: usize = 512 * 1024;
 const CHECK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+async fn run_checks_via_proxy(
+    port: u16,
+    targets: &[ServiceCheckTarget],
+) -> Result<(Option<ProxyIpInfo>, Vec<ServiceCheckResult>)> {
+    let proxy_url = format!("http://127.0.0.1:{}", port);
+    let client = build_client(HttpClientOpts {
+        user_agent: Some(CHECK_USER_AGENT),
+        timeout: Some(Duration::from_secs(8)),
+        proxy_url: Some(&proxy_url),
+        ..Default::default()
+    })
+    .context("Failed to initialize proxied HTTP client")?;
+    let no_redirect_client = build_client(HttpClientOpts {
+        user_agent: Some(CHECK_USER_AGENT),
+        timeout: Some(Duration::from_secs(8)),
+        proxy_url: Some(&proxy_url),
+        follow_redirects: false,
+        ..Default::default()
+    })
+    .unwrap_or_else(|_| client.clone());
+
+    let ip_info = fetch_proxy_ip_info(&client).await;
+    let region_hint = ip_info.as_ref().and_then(|i| i.country_code.clone());
+
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+    let mut handles = Vec::with_capacity(targets.len());
+    for target in targets {
+        let cli = if target.kind.as_deref().unwrap_or("http") == "http" {
+            no_redirect_client.clone()
+        } else {
+            client.clone()
+        };
+        let follow_cli = client.clone();
+        let t = target.clone();
+        let reg = region_hint.clone();
+        let permit_sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = permit_sem.acquire().await;
+            check_single_target(&cli, &follow_cli, &t, reg).await
+        }));
+    }
+
+    let mut results = Vec::with_capacity(targets.len());
+    for h in handles {
+        if let Ok(r) = h.await {
+            results.push(r);
+        }
+    }
+    Ok((ip_info, results))
+}
 
 /// Run service checks targeting a SPECIFIC Mihomo node.
 /// Serialized via mutex and protected by a cancel-safe RAII guard so concurrent checks
@@ -380,26 +294,6 @@ pub async fn run_service_checks_for_node(
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await;
-
-    let proxy_url = format!("http://127.0.0.1:{}", mixed_port);
-    let Ok(proxy) = Proxy::all(&proxy_url) else {
-        return (None, unreachable_results(targets, "Invalid local proxy URL"));
-    };
-    let Ok(client) = Client::builder()
-        .proxy(proxy.clone())
-        .timeout(Duration::from_secs(8))
-        .user_agent(CHECK_USER_AGENT)
-        .build()
-    else {
-        return (None, unreachable_results(targets, "Failed to initialize proxied HTTP client"));
-    };
-    let no_redirect_client = Client::builder()
-        .proxy(proxy)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(8))
-        .user_agent(CHECK_USER_AGENT)
-        .build()
-        .unwrap_or_else(|_| client.clone());
 
     // Capture current mode & GLOBAL selection so we can route strictly through `node_name` and restore cleanly
     let prev_configs = api.get_configs().await.ok();
@@ -443,36 +337,12 @@ pub async fn run_service_checks_for_node(
         active: switched_global,
     };
 
-    let ip_info = fetch_proxy_ip_info(&client).await;
-    let region_hint = ip_info.as_ref().and_then(|i| i.country_code.clone());
-
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-    let mut handles = Vec::with_capacity(targets.len());
-    for target in targets {
-        let cli = if target.kind.as_deref().unwrap_or("http") == "http" {
-            no_redirect_client.clone()
-        } else {
-            client.clone()
-        };
-        let follow_cli = client.clone();
-        let t = target.clone();
-        let reg = region_hint.clone();
-        let permit_sem = sem.clone();
-        handles.push(tokio::spawn(async move {
-            let _permit = permit_sem.acquire().await;
-            check_single_target(&cli, &follow_cli, &t, reg).await
-        }));
-    }
-
-    let mut results = Vec::with_capacity(targets.len());
-    for h in handles {
-        if let Ok(r) = h.await {
-            results.push(r);
-        }
-    }
-
+    let outcome = run_checks_via_proxy(mixed_port, targets).await;
     restore_guard.restore_now().await;
-    (ip_info, results)
+    match outcome {
+        Ok(res) => res,
+        Err(err) => (None, unreachable_results(targets, &err.to_string())),
+    }
 }
 
 /// Spawn an ephemeral, isolated Mihomo instance bound ONLY to an unused loopback port
@@ -489,8 +359,7 @@ pub async fn run_service_checks_isolated(
     if !mihomo_binary.exists() {
         bail!("Mihomo binary not found for isolated service check");
     }
-    let cleaned_yaml = profile_yaml.strip_prefix('\u{feff}').unwrap_or(profile_yaml);
-    let mut doc: Value = crate::config_builder::parse_yaml_to_json(cleaned_yaml)
+    let mut doc: Value = parse_yaml_to_json(profile_yaml)
         .context("Invalid active profile YAML for isolated service check")?;
     let Some(map) = doc.as_object_mut() else {
         bail!("Profile YAML must be a mapping");
@@ -504,27 +373,11 @@ pub async fn run_service_checks_isolated(
     };
 
     // Strip all live ports, controllers, DNS listeners, profile cache, and TUN from the isolated instance
-    for key in [
-        "port",
-        "socks-port",
-        "redir-port",
-        "tproxy-port",
-        "mixed-port",
-        "external-controller",
-        "external-controller-tls",
-        "external-controller-unix",
-        "external-controller-pipe",
-        "external-controller-cors",
-        "external-ui",
-        "external-ui-url",
-        "external-ui-name",
-        "bind-address",
-        "tun",
-        "listeners",
-        "tunnels",
-        "dns",
-        "profile",
-    ] {
+    for key in UNTRUSTED_PROFILE_STRIP_KEYS
+        .iter()
+        .copied()
+        .chain(["mixed-port", "tun", "dns", "profile"])
+    {
         map.remove(key);
     }
     map.insert("mode".to_string(), serde_json::json!("rule"));
@@ -552,7 +405,7 @@ pub async fn run_service_checks_isolated(
         .context("Failed to create temp config for isolated service check")?;
     std::io::Write::write_all(&mut tmp, isolated_yaml.as_bytes())?;
 
-    let mut cmd = tokio::process::Command::new(mihomo_binary);
+    let mut cmd = hidden_tokio_command(mihomo_binary);
     cmd.kill_on_drop(true)
         .arg("-d")
         .arg(run_dir)
@@ -560,11 +413,6 @@ pub async fn run_service_checks_isolated(
         .arg(tmp.path())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
 
     let mut child = cmd
         .spawn()
@@ -589,54 +437,12 @@ pub async fn run_service_checks_isolated(
         bail!("Timed out waiting for isolated service-check proxy listener");
     }
 
-    let proxy_url = format!("http://127.0.0.1:{}", free_port);
-    let proxy = Proxy::all(&proxy_url).context("Invalid isolated proxy URL")?;
-    let client = Client::builder()
-        .proxy(proxy.clone())
-        .timeout(Duration::from_secs(8))
-        .user_agent(CHECK_USER_AGENT)
-        .build()
-        .context("Failed to create isolated check HTTP client")?;
-    let no_redirect_client = Client::builder()
-        .proxy(proxy)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(8))
-        .user_agent(CHECK_USER_AGENT)
-        .build()
-        .unwrap_or_else(|_| client.clone());
-
-    let ip_info = fetch_proxy_ip_info(&client).await;
-    let region_hint = ip_info.as_ref().and_then(|i| i.country_code.clone());
-
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
-    let mut handles = Vec::with_capacity(targets.len());
-    for target in targets {
-        let cli = if target.kind.as_deref().unwrap_or("http") == "http" {
-            no_redirect_client.clone()
-        } else {
-            client.clone()
-        };
-        let follow_cli = client.clone();
-        let t = target.clone();
-        let reg = region_hint.clone();
-        let permit_sem = sem.clone();
-        handles.push(tokio::spawn(async move {
-            let _permit = permit_sem.acquire().await;
-            check_single_target(&cli, &follow_cli, &t, reg).await
-        }));
-    }
-
-    let mut results = Vec::with_capacity(targets.len());
-    for h in handles {
-        if let Ok(r) = h.await {
-            results.push(r);
-        }
-    }
+    let outcome = run_checks_via_proxy(free_port, targets).await;
 
     let _ = child.kill().await;
     let _ = child.wait().await;
     drop(tmp);
-    Ok((ip_info, results))
+    outcome
 }
 
 fn unreachable_results(targets: &[ServiceCheckTarget], reason: &str) -> Vec<ServiceCheckResult> {

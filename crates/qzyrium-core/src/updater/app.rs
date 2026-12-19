@@ -1,16 +1,17 @@
-use super::http::{
-    build_http_client, build_http_client_with_pool, github_json, read_response_capped,
-    read_response_capped_with_progress, shared_http_client,
-};
+use super::http::github_json;
 use super::types::{
-    compare_semver, select_latest_release_for_target, stable_release_for_target, AppReleaseTarget,
-    AppUpdateStatus, GithubRelease, APP_REPO,
+    compare_semver, extract_github_asset_sha256, parse_sha256sums_entry,
+    select_latest_release_for_target, stable_release_for_target, AppReleaseTarget, AppUpdateStatus,
+    GithubRelease, APP_REPO,
 };
-use crate::atomic::write_atomic;
+use crate::atomic::{is_valid_sha256_hex, verify_sha256, write_atomic_executable};
+use crate::net::{
+    build_client, read_response_capped, read_response_capped_with_progress, shared_client,
+    with_proxy_fallback, HttpClientOpts,
+};
 use anyhow::{bail, Context, Result};
 use reqwest::Client;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -78,22 +79,6 @@ pub(super) fn parse_expanded_assets(html: &str, repo: &str, tag: &str) -> Vec<Va
     assets
 }
 
-pub(super) fn parse_sha256sums_entry(text: &str, asset_name: &str) -> Option<String> {
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        if let (Some(hash), Some(file)) = (parts.next(), parts.next()) {
-            let clean = file.trim_start_matches('*').trim_start_matches("./");
-            if clean.eq_ignore_ascii_case(asset_name)
-                && hash.len() == 64
-                && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            {
-                return Some(hash.to_ascii_lowercase());
-            }
-        }
-    }
-    None
-}
-
 async fn fetch_releases_via_api(
     client: &Client,
     repo: &str,
@@ -139,14 +124,8 @@ async fn fetch_release_via_atom(
     let Some((best, _)) = select_latest_release_for_target(&candidates, target) else {
         return Ok(None);
     };
-    let mut release = GithubRelease {
-        tag_name: best.tag_name.clone(),
-        draft: false,
-        prerelease: false,
-        html_url: best.html_url.clone(),
-        body: best.body.clone(),
-        assets: Vec::new(),
-    };
+    let mut release = best.clone();
+    release.assets.clear();
     let expanded_url = format!(
         "https://github.com/{repo}/releases/expanded_assets/{}",
         urlencoding::encode(&release.tag_name)
@@ -175,21 +154,11 @@ async fn check_app_update_with_client(
     repo: &str,
     target: AppReleaseTarget,
     current: &str,
+    preferred_abis: &[&str],
 ) -> Result<AppUpdateStatus> {
     let selected = match fetch_releases_via_api(client, repo, target).await {
-        Ok(matching) => select_latest_release_for_target(&matching, target).map(|(r, v)| {
-            (
-                GithubRelease {
-                    tag_name: r.tag_name.clone(),
-                    draft: r.draft,
-                    prerelease: r.prerelease,
-                    html_url: r.html_url.clone(),
-                    body: r.body.clone(),
-                    assets: r.assets.clone(),
-                },
-                v.to_string(),
-            )
-        }),
+        Ok(matching) => select_latest_release_for_target(&matching, target)
+            .map(|(r, v)| (r.clone(), v.to_string())),
         Err(api_err) => {
             tracing::warn!(
                 "GitHub REST API release check failed ({api_err}); falling back to releases.atom"
@@ -208,28 +177,21 @@ async fn check_app_update_with_client(
     };
 
     let Some((release, latest)) = selected else {
-        return Ok(AppUpdateStatus {
-            current_version: current.to_string(),
-            latest_version: current.to_string(),
-            update_available: false,
-            release_url: None,
-            installer_url: None,
-            installer_sha256: None,
-            notes: String::new(),
-        });
+        return Ok(AppUpdateStatus::up_to_date(current));
     };
 
     let update_available = compare_semver(&latest, current) == std::cmp::Ordering::Greater;
 
     let mut installer_url = None;
     let mut installer_sha256 = None;
-    if let Some(asset) = target.pick_installer_asset(&release.assets) {
+    let prefer_portable =
+        cfg!(windows) && std::env::args_os().skip(1).any(|a| a == "--portable");
+    if let Some(asset) =
+        target.pick_installer_asset_with_options(&release.assets, prefer_portable, preferred_abis)
+    {
         let asset_name = asset["name"].as_str().unwrap_or("");
         installer_url = asset["browser_download_url"].as_str().map(String::from);
-        installer_sha256 = asset["digest"]
-            .as_str()
-            .and_then(|d| d.strip_prefix("sha256:"))
-            .map(|h| h.to_ascii_lowercase());
+        installer_sha256 = extract_github_asset_sha256(asset);
 
         // When resolved via releases.atom / expanded_assets, native API `digest` is absent;
         // try verifying against the release's official SHA256SUMS-* file if present.
@@ -282,12 +244,46 @@ async fn check_app_update_with_client(
     })
 }
 
+async fn check_app_update_inner(
+    target: AppReleaseTarget,
+    current_version: &str,
+    preferred_abis: &[String],
+    fallback_proxy: Option<&str>,
+    allow_idle_pool: bool,
+) -> Result<AppUpdateStatus> {
+    let current = current_version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string();
+    let Some(repo) = APP_REPO else {
+        return Ok(AppUpdateStatus::up_to_date(current));
+    };
+    let abis: Vec<&str> = preferred_abis.iter().map(String::as_str).collect();
+    with_proxy_fallback(fallback_proxy, |proxy| {
+        let current = current.clone();
+        let abis = abis.clone();
+        async move {
+            let client = if allow_idle_pool && proxy.is_none() {
+                shared_client()?.clone()
+            } else {
+                build_client(HttpClientOpts {
+                    proxy_url: proxy.as_deref(),
+                    allow_idle_pool,
+                    ..Default::default()
+                })?
+            };
+            check_app_update_with_client(&client, repo, target, &current, &abis).await
+        }
+    })
+    .await
+}
+
 /// Check latest GitHub release for a specific platform target against `current_version`.
 pub async fn check_app_update(
     target: AppReleaseTarget,
     current_version: &str,
 ) -> Result<AppUpdateStatus> {
-    check_app_update_with_proxy(target, current_version, None).await
+    check_app_update_with_options(target, current_version, &[], None).await
 }
 
 /// Check latest GitHub release using a non-pooled ephemeral HTTP client (safe for
@@ -296,23 +292,18 @@ pub async fn check_app_update_isolated(
     target: AppReleaseTarget,
     current_version: &str,
 ) -> Result<AppUpdateStatus> {
-    let current = current_version
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .to_string();
-    let Some(repo) = APP_REPO else {
-        return Ok(AppUpdateStatus {
-            current_version: current.clone(),
-            latest_version: current,
-            update_available: false,
-            release_url: None,
-            installer_url: None,
-            installer_sha256: None,
-            notes: String::new(),
-        });
-    };
-    let client = build_http_client_with_pool(None, false)?;
-    check_app_update_with_client(&client, repo, target, &current).await
+    check_app_update_isolated_with_options(target, current_version, &[], None).await
+}
+
+/// Check latest GitHub release using a non-pooled ephemeral HTTP client with preferred ABIs
+/// and optional proxy fallback (designed for mobile FFI callers).
+pub async fn check_app_update_isolated_with_options(
+    target: AppReleaseTarget,
+    current_version: &str,
+    preferred_abis: &[String],
+    fallback_proxy: Option<&str>,
+) -> Result<AppUpdateStatus> {
+    check_app_update_inner(target, current_version, preferred_abis, fallback_proxy, false).await
 }
 
 /// Check latest GitHub release for a specific platform target, retrying through
@@ -322,36 +313,17 @@ pub async fn check_app_update_with_proxy(
     current_version: &str,
     fallback_proxy: Option<&str>,
 ) -> Result<AppUpdateStatus> {
-    let current = current_version
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .to_string();
-    let Some(repo) = APP_REPO else {
-        return Ok(AppUpdateStatus {
-            current_version: current.clone(),
-            latest_version: current,
-            update_available: false,
-            release_url: None,
-            installer_url: None,
-            installer_sha256: None,
-            notes: String::new(),
-        });
-    };
-    let client = shared_http_client()?;
-    let direct_err = match check_app_update_with_client(client, repo, target, &current).await {
-        Ok(status) => return Ok(status),
-        Err(err) => err,
-    };
-    if let Some(proxy) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(proxied) = build_http_client(Some(proxy)) {
-            if let Ok(status) =
-                check_app_update_with_client(&proxied, repo, target, &current).await
-            {
-                return Ok(status);
-            }
-        }
-    }
-    Err(direct_err)
+    check_app_update_with_options(target, current_version, &[], fallback_proxy).await
+}
+
+/// Check latest GitHub release with preferred ABI selection and optional proxy fallback.
+pub async fn check_app_update_with_options(
+    target: AppReleaseTarget,
+    current_version: &str,
+    preferred_abis: &[String],
+    fallback_proxy: Option<&str>,
+) -> Result<AppUpdateStatus> {
+    check_app_update_inner(target, current_version, preferred_abis, fallback_proxy, true).await
 }
 
 /// Download the platform installer from an official HTTPS GitHub release URL,
@@ -417,7 +389,7 @@ pub async fn download_app_installer_with_progress(
     }
     let expected = expected_sha256
         .map(str::trim)
-        .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .filter(|h| is_valid_sha256_hex(h))
         .context("Refusing to download app installer without a verified SHA-256 checksum")?;
     let filename = parsed
         .path_segments()
@@ -426,60 +398,39 @@ pub async fn download_app_installer_with_progress(
         .context("Unrecognized app installer filename")?
         .to_string();
 
-    let fetch_bytes = |client: Client,
-                       url: String,
-                       progress: Option<std::sync::Arc<dyn Fn(u8) + Send + Sync>>| async move {
-        let resp = client
-            .get(&url)
-            .timeout(Duration::from_secs(180))
-            .send()
-            .await?
-            .error_for_status()?;
-        if let Some(final_host) = resp.url().host_str() {
-            if !is_trusted_app_release_host(final_host) {
-                bail!("App installer redirected to untrusted host: {}", final_host);
-            }
-        }
-        read_response_capped_with_progress(resp, 250 * 1024 * 1024, progress.as_deref()).await
-    };
-
-    let shared = shared_http_client()?.clone();
-    let bytes = match fetch_bytes(shared, download_url.to_string(), on_progress.clone()).await {
-        Ok(b) => b,
-        Err(direct_err) => {
-            if let Some(proxy) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
-                if let Ok(proxied) = build_http_client(Some(proxy)) {
-                    fetch_bytes(proxied, download_url.to_string(), on_progress).await?
-                } else {
-                    return Err(direct_err);
+    let bytes = with_proxy_fallback(fallback_proxy, |proxy| {
+        let url = download_url.to_string();
+        let progress = on_progress.clone();
+        async move {
+            let client = match proxy.as_deref() {
+                Some(p) => build_client(HttpClientOpts {
+                    proxy_url: Some(p),
+                    ..Default::default()
+                })?,
+                None => shared_client()?.clone(),
+            };
+            let resp = client
+                .get(&url)
+                .timeout(Duration::from_secs(180))
+                .send()
+                .await?
+                .error_for_status()?;
+            if let Some(final_host) = resp.url().host_str() {
+                if !is_trusted_app_release_host(final_host) {
+                    bail!("App installer redirected to untrusted host: {}", final_host);
                 }
-            } else {
-                return Err(direct_err);
             }
+            read_response_capped_with_progress(resp, 250 * 1024 * 1024, progress.as_deref()).await
         }
-    };
+    })
+    .await?;
 
-    let actual = hex::encode(Sha256::digest(&bytes));
-    if actual != expected.to_ascii_lowercase() {
-        bail!(
-            "Installer SHA-256 mismatch (expected {}, got {})",
-            expected,
-            actual
-        );
-    }
+    verify_sha256(&bytes, expected, "Installer")?;
 
     let dest = dest_dir.join(filename);
     let dest_clone = dest.clone();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        write_atomic(&dest_clone, &bytes, false)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&dest_clone, std::fs::Permissions::from_mode(0o755));
-        }
-        Ok(())
-    })
-    .await
-    .context("Installer save task panicked")??;
+    tokio::task::spawn_blocking(move || write_atomic_executable(&dest_clone, &bytes, false))
+        .await
+        .context("Installer save task panicked")??;
     Ok(dest)
 }

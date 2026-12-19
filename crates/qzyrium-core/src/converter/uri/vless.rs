@@ -1,4 +1,4 @@
-use super::common::{apply_alpn, apply_fingerprint, apply_transport, UrlContext};
+use super::common::{apply_ctx_transport_and_fp, UrlContext};
 use serde_json::{json, Value};
 
 pub(super) fn parse(ctx: &UrlContext, node: &mut Value) -> Option<()> {
@@ -6,23 +6,12 @@ pub(super) fn parse(ctx: &UrlContext, node: &mut Value) -> Option<()> {
         return None;
     }
     node["uuid"] = json!(ctx.user);
-    if !ctx.param("flow").is_empty() {
-        node["flow"] = json!(ctx.param("flow"));
-    }
+    ctx.copy_param(node, "flow", "flow");
     let pkt_enc = ctx.first_non_empty(&["packetEncoding", "packet-encoding"]);
     if !pkt_enc.is_empty() {
         node["packet-encoding"] = json!(pkt_enc);
     }
-    let network = ctx.param("type").to_ascii_lowercase();
-    apply_transport(
-        node,
-        &network,
-        ctx.param("path"),
-        ctx.param("host"),
-        ctx.param("serviceName"),
-    );
-    apply_fingerprint(node, ctx.param("fp"));
-    apply_alpn(node, ctx.param("alpn"));
+    apply_ctx_transport_and_fp(node, ctx);
 
     let sec = ctx.param("security").to_ascii_lowercase();
     let tls_param = ctx.param("tls").to_ascii_lowercase();

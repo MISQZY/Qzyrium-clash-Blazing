@@ -4,13 +4,17 @@ use crate::converter::{
     parse_metadata, SubscriptionMetadata,
 };
 use crate::models::{AddProfileDto, CustomRuleItem, ProfileItem};
-use crate::settings::{subscription_user_agent, DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS};
+use crate::net::{
+    fetch_external_safe, read_response_capped, validate_external_url, SafeFetchOpts,
+};
+use crate::settings::{
+    generate_controller_secret, subscription_user_agent, DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS,
+};
 use anyhow::{bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, USER_AGENT};
-use reqwest::{Client, Proxy, Url};
+use reqwest::Url;
 use std::collections::HashSet;
 use std::fs;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -498,20 +502,14 @@ impl ProfileManager {
                 .clamp(5, 300),
         );
 
-        let mut builder = Client::builder()
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none());
-        if opts.update_via_proxy {
+        let proxy_url = if opts.update_via_proxy {
             let Some(port) = opts.proxy_port else {
                 bail!("Proxy update requested but local proxy port is unavailable");
             };
-            let proxy_url = format!("http://127.0.0.1:{}", port);
-            let proxy = Proxy::all(&proxy_url).context("Invalid local proxy URL")?;
-            builder = builder.proxy(proxy);
+            Some(format!("http://127.0.0.1:{}", port))
         } else {
-            builder = builder.no_proxy();
-        }
-        let client = builder.build().context("Failed to create HTTP client")?;
+            None
+        };
 
         let ua = subscription_user_agent(
             opts.custom_ua
@@ -529,78 +527,41 @@ impl ProfileManager {
             other => other,
         };
 
-        let mut current_url = initial_url.clone();
-        let mut resp = None;
         info!(
             "Fetching remote subscription: {}",
-            sanitize_url_for_log(&current_url)
+            sanitize_url_for_log(&initial_url)
         );
 
-        for hop in 0..=8 {
-            let req_client = if opts.update_via_proxy {
-                client.clone()
-            } else {
-                let addrs = resolve_and_validate_external_url(&current_url, true).await?;
-                let mut hop_builder = Client::builder()
-                    .timeout(timeout)
-                    .redirect(reqwest::redirect::Policy::none())
-                    .no_proxy();
-                if let Some(host) = current_url.host_str() {
-                    if host.trim_matches(['[', ']']).parse::<IpAddr>().is_err() {
-                        hop_builder = hop_builder.resolve_to_addrs(host, &addrs);
+        let resp = fetch_external_safe(
+            &initial_url,
+            SafeFetchOpts {
+                allow_http: true,
+                max_redirects: 8,
+                timeout,
+                proxy_url: proxy_url.as_deref(),
+                user_agent: None,
+            },
+            validate_subscription_url,
+            |current_url| {
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    USER_AGENT,
+                    HeaderValue::from_str(&ua)
+                        .unwrap_or_else(|_| HeaderValue::from_static("clash.meta/qzyrium")),
+                );
+                // Send HWID headers only to the original origin (never leak across cross-origin redirects)
+                if opts.send_hwid && current_url.origin() == initial_url.origin() {
+                    let hwid = compute_hwid_header(url_str, &self.machine_salt);
+                    if let Ok(v) = HeaderValue::from_str(&hwid) {
+                        headers.insert("x-hwid", v);
                     }
+                    headers.insert("x-device-os", HeaderValue::from_static(device_os));
                 }
-                hop_builder
-                    .build()
-                    .context("Failed to create validated HTTP client")?
-            };
-            let mut headers = HeaderMap::new();
-            headers.insert(
-                USER_AGENT,
-                HeaderValue::from_str(&ua)
-                    .unwrap_or_else(|_| HeaderValue::from_static("clash.meta/qzyrium")),
-            );
-            // Send HWID headers only to the original origin (never leak across cross-origin redirects)
-            if opts.send_hwid && current_url.origin() == initial_url.origin() {
-                let hwid = compute_hwid_header(url_str, &self.machine_salt);
-                if let Ok(v) = HeaderValue::from_str(&hwid) {
-                    headers.insert("x-hwid", v);
-                }
-                headers.insert("x-device-os", HeaderValue::from_static(device_os));
-            }
+                headers
+            },
+        )
+        .await?;
 
-            let response = req_client
-                .get(current_url.clone())
-                .headers(headers)
-                .send()
-                .await?;
-            if response.status().is_redirection() {
-                if hop == 8 {
-                    bail!("Too many redirects while fetching subscription");
-                }
-                let Some(loc) = response
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                else {
-                    resp = Some(response);
-                    break;
-                };
-                let next_url = current_url
-                    .join(loc)
-                    .context("Invalid redirect URL in subscription response")?;
-                if initial_url.scheme() == "https" && next_url.scheme() == "http" {
-                    bail!("Refused insecure HTTPS to HTTP redirect");
-                }
-                validate_subscription_url(&next_url)?;
-                current_url = next_url;
-                continue;
-            }
-            resp = Some(response);
-            break;
-        }
-
-        let mut resp = resp.context("Missing HTTP response")?;
         let resp_headers = resp.headers().clone();
         let metadata = parse_metadata(&resp_headers);
 
@@ -616,22 +577,7 @@ impl ProfileManager {
         }
 
         // Stream response with strict 15 MiB ceiling before buffering
-        if let Some(cl) = resp.content_length() {
-            if cl as usize > MAX_SUBSCRIPTION_BYTES {
-                bail!("Subscription response exceeds 15 MiB limit");
-            }
-        }
-        let mut buf = Vec::with_capacity(
-            resp.content_length()
-                .map(|n| (n as usize).min(MAX_SUBSCRIPTION_BYTES))
-                .unwrap_or(64 * 1024),
-        );
-        while let Some(chunk) = resp.chunk().await? {
-            if buf.len().saturating_add(chunk.len()) > MAX_SUBSCRIPTION_BYTES {
-                bail!("Subscription response exceeds 15 MiB limit");
-            }
-            buf.extend_from_slice(&chunk);
-        }
+        let buf = read_response_capped(resp, MAX_SUBSCRIPTION_BYTES).await?;
         let raw_text = String::from_utf8(buf).context("Subscription body is not valid UTF-8")?;
 
         let converted = convert_subscription(&raw_text)
@@ -663,115 +609,9 @@ fn load_or_create_device_seed(data_dir: &Path) -> String {
             return trimmed.to_string();
         }
     }
-    let generated = format!(
-        "{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
+    let generated = generate_controller_secret();
     let _ = write_atomic(&seed_path, generated.as_bytes(), false);
     generated
-}
-
-pub(crate) fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            let is_cgnat = a == 100 && (64..=127).contains(&b);
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || is_cgnat
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ip(IpAddr::V4(mapped));
-            }
-            let segs = v6.segments();
-            // IPv4-compatible IPv6 (::a.b.c.d)
-            if segs[0..6] == [0, 0, 0, 0, 0, 0] && (segs[6] != 0 || segs[7] > 1) {
-                let v4 = std::net::Ipv4Addr::new(
-                    (segs[6] >> 8) as u8,
-                    (segs[6] & 0xff) as u8,
-                    (segs[7] >> 8) as u8,
-                    (segs[7] & 0xff) as u8,
-                );
-                return is_blocked_ip(IpAddr::V4(v4));
-            }
-            let seg0 = segs[0];
-            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            let is_ula = (seg0 & 0xfe00) == 0xfc00;
-            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_link_local || is_ula
-        }
-    }
-}
-
-pub(crate) fn validate_external_url(url: &Url, allow_http: bool) -> Result<()> {
-    let scheme_ok = if allow_http {
-        matches!(url.scheme(), "http" | "https")
-    } else {
-        url.scheme() == "https"
-    };
-    if !scheme_ok {
-        bail!(
-            "URL must use {}",
-            if allow_http { "http or https" } else { "https" }
-        );
-    }
-    let Some(host) = url.host_str() else {
-        bail!("URL is missing hostname");
-    };
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
-    if h.is_empty()
-        || h == "localhost"
-        || h.ends_with(".localhost")
-        || h.ends_with(".local")
-        || h == "ip6-localhost"
-        || h == "ip6-loopback"
-    {
-        bail!("Localhost URLs are blocked");
-    }
-    if let Ok(ip) = h.trim_matches(['[', ']']).parse::<IpAddr>() {
-        if is_blocked_ip(ip) {
-            bail!("Loopback, private, or link-local IP URLs are blocked");
-        }
-    }
-    Ok(())
-}
-
-pub(crate) async fn resolve_and_validate_external_url(
-    url: &Url,
-    allow_http: bool,
-) -> Result<Vec<std::net::SocketAddr>> {
-    validate_external_url(url, allow_http)?;
-    let host = url.host_str().context("URL is missing hostname")?;
-    let port = url.port_or_known_default().unwrap_or(443);
-    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        if is_blocked_ip(ip) {
-            bail!("Loopback, private, or link-local IP URLs are blocked");
-        }
-        return Ok(vec![std::net::SocketAddr::new(ip, port)]);
-    }
-    let clean_host = host.trim_end_matches('.');
-    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((clean_host, port))
-        .await
-        .with_context(|| format!("DNS lookup failed for {}", clean_host))?
-        .collect();
-    if resolved.is_empty() {
-        bail!("DNS lookup returned no addresses for {}", clean_host);
-    }
-    for addr in &resolved {
-        if is_blocked_ip(addr.ip()) {
-            bail!(
-                "Resolved IP {} for {} is blocked (loopback/private/link-local)",
-                addr.ip(),
-                clean_host
-            );
-        }
-    }
-    Ok(resolved)
 }
 
 fn validate_subscription_url(url: &Url) -> Result<()> {

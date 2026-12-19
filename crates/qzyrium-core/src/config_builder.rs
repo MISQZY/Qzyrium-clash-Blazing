@@ -3,7 +3,7 @@ use crate::rule_editor::resolve_effective_rules_with_ids;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value as Json};
 
-const UNTRUSTED_PROFILE_STRIP_KEYS: &[&str] = &[
+pub(crate) const UNTRUSTED_PROFILE_STRIP_KEYS: &[&str] = &[
     "external-controller",
     "external-controller-tls",
     "external-controller-unix",
@@ -47,6 +47,61 @@ const ALLOWED_KERNEL_RESOURCE_KEYS: &[&str] = &[
     "proxy-providers",
     "rule-providers",
 ];
+
+fn default_sniffer_config() -> Json {
+    json!({
+        "enable": true,
+        "parse-pure-ip": true,
+        "override-destination": true,
+        "skip-domain": ["Mijia Cloud", "dlg.io.mi.com", "+.apple.com"],
+        "sniff": {
+            "HTTP": { "ports": [80, "8080-8880"], "override-destination": true },
+            "TLS": { "ports": [443, 8443] },
+            "QUIC": { "ports": [443, 8443] }
+        }
+    })
+}
+
+fn rewrite_github_mirror_url(url: &str, mirror_prefix: &str) -> Option<String> {
+    if (url.starts_with("https://raw.githubusercontent.com/")
+        || url.starts_with("https://github.com/"))
+        && !url.starts_with(mirror_prefix)
+    {
+        Some(format!("{}{}", mirror_prefix, url))
+    } else {
+        None
+    }
+}
+
+fn merge_non_null_fields<'a>(
+    target: &mut serde_json::Map<String, Json>,
+    source: &'a serde_json::Map<String, Json>,
+    mut map_key: impl FnMut(&'a str) -> Option<&'a str>,
+) {
+    for (k, v) in source {
+        if !v.is_null() {
+            if let Some(dst_key) = map_key(k.as_str()) {
+                target.insert(dst_key.to_string(), v.clone());
+            }
+        }
+    }
+}
+
+fn strip_unsafe_dns_listen(dns_map: &mut serde_json::Map<String, Json>, strip_port_53: bool) {
+    let unsafe_listen = dns_map
+        .get("listen")
+        .and_then(|v| v.as_str())
+        .is_some_and(|l| {
+            let t = l.trim();
+            t.starts_with("0.0.0.0:")
+                || t.starts_with("[::]:")
+                || t.starts_with(':')
+                || (strip_port_53 && t.ends_with(":53"))
+        });
+    if unsafe_listen {
+        dns_map.remove("listen");
+    }
+}
 
 /// Parse YAML into `serde_json::Value` after stripping UTF-8 BOM, expanding YAML
 /// merge keys (`<<: *anchor`), and converting non-string mapping keys to strings.
@@ -142,11 +197,10 @@ impl ActiveConfigBuilder {
     }
 
     fn parse_profile(profile_yaml: &str) -> Result<Json> {
-        let cleaned = profile_yaml.strip_prefix('\u{feff}').unwrap_or(profile_yaml);
-        if cleaned.trim().is_empty() {
+        if profile_yaml.trim_start_matches('\u{feff}').trim().is_empty() {
             bail!("Profile YAML is empty");
         }
-        let doc = parse_yaml_to_json(cleaned).context("Invalid profile YAML")?;
+        let doc = parse_yaml_to_json(profile_yaml).context("Invalid profile YAML")?;
         if !doc.is_object() {
             bail!("Profile YAML must be a mapping");
         }
@@ -276,11 +330,9 @@ impl ActiveConfigBuilder {
             .and_then(|v| v.as_bool());
         if let Some(opts) = kernel.get("options").and_then(|v| v.as_object()) {
             if let Some(doc_map) = doc.as_object_mut() {
-                for (k, v) in opts {
-                    if !v.is_null() && !BLOCKED_KERNEL_OPTION_KEYS.contains(&k.as_str()) {
-                        doc_map.insert(k.clone(), v.clone());
-                    }
-                }
+                merge_non_null_fields(doc_map, opts, |k| {
+                    (!BLOCKED_KERNEL_OPTION_KEYS.contains(&k)).then_some(k)
+                });
             }
         }
 
@@ -434,11 +486,9 @@ impl ActiveConfigBuilder {
         // Apply Resources section override if present (strict allowlist so security fields cannot be overridden)
         if let Some(res_obj) = kernel.get("resources").and_then(|v| v.as_object()) {
             if let Some(doc_map) = doc.as_object_mut() {
-                for (k, v) in res_obj {
-                    if !v.is_null() && ALLOWED_KERNEL_RESOURCE_KEYS.contains(&k.as_str()) {
-                        doc_map.insert(k.clone(), v.clone());
-                    }
-                }
+                merge_non_null_fields(doc_map, res_obj, |k| {
+                    ALLOWED_KERNEL_RESOURCE_KEYS.contains(&k).then_some(k)
+                });
             }
         }
 
@@ -455,26 +505,23 @@ impl ActiveConfigBuilder {
             for section in ["rule-providers", "proxy-providers"] {
                 if let Some(providers) = doc.get_mut(section).and_then(|v| v.as_object_mut()) {
                     for (_name, provider) in providers.iter_mut() {
-                        if let Some(url) = provider.get("url").and_then(|u| u.as_str()) {
-                            if (url.starts_with("https://raw.githubusercontent.com/")
-                                || url.starts_with("https://github.com/"))
-                                && !url.starts_with(&mirror_prefix)
-                            {
-                                provider["url"] = json!(format!("{}{}", mirror_prefix, url));
-                            }
+                        if let Some(rewritten) = provider
+                            .get("url")
+                            .and_then(|u| u.as_str())
+                            .and_then(|u| rewrite_github_mirror_url(u, &mirror_prefix))
+                        {
+                            provider["url"] = json!(rewritten);
                         }
                     }
                 }
             }
             if let Some(geox) = doc.get_mut("geox-url").and_then(|v| v.as_object_mut()) {
                 for (_key, val) in geox.iter_mut() {
-                    if let Some(url) = val.as_str() {
-                        if (url.starts_with("https://raw.githubusercontent.com/")
-                            || url.starts_with("https://github.com/"))
-                            && !url.starts_with(&mirror_prefix)
-                        {
-                            *val = json!(format!("{}{}", mirror_prefix, url));
-                        }
+                    if let Some(rewritten) = val
+                        .as_str()
+                        .and_then(|u| rewrite_github_mirror_url(u, &mirror_prefix))
+                    {
+                        *val = json!(rewritten);
                     }
                 }
             }
@@ -487,11 +534,7 @@ impl ActiveConfigBuilder {
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
-            for (k, v) in sniffer_obj {
-                if !v.is_null() {
-                    merged.insert(k.clone(), v.clone());
-                }
-            }
+            merge_non_null_fields(&mut merged, sniffer_obj, Some);
             doc["sniffer"] = Json::Object(merged);
         }
 
@@ -503,16 +546,13 @@ impl ActiveConfigBuilder {
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
-            for (k, v) in dns_obj {
-                if !v.is_null() {
-                    let target_key = if k == "enhancedMode" {
-                        "enhanced-mode".to_string()
-                    } else {
-                        k.clone()
-                    };
-                    merged.insert(target_key, v.clone());
-                }
-            }
+            merge_non_null_fields(&mut merged, dns_obj, |k| {
+                Some(if k == "enhancedMode" {
+                    "enhanced-mode"
+                } else {
+                    k
+                })
+            });
             doc["dns"] = Json::Object(merged);
         }
 
@@ -543,11 +583,7 @@ impl ActiveConfigBuilder {
             tun_map.remove("route-exclude-address");
             // Merge advanced tun.options first
             if let Some(opts) = tun.get("options").and_then(|v| v.as_object()) {
-                for (k, v) in opts {
-                    if !v.is_null() {
-                        tun_map.insert(k.clone(), v.clone());
-                    }
-                }
+                merge_non_null_fields(&mut tun_map, opts, Some);
             }
             tun_map.insert("enable".to_string(), json!(true));
             tun_map.insert(
@@ -588,13 +624,7 @@ impl ActiveConfigBuilder {
                     .cloned()
                     .unwrap_or_default();
                 // Prevent untrusted profile DNS from opening wildcard listener or bypassing fake-ip
-                if dns_map
-                    .get("listen")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|l| l.starts_with("0.0.0.0:") || l.starts_with("[::]:") || l.starts_with(":"))
-                {
-                    dns_map.remove("listen");
-                }
+                strip_unsafe_dns_listen(&mut dns_map, false);
                 if !tun_ipv6 {
                     dns_map.insert("ipv6".to_string(), json!(false));
                 }
@@ -676,17 +706,7 @@ impl ActiveConfigBuilder {
 
             // Ensure sniffer is active in TUN mode if user hasn't explicitly disabled it
             if doc.get("sniffer").is_none() {
-                doc["sniffer"] = json!({
-                    "enable": true,
-                    "parse-pure-ip": true,
-                    "override-destination": true,
-                    "skip-domain": ["Mijia Cloud", "dlg.io.mi.com", "+.apple.com"],
-                    "sniff": {
-                        "HTTP": { "ports": [80, "8080-8880"], "override-destination": true },
-                        "TLS": { "ports": [443, 8443] },
-                        "QUIC": { "ports": [443, 8443] }
-                    }
-                });
+                doc["sniffer"] = default_sniffer_config();
             }
         } else if let Some(tun_map) = doc.get_mut("tun").and_then(|v| v.as_object_mut()) {
             tun_map.insert("enable".to_string(), json!(false));
@@ -701,36 +721,14 @@ impl ActiveConfigBuilder {
             // - enforce `dns.ipv6 = false` when IPv6 is disabled
             if !has_dns_override {
                 if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
-                    let bad_listen = dns_map
-                        .get("listen")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|l| {
-                            let t = l.trim();
-                            t.starts_with("0.0.0.0:")
-                                || t.starts_with("[::]:")
-                                || t.starts_with(':')
-                                || t.ends_with(":53")
-                        });
-                    if bad_listen {
-                        dns_map.remove("listen");
-                    }
+                    strip_unsafe_dns_listen(dns_map, true);
                     if !ipv6 {
                         dns_map.insert("ipv6".to_string(), json!(false));
                     }
                 }
             }
             if doc.get("sniffer").is_none() {
-                doc["sniffer"] = json!({
-                    "enable": true,
-                    "parse-pure-ip": true,
-                    "override-destination": true,
-                    "skip-domain": ["Mijia Cloud", "dlg.io.mi.com", "+.apple.com"],
-                    "sniff": {
-                        "HTTP": { "ports": [80, "8080-8880"], "override-destination": true },
-                        "TLS": { "ports": [443, 8443] },
-                        "QUIC": { "ports": [443, 8443] }
-                    }
-                });
+                doc["sniffer"] = default_sniffer_config();
             }
         }
 

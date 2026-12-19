@@ -66,24 +66,16 @@ pub(super) fn parse_hysteria2(ctx: &UrlContext, node: &mut Value) -> Option<()> 
         .unwrap_or_else(|| ctx.user.clone()));
     if !ctx.param("obfs").is_empty() && ctx.param("obfs") != "none" {
         node["obfs"] = json!(ctx.param("obfs"));
-        if !ctx.param("obfs-password").is_empty() {
-            node["obfs-password"] = json!(ctx.param("obfs-password"));
-        }
+        ctx.copy_param(node, "obfs-password", "obfs-password");
     }
     if !ctx.param("mport").is_empty() {
         node["ports"] = json!(ctx.param("mport"));
     } else if let Some(ref ports) = ctx.extra_ports {
         node["ports"] = json!(ports);
     }
-    if !ctx.param("up").is_empty() {
-        node["up"] = json!(ctx.param("up"));
-    }
-    if !ctx.param("down").is_empty() {
-        node["down"] = json!(ctx.param("down"));
-    }
-    if !ctx.param("pinSHA256").is_empty() {
-        node["fingerprint"] = json!(ctx.param("pinSHA256"));
-    }
+    ctx.copy_param(node, "up", "up");
+    ctx.copy_param(node, "down", "down");
+    ctx.copy_param(node, "pinSHA256", "fingerprint");
     apply_alpn(node, ctx.param("alpn"));
     Some(())
 }
@@ -112,9 +104,7 @@ pub(super) fn parse_hysteria(ctx: &UrlContext, node: &mut Value) -> Option<()> {
     } else {
         ctx.param("protocol")
     });
-    if !ctx.param("obfsParam").is_empty() {
-        node["obfs"] = json!(ctx.param("obfsParam"));
-    }
+    ctx.copy_param(node, "obfsParam", "obfs");
     apply_alpn(node, ctx.param("alpn"));
     Some(())
 }

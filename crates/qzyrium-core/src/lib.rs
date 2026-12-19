@@ -10,6 +10,8 @@ pub mod converter;
 pub mod geo;
 pub mod log_format;
 pub mod models;
+pub mod net;
+pub mod process;
 pub mod profile_manager;
 pub mod rule_editor;
 pub mod service_check;

@@ -66,15 +66,7 @@ pub fn default_app_config_json() -> Value {
             "delayTestUrl": "https://www.gstatic.com/generate_204",
             "delayTestTimeout": 5000,
             "delayTestConcurrency": 6,
-            "serviceCheckTargets": [
-                { "id": "cloudflare", "name": "Cloudflare", "url": "https://cp.cloudflare.com/generate_204", "expected": "204", "kind": "http" },
-                { "id": "aws", "name": "AWS", "url": "https://aws.amazon.com/", "expected": "200-399", "kind": "http" },
-                { "id": "discord", "name": "Discord", "url": "https://discord.com/api/v10/gateway", "expected": "200", "kind": "http" },
-                { "id": "youtube", "name": "YouTube", "url": "https://www.youtube.com/", "expected": "200-399", "kind": "http" },
-                { "id": "google", "name": "Google", "url": "https://www.gstatic.com/generate_204", "expected": "204", "kind": "http" },
-                { "id": "github", "name": "GitHub", "url": "https://github.com/", "expected": "200", "kind": "http" },
-                { "id": "telegram", "name": "Telegram", "url": "https://web.telegram.org/", "expected": "200-399", "kind": "http" }
-            ],
+            "serviceCheckTargets": [],
             "userAgent": "clash.meta/qzyrium",
             "autoUpdateProfiles": false,
             "subscriptionNotifications": true,
@@ -146,6 +138,9 @@ pub fn default_app_config_json() -> Value {
         "activeProfileId": null,
         "selectedGroupProxies": {}
     }"#).expect("invalid default_app_config_json");
+    cfg["general"]["serviceCheckTargets"] =
+        serde_json::to_value(crate::service_check::default_service_check_targets())
+            .expect("valid default_service_check_targets");
     cfg["kernel"]["controllerSecret"] = Value::String(generate_controller_secret());
     cfg
 }
@@ -380,6 +375,14 @@ fn sync_general_invariants(val: &mut Value, patch: Option<&Value>) {
     }
 }
 
+pub fn normalize_settings(val: &Value) -> Result<Value> {
+    let mut base = default_app_config_json();
+    deep_merge(&mut base, val);
+    sync_general_invariants(&mut base, None);
+    validate_settings_value(&base)?;
+    Ok(base)
+}
+
 pub struct SettingService {
     config_path: PathBuf,
     pub(crate) cache: Arc<Mutex<Value>>,
@@ -450,11 +453,7 @@ impl SettingService {
     }
 
     pub(crate) fn normalize(full: &Value) -> Result<Value> {
-        let mut base = default_app_config_json();
-        deep_merge(&mut base, full);
-        sync_general_invariants(&mut base, None);
-        validate_settings_value(&base)?;
-        Ok(base)
+        normalize_settings(full)
     }
 
     pub async fn replace_all(&self, full: Value) -> Result<Value> {

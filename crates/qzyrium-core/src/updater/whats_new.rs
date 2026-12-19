@@ -1,8 +1,9 @@
-use super::http::{github_json, shared_http_client};
+use super::http::github_json;
 use super::types::{
     compare_semver, stable_release_for_target, AppReleaseTarget, GithubRelease, APP_REPO,
 };
 use crate::models::WhatsNewRelease;
+use crate::net::shared_client;
 use anyhow::{Context, Result};
 use reqwest::Client;
 use serde_json::Value;
@@ -84,7 +85,7 @@ pub async fn fetch_whats_new_releases_since(
     let Some(repo) = APP_REPO else {
         return Ok(Vec::new());
     };
-    let client = shared_http_client()?;
+    let client = shared_client()?;
     let base = format!("https://api.github.com/repos/{repo}");
     let current = current_version.trim().trim_start_matches(['v', 'V']);
     let floor = last_seen_version

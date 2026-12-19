@@ -335,7 +335,7 @@ pub struct ConnectionsSnapshot {
     pub connections: Vec<ConnectionItem>,
 }
 
-fn null_to_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+pub(crate) fn null_to_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Default + Deserialize<'de>,
@@ -492,12 +492,38 @@ pub struct ServiceCheckTarget {
     pub name: String,
     pub url: String,
     pub expected: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>, // "http" | "content" | "regional"
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<ServiceCheckContentMatcher>,
+}
+
+impl ServiceCheckTarget {
+    pub fn http(id: &str, name: &str, url: &str, expected: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            url: url.into(),
+            expected: expected.into(),
+            kind: Some("http".into()),
+            preset: None,
+            content: None,
+        }
+    }
+
+    pub fn regional(id: &str, name: &str, url: &str, expected: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            url: url.into(),
+            expected: expected.into(),
+            kind: Some("regional".into()),
+            preset: Some(id.into()),
+            content: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

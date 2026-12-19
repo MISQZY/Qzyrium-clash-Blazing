@@ -1,0 +1,346 @@
+//! Shared HTTP client construction, SSRF-safe DNS-pinned fetching, capped response
+//! streaming, and direct-then-proxy fallback helpers.
+
+use anyhow::{bail, Context, Result};
+use reqwest::header::HeaderMap;
+use reqwest::{Client, Url};
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+pub const APP_USER_AGENT: &str = concat!("Qzyrium-clash/", env!("CARGO_PKG_VERSION"));
+
+#[derive(Debug, Clone)]
+pub struct HttpClientOpts<'a> {
+    pub user_agent: Option<&'a str>,
+    pub timeout: Option<Duration>,
+    pub proxy_url: Option<&'a str>,
+    pub no_proxy: bool,
+    pub follow_redirects: bool,
+    pub allow_idle_pool: bool,
+    pub resolve_override: Option<(&'a str, &'a [SocketAddr])>,
+}
+
+impl Default for HttpClientOpts<'_> {
+    fn default() -> Self {
+        Self {
+            user_agent: Some(APP_USER_AGENT),
+            timeout: None,
+            proxy_url: None,
+            no_proxy: false,
+            follow_redirects: true,
+            allow_idle_pool: true,
+            resolve_override: None,
+        }
+    }
+}
+
+pub fn build_client(opts: HttpClientOpts<'_>) -> Result<Client> {
+    let mut builder = Client::builder();
+    if let Some(ua) = opts.user_agent {
+        builder = builder.user_agent(ua);
+    }
+    if let Some(timeout) = opts.timeout {
+        builder = builder.timeout(timeout);
+    }
+    if !opts.follow_redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    if !opts.allow_idle_pool {
+        builder = builder.pool_max_idle_per_host(0);
+    }
+    if let Some(proxy) = opts.proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        builder = builder.proxy(reqwest::Proxy::all(proxy)?);
+    } else if opts.no_proxy {
+        builder = builder.no_proxy();
+    }
+    if let Some((host, addrs)) = opts.resolve_override {
+        if host.trim_matches(['[', ']']).parse::<IpAddr>().is_err() {
+            builder = builder.resolve_to_addrs(host, addrs);
+        }
+    }
+    Ok(builder.build()?)
+}
+
+pub fn shared_client() -> Result<&'static Client> {
+    static CLIENT: OnceLock<std::result::Result<Client, String>> = OnceLock::new();
+    match CLIENT.get_or_init(|| build_client(HttpClientOpts::default()).map_err(|e| e.to_string())) {
+        Ok(c) => Ok(c),
+        Err(msg) => bail!("Failed to create shared HTTP client: {}", msg),
+    }
+}
+
+fn format_byte_limit(max_bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if max_bytes >= MIB && max_bytes % MIB == 0 {
+        format!("{} MiB", max_bytes / MIB)
+    } else {
+        format!("{} bytes", max_bytes)
+    }
+}
+
+pub async fn read_response_capped(
+    resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    read_response_capped_with_progress(resp, max_bytes, None).await
+}
+
+pub async fn read_response_capped_with_progress(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    on_progress: Option<&(dyn Fn(u8) + Send + Sync)>,
+) -> Result<Vec<u8>> {
+    let total = resp.content_length();
+    if let Some(cl) = total {
+        if cl as usize > max_bytes {
+            bail!("Response exceeds {} size limit", format_byte_limit(max_bytes));
+        }
+    }
+    let mut out = Vec::with_capacity(
+        total
+            .map(|n| (n as usize).min(max_bytes))
+            .unwrap_or(64 * 1024),
+    );
+    let mut last_pct: u8 = u8::MAX;
+    while let Some(chunk) = resp.chunk().await? {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            bail!("Response exceeds {} size limit", format_byte_limit(max_bytes));
+        }
+        out.extend_from_slice(&chunk);
+        if let (Some(cb), Some(total)) = (on_progress, total) {
+            if total > 0 {
+                let pct = ((out.len() as u128 * 100) / total as u128).min(100) as u8;
+                if pct != last_pct {
+                    last_pct = pct;
+                    cb(pct);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn is_blocked_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            let is_cgnat = a == 100 && (64..=127).contains(&b);
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || is_cgnat
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_blocked_ip(IpAddr::V4(mapped));
+            }
+            let segs = v6.segments();
+            // IPv4-compatible IPv6 (::a.b.c.d)
+            if segs[0..6] == [0, 0, 0, 0, 0, 0] && (segs[6] != 0 || segs[7] > 1) {
+                let v4 = Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
+            let seg0 = segs[0];
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || is_link_local
+                || is_ula
+        }
+    }
+}
+
+pub fn validate_external_url(url: &Url, allow_http: bool) -> Result<()> {
+    let scheme_ok = if allow_http {
+        matches!(url.scheme(), "http" | "https")
+    } else {
+        url.scheme() == "https"
+    };
+    if !scheme_ok {
+        bail!(
+            "URL must use {}",
+            if allow_http { "http or https" } else { "https" }
+        );
+    }
+    let Some(host) = url.host_str() else {
+        bail!("URL is missing hostname");
+    };
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h == "ip6-localhost"
+        || h == "ip6-loopback"
+    {
+        bail!("Localhost URLs are blocked");
+    }
+    if let Ok(ip) = h.trim_matches(['[', ']']).parse::<IpAddr>() {
+        if is_blocked_ip(ip) {
+            bail!("Loopback, private, or link-local IP URLs are blocked");
+        }
+    }
+    Ok(())
+}
+
+pub async fn resolve_and_validate_external_url(
+    url: &Url,
+    allow_http: bool,
+) -> Result<Vec<SocketAddr>> {
+    validate_external_url(url, allow_http)?;
+    let host = url.host_str().context("URL is missing hostname")?;
+    let port = url.port_or_known_default().unwrap_or(443);
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        if is_blocked_ip(ip) {
+            bail!("Loopback, private, or link-local IP URLs are blocked");
+        }
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let clean_host = host.trim_end_matches('.');
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((clean_host, port))
+        .await
+        .with_context(|| format!("DNS lookup failed for {}", clean_host))?
+        .collect();
+    if resolved.is_empty() {
+        bail!("DNS lookup returned no addresses for {}", clean_host);
+    }
+    for addr in &resolved {
+        if is_blocked_ip(addr.ip()) {
+            bail!(
+                "Resolved IP {} for {} is blocked (loopback/private/link-local)",
+                addr.ip(),
+                clean_host
+            );
+        }
+    }
+    Ok(resolved)
+}
+
+#[derive(Debug, Clone)]
+pub struct SafeFetchOpts<'a> {
+    pub allow_http: bool,
+    pub max_redirects: usize,
+    pub timeout: Duration,
+    pub proxy_url: Option<&'a str>,
+    pub user_agent: Option<&'a str>,
+}
+
+/// Fetch an external URL with SSRF validation, manual redirect chasing (blocking HTTPS -> HTTP
+/// downgrades), and per-hop DNS pinning (with IP-literal guard) when connecting directly.
+pub async fn fetch_external_safe<V, H>(
+    initial_url: &Url,
+    opts: SafeFetchOpts<'_>,
+    mut validate_url: V,
+    mut build_headers: H,
+) -> Result<reqwest::Response>
+where
+    V: FnMut(&Url) -> Result<()>,
+    H: FnMut(&Url) -> HeaderMap,
+{
+    validate_url(initial_url)?;
+    let proxy_str = opts.proxy_url.map(str::trim).filter(|s| !s.is_empty());
+    let proxied_client = if let Some(proxy) = proxy_str {
+        Some(
+            build_client(HttpClientOpts {
+                user_agent: opts.user_agent,
+                timeout: Some(opts.timeout),
+                proxy_url: Some(proxy),
+                no_proxy: false,
+                follow_redirects: false,
+                allow_idle_pool: true,
+                resolve_override: None,
+            })
+            .context("Failed to create proxied HTTP client")?,
+        )
+    } else {
+        None
+    };
+
+    let mut current_url = initial_url.clone();
+    for hop in 0..=opts.max_redirects {
+        let client = if let Some(ref c) = proxied_client {
+            c.clone()
+        } else {
+            let addrs = resolve_and_validate_external_url(&current_url, opts.allow_http).await?;
+            let host = current_url
+                .host_str()
+                .context("URL is missing hostname")?;
+            build_client(HttpClientOpts {
+                user_agent: opts.user_agent,
+                timeout: Some(opts.timeout),
+                proxy_url: None,
+                no_proxy: true,
+                follow_redirects: false,
+                allow_idle_pool: true,
+                resolve_override: Some((host, &addrs)),
+            })
+            .context("Failed to create validated HTTP client")?
+        };
+
+        let headers = build_headers(&current_url);
+        let resp = client
+            .get(current_url.clone())
+            .headers(headers)
+            .send()
+            .await?;
+
+        if resp.status().is_redirection() {
+            if hop == opts.max_redirects {
+                bail!("Too many redirects while fetching external URL");
+            }
+            let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            else {
+                return Ok(resp);
+            };
+            let next_url = current_url
+                .join(loc)
+                .context("Invalid redirect Location URL")?;
+            if initial_url.scheme() == "https" && next_url.scheme() == "http" {
+                bail!("Refused insecure HTTPS to HTTP redirect");
+            }
+            validate_url(&next_url)?;
+            current_url = next_url;
+            continue;
+        }
+        return Ok(resp);
+    }
+
+    bail!("External fetch produced no response")
+}
+
+/// Try `work(None)` directly first; on error, if `fallback_proxy` is non-empty, retry once
+/// with `work(Some(proxy))`, preserving the original direct error if fallback also fails.
+pub async fn with_proxy_fallback<T, F, Fut>(
+    fallback_proxy: Option<&str>,
+    mut work: F,
+) -> Result<T>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Result<T>>,
+{
+    let direct_err = match work(None).await {
+        Ok(val) => return Ok(val),
+        Err(err) => err,
+    };
+    if let Some(proxy) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(val) = work(Some(proxy.to_string())).await {
+            return Ok(val);
+        }
+    }
+    Err(direct_err)
+}

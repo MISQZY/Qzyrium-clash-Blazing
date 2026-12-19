@@ -12,14 +12,17 @@
 //!   and re-encodes as a clean, metadata-free PNG written atomically to a deterministic hex filename,
 //!   eliminating polyglots, EXIF/ICC/chunk injections, and path traversal.
 
-use crate::atomic::write_atomic;
-use crate::profile_manager::{resolve_and_validate_external_url, validate_external_url};
+use crate::atomic::{sha256_short_16, write_atomic};
+use crate::net::{
+    fetch_external_safe, read_response_capped, validate_external_url, with_proxy_fallback,
+    SafeFetchOpts, APP_USER_AGENT,
+};
 use anyhow::{bail, Context, Result};
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
-use image::imageops::{FilterType, crop_imm, resize};
+use image::imageops::{crop_imm, resize, FilterType};
 use image::{ColorType, ImageEncoder, ImageFormat, ImageReader, Limits, RgbaImage};
-use reqwest::{Client, Url};
-use sha2::{Digest, Sha256};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
+use reqwest::Url;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -97,19 +100,13 @@ pub fn validate_background_url(raw: &str) -> Result<Url> {
 /// Deterministic, path-traversal-proof cache path for a remote background URL:
 /// `<backgrounds_dir>/url-<sha256_16>.png`.
 pub fn background_url_cache_path(url: &str, backgrounds_dir: &Path) -> PathBuf {
-    let mut hasher = Sha256::new();
-    hasher.update(url.trim().as_bytes());
-    let digest = hex::encode(hasher.finalize());
-    backgrounds_dir.join(format!("url-{}.png", &digest[..16]))
+    backgrounds_dir.join(format!("url-{}.png", sha256_short_16(url.trim().as_bytes())))
 }
 
 /// Deterministic cache path for a user-selected custom background:
 /// `<backgrounds_dir>/custom-<sha256_16>.png`.
 pub fn custom_background_cache_path(sanitized_png: &[u8], backgrounds_dir: &Path) -> PathBuf {
-    let mut hasher = Sha256::new();
-    hasher.update(sanitized_png);
-    let digest = hex::encode(hasher.finalize());
-    backgrounds_dir.join(format!("custom-{}.png", &digest[..16]))
+    backgrounds_dir.join(format!("custom-{}.png", sha256_short_16(sanitized_png)))
 }
 
 /// Detect allowed raster image format strictly from magic bytes (PNG, JPEG, WebP ONLY).
@@ -310,12 +307,8 @@ pub fn blurred_background_cache_path(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("bg");
-    let mut hasher = Sha256::new();
-    hasher.update(fname.as_bytes());
-    hasher.update(b":");
-    hasher.update(clamped.to_string().as_bytes());
-    let digest = hex::encode(hasher.finalize());
-    backgrounds_dir.join(format!("blur-{}-r{clamped}.png", &digest[..16]))
+    let key = format!("{fname}:{clamped}");
+    backgrounds_dir.join(format!("blur-{}-r{clamped}.png", sha256_short_16(key.as_bytes())))
 }
 
 /// Fast O(W*H) 3-pass separable box blur approximating a Gaussian blur in premultiplied RGBA space
@@ -611,18 +604,11 @@ pub async fn download_and_sanitize_background(
         }
     }
 
-    let bytes = match fetch_background_bytes_direct(&initial_url).await {
-        Ok(b) => b,
-        Err(direct_err) => {
-            if let Some(proxy) = fallback_proxy.map(str::trim).filter(|s| !s.is_empty()) {
-                fetch_background_bytes_via_proxy(&initial_url, proxy)
-                    .await
-                    .map_err(|_| direct_err)?
-            } else {
-                return Err(direct_err);
-            }
-        }
-    };
+    let bytes = with_proxy_fallback(fallback_proxy, |proxy| {
+        let url = initial_url.clone();
+        async move { fetch_background_bytes(&url, proxy.as_deref()).await }
+    })
+    .await?;
 
     let dest_clone = dest.clone();
     let dir_clone = backgrounds_dir.to_path_buf();
@@ -636,94 +622,29 @@ pub async fn download_and_sanitize_background(
     .context("Background image sanitization task panicked")?
 }
 
-async fn fetch_background_bytes_direct(initial_url: &Url) -> Result<Vec<u8>> {
-    let mut current_url = initial_url.clone();
-    let mut final_resp = None;
+async fn fetch_background_bytes(initial_url: &Url, proxy_url: Option<&str>) -> Result<Vec<u8>> {
+    let resp = fetch_external_safe(
+        initial_url,
+        SafeFetchOpts {
+            allow_http: false,
+            max_redirects: MAX_REDIRECT_HOPS,
+            timeout: Duration::from_secs(20),
+            proxy_url,
+            user_agent: Some(APP_USER_AGENT),
+        },
+        |u| validate_background_url(u.as_str()).map(|_| ()),
+        |_| {
+            let mut h = HeaderMap::new();
+            h.insert(
+                ACCEPT,
+                HeaderValue::from_static("image/png, image/webp, image/jpeg"),
+            );
+            h
+        },
+    )
+    .await?
+    .error_for_status()?;
 
-    for hop in 0..=MAX_REDIRECT_HOPS {
-        let addrs = resolve_and_validate_external_url(&current_url, false).await?;
-        let host = current_url
-            .host_str()
-            .context("Background URL missing host")?;
-        let client = Client::builder()
-            .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(host, &addrs)
-            .timeout(Duration::from_secs(20))
-            .build()?;
-
-        let resp = client
-            .get(current_url.clone())
-            .header("Accept", "image/png, image/webp, image/jpeg")
-            .send()
-            .await?;
-
-        if resp.status().is_redirection() {
-            if hop == MAX_REDIRECT_HOPS {
-                bail!("Too many redirects fetching background image");
-            }
-            let loc = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .context("Redirect missing Location header")?;
-            let next = current_url
-                .join(loc)
-                .context("Invalid redirect Location URL")?;
-            validate_background_url(next.as_str())?;
-            current_url = next;
-            continue;
-        }
-        final_resp = Some(resp.error_for_status()?);
-        break;
-    }
-
-    let resp = final_resp.context("Background image fetch produced no response")?;
-    read_validated_image_response(resp).await
-}
-
-async fn fetch_background_bytes_via_proxy(initial_url: &Url, proxy_url: &str) -> Result<Vec<u8>> {
-    let mut current_url = initial_url.clone();
-    let client = Client::builder()
-        .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
-        .redirect(reqwest::redirect::Policy::none())
-        .proxy(reqwest::Proxy::all(proxy_url)?)
-        .timeout(Duration::from_secs(20))
-        .build()?;
-
-    let mut final_resp = None;
-    for hop in 0..=MAX_REDIRECT_HOPS {
-        validate_background_url(current_url.as_str())?;
-        let resp = client
-            .get(current_url.clone())
-            .header("Accept", "image/png, image/webp, image/jpeg")
-            .send()
-            .await?;
-        if resp.status().is_redirection() {
-            if hop == MAX_REDIRECT_HOPS {
-                bail!("Too many redirects fetching background image");
-            }
-            let loc = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .context("Redirect missing Location header")?;
-            let next = current_url
-                .join(loc)
-                .context("Invalid redirect Location URL")?;
-            validate_background_url(next.as_str())?;
-            current_url = next;
-            continue;
-        }
-        final_resp = Some(resp.error_for_status()?);
-        break;
-    }
-
-    let resp = final_resp.context("Proxied background image fetch produced no response")?;
-    read_validated_image_response(resp).await
-}
-
-async fn read_validated_image_response(mut resp: reqwest::Response) -> Result<Vec<u8>> {
     if let Some(ct) = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -733,23 +654,7 @@ async fn read_validated_image_response(mut resp: reqwest::Response) -> Result<Ve
             bail!("Rejected unsafe background Content-Type: {ct}");
         }
     }
-    if let Some(cl) = resp.content_length() {
-        if cl as usize > MAX_BACKGROUND_BYTES {
-            bail!("Background image exceeds 10 MiB size limit");
-        }
-    }
-    let mut out = Vec::with_capacity(
-        resp.content_length()
-            .map(|n| (n as usize).min(MAX_BACKGROUND_BYTES))
-            .unwrap_or(64 * 1024),
-    );
-    while let Some(chunk) = resp.chunk().await? {
-        if out.len().saturating_add(chunk.len()) > MAX_BACKGROUND_BYTES {
-            bail!("Background image exceeds 10 MiB size limit");
-        }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+    read_response_capped(resp, MAX_BACKGROUND_BYTES).await
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use super::super::{decode_base64, decode_url, json_number, json_str};
-use super::common::{apply_alpn, apply_fingerprint, apply_transport};
+use super::common::{apply_alpn, apply_fingerprint, apply_transport, base_node};
 use serde_json::{json, Value};
 
 pub(super) fn parse(body: &str) -> Option<Value> {
@@ -21,17 +21,11 @@ pub(super) fn parse(body: &str) -> Option<Value> {
         .as_str()
         .or_else(|| source["cipher"].as_str())
         .unwrap_or("auto");
-    let mut node = json!({
-        "name": if name.trim().is_empty() { format!("{}:{}", server, port) } else { name.trim().into() },
-        "type": "vmess",
-        "server": server,
-        "port": port,
-        "uuid": uuid,
-        "cipher": cipher,
-        "alterId": json_number(&source["aid"], 0),
-        "udp": true,
-        "tls": source["tls"] == "tls" || source["tls"] == "1" || source["tls"] == true
-    });
+    let mut node = base_node("vmess", server, port as u16, &name);
+    node["uuid"] = json!(uuid);
+    node["cipher"] = json!(cipher);
+    node["alterId"] = json!(json_number(&source["aid"], 0));
+    node["tls"] = json!(source["tls"] == "tls" || source["tls"] == "1" || source["tls"] == true);
     if let Some(sni) = source["sni"].as_str().or_else(|| source["host"].as_str()) {
         if !sni.is_empty() {
             node["servername"] = json!(sni);

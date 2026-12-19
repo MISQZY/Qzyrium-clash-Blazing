@@ -47,6 +47,17 @@ impl UrlContext {
         }
         ""
     }
+
+    pub(super) fn copy_param(&self, node: &mut Value, query_key: &str, node_key: &str) {
+        let val = self.param(query_key);
+        if !val.is_empty() {
+            node[node_key] = json!(val);
+        }
+    }
+
+    pub(super) fn is_truthy(&self, key: &str) -> bool {
+        matches!(self.param(key), "1" | "true")
+    }
 }
 
 pub(super) fn base_node(kind: &str, server: &str, port: u16, name: &str) -> Value {
@@ -138,6 +149,19 @@ pub(super) fn apply_fingerprint(node: &mut Value, fp: &str) {
     }
 }
 
+pub(super) fn apply_ctx_transport_and_fp(node: &mut Value, ctx: &UrlContext) {
+    let network = ctx.param("type").to_ascii_lowercase();
+    apply_transport(
+        node,
+        &network,
+        ctx.param("path"),
+        ctx.param("host"),
+        ctx.param("serviceName"),
+    );
+    apply_fingerprint(node, ctx.param("fp"));
+    apply_alpn(node, ctx.param("alpn"));
+}
+
 pub(super) fn apply_tls_fields(node: &mut Value, ctx: &UrlContext) {
     let sni = if !ctx.param("sni").is_empty() {
         ctx.param("sni")
@@ -153,10 +177,9 @@ pub(super) fn apply_tls_fields(node: &mut Value, ctx: &UrlContext) {
             "sni"
         }] = json!(sni);
     }
-    if matches!(ctx.param("insecure"), "1" | "true")
-        || matches!(ctx.param("allowInsecure"), "1" | "true")
-        || matches!(ctx.param("allow_insecure"), "1" | "true")
-        || matches!(ctx.param("skip-cert-verify"), "1" | "true")
+    if ["insecure", "allowInsecure", "allow_insecure", "skip-cert-verify"]
+        .iter()
+        .any(|k| ctx.is_truthy(k))
     {
         node["skip-cert-verify"] = json!(true);
     }

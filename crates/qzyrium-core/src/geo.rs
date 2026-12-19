@@ -1,6 +1,7 @@
 use crate::models::{
-    ConnectionItem, GlobeLocations, GlobePoint, GlobeRoute, ProxyGroup, ProxyNode,
+    null_to_default, ConnectionItem, GlobeLocations, GlobePoint, GlobeRoute, ProxyGroup, ProxyNode,
 };
+use crate::net::{build_client, HttpClientOpts};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
@@ -293,14 +294,6 @@ struct MinimalProxyEntry {
     dialer_proxy: Option<String>,
 }
 
-fn null_to_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
-
 #[derive(Deserialize, Default)]
 struct MinimalProviderOverride {
     #[serde(rename = "additional-prefix", default)]
@@ -376,42 +369,48 @@ pub fn parse_profile_header_fast(profile_yaml: &str) -> CachedProfileHeader {
     }
 }
 
+fn parse_origin_point(val: &Value, country_key: &str) -> Option<GlobePoint> {
+    let (lat, lon) = (val["latitude"].as_f64()?, val["longitude"].as_f64()?);
+    if !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    let city = val["city"].as_str().map(String::from);
+    let country = val[country_key].as_str().map(String::from);
+    let code = val["country_code"].as_str().map(|s| s.to_ascii_uppercase());
+    let label = match (&city, &country) {
+        (Some(ci), Some(co)) if !ci.is_empty() => format!("{}, {}", ci, co),
+        (_, Some(co)) => co.clone(),
+        _ => code.clone().unwrap_or_else(|| "Origin".to_string()),
+    };
+    Some(GlobePoint {
+        lat: lat as f32,
+        lon: lon as f32,
+        label,
+        country_code: code,
+        city,
+    })
+}
+
 /// Resolve user's real direct origin geolocation (using ipwho.is / ipapi.co without proxy).
 pub async fn fetch_direct_origin() -> Option<GlobePoint> {
     static DIRECT_CLIENT: OnceLock<Option<Client>> = OnceLock::new();
     let client = DIRECT_CLIENT
         .get_or_init(|| {
-            Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(6))
-                .build()
-                .ok()
+            build_client(HttpClientOpts {
+                user_agent: None,
+                timeout: Some(Duration::from_secs(6)),
+                no_proxy: true,
+                ..Default::default()
+            })
+            .ok()
         })
         .as_ref()?;
 
     if let Ok(resp) = client.get("https://ipwho.is/").send().await {
         if let Ok(val) = resp.json::<Value>().await {
             if val["success"].as_bool().unwrap_or(false) {
-                if let (Some(lat), Some(lon)) =
-                    (val["latitude"].as_f64(), val["longitude"].as_f64())
-                {
-                    if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
-                        let city = val["city"].as_str().map(String::from);
-                        let country = val["country"].as_str().map(String::from);
-                        let code = val["country_code"].as_str().map(|s| s.to_ascii_uppercase());
-                        let label = match (&city, &country) {
-                            (Some(ci), Some(co)) if !ci.is_empty() => format!("{}, {}", ci, co),
-                            (_, Some(co)) => co.clone(),
-                            _ => code.clone().unwrap_or_else(|| "Origin".to_string()),
-                        };
-                        return Some(GlobePoint {
-                            lat: lat as f32,
-                            lon: lon as f32,
-                            label,
-                            country_code: code,
-                            city,
-                        });
-                    }
+                if let Some(pt) = parse_origin_point(&val, "country") {
+                    return Some(pt);
                 }
             }
         }
@@ -419,24 +418,8 @@ pub async fn fetch_direct_origin() -> Option<GlobePoint> {
 
     if let Ok(resp) = client.get("https://ipapi.co/json/").send().await {
         if let Ok(val) = resp.json::<Value>().await {
-            if let (Some(lat), Some(lon)) = (val["latitude"].as_f64(), val["longitude"].as_f64()) {
-                if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
-                    let city = val["city"].as_str().map(String::from);
-                    let country = val["country_name"].as_str().map(String::from);
-                    let code = val["country_code"].as_str().map(|s| s.to_ascii_uppercase());
-                    let label = match (&city, &country) {
-                        (Some(ci), Some(co)) if !ci.is_empty() => format!("{}, {}", ci, co),
-                        (_, Some(co)) => co.clone(),
-                        _ => code.clone().unwrap_or_else(|| "Origin".to_string()),
-                    };
-                    return Some(GlobePoint {
-                        lat: lat as f32,
-                        lon: lon as f32,
-                        label,
-                        country_code: code,
-                        city,
-                    });
-                }
+            if let Some(pt) = parse_origin_point(&val, "country_name") {
+                return Some(pt);
             }
         }
     }

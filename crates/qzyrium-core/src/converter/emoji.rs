@@ -1,4 +1,5 @@
 use crate::atomic::write_atomic;
+use crate::net::{read_response_capped, shared_client};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -90,29 +91,15 @@ pub async fn download_emoji_svg(emoji: &str, emoji_dir: &Path) -> Result<PathBuf
         "https://cdn.jsdelivr.net/gh/jdecked/twemoji@16.0.1/assets/svg/{}.svg",
         hex
     );
-    static EMOJI_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = EMOJI_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .user_agent(format!("Qzyrium-clash/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .expect("Failed to create shared emoji HTTP client")
-    });
-    let mut resp = client.get(&url).send().await?.error_for_status()?;
+    let client = shared_client()?;
+    let resp = client
+        .get(&url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await?
+        .error_for_status()?;
     const MAX_EMOJI_BYTES: usize = 512 * 1024;
-    if resp
-        .content_length()
-        .is_some_and(|n| n as usize > MAX_EMOJI_BYTES)
-    {
-        bail!("Invalid emoji SVG size");
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_EMOJI_BYTES {
-            bail!("Invalid emoji SVG size");
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = read_response_capped(resp, MAX_EMOJI_BYTES).await?;
     if bytes.is_empty() {
         bail!("Invalid emoji SVG size");
     }

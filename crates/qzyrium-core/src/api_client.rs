@@ -1,4 +1,7 @@
-use crate::models::{ConnectionItem, ConnectionsSnapshot, ProxyGroup, ProxyNode, RuleItem};
+use crate::models::{
+    null_to_default, ConnectionItem, ConnectionsSnapshot, ProxyGroup, ProxyNode, RuleItem,
+};
+use crate::net::{build_client, HttpClientOpts};
 use anyhow::Result;
 use reqwest::Client;
 use serde::Deserialize;
@@ -43,14 +46,6 @@ struct ConnectionRows {
     download_total: u64,
     upload_total: u64,
     connections: Option<Vec<ApiConnection>>,
-}
-
-fn null_to_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Deserialize, Default)]
@@ -180,11 +175,13 @@ pub struct MihomoApiClient {
 
 impl MihomoApiClient {
     pub fn new(port: u16, secret: Option<String>) -> Self {
-        let client = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .expect("Failed to initialize local Mihomo HTTP client");
+        let client = build_client(HttpClientOpts {
+            user_agent: None,
+            timeout: Some(Duration::from_secs(10)),
+            no_proxy: true,
+            ..Default::default()
+        })
+        .expect("Failed to initialize local Mihomo HTTP client");
 
         Self {
             client,
@@ -617,6 +614,51 @@ impl MihomoApiClient {
             .await?
             .error_for_status()?;
         Ok(())
+    }
+
+    /// Gracefully disable TUN and close active connections before stopping the Mihomo process.
+    /// On Windows, waits briefly for Wintun route/DNS teardown when TUN disable succeeded.
+    pub async fn graceful_teardown_tun(&self) {
+        let tun_disabled = matches!(
+            tokio::time::timeout(
+                Duration::from_millis(2000),
+                self.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
+            )
+            .await,
+            Ok(Ok(()))
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(800), self.close_all_connections())
+            .await;
+        #[cfg(windows)]
+        if tun_disabled {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+        #[cfg(not(windows))]
+        let _ = tun_disabled;
+    }
+
+    /// Poll `/version` and `/proxies` until Mihomo controller is ready, `timeout` elapses,
+    /// or `is_alive()` returns `false`.
+    pub async fn wait_ready<F: FnMut() -> bool>(
+        &self,
+        timeout: Duration,
+        mut is_alive: F,
+    ) -> Result<String> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if !is_alive() {
+                anyhow::bail!("Mihomo process exited during startup");
+            }
+            if let Ok(ver) = self.get_version().await {
+                if self.get_proxies().await.is_ok() {
+                    return Ok(ver);
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                anyhow::bail!("Timed out waiting for Mihomo controller API");
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
     }
 }
 

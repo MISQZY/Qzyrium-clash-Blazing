@@ -1,8 +1,42 @@
 use anyhow::{bail, Context, Result};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
+
+/// Compute lowercase hex-encoded SHA-256 digest of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Compute the first 16 lowercase hex characters of the SHA-256 digest of `bytes`.
+pub fn sha256_short_16(bytes: &[u8]) -> String {
+    sha256_hex(bytes)[..16].to_string()
+}
+
+/// Return true if `s` is a valid 64-character ASCII hexadecimal SHA-256 string.
+pub fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Verify that `bytes` match the `expected` 64-char hex SHA-256 digest (case-insensitive).
+pub fn verify_sha256(bytes: &[u8], expected: &str, label: &str) -> Result<()> {
+    let expected_norm = expected.trim().to_ascii_lowercase();
+    if !is_valid_sha256_hex(&expected_norm) {
+        bail!("Invalid expected SHA-256 checksum for {}", label);
+    }
+    let actual = sha256_hex(bytes);
+    if actual != expected_norm {
+        bail!(
+            "{} SHA-256 mismatch (expected {}, got {})",
+            label,
+            expected_norm,
+            actual
+        );
+    }
+    Ok(())
+}
 
 /// Validate that an ID (profile ID, theme ID, localization ID) is safe for filesystem filenames.
 pub fn is_safe_identifier(id: &str) -> bool {
@@ -106,6 +140,17 @@ pub fn write_atomic(path: &Path, content: &[u8], keep_backup: bool) -> Result<()
         persist_with_retry(stage(path, &old)?, &backup_path(path))?;
     }
     persist_with_retry(file, path)
+}
+
+/// Atomically write an executable file and set `0o755` permissions on Unix platforms.
+pub fn write_atomic_executable(path: &Path, content: &[u8], keep_backup: bool) -> Result<()> {
+    write_atomic(path, content, keep_backup)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+    }
+    Ok(())
 }
 
 struct Replacement {

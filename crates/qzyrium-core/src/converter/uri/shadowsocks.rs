@@ -1,4 +1,5 @@
 use super::super::{decode_base64, decode_url};
+use super::common::base_node;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -34,18 +35,12 @@ pub(super) fn parse_ssr(body: &str) -> Option<Value> {
     let name = params
         .get("remarks")
         .and_then(|v| decode_base64(v))
-        .unwrap_or_else(|| format!("{}:{}", server, port));
-    let mut node = json!({
-        "name": if name.trim().is_empty() { format!("{}:{}", server, port) } else { name.trim().into() },
-        "type": "ssr",
-        "server": server,
-        "port": port,
-        "cipher": cipher,
-        "password": password,
-        "obfs": obfs,
-        "protocol": protocol,
-        "udp": true
-    });
+        .unwrap_or_default();
+    let mut node = base_node("ssr", server, port, &name);
+    node["cipher"] = json!(cipher);
+    node["password"] = json!(password);
+    node["obfs"] = json!(obfs);
+    node["protocol"] = json!(protocol);
     if let Some(op_raw) = params.get("obfsparam") {
         let op = decode_base64(op_raw).unwrap_or_else(|| (*op_raw).to_string());
         if !op.is_empty() {
@@ -100,15 +95,9 @@ pub(super) fn parse_ss(body: &str) -> Option<Value> {
         return None;
     }
     let name = decode_url(name);
-    let mut node = json!({
-        "name": if name.trim().is_empty() { format!("{}:{}", server, port) } else { name.trim().into() },
-        "type": "ss",
-        "server": server,
-        "port": port,
-        "cipher": cipher,
-        "password": password,
-        "udp": true
-    });
+    let mut node = base_node("ss", server, port, &name);
+    node["cipher"] = json!(cipher);
+    node["password"] = json!(password);
     // SIP002 plugin query support
     if !query.is_empty() {
         for pair in query.split('&') {

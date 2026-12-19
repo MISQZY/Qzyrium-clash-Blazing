@@ -129,6 +129,33 @@ fn read_yaml_rule_entries(
     Ok(out)
 }
 
+fn hydrate_override_entry(
+    entry: ParsedYamlRuleEntry,
+    position: &str,
+    disabled_map: &HashMap<String, ParsedYamlRuleEntry>,
+    consumed_disabled: &mut HashSet<String>,
+) -> VisualRuleItem {
+    let canon = canonical_rule_string(&entry.rule);
+    let mut item = parse_rule_string(&entry.rule, true);
+    item.position = Some(position.to_string());
+    if let Some(dis) = disabled_map.get(&canon) {
+        consumed_disabled.insert(canon);
+        item.enabled = dis.enabled.unwrap_or(dis.validation_error.is_some());
+        item.validation_error = dis
+            .validation_error
+            .clone()
+            .or_else(|| validate_visual_rule(&item).err());
+    } else {
+        if let Some(en) = entry.enabled {
+            item.enabled = en;
+        }
+        item.validation_error = entry
+            .validation_error
+            .or_else(|| validate_visual_rule(&item).err());
+    }
+    item
+}
+
 /// Parse edited YAML text back into visual rules while matching against original base rules.
 /// Accepts flat `rules:` (with optional `disabled:`) / sequence as well as classic override
 /// format (`prepend`/`append`/`delete`/`disabled`), supporting both plain rule strings and
@@ -169,25 +196,12 @@ pub fn parse_yaml_to_visual_rules(
         let mut out: Vec<VisualRuleItem> = Vec::new();
         let mut consumed_disabled: HashSet<String> = HashSet::new();
         for entry in prepend {
-            let canon = canonical_rule_string(&entry.rule);
-            let mut item = parse_rule_string(&entry.rule, true);
-            item.position = Some("top".to_string());
-            if let Some(dis) = disabled_map.get(&canon) {
-                consumed_disabled.insert(canon);
-                item.enabled = dis.enabled.unwrap_or(dis.validation_error.is_some());
-                item.validation_error = dis
-                    .validation_error
-                    .clone()
-                    .or_else(|| validate_visual_rule(&item).err());
-            } else {
-                if let Some(en) = entry.enabled {
-                    item.enabled = en;
-                }
-                item.validation_error = entry
-                    .validation_error
-                    .or_else(|| validate_visual_rule(&item).err());
-            }
-            out.push(item);
+            out.push(hydrate_override_entry(
+                entry,
+                "top",
+                &disabled_map,
+                &mut consumed_disabled,
+            ));
         }
         let mut match_tail = Vec::new();
         for b in base_rules {
@@ -212,25 +226,12 @@ pub fn parse_yaml_to_visual_rules(
             }
         }
         for entry in append {
-            let canon = canonical_rule_string(&entry.rule);
-            let mut item = parse_rule_string(&entry.rule, true);
-            item.position = Some("bottom".to_string());
-            if let Some(dis) = disabled_map.get(&canon) {
-                consumed_disabled.insert(canon);
-                item.enabled = dis.enabled.unwrap_or(dis.validation_error.is_some());
-                item.validation_error = dis
-                    .validation_error
-                    .clone()
-                    .or_else(|| validate_visual_rule(&item).err());
-            } else {
-                if let Some(en) = entry.enabled {
-                    item.enabled = en;
-                }
-                item.validation_error = entry
-                    .validation_error
-                    .or_else(|| validate_visual_rule(&item).err());
-            }
-            out.push(item);
+            out.push(hydrate_override_entry(
+                entry,
+                "bottom",
+                &disabled_map,
+                &mut consumed_disabled,
+            ));
         }
         for entry in disabled_entries {
             let canon = canonical_rule_string(&entry.rule);

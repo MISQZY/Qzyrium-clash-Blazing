@@ -6,9 +6,9 @@ mod types;
 mod whats_new;
 
 pub use app::{
-    check_app_update, check_app_update_isolated, check_app_update_with_proxy,
-    download_app_installer, download_app_installer_with_progress,
-    download_app_installer_with_proxy,
+    check_app_update, check_app_update_isolated, check_app_update_isolated_with_options,
+    check_app_update_with_options, check_app_update_with_proxy, download_app_installer,
+    download_app_installer_with_progress, download_app_installer_with_proxy,
 };
 pub use core_binary::{check_core_release, download_and_install_core};
 pub use geo::download_geo_file;
@@ -18,10 +18,10 @@ pub use whats_new::{fetch_whats_new_releases, fetch_whats_new_releases_since};
 
 #[cfg(test)]
 mod whats_new_tests {
-    use super::app::{parse_atom_releases, parse_expanded_assets, parse_sha256sums_entry};
+    use super::app::{parse_atom_releases, parse_expanded_assets};
     use super::types::{
-        select_latest_release_for_target, stable_release_for_target, AppReleaseTarget,
-        GithubRelease,
+        parse_sha256sums_entry, select_latest_release_for_target, stable_release_for_target,
+        AppReleaseTarget, GithubRelease,
     };
     use super::whats_new::commit_notes;
 
