@@ -37,7 +37,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 tempfile = "3"
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
 
 [target.'cfg(windows)'.dependencies]

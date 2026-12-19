@@ -542,11 +542,14 @@ mod ipc {
             let Ok(listener) = UnixListener::bind(&path) else {
                 return;
             };
-            for stream in listener.incoming().flatten() {
-                let mut stream = stream;
+            for mut stream in listener.incoming().flatten() {
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                 let mut buf = String::new();
-                if stream.by_ref().take(16 * 1024).read_to_string(&mut buf).is_ok() {
+                if Read::by_ref(&mut stream)
+                    .take(16 * 1024)
+                    .read_to_string(&mut buf)
+                    .is_ok()
+                {
                     let msg = buf.trim();
                     let event = msg
                         .strip_prefix("URL:")
