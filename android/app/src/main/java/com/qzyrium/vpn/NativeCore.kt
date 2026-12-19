@@ -148,6 +148,14 @@ class NativeCore {
         external fun checkAppUpdate(target: String, currentVersion: String): String?
 
         @JvmStatic
+        external fun checkAppUpdateEx(
+            target: String,
+            currentVersion: String,
+            preferredAbisCsv: String,
+            fallbackProxy: String,
+        ): String?
+
+        @JvmStatic
         external fun resolveGlobeLocations(
             profileYaml: String,
             runDir: String,
@@ -450,6 +458,45 @@ class NativeCore {
             return "fallback"
         }
 
+        fun safeCheckAppUpdate(
+            target: String,
+            currentVersion: String,
+            preferredAbis: List<String> = emptyList(),
+            fallbackProxy: String? = null,
+        ): Result<AppUpdateCheckDto> {
+            if (!isLoaded) {
+                return Result.failure(IllegalStateException("Native core library not loaded"))
+            }
+            val abisCsv = preferredAbis
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString(",")
+            val proxy = fallbackProxy?.trim().orEmpty()
+            val raw = try {
+                checkAppUpdateEx(target, currentVersion, abisCsv, proxy)
+            } catch (_: UnsatisfiedLinkError) {
+                try {
+                    checkAppUpdate(target, currentVersion)
+                } catch (t: Throwable) {
+                    return Result.failure(t)
+                }
+            } catch (t: Throwable) {
+                return Result.failure(t)
+            }
+            if (raw.isNullOrBlank()) {
+                return Result.failure(IllegalStateException("Empty update check response"))
+            }
+            return runCatching {
+                val parsed = json.decodeFromString<AppUpdateCheckDto>(raw)
+                if (!parsed.ok) {
+                    throw IllegalStateException(
+                        parsed.error?.takeIf { it.isNotBlank() } ?: "Update check failed",
+                    )
+                }
+                parsed
+            }
+        }
+
         private val LOGFMT_REGEX = Regex("""^(?:time="([^"]+)"\s+)?level=(\w+)\s+msg=("(?:[^"\\]|\\.)*"|.*)$""")
 
         fun parseLogfmtFast(raw: String): ParsedMihomoLog {
@@ -595,6 +642,19 @@ class NativeCore {
         }
     }
 }
+
+@Serializable
+data class AppUpdateCheckDto(
+    val ok: Boolean = false,
+    val currentVersion: String = "",
+    val latestVersion: String = "",
+    val updateAvailable: Boolean = false,
+    val releaseUrl: String? = null,
+    val installerUrl: String? = null,
+    val installerSha256: String? = null,
+    val notes: String = "",
+    val error: String? = null,
+)
 
 @Serializable
 data class ParsedLogPart(
