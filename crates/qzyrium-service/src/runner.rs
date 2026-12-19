@@ -1,75 +1,68 @@
 #[cfg(windows)]
 mod imp {
     use crate::protocol::{
-        CoreHandleInfo, ServiceRequest, ServiceResponse, ServiceStatus, MAX_IPC_MESSAGE_BYTES,
-        PROTOCOL_VERSION, SERVICE_NAME, SERVICE_PIPE_NAME,
+        read_framed_json, write_framed_json, CoreHandleInfo, ServiceRequest, ServiceResponse,
+        ServiceStatus, PROTOCOL_VERSION, SERVICE_NAME, SERVICE_PIPE_NAME,
     };
     use crate::security::{
         load_manifest, pipe_sddl_for_owner, service_root_dir, service_run_dir,
-        verify_manifest_and_mihomo,
+        verify_manifest_and_mihomo, KillOnCloseJob,
     };
     use anyhow::{bail, Context, Result};
     use qzyrium_core::atomic::write_atomic;
     use qzyrium_core::config_builder::ActiveConfigBuilder;
+    use qzyrium_core::models::EffectiveCoreSummary;
+    use qzyrium_core::process::{hidden_tokio_command, run_mihomo_config_test};
     use qzyrium_core::settings::{generate_controller_secret, validate_settings_value};
     use qzyrium_core::MihomoApiClient;
     use std::collections::VecDeque;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::path::PathBuf;
     use std::sync::{Arc, OnceLock};
-    use std::time::{Duration, Instant};
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
     use tokio::net::windows::named_pipe::ServerOptions;
     use tokio::process::Child;
     use tokio::sync::{watch, Mutex};
     use tracing::{error, info, warn};
     use windows::core::{HSTRING, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-    use windows::Win32::System::JobObjects::*;
     use windows::Win32::System::Services::*;
 
     const MAX_LOG_LINES: usize = 500;
 
-    struct ServiceJob(OwnedHandle);
-    unsafe impl Send for ServiceJob {}
-    unsafe impl Sync for ServiceJob {}
-
-    static CORE_JOB: OnceLock<Option<ServiceJob>> = OnceLock::new();
+    static CORE_JOB: OnceLock<Result<KillOnCloseJob, String>> = OnceLock::new();
 
     fn assign_to_job(child: &Child) -> Result<()> {
-        let job = CORE_JOB.get_or_init(|| unsafe {
-            let Ok(h) = CreateJobObjectW(None, None) else {
-                return None;
-            };
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let ok = SetInformationJobObject(
-                h,
-                JobObjectExtendedLimitInformation,
-                &info as *const _ as *const _,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-            .is_ok();
-            if !ok {
-                let _ = CloseHandle(h);
-                return None;
+        let job = CORE_JOB
+            .get_or_init(|| KillOnCloseJob::new().map_err(|e| format!("{e:#}")))
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
+        job.assign_child(child)
+    }
+
+    fn spawn_log_drain<R: AsyncRead + Unpin + Send + 'static>(
+        reader: R,
+        logs: Arc<Mutex<VecDeque<String>>>,
+    ) {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(reader).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                CoreManager::push_log(&logs, line).await;
             }
-            Some(ServiceJob(OwnedHandle::from_raw_handle(h.0)))
         });
-        let Some(job) = job.as_ref() else {
-            bail!("Failed to initialize Windows Job Object for service");
-        };
-        let Some(raw) = child.raw_handle() else {
-            bail!("Mihomo child handle unavailable");
-        };
-        unsafe {
-            AssignProcessToJobObject(HANDLE(job.0.as_raw_handle()), HANDLE(raw))
-                .context("AssignProcessToJobObject failed")?;
-        }
-        Ok(())
+    }
+
+    struct PreparedConfig {
+        mihomo_bin: PathBuf,
+        run_dir: PathBuf,
+        candidate_path: PathBuf,
+        config_path: PathBuf,
+        rendered: String,
+        effective: EffectiveCoreSummary,
     }
 
     struct RunningCore {
@@ -133,18 +126,7 @@ mod imp {
             };
             let api = MihomoApiClient::new(core.controller_port, Some(core.secret.clone()));
             // Gracefully disable TUN and flush connections so Wintun tears down routes/DNS cleanly
-            let tun_disabled = matches!(
-                tokio::time::timeout(
-                    Duration::from_millis(1200),
-                    api.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
-                )
-                .await,
-                Ok(Ok(()))
-            );
-            let _ = tokio::time::timeout(Duration::from_millis(800), api.close_all_connections()).await;
-            if tun_disabled {
-                tokio::time::sleep(Duration::from_millis(350)).await;
-            }
+            api.graceful_teardown_tun().await;
             let _ = core.child.kill().await;
             let _ = tokio::time::timeout(Duration::from_secs(3), core.child.wait()).await;
         }
@@ -154,26 +136,9 @@ mod imp {
             run_dir: &std::path::Path,
             config_path: &std::path::Path,
         ) -> Result<()> {
-            let mut cmd = tokio::process::Command::new(mihomo_bin);
-            cmd.arg("-t")
-                .arg("-d")
-                .arg(run_dir)
-                .arg("-f")
-                .arg(config_path)
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .kill_on_drop(true);
-            {
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-            let child = cmd
-                .spawn()
-                .with_context(|| format!("Failed to spawn {} -t", mihomo_bin.display()))?;
-            let out = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
-                .await
-                .context("Timed out validating Mihomo config")?
-                .context("Failed to run mihomo -t")?;
+            let out =
+                run_mihomo_config_test(mihomo_bin, run_dir, config_path, Duration::from_secs(15))
+                    .await?;
             if !out.status.success() {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -189,30 +154,36 @@ mod imp {
             Ok(())
         }
 
-        async fn start_or_restart(
+        async fn prepare_and_validate_config(
             &mut self,
             profile_yaml: &str,
             mut settings: serde_json::Value,
             custom_rules: &[qzyrium_core::models::CustomRuleItem],
-        ) -> Result<CoreHandleInfo> {
+            runtime_secret: &str,
+            required_ctrl_port: Option<u16>,
+        ) -> Result<Option<PreparedConfig>> {
             // Verify pinned admin-only mihomo.exe SHA-256 before touching any running core
             let root = service_root_dir();
             let (mihomo_bin, manifest) = verify_manifest_and_mihomo(&root)?;
             self.mihomo_sha256 = manifest.mihomo_sha256;
 
-            // Validate settings & enforce a fresh per-session random controller secret
             validate_settings_value(&settings)?;
-            let runtime_secret = generate_controller_secret();
             if let Some(k) = settings.get_mut("kernel").and_then(|v| v.as_object_mut()) {
                 k.insert(
                     "controllerSecret".to_string(),
-                    serde_json::Value::String(runtime_secret.clone()),
+                    serde_json::Value::String(runtime_secret.to_string()),
                 );
             }
 
             let builder = ActiveConfigBuilder::from_settings(settings);
             let (rendered, effective) =
                 builder.render_with_rules_and_effective(profile_yaml, custom_rules)?;
+
+            if let Some(expected_port) = required_ctrl_port {
+                if effective.controller_port != expected_port {
+                    return Ok(None);
+                }
+            }
 
             let run_dir = service_run_dir();
             std::fs::create_dir_all(&run_dir)?;
@@ -225,31 +196,55 @@ mod imp {
                 return Err(err);
             }
 
+            Ok(Some(PreparedConfig {
+                mihomo_bin,
+                run_dir,
+                candidate_path,
+                config_path,
+                rendered,
+                effective,
+            }))
+        }
+
+        async fn start_or_restart(
+            &mut self,
+            profile_yaml: &str,
+            settings: serde_json::Value,
+            custom_rules: &[qzyrium_core::models::CustomRuleItem],
+        ) -> Result<CoreHandleInfo> {
+            let runtime_secret = generate_controller_secret();
+            let prepared = self
+                .prepare_and_validate_config(
+                    profile_yaml,
+                    settings,
+                    custom_rules,
+                    &runtime_secret,
+                    None,
+                )
+                .await?
+                .expect("prepare_and_validate_config with no required port always returns Some");
+
             self.stop_core().await;
-            write_atomic(&config_path, rendered.as_bytes(), false)?;
-            let _ = std::fs::remove_file(&candidate_path);
+            write_atomic(&prepared.config_path, prepared.rendered.as_bytes(), false)?;
+            let _ = std::fs::remove_file(&prepared.candidate_path);
 
             {
                 let mut logs = self.logs.lock().await;
                 logs.clear();
             }
 
-            let mut cmd = tokio::process::Command::new(&mihomo_bin);
+            let mut cmd = hidden_tokio_command(&prepared.mihomo_bin);
             cmd.arg("-d")
-                .arg(&run_dir)
+                .arg(&prepared.run_dir)
                 .arg("-f")
-                .arg(&config_path)
+                .arg(&prepared.config_path)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
-            {
-                const CREATE_NO_WINDOW: u32 = 0x08000000;
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
 
             let mut child = cmd
                 .spawn()
-                .with_context(|| format!("Failed to spawn {}", mihomo_bin.display()))?;
+                .with_context(|| format!("Failed to spawn {}", prepared.mihomo_bin.display()))?;
             if let Err(err) = assign_to_job(&child) {
                 let _ = child.kill().await;
                 return Err(err);
@@ -257,65 +252,61 @@ mod imp {
             let pid = child.id().unwrap_or(0);
 
             if let Some(stdout) = child.stdout.take() {
-                let logs = self.logs.clone();
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(stdout).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        Self::push_log(&logs, line).await;
-                    }
-                });
+                spawn_log_drain(stdout, self.logs.clone());
             }
             if let Some(stderr) = child.stderr.take() {
-                let logs = self.logs.clone();
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(stderr).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        Self::push_log(&logs, line).await;
-                    }
-                });
+                spawn_log_drain(stderr, self.logs.clone());
             }
 
             // Wait up to 10s for Mihomo controller API to respond with our runtime secret
-            let api = MihomoApiClient::new(effective.controller_port, Some(runtime_secret.clone()));
-            let start = Instant::now();
-            let mut ready_version = None;
-            while start.elapsed() < Duration::from_secs(10) {
-                if let Ok(Some(exit)) = child.try_wait() {
-                    tokio::time::sleep(Duration::from_millis(120)).await;
-                    let tail = self.logs.lock().await.iter().cloned().collect::<Vec<_>>().join(" | ");
-                    bail!("Mihomo exited during startup ({}): {}", exit, tail);
-                }
-                if let Ok(ver) = api.get_version().await {
-                    if api.get_proxies().await.is_ok() {
-                        ready_version = Some(ver);
-                        break;
+            let api = MihomoApiClient::new(
+                prepared.effective.controller_port,
+                Some(runtime_secret.clone()),
+            );
+            let mut exit_status = None;
+            let ready = api
+                .wait_ready(Duration::from_secs(10), || match child.try_wait() {
+                    Ok(Some(status)) => {
+                        exit_status = Some(status);
+                        false
                     }
-                }
-                tokio::time::sleep(Duration::from_millis(150)).await;
-            }
-            let Some(ver) = ready_version else {
-                // Gracefully tear down TUN before killing on timeout
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(800),
-                    api.patch_configs(serde_json::json!({ "tun": { "enable": false } })),
-                )
+                    _ => true,
+                })
                 .await;
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                bail!("Timed out waiting for Mihomo controller to become ready");
+            let ver = match ready {
+                Ok(ver) => ver,
+                Err(err) => {
+                    if let Some(exit) = exit_status {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        let tail = self
+                            .logs
+                            .lock()
+                            .await
+                            .iter()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        bail!("Mihomo exited during startup ({}): {}", exit, tail);
+                    }
+                    // Gracefully tear down TUN before killing on timeout
+                    api.graceful_teardown_tun().await;
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    return Err(err);
+                }
             };
             self.mihomo_version = Some(ver);
             self.running = Some(RunningCore {
                 child,
                 pid,
-                controller_port: effective.controller_port,
-                mixed_port: effective.mixed_port,
+                controller_port: prepared.effective.controller_port,
+                mixed_port: prepared.effective.mixed_port,
                 secret: runtime_secret.clone(),
             });
             Ok(CoreHandleInfo {
                 pid,
-                controller_port: effective.controller_port,
-                mixed_port: effective.mixed_port,
+                controller_port: prepared.effective.controller_port,
+                mixed_port: prepared.effective.mixed_port,
                 secret: runtime_secret,
             })
         }
@@ -323,7 +314,7 @@ mod imp {
         async fn reload_core(
             &mut self,
             profile_yaml: &str,
-            mut settings: serde_json::Value,
+            settings: serde_json::Value,
             custom_rules: &[qzyrium_core::models::CustomRuleItem],
         ) -> Result<CoreHandleInfo> {
             self.check_alive();
@@ -332,49 +323,37 @@ mod imp {
                     .start_or_restart(profile_yaml, settings, custom_rules)
                     .await;
             };
-            validate_settings_value(&settings)?;
             // Preserve the active runtime secret & verify whether controller port changed
             let runtime_secret = core.secret.clone();
             let current_ctrl_port = core.controller_port;
-            if let Some(k) = settings.get_mut("kernel").and_then(|v| v.as_object_mut()) {
-                k.insert(
-                    "controllerSecret".to_string(),
-                    serde_json::Value::String(runtime_secret.clone()),
-                );
-            }
-            let root = service_root_dir();
-            let (mihomo_bin, manifest) = verify_manifest_and_mihomo(&root)?;
-            self.mihomo_sha256 = manifest.mihomo_sha256;
 
-            let builder = ActiveConfigBuilder::from_settings(settings.clone());
-            let (rendered, effective) =
-                builder.render_with_rules_and_effective(profile_yaml, custom_rules)?;
-            if effective.controller_port != current_ctrl_port {
+            let Some(prepared) = self
+                .prepare_and_validate_config(
+                    profile_yaml,
+                    settings.clone(),
+                    custom_rules,
+                    &runtime_secret,
+                    Some(current_ctrl_port),
+                )
+                .await?
+            else {
                 return self
                     .start_or_restart(profile_yaml, settings, custom_rules)
                     .await;
-            }
+            };
 
-            let run_dir = service_run_dir();
-            std::fs::create_dir_all(&run_dir)?;
-            let candidate_path = run_dir.join("config.candidate.yaml");
-            let config_path = run_dir.join("config.yaml");
-            write_atomic(&candidate_path, rendered.as_bytes(), false)?;
+            let prev_config = std::fs::read(&prepared.config_path).ok();
+            write_atomic(&prepared.config_path, prepared.rendered.as_bytes(), false)?;
+            let _ = std::fs::remove_file(&prepared.candidate_path);
 
-            if let Err(err) = Self::validate_config(&mihomo_bin, &run_dir, &candidate_path).await {
-                let _ = std::fs::remove_file(&candidate_path);
-                return Err(err);
-            }
-
-            let prev_config = std::fs::read(&config_path).ok();
-            write_atomic(&config_path, rendered.as_bytes(), false)?;
-            let _ = std::fs::remove_file(&candidate_path);
-
-            let api = MihomoApiClient::new(current_ctrl_port, Some(runtime_secret.clone()));
-            match api.reload_config(&config_path.to_string_lossy()).await {
+            let api = MihomoApiClient::new(current_ctrl_port, Some(runtime_secret));
+            match api
+                .reload_config(&prepared.config_path.to_string_lossy())
+                .await
+            {
                 Ok(()) => {
                     if let Some(ref mut c) = self.running {
-                        c.mixed_port = effective.mixed_port;
+                        c.mixed_port = prepared.effective.mixed_port;
                         return Ok(CoreHandleInfo {
                             pid: c.pid,
                             controller_port: c.controller_port,
@@ -385,7 +364,7 @@ mod imp {
                 }
                 Err(reload_err) => {
                     if let Some(prev) = prev_config {
-                        let _ = write_atomic(&config_path, &prev, false);
+                        let _ = write_atomic(&prepared.config_path, &prev, false);
                     }
                     self.check_alive();
                     if self.running.is_some() {
@@ -438,15 +417,7 @@ mod imp {
         manager: Arc<Mutex<CoreManager>>,
     ) {
         let res: Result<()> = tokio::time::timeout(Duration::from_secs(25), async {
-            let mut len_buf = [0u8; 4];
-            pipe.read_exact(&mut len_buf).await?;
-            let msg_len = u32::from_le_bytes(len_buf) as usize;
-            if msg_len == 0 || msg_len > MAX_IPC_MESSAGE_BYTES {
-                bail!("IPC request frame size out of bounds");
-            }
-            let mut buf = vec![0u8; msg_len];
-            pipe.read_exact(&mut buf).await?;
-            let req: ServiceRequest = serde_json::from_slice(&buf)?;
+            let req: ServiceRequest = read_framed_json(&mut pipe).await?;
 
             let resp = match req {
                 ServiceRequest::Ping => {
@@ -504,10 +475,7 @@ mod imp {
                 }
             };
 
-            let out = serde_json::to_vec(&resp)?;
-            pipe.write_all(&(out.len() as u32).to_le_bytes()).await?;
-            pipe.write_all(&out).await?;
-            pipe.flush().await?;
+            write_framed_json(&mut pipe, &resp).await?;
             Ok(())
         })
         .await

@@ -49,16 +49,27 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Return the validated Windows system drive prefix (e.g. `"C:"`), defaulting to `"C:"`.
+pub fn system_drive() -> String {
+    #[cfg(windows)]
+    {
+        std::env::var_os("SystemDrive")
+            .and_then(|v| v.into_string().ok())
+            .filter(|s| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.ends_with(':'))
+            .unwrap_or_else(|| "C:".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        "C:".to_string()
+    }
+}
+
 /// Canonical admin-only root directory for `qzyrium-service` (`C:\ProgramData\Qzyrium\service`).
 /// Never honors user-controlled environment variables like `QZYRIUM_USER_DATA` or `APPDATA`.
 pub fn service_root_dir() -> PathBuf {
     #[cfg(windows)]
     {
-        let system_drive = std::env::var_os("SystemDrive")
-            .and_then(|v| v.into_string().ok())
-            .filter(|s| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.ends_with(':'))
-            .unwrap_or_else(|| "C:".to_string());
-        PathBuf::from(format!(r"{}\ProgramData\Qzyrium\service", system_drive))
+        PathBuf::from(format!(r"{}\ProgramData\Qzyrium\service", system_drive()))
     }
     #[cfg(not(windows))]
     {
@@ -116,12 +127,7 @@ pub fn load_manifest(root: &Path) -> Result<ServiceManifest> {
         .with_context(|| format!("Failed to read service manifest at {}", path.display()))?;
     let manifest: ServiceManifest =
         serde_json::from_str(&raw).context("Invalid service-manifest.json")?;
-    if manifest.mihomo_sha256.len() != 64
-        || !manifest
-            .mihomo_sha256
-            .chars()
-            .all(|c| c.is_ascii_hexdigit())
-    {
+    if !qzyrium_core::atomic::is_valid_sha256_hex(&manifest.mihomo_sha256) {
         bail!("Invalid mihomo_sha256 in service manifest");
     }
     if let Some(ref sid) = manifest.owner_sid {
@@ -282,11 +288,7 @@ pub fn is_path_admin_protected(path: &Path) -> bool {
     if clean.starts_with(r"\\") || clean.starts_with("unc\\") {
         return false;
     }
-    let system_drive = std::env::var("SystemDrive")
-        .ok()
-        .filter(|s| s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.ends_with(':'))
-        .unwrap_or_else(|| "C:".to_string())
-        .to_ascii_lowercase();
+    let system_drive = system_drive().to_ascii_lowercase();
 
     let allowed_roots = [
         format!(r"{}\program files\", system_drive),
@@ -299,6 +301,68 @@ pub fn is_path_admin_protected(path: &Path) -> bool {
 #[cfg(not(windows))]
 pub fn is_path_admin_protected(_path: &Path) -> bool {
     false
+}
+
+/// Reusable Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
+/// ensuring assigned child processes terminate automatically if the parent crashes or exits.
+pub struct KillOnCloseJob {
+    #[cfg(windows)]
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+impl KillOnCloseJob {
+    pub fn new() -> Result<Self> {
+        #[cfg(windows)]
+        unsafe {
+            use std::os::windows::io::{FromRawHandle, OwnedHandle};
+            use windows::core::PCWSTR;
+            use windows::Win32::System::JobObjects::{
+                CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            };
+
+            let raw = CreateJobObjectW(None, PCWSTR::null())
+                .context("Failed to create Windows Job Object")?;
+            let handle = OwnedHandle::from_raw_handle(raw.0);
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                &limits as *const _ as *const _,
+                std::mem::size_of_val(&limits) as u32,
+            )
+            .context("Failed to configure Windows Job Object")?;
+            Ok(Self { handle })
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Self {})
+        }
+    }
+
+    pub fn assign_child(&self, child: &tokio::process::Child) -> Result<()> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+
+            let process = child
+                .raw_handle()
+                .context("Child process handle unavailable")?;
+            unsafe {
+                AssignProcessToJobObject(HANDLE(self.handle.as_raw_handle()), HANDLE(process))
+                    .context("AssignProcessToJobObject failed")?;
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = child;
+            Ok(())
+        }
+    }
 }
 
 /// Build SDDL string for the TUN Service Named Pipe:

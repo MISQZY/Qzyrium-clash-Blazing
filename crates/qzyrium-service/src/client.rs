@@ -6,19 +6,13 @@ use std::time::Duration;
 
 #[cfg(windows)]
 pub async fn send_request(req: &ServiceRequest, timeout: Duration) -> Result<ServiceResponse> {
-    use crate::protocol::{MAX_IPC_MESSAGE_BYTES, SERVICE_PIPE_NAME};
+    use crate::protocol::{read_framed_json, write_framed_json, SERVICE_PIPE_NAME};
     use anyhow::Context;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::windows::named_pipe::ClientOptions;
 
     const ERROR_PIPE_BUSY: i32 = 231;
 
-    let payload = serde_json::to_vec(req)?;
-    if payload.len() > MAX_IPC_MESSAGE_BYTES {
-        bail!("Service IPC request exceeds 16 MiB limit");
-    }
-
-    tokio::time::timeout(timeout, async move {
+    tokio::time::timeout(timeout, async {
         let mut client = {
             let mut attempts = 0u32;
             loop {
@@ -35,22 +29,8 @@ pub async fn send_request(req: &ServiceRequest, timeout: Duration) -> Result<Ser
             }
         };
 
-        let len_prefix = (payload.len() as u32).to_le_bytes();
-        client.write_all(&len_prefix).await?;
-        client.write_all(&payload).await?;
-        client.flush().await?;
-
-        let mut resp_len_buf = [0u8; 4];
-        client.read_exact(&mut resp_len_buf).await?;
-        let resp_len = u32::from_le_bytes(resp_len_buf) as usize;
-        if resp_len == 0 || resp_len > MAX_IPC_MESSAGE_BYTES {
-            bail!("Invalid response frame length from TUN service: {}", resp_len);
-        }
-        let mut resp_bytes = vec![0u8; resp_len];
-        client.read_exact(&mut resp_bytes).await?;
-        let resp: ServiceResponse =
-            serde_json::from_slice(&resp_bytes).context("Invalid JSON response from TUN service")?;
-        Ok(resp)
+        write_framed_json(&mut client, req).await?;
+        read_framed_json(&mut client).await
     })
     .await
     .context("Timed out waiting for Qzyrium TUN Service")?
@@ -61,20 +41,42 @@ pub async fn send_request(_req: &ServiceRequest, _timeout: Duration) -> Result<S
     bail!("Qzyrium TUN Service is only supported on Windows")
 }
 
-pub async fn ping() -> Result<ServiceStatus> {
-    match send_request(&ServiceRequest::Ping, Duration::from_secs(3)).await? {
-        ServiceResponse::Pong(status) => Ok(status),
-        ServiceResponse::Error { message } => bail!("Service error: {}", message),
-        other => bail!("Unexpected response to Ping: {:?}", other),
+async fn call<T>(
+    req: &ServiceRequest,
+    timeout: Duration,
+    op: &str,
+    extract: impl FnOnce(ServiceResponse) -> std::result::Result<T, ServiceResponse>,
+) -> Result<T> {
+    match send_request(req, timeout).await? {
+        ServiceResponse::Error { message } => bail!("{}", message),
+        resp => match extract(resp) {
+            Ok(val) => Ok(val),
+            Err(other) => bail!("Unexpected response to {}: {:?}", op, other),
+        },
     }
 }
 
+pub async fn ping() -> Result<ServiceStatus> {
+    call(&ServiceRequest::Ping, Duration::from_secs(3), "Ping", |r| {
+        match r {
+            ServiceResponse::Pong(status) => Ok(status),
+            other => Err(other),
+        }
+    })
+    .await
+}
+
 pub async fn status() -> Result<ServiceStatus> {
-    match send_request(&ServiceRequest::Status, Duration::from_secs(3)).await? {
-        ServiceResponse::Status(status) => Ok(status),
-        ServiceResponse::Error { message } => bail!("Service error: {}", message),
-        other => bail!("Unexpected response to Status: {:?}", other),
-    }
+    call(
+        &ServiceRequest::Status,
+        Duration::from_secs(3),
+        "Status",
+        |r| match r {
+            ServiceResponse::Status(status) => Ok(status),
+            other => Err(other),
+        },
+    )
+    .await
 }
 
 pub async fn start_core(
@@ -87,11 +89,11 @@ pub async fn start_core(
         settings,
         custom_rules,
     };
-    match send_request(&req, Duration::from_secs(20)).await? {
+    call(&req, Duration::from_secs(20), "StartCore", |r| match r {
         ServiceResponse::CoreStarted(info) => Ok(info),
-        ServiceResponse::Error { message } => bail!("{}", message),
-        other => bail!("Unexpected response to StartCore: {:?}", other),
-    }
+        other => Err(other),
+    })
+    .await
 }
 
 pub async fn reload_core(
@@ -104,25 +106,35 @@ pub async fn reload_core(
         settings,
         custom_rules,
     };
-    match send_request(&req, Duration::from_secs(20)).await? {
+    call(&req, Duration::from_secs(20), "ReloadCore", |r| match r {
         ServiceResponse::CoreReloaded(info) => Ok(info),
-        ServiceResponse::Error { message } => bail!("{}", message),
-        other => bail!("Unexpected response to ReloadCore: {:?}", other),
-    }
+        other => Err(other),
+    })
+    .await
 }
 
 pub async fn stop_core() -> Result<()> {
-    match send_request(&ServiceRequest::StopCore, Duration::from_secs(10)).await? {
-        ServiceResponse::Stopped => Ok(()),
-        ServiceResponse::Error { message } => bail!("{}", message),
-        other => bail!("Unexpected response to StopCore: {:?}", other),
-    }
+    call(
+        &ServiceRequest::StopCore,
+        Duration::from_secs(10),
+        "StopCore",
+        |r| match r {
+            ServiceResponse::Stopped => Ok(()),
+            other => Err(other),
+        },
+    )
+    .await
 }
 
 pub async fn get_logs() -> Result<Vec<String>> {
-    match send_request(&ServiceRequest::GetLogs, Duration::from_secs(3)).await? {
-        ServiceResponse::Logs { lines } => Ok(lines),
-        ServiceResponse::Error { message } => bail!("{}", message),
-        other => bail!("Unexpected response to GetLogs: {:?}", other),
-    }
+    call(
+        &ServiceRequest::GetLogs,
+        Duration::from_secs(3),
+        "GetLogs",
+        |r| match r {
+            ServiceResponse::Logs { lines } => Ok(lines),
+            other => Err(other),
+        },
+    )
+    .await
 }

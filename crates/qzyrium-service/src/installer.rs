@@ -10,6 +10,7 @@ mod imp {
     };
     use anyhow::{bail, Context, Result};
     use qzyrium_core::atomic::write_atomic;
+    use qzyrium_core::process::{hidden_std_command, system32_binary};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::time::{Duration, Instant};
@@ -27,64 +28,54 @@ mod imp {
         "Qzyrium-clash-blazing-elevate",
     ];
 
-    fn system32_schtasks() -> std::path::PathBuf {
-        let root = std::env::var_os("SystemRoot")
-            .or_else(|| std::env::var_os("WINDIR"))
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
-        root.join("System32").join("schtasks.exe")
-    }
-
     /// Clean up legacy unsafe on-demand elevation scheduled tasks.
     pub fn cleanup_legacy_elevation_tasks() {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let schtasks = system32_schtasks();
+        let schtasks = system32_binary("schtasks.exe");
         for task in LEGACY_TASKS {
-            let _ = std::process::Command::new(&schtasks)
+            let _ = hidden_std_command(&schtasks)
                 .args(["/Delete", "/TN", task, "/F"])
-                .creation_flags(CREATE_NO_WINDOW)
                 .output();
         }
     }
 
-    pub fn is_service_installed() -> bool {
+    fn query_service_state() -> Option<SERVICE_STATUS_CURRENT_STATE> {
         unsafe {
-            let Ok(scm) = OpenSCManagerW(None, None, SC_MANAGER_CONNECT) else {
-                return false;
-            };
+            let scm = OpenSCManagerW(None, None, SC_MANAGER_CONNECT).ok()?;
             let name = HSTRING::from(SERVICE_NAME);
-            let exists = match OpenServiceW(scm, &name, SERVICE_QUERY_STATUS) {
+            let state = match OpenServiceW(scm, &name, SERVICE_QUERY_STATUS) {
                 Ok(svc) => {
+                    let mut status = SERVICE_STATUS::default();
+                    let res = QueryServiceStatus(svc, &mut status)
+                        .ok()
+                        .map(|_| status.dwCurrentState);
                     let _ = CloseServiceHandle(svc);
-                    true
+                    res
                 }
-                Err(_) => false,
+                Err(_) => None,
             };
             let _ = CloseServiceHandle(scm);
-            exists
+            state
         }
     }
 
+    pub fn is_service_installed() -> bool {
+        query_service_state().is_some()
+    }
+
     pub fn is_service_running() -> bool {
-        unsafe {
-            let Ok(scm) = OpenSCManagerW(None, None, SC_MANAGER_CONNECT) else {
-                return false;
-            };
-            let name = HSTRING::from(SERVICE_NAME);
-            let running = match OpenServiceW(scm, &name, SERVICE_QUERY_STATUS) {
-                Ok(svc) => {
-                    let mut status = SERVICE_STATUS::default();
-                    let ok = QueryServiceStatus(svc, &mut status).is_ok()
-                        && status.dwCurrentState == SERVICE_RUNNING;
-                    let _ = CloseServiceHandle(svc);
-                    ok
-                }
-                Err(_) => false,
-            };
-            let _ = CloseServiceHandle(scm);
-            running
-        }
+        query_service_state() == Some(SERVICE_RUNNING)
+    }
+
+    fn write_service_manifest(mihomo_path: &Path, owner_sid: Option<String>) -> Result<()> {
+        let mihomo_sha256 = sha256_file(mihomo_path)?;
+        let manifest = ServiceManifest {
+            protocol_version: PROTOCOL_VERSION,
+            service_version: env!("CARGO_PKG_VERSION").to_string(),
+            mihomo_sha256,
+            owner_sid,
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+        write_atomic(&service_manifest_path(), &manifest_bytes, false)
     }
 
     fn wait_for_state(svc: SC_HANDLE, target: SERVICE_STATUS_CURRENT_STATE, timeout: Duration) {
@@ -180,15 +171,7 @@ mod imp {
         sync_geo_files(geo_dir, &run_dir);
 
         // 4. Write pinned SHA-256 manifest
-        let mihomo_sha256 = sha256_file(&dst_mihomo)?;
-        let manifest = ServiceManifest {
-            protocol_version: PROTOCOL_VERSION,
-            service_version: env!("CARGO_PKG_VERSION").to_string(),
-            mihomo_sha256,
-            owner_sid: validated_sid,
-        };
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
-        write_atomic(&service_manifest_path(), &manifest_bytes, false)?;
+        write_service_manifest(&dst_mihomo, validated_sid)?;
 
         // 5. Register or update Windows SCM service
         let svc_name = HSTRING::from(SERVICE_NAME);
@@ -286,18 +269,7 @@ mod imp {
         lock_admin_only_dir(&root)?;
         let dst_mihomo = service_mihomo_path();
         copy_with_retry(source_mihomo, &dst_mihomo)?;
-        let mihomo_sha256 = sha256_file(&dst_mihomo)?;
-        let manifest = ServiceManifest {
-            protocol_version: PROTOCOL_VERSION,
-            service_version: env!("CARGO_PKG_VERSION").to_string(),
-            mihomo_sha256,
-            owner_sid: existing_manifest.and_then(|m| m.owner_sid),
-        };
-        write_atomic(
-            &service_manifest_path(),
-            &serde_json::to_vec_pretty(&manifest)?,
-            false,
-        )?;
+        write_service_manifest(&dst_mihomo, existing_manifest.and_then(|m| m.owner_sid))?;
 
         let svc_name = HSTRING::from(SERVICE_NAME);
         if let Ok(svc) = unsafe { OpenServiceW(scm, &svc_name, SERVICE_START | SERVICE_QUERY_STATUS) }

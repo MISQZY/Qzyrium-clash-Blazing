@@ -73,3 +73,44 @@ pub enum ServiceResponse {
     Logs { lines: Vec<String> },
     Error { message: String },
 }
+
+/// Write a 4-byte little-endian length-prefixed JSON frame, enforcing `MAX_IPC_MESSAGE_BYTES`.
+pub async fn write_framed_json<W, T>(writer: &mut W, value: &T) -> anyhow::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    T: Serialize + ?Sized,
+{
+    use anyhow::bail;
+    use tokio::io::AsyncWriteExt;
+
+    let payload = serde_json::to_vec(value)?;
+    if payload.is_empty() || payload.len() > MAX_IPC_MESSAGE_BYTES {
+        bail!("Service IPC message exceeds 16 MiB limit");
+    }
+    writer
+        .write_all(&(payload.len() as u32).to_le_bytes())
+        .await?;
+    writer.write_all(&payload).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Read a 4-byte little-endian length-prefixed JSON frame, enforcing `MAX_IPC_MESSAGE_BYTES`.
+pub async fn read_framed_json<R, T>(reader: &mut R) -> anyhow::Result<T>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    T: serde::de::DeserializeOwned,
+{
+    use anyhow::{bail, Context};
+    use tokio::io::AsyncReadExt;
+
+    let mut len_buf = [0u8; 4];
+    reader.read_exact(&mut len_buf).await?;
+    let len = u32::from_le_bytes(len_buf) as usize;
+    if len == 0 || len > MAX_IPC_MESSAGE_BYTES {
+        bail!("Invalid IPC frame length: {}", len);
+    }
+    let mut buf = vec![0u8; len];
+    reader.read_exact(&mut buf).await?;
+    serde_json::from_slice(&buf).context("Invalid JSON frame on service IPC")
+}
