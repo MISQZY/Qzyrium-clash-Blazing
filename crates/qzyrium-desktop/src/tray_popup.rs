@@ -273,8 +273,13 @@ impl Render for TrayPopupView {
         // Primary selectable proxy group (matching Electron getSelectableProxyGroups)
         let primary_group = primary_selector_group(&s.proxies_ui.groups, mode)
             .map(|g| (g.name.clone(), g.now.clone(), g.all.clone()));
-
-        let emoji_paths = s.emoji_paths.clone();
+        let group_label = primary_group
+            .as_ref()
+            .map(|(n, _, _)| n.clone())
+            .unwrap_or_else(|| cx.t("dashboard", "proxyGroup"));
+        // Render emoji spans directly while borrowing `&s.emoji_paths` (zero HashMap clones per frame!)
+        let profile_title_el = render_emoji_text(&profile_label, &s.emoji_paths, 13.0);
+        let group_label_el = render_emoji_text(&group_label, &s.emoji_paths, 11.0);
 
         let st_power = self.state.clone();
         let st_off = self.state.clone();
@@ -338,11 +343,7 @@ impl Render for TrayPopupView {
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .overflow_hidden()
                                             .whitespace_nowrap()
-                                            .child(render_emoji_text(
-                                                &profile_label,
-                                                &emoji_paths,
-                                                13.0,
-                                            )),
+                                            .child(profile_title_el),
                                     )
                                     .child(
                                         div()
@@ -459,10 +460,6 @@ impl Render for TrayPopupView {
                         },
                     ))
                     .child({
-                        let group_label = primary_group
-                            .as_ref()
-                            .map(|(n, _, _)| n.clone())
-                            .unwrap_or_else(|| cx.t("dashboard", "proxyGroup"));
                         let trigger_label = primary_group
                             .as_ref()
                             .map(|(_, now, _)| {
@@ -486,7 +483,7 @@ impl Render for TrayPopupView {
                                     .text_color(p.muted_foreground)
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .child(render_emoji_text(&group_label, &emoji_paths, 11.0)),
+                                    .child(group_label_el),
                             )
                             .child(
                                 Button::new("tp-proxy-select")

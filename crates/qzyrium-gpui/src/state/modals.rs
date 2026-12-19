@@ -162,6 +162,9 @@ impl AppState {
             self.release_rules();
             LocalGeoIp::clear_cache();
             crate::assets::clear_dynamic_assets();
+            self.active_background_image = None;
+            self.active_background_key = None;
+            qzyrium_core::background::clear_background_memory_cache();
             self.globe_chains = HashMap::new();
             self.globe_locations = Arc::default();
             self.proxies_ui.service_check_geo_cache = None;
@@ -177,6 +180,7 @@ impl AppState {
                 self.connections_version = self.connections_version.wrapping_add(1);
             }
         } else {
+            self.ensure_background_blur_ready(0, cx);
             if self.active_tab == NavTab::Dashboard {
                 self.recompute_globe_locations();
             }
