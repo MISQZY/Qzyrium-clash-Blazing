@@ -5,7 +5,7 @@ use crate::i18n::ActiveI18n;
 use gpui::Context;
 use qzyrium_core::ProfileItem;
 use qzyrium_core::rule_editor::{
-    VisualRuleItem, collect_proxy_groups_from_yaml, merge_rule_overrides,
+    VisualRuleItem, collect_proxy_groups_from_yaml, merge_rule_overrides, normalize_moved_flags,
     parse_base_rules_from_yaml, to_custom_rules,
 };
 use std::sync::Arc;
@@ -122,6 +122,7 @@ impl AppState {
         let Some(profile_id) = self.profiles_ui.rule_editor_profile_id.clone() else {
             return;
         };
+        normalize_moved_flags(&mut self.visual_rules, &self.visual_base_rules);
         let overrides = to_custom_rules(&self.visual_rules);
         let is_active = self.profiles_ui.active_id.as_deref() == Some(profile_id.as_str());
         self.spawn_tokio(

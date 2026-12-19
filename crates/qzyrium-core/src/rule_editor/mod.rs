@@ -6,8 +6,8 @@ mod validator;
 mod yaml;
 
 pub use merge::{
-    merge_rule_overrides, parse_base_rules_from_yaml, resolve_effective_rules,
-    resolve_effective_rules_with_ids, to_custom_rules,
+    merge_rule_overrides, normalize_moved_flags, parse_base_rules_from_yaml,
+    resolve_effective_rules, resolve_effective_rules_with_ids, to_custom_rules,
 };
 pub use parser::{
     canonical_rule_string, convert_custom_rule_to_string, convert_visual_rule_to_string,

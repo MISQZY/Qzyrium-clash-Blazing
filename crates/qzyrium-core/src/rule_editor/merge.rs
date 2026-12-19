@@ -286,3 +286,231 @@ pub fn resolve_effective_rules_with_ids(
 pub fn resolve_effective_rules(base_rules: &[String], overrides: &[CustomRuleItem]) -> Vec<String> {
     resolve_effective_rules_with_ids(base_rules, overrides).0
 }
+
+fn visual_rule_seq_eq(a: &[VisualRuleItem], b: &[VisualRuleItem]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(x, y)| {
+            x.rule_type == y.rule_type
+                && x.payload == y.payload
+                && x.proxy == y.proxy
+                && x.additional_params == y.additional_params
+                && x.is_deleted == y.is_deleted
+                && x.enabled == y.enabled
+                && x.validation_error == y.validation_error
+        })
+}
+
+/// Clear redundant `is_moved` flags on untouched base rules whose effective visual order
+/// is already preserved without emitting a `CustomRuleItem` override (e.g. after moving a
+/// base rule away and moving it back to its original position).
+pub fn normalize_moved_flags(rule_items: &mut [VisualRuleItem], base_rules: &[VisualRuleItem]) {
+    let candidates: Vec<usize> = rule_items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, r)| {
+            let src = r.source_rule.as_deref()?;
+            if r.is_moved
+                && !r.is_deleted
+                && r.enabled
+                && r.validation_error.is_none()
+                && canonical_rule_string(src) == convert_visual_rule_to_string(r)
+            {
+                Some(idx)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return;
+    }
+
+    for idx in candidates {
+        rule_items[idx].is_moved = false;
+        let merged = merge_rule_overrides(base_rules, &to_custom_rules(rule_items));
+        if !visual_rule_seq_eq(&merged, rule_items) {
+            rule_items[idx].is_moved = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE_YAML: &str = "\
+rules:
+  - DOMAIN-SUFFIX,google.com,DIRECT
+  - RULE-SET,private,DIRECT,no-resolve
+  - MATCH,PROXY
+";
+
+    fn rendered_seq(items: &[VisualRuleItem]) -> Vec<String> {
+        items.iter().map(convert_visual_rule_to_string).collect()
+    }
+
+    #[test]
+    fn normalize_moved_flags_clears_reverted_base_rule_move() {
+        let base = parse_base_rules_from_yaml(SAMPLE_YAML);
+        let mut rules = base.clone();
+
+        // Move base rule #0 down then back up.
+        rules.swap(0, 1);
+        rules[1].is_moved = true;
+        rules.swap(0, 1);
+        rules[0].is_moved = true;
+
+        assert!(
+            !to_custom_rules(&rules).is_empty(),
+            "stale is_moved should emit an override before normalization"
+        );
+
+        normalize_moved_flags(&mut rules, &base);
+
+        assert!(!rules[0].is_moved);
+        assert!(to_custom_rules(&rules).is_empty());
+    }
+
+    #[test]
+    fn normalize_moved_flags_reverted_move_plus_other_edit_emits_only_edited_rule() {
+        let base = parse_base_rules_from_yaml(SAMPLE_YAML);
+        let mut rules = base.clone();
+
+        // Move base rule #0 down then back up, leaving stale is_moved = true.
+        rules.swap(0, 1);
+        rules[1].is_moved = true;
+        rules.swap(0, 1);
+        rules[0].is_moved = true;
+
+        // Edit base rule #2 (MATCH,PROXY -> MATCH,DIRECT).
+        rules[2].proxy = "DIRECT".to_string();
+
+        normalize_moved_flags(&mut rules, &base);
+
+        assert!(!rules[0].is_moved);
+        let overrides = to_custom_rules(&rules);
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[0].source_rule.as_deref(), Some("MATCH,PROXY"));
+        assert_eq!(
+            overrides[0].replacement_rule.as_deref(),
+            Some("MATCH,DIRECT")
+        );
+
+        let merged = merge_rule_overrides(&base, &overrides);
+        assert_eq!(rendered_seq(&merged), rendered_seq(&rules));
+    }
+
+    #[test]
+    fn normalize_moved_flags_preserves_move_above_top_custom_rule() {
+        let base = parse_base_rules_from_yaml(SAMPLE_YAML);
+        let top_custom = CustomRuleItem {
+            id: "custom-top".to_string(),
+            rule_type: "DOMAIN".to_string(),
+            payload: "custom.example".to_string(),
+            proxy: "PROXY".to_string(),
+            additional_params: Vec::new(),
+            position: Some("top".to_string()),
+            offset: Some(0),
+            source_rule: None,
+            source_occurrence: None,
+            replacement_rule: None,
+            is_deleted: false,
+            enabled: true,
+            validation_error: None,
+        };
+
+        let mut rules = merge_rule_overrides(&base, &[top_custom]);
+        // Initial order: [custom.example, google.com, private, MATCH]
+        assert_eq!(
+            rendered_seq(&rules),
+            vec![
+                "DOMAIN,custom.example,PROXY",
+                "DOMAIN-SUFFIX,google.com,DIRECT",
+                "RULE-SET,private,DIRECT,no-resolve",
+                "MATCH,PROXY",
+            ]
+        );
+
+        // Move base rule `RULE-SET,private,DIRECT,no-resolve` (index 2) above the custom rule at top.
+        let mut moved = rules.remove(2);
+        moved.is_moved = true;
+        rules.insert(0, moved);
+
+        normalize_moved_flags(&mut rules, &base);
+
+        assert!(
+            rules[0].is_moved,
+            "clearing is_moved would drop the base rule below the top custom rule"
+        );
+        let overrides = to_custom_rules(&rules);
+        let merged = merge_rule_overrides(&base, &overrides);
+        assert_eq!(
+            rendered_seq(&merged),
+            vec![
+                "RULE-SET,private,DIRECT,no-resolve",
+                "DOMAIN,custom.example,PROXY",
+                "DOMAIN-SUFFIX,google.com,DIRECT",
+                "MATCH,PROXY",
+            ]
+        );
+    }
+
+    #[test]
+    fn normalize_moved_flags_preserves_order_when_first_base_rule_above_custom() {
+        let base = parse_base_rules_from_yaml(SAMPLE_YAML);
+        let top_custom = CustomRuleItem {
+            id: "custom-top".to_string(),
+            rule_type: "DOMAIN".to_string(),
+            payload: "custom.example".to_string(),
+            proxy: "PROXY".to_string(),
+            additional_params: Vec::new(),
+            position: Some("top".to_string()),
+            offset: Some(0),
+            source_rule: None,
+            source_occurrence: None,
+            replacement_rule: None,
+            is_deleted: false,
+            enabled: true,
+            validation_error: None,
+        };
+
+        let mut rules = merge_rule_overrides(&base, &[top_custom]);
+        // Move base rule #0 (`google.com`, index 1) above the custom rule at top (index 0).
+        rules.swap(0, 1);
+        rules[0].is_moved = true;
+
+        normalize_moved_flags(&mut rules, &base);
+
+        // Order must remain exact after round-trip through to_custom_rules + merge_rule_overrides.
+        let overrides = to_custom_rules(&rules);
+        let merged = merge_rule_overrides(&base, &overrides);
+        assert_eq!(
+            rendered_seq(&merged),
+            vec![
+                "DOMAIN-SUFFIX,google.com,DIRECT",
+                "DOMAIN,custom.example,PROXY",
+                "RULE-SET,private,DIRECT,no-resolve",
+                "MATCH,PROXY",
+            ]
+        );
+    }
+
+    #[test]
+    fn normalize_moved_flags_minimizes_double_flagged_swap() {
+        let base = parse_base_rules_from_yaml(SAMPLE_YAML);
+        let mut rules = base.clone();
+
+        // Swap #0 and #1 with both marked moved.
+        rules.swap(0, 1);
+        rules[0].is_moved = true;
+        rules[1].is_moved = true;
+
+        normalize_moved_flags(&mut rules, &base);
+
+        let overrides = to_custom_rules(&rules);
+        assert_eq!(overrides.len(), 1, "only one override is needed for a single swap");
+        let merged = merge_rule_overrides(&base, &overrides);
+        assert_eq!(rendered_seq(&merged), rendered_seq(&rules));
+    }
+}
