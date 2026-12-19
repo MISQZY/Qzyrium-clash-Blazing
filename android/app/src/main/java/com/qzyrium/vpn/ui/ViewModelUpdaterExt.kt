@@ -81,8 +81,18 @@ internal fun QzyriumViewModel.performCheckAppUpdate(silent: Boolean) {
         }
         return
     }
+    var acquired = false
+    _uiState.update { cur ->
+        if (cur.checkingAppUpdate) {
+            acquired = false
+            cur
+        } else {
+            acquired = true
+            cur.copy(checkingAppUpdate = true)
+        }
+    }
+    if (!acquired) return
     viewModelScope.launch(Dispatchers.IO) {
-        _uiState.update { it.copy(checkingAppUpdate = true) }
         try {
             val localProxyUrl = activeVpnMixedPort()
                 ?.takeIf { it in 1024..65535 }
@@ -172,13 +182,21 @@ internal fun QzyriumViewModel.performDownloadAndInstallAppUpdate(
         onFallbackOpenUrl(GITHUB_RELEASES_URL)
         return
     }
-    viewModelScope.launch(Dispatchers.IO) {
-        _uiState.update {
-            it.copy(
+    var acquired = false
+    _uiState.update { cur ->
+        if (cur.downloadingAppUpdate) {
+            acquired = false
+            cur
+        } else {
+            acquired = true
+            cur.copy(
                 downloadingAppUpdate = true,
                 appUpdateDownloadProgress = 0,
             )
         }
+    }
+    if (!acquired) return
+    viewModelScope.launch(Dispatchers.IO) {
         try {
             val apkFile = downloadVerifiedApk(downloadUrl, expectedSha)
             withContext(Dispatchers.Main) {

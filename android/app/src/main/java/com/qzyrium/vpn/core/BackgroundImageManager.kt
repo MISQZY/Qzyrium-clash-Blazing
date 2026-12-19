@@ -6,6 +6,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.util.LruCache
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -13,6 +14,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -405,35 +407,53 @@ object BackgroundImageManager {
         rejectMarkupPayload(head)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && declaredLen >= 0L) {
-            var dimensionsExceeded = false
-            val decoded = runCatching {
-                val source = ImageDecoder.createSource(appContext.contentResolver, uri)
-                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val w = info.size.width
-                    val h = info.size.height
-                    if (w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX) {
-                        dimensionsExceeded = true
-                        error("Image dimensions exceed limit")
-                    }
-                    val longest = max(w, h)
-                    if (longest > maxEdge) {
-                        val scale = maxEdge.toFloat() / longest.toFloat()
-                        decoder.setTargetSize(
-                            max(1, (w * scale).roundToInt()),
-                            max(1, (h * scale).roundToInt()),
-                        )
-                    }
-                }
-            }.getOrNull()
-            if (dimensionsExceeded) {
-                error("Image dimensions exceed limit")
-            }
+            val decoded = decodeWithImageDecoder(
+                source = ImageDecoder.createSource(appContext.contentResolver, uri),
+                maxEdge = maxEdge,
+            )
             if (decoded != null) return decoded
         }
 
         val rawBytes = readBoundedUriBytes(appContext, uri)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decoded = decodeWithImageDecoder(
+                source = ImageDecoder.createSource(ByteBuffer.wrap(rawBytes)),
+                maxEdge = maxEdge,
+            )
+            if (decoded != null) return decoded
+        }
         return decodeBitmapBytesBounded(rawBytes, maxEdge)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun decodeWithImageDecoder(
+        source: ImageDecoder.Source,
+        maxEdge: Int,
+    ): Bitmap? {
+        var dimensionsExceeded = false
+        val decoded = runCatching {
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                if (w > MAX_IMAGE_DIM_PX || h > MAX_IMAGE_DIM_PX) {
+                    dimensionsExceeded = true
+                    error("Image dimensions exceed limit")
+                }
+                val longest = max(w, h)
+                if (longest > maxEdge) {
+                    val scale = maxEdge.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        max(1, (w * scale).roundToInt()),
+                        max(1, (h * scale).roundToInt()),
+                    )
+                }
+            }
+        }.getOrNull()
+        if (dimensionsExceeded) {
+            error("Image dimensions exceed limit")
+        }
+        return decoded
     }
 
     private fun decodeBitmapBytesBounded(bytes: ByteArray, maxEdge: Int): Bitmap? =

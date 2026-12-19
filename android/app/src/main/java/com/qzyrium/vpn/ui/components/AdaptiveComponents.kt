@@ -46,6 +46,7 @@ import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.ScienceGothicFontFamily
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
+import com.qzyrium.vpn.ui.theme.ensureReadableContrast
 import com.qzyrium.vpn.ui.theme.mixColor
 
 /**
@@ -464,7 +465,11 @@ fun QzyriumFocusableChip(
     var focused by remember { mutableStateOf(false) }
 
     val activeBg = accentColor ?: c.primary
-    val activeFg = if (accentColor == c.destructive) c.destructiveForeground else c.primaryForeground
+    val activeFg = ensureReadableContrast(
+        if (accentColor == c.destructive) c.destructiveForeground else c.primaryForeground,
+        activeBg,
+        4.5f,
+    )
     val bgColor = when {
         active && ghost -> activeBg.copy(alpha = 0.16f)
         active && focused -> mixColor(c.foreground, 0.14f, activeBg)

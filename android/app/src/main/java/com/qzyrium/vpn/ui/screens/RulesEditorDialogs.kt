@@ -33,7 +33,6 @@ import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.InstalledAppItem
 import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.data.VisualRuleItem
-import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
@@ -264,8 +263,12 @@ internal fun BaseRuleOverrideDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
-    var selectedTarget by remember(rule.id, rule.sourceRule) { mutableStateOf(rule.proxy.ifBlank { primaryProxyTarget }) }
-    var enabled by remember(rule.id, rule.sourceRule) { mutableStateOf(!rule.isDeleted && rule.enabled) }
+    var selectedTarget by remember(rule.id, rule.sourceRule, rule.sourceOccurrence) {
+        mutableStateOf(rule.proxy.ifBlank { primaryProxyTarget })
+    }
+    var enabled by remember(rule.id, rule.sourceRule, rule.sourceOccurrence) {
+        mutableStateOf(!rule.isDeleted && rule.enabled)
+    }
     val targetOptions = remember(primaryProxyTarget, proxyGroupNames, rule.proxy) {
         buildRuleTargets(primaryProxyTarget, proxyGroupNames, rule.proxy)
     }
@@ -324,7 +327,10 @@ internal fun BaseRuleOverrideDialog(
 
 @Composable
 fun SplitTunnelAppsDialog(
-    state: QzyriumUiState,
+    splitMode: SplitTunnelMode,
+    selectedPackages: Set<String>,
+    installedApps: List<InstalledAppItem>,
+    loadingInstalledApps: Boolean,
     onTogglePackage: (String) -> Unit,
     onDismiss: () -> Unit,
     onReloadApps: () -> Unit = {},
@@ -334,19 +340,20 @@ fun SplitTunnelAppsDialog(
     var appSearch by remember { mutableStateOf("") }
     // Default to showing system apps on Android TV so preinstalled streaming apps (YouTube, Netflix, etc.) are selectable!
     var showSystemApps by remember(isTv) { mutableStateOf(isTv) }
-    val splitMode = state.settings.splitTunnelMode
+    // Snapshot initial selection order on open so toggling checkboxes never jumps rows mid-interaction.
+    val initialSelected = remember { selectedPackages }
 
     // Automatically reload if list was evicted by onTrimMemory while dialog remained open
-    LaunchedEffect(state.installedApps.isEmpty()) {
-        if (state.installedApps.isEmpty() && !state.loadingInstalledApps) {
+    LaunchedEffect(installedApps.isEmpty()) {
+        if (installedApps.isEmpty() && !loadingInstalledApps) {
             onReloadApps()
         }
     }
 
-    val visibleApps = remember(state.installedApps, appSearch, showSystemApps, state.settings.splitTunnelPackages) {
+    val visibleApps = remember(installedApps, appSearch, showSystemApps, initialSelected) {
         val q = appSearch.trim().lowercase()
-        val filtered = state.installedApps.filter { app ->
-            val sysOk = showSystemApps || !app.isSystem || app.packageName in state.settings.splitTunnelPackages
+        val filtered = installedApps.filter { app ->
+            val sysOk = showSystemApps || !app.isSystem || app.packageName in initialSelected
             val queryOk = q.isEmpty() ||
                 app.label.lowercase().contains(q) ||
                 app.packageName.lowercase().contains(q)
@@ -354,7 +361,7 @@ fun SplitTunnelAppsDialog(
         }
         filtered.sortedWith(
             compareByDescending<InstalledAppItem> {
-                it.packageName in state.settings.splitTunnelPackages
+                it.packageName in initialSelected
             }.thenBy { it.label.lowercase() },
         )
     }
@@ -388,7 +395,7 @@ fun SplitTunnelAppsDialog(
             cornerRadius = 10.dp,
         )
 
-        if (state.loadingInstalledApps && state.installedApps.isEmpty()) {
+        if (loadingInstalledApps && installedApps.isEmpty()) {
             Text(
                 text = tr("Список приложений загружается…", "Loading installed apps…"),
                 fontSize = 14.sp,
@@ -408,7 +415,7 @@ fun SplitTunnelAppsDialog(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(visibleApps, key = { it.packageName }) { app ->
-                    val checked = app.packageName in state.settings.splitTunnelPackages
+                    val checked = app.packageName in selectedPackages
                     Row(
                         modifier = Modifier
                             .tvFocusableListRow(

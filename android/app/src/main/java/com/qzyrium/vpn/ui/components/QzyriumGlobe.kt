@@ -132,7 +132,7 @@ fun QzyriumGlobe(
     // Preallocated draw-phase scratch buffers -> 0 allocations per frame!
     val bgHolder = remember { CachedBgBitmapHolder() }
     DisposableEffect(Unit) {
-        onDispose { bgHolder.recycle() }
+        onDispose { bgHolder.clear() }
     }
     val dotCoordsHolder = remember { arrayOf(FloatArray(3072)) }
     val dotPaint = remember {

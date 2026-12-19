@@ -288,6 +288,27 @@ internal fun classifyHostToRule(
     return "DOMAIN-SUFFIX" to domain
 }
 
+private fun canonicalVisualRuleLine(raw: String): String =
+    raw.split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .mapIndexed { idx, part -> if (idx == 0) part.uppercase() else part }
+        .joinToString(",")
+
+private fun isBaseRuleOverridden(r: VisualRuleItem): Boolean {
+    if (r.isMoved) return true
+    val src = r.sourceRule?.takeIf { it.isNotBlank() } ?: return false
+    val parts = ArrayList<String>(3 + r.additionalParams.size)
+    parts.add(r.ruleType.trim().uppercase())
+    if (r.payload.isNotBlank()) parts.add(r.payload.trim())
+    parts.add(r.proxy.trim())
+    for (p in r.additionalParams) {
+        val t = p.trim()
+        if (t.isNotEmpty()) parts.add(t)
+    }
+    return canonicalVisualRuleLine(parts.joinToString(",")) != canonicalVisualRuleLine(src)
+}
+
 @Composable
 internal fun LiveRulesInspectorTab(
     mergedRules: List<VisualRuleItem>,
@@ -353,6 +374,7 @@ internal fun LiveRulesInspectorTab(
                     contentType = { _, _ -> "base-rule-row" },
                 ) { _, r ->
                     val active = !r.isDeleted && r.enabled
+                    val isOverridden = remember(r) { isBaseRuleOverridden(r) }
                     val proxyColor = when (r.proxy.uppercase()) {
                         "DIRECT" -> c.success
                         "REJECT", "REJECT-DROP" -> c.destructive
@@ -394,15 +416,15 @@ internal fun LiveRulesInspectorTab(
                                     color = if (active) proxyColor else c.mutedForeground,
                                     maxLines = 1,
                                 )
-                                if (r.isMoved || r.isDeleted) {
+                                if (!active || isOverridden) {
                                     Text(
-                                        text = if (r.isDeleted) {
+                                        text = if (!active) {
                                             "· ${tr("Отключено", "Disabled")}"
                                         } else {
                                             "· ${tr("Изменено", "Overridden")}"
                                         },
                                         fontSize = 11.sp,
-                                        color = if (r.isDeleted) c.destructive else c.warning,
+                                        color = if (!active) c.destructive else c.warning,
                                         maxLines = 1,
                                     )
                                 }
@@ -632,57 +654,69 @@ internal fun CustomSiteListRow(
 
     Row(
         modifier = Modifier
-            .tvFocusableListRow(onClick = onToggle)
-            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Icon(
-            imageVector = if (hasError) Icons.Rounded.ErrorOutline else Icons.Rounded.Language,
-            contentDescription = null,
-            tint = when {
-                hasError -> c.destructive
-                item.enabled -> actionColor
-                else -> c.mutedForeground
-            },
-            modifier = Modifier.size(18.dp),
-        )
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .tvFocusableListRow(
+                    onClick = onToggle,
+                    cornerRadius = 10.dp,
+                )
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = item.payload.ifBlank { item.type },
-                fontSize = 15.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Medium,
-                color = if (effectivelyActive) c.foreground else c.mutedForeground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = if (hasError) {
-                    "${item.type} · $actionLabel · ${tr("Ошибка · Откл", "Error · Disabled")}"
-                } else {
-                    "${item.type} · $actionLabel · $posLabel · ${if (item.enabled) tr("Вкл", "On") else tr("Выкл", "Off")}"
-                },
-                fontSize = 12.sp,
-                color = when {
+            Icon(
+                imageVector = if (hasError) Icons.Rounded.ErrorOutline else Icons.Rounded.Language,
+                contentDescription = null,
+                tint = when {
                     hasError -> c.destructive
                     item.enabled -> actionColor
                     else -> c.mutedForeground
                 },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.size(18.dp),
             )
-            localizedError?.let { errText ->
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
-                    text = errText,
-                    fontSize = 12.sp,
-                    color = c.destructive,
-                    maxLines = 2,
+                    text = item.payload.ifBlank { item.type },
+                    fontSize = 15.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                    color = if (effectivelyActive) c.foreground else c.mutedForeground,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                Text(
+                    text = if (hasError) {
+                        "${item.type} · $actionLabel · ${tr("Ошибка · Откл", "Error · Disabled")}"
+                    } else {
+                        "${item.type} · $actionLabel · $posLabel · ${if (item.enabled) tr("Вкл", "On") else tr("Выкл", "Off")}"
+                    },
+                    fontSize = 12.sp,
+                    color = when {
+                        hasError -> c.destructive
+                        item.enabled -> actionColor
+                        else -> c.mutedForeground
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                localizedError?.let { errText ->
+                    Text(
+                        text = errText,
+                        fontSize = 12.sp,
+                        color = c.destructive,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         QzyriumIconButton(

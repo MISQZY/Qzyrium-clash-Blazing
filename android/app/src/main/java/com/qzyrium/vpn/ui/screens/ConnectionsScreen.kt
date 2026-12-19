@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -133,14 +133,16 @@ private fun ConnectionsScreenContent(
 
     val filtered = remember(slice.connections, query, protoFilter) {
         val q = query.trim().lowercase()
+        val seenIds = HashSet<String>(slice.connections.size)
         slice.connections.filter { conn ->
+            val idOk = seenIds.add(conn.id)
             val protoOk = protoFilter == "all" || conn.network.equals(protoFilter, ignoreCase = true)
             val textOk = q.isEmpty() ||
                 conn.host.lowercase().contains(q) ||
                 conn.destinationIp.lowercase().contains(q) ||
                 conn.rule.lowercase().contains(q) ||
                 conn.chains.any { it.lowercase().contains(q) }
-            protoOk && textOk
+            idOk && protoOk && textOk
         }
     }
 
@@ -231,28 +233,34 @@ private fun ConnectionsScreenContent(
                 contentPadding = PaddingValues(vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                itemsIndexed(
+                items(
                     items = filtered,
-                    key = { idx, conn -> "${conn.id}:$idx" },
-                    contentType = { _, _ -> "connection-row" },
-                ) { _, conn ->
+                    key = { conn -> conn.id },
+                    contentType = { "connection-row" },
+                ) { conn ->
                     val endpoint = if (conn.destinationPort.isNotBlank()) "${conn.host}:${conn.destinationPort}" else conn.host
                     val chainText = remember(conn.chains, conn.network) {
                         "${conn.network.uppercase()} · ${conn.chains.reversed().joinToString(" → ")}"
                     }
                     Row(
                         modifier = Modifier
-                            .tvFocusableListRow(
-                                onClick = {
-                                    quickRuleAction = RuleActionChoice.DIRECT
-                                    quickRuleConn = conn
-                                },
-                            )
-                            .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .tvFocusableListRow(
+                                    onClick = {
+                                        quickRuleAction = RuleActionChoice.DIRECT
+                                        quickRuleConn = conn
+                                    },
+                                    cornerRadius = 10.dp,
+                                )
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                        ) {
                             Text(
                                 text = endpoint,
                                 fontFamily = FontFamily.Monospace,

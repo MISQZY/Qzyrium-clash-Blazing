@@ -1,8 +1,8 @@
 package com.qzyrium.vpn.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
@@ -74,6 +74,7 @@ fun SettingsScreen(
     onClearBackgroundImage: () -> Unit,
     onSetBackgroundEnabled: (Boolean) -> Unit,
     onSetBackgroundBlur: (Int, Boolean) -> Unit,
+    onClearLiveBackgroundBlur: () -> Unit,
     onSetTun: (Boolean) -> Unit,
     onSetIpv6: (Boolean) -> Unit,
     onSetAllowLan: (Boolean) -> Unit,
@@ -155,6 +156,7 @@ fun SettingsScreen(
         onClearBackgroundImage = onClearBackgroundImage,
         onSetBackgroundEnabled = onSetBackgroundEnabled,
         onSetBackgroundBlur = onSetBackgroundBlur,
+        onClearLiveBackgroundBlur = onClearLiveBackgroundBlur,
         onSetTun = onSetTun,
         onSetIpv6 = onSetIpv6,
         onSetAllowLan = onSetAllowLan,
@@ -179,7 +181,10 @@ fun SettingsScreen(
 
     if (showAppPicker && state.settings.splitTunnelMode != SplitTunnelMode.DISABLED) {
         SplitTunnelAppsDialog(
-            state = state,
+            splitMode = state.settings.splitTunnelMode,
+            selectedPackages = state.settings.splitTunnelPackages,
+            installedApps = state.installedApps,
+            loadingInstalledApps = state.loadingInstalledApps,
             onTogglePackage = onToggleSplitPackage,
             onReloadApps = onLoadInstalledApps,
             onDismiss = { showAppPicker = false },
@@ -201,6 +206,7 @@ private fun SettingsScreenContent(
     onClearBackgroundImage: () -> Unit,
     onSetBackgroundEnabled: (Boolean) -> Unit,
     onSetBackgroundBlur: (Int, Boolean) -> Unit,
+    onClearLiveBackgroundBlur: () -> Unit,
     onSetTun: (Boolean) -> Unit,
     onSetIpv6: (Boolean) -> Unit,
     onSetAllowLan: (Boolean) -> Unit,
@@ -288,9 +294,8 @@ private fun SettingsScreenContent(
     }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = if (isTv) 24.dp else 14.dp, vertical = 14.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = if (isTv) 24.dp else 14.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "settings-title", contentType = "settings-title") {
@@ -335,6 +340,7 @@ private fun SettingsScreenContent(
                 onClearBackgroundImage = onClearBackgroundImage,
                 onSetBackgroundEnabled = onSetBackgroundEnabled,
                 onSetBackgroundBlur = onSetBackgroundBlur,
+                onClearLiveBackgroundBlur = onClearLiveBackgroundBlur,
             )
         }
 
@@ -417,15 +423,13 @@ private fun SettingsScreenContent(
                     showTvPortsDialog = true
                 },
                 onSaveNetworkPorts = onSaveNetworkPorts,
-                geoFileSizes = slice.geoFileSizes,
-                geoUpdatingKinds = slice.geoUpdatingKinds,
-                onUpdateGeoDatabase = onUpdateGeoDatabase,
             )
         }
 
         // 7. Collapsible: Resources (GeoIP / GeoSite) & Backup
         item(key = "settings-resources", contentType = "settings-resources") {
             SettingsResourcesBackupCard(
+                geoFileSizes = slice.geoFileSizes,
                 geoUpdatingKinds = slice.geoUpdatingKinds,
                 isTv = isTv,
                 expanded = resourcesExpanded,

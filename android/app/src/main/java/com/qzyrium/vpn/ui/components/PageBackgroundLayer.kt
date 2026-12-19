@@ -5,8 +5,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -18,6 +20,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.qzyrium.vpn.core.BackgroundImageManager
 import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
@@ -41,18 +46,52 @@ fun PageBackgroundLayer(
 
     val c = LocalQzyriumColors.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val clampedBlur = blurPx.coerceIn(0, MAX_BACKGROUND_BLUR)
     val useGpuBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val effectiveSoftwareBlur = if (useGpuBlur) 0 else clampedBlur
 
+    var isStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    var resumeGeneration by remember { mutableIntStateOf(0) }
+
     var bitmap by remember {
         mutableStateOf<ImageBitmap?>(
-            BackgroundImageManager.peekBlurred(source, effectiveSoftwareBlur)
-                ?: BackgroundImageManager.peekRaw(source),
+            if (isStarted) {
+                BackgroundImageManager.peekBlurred(source, effectiveSoftwareBlur)
+                    ?: BackgroundImageManager.peekRaw(source)
+            } else {
+                null
+            },
         )
     }
 
-    LaunchedEffect(source, effectiveSoftwareBlur, proxyPort) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    isStarted = false
+                    bitmap = null
+                }
+                Lifecycle.Event.ON_START -> {
+                    isStarted = true
+                    resumeGeneration++
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(source, effectiveSoftwareBlur, proxyPort, isStarted, resumeGeneration) {
+        if (!isStarted) {
+            bitmap = null
+            return@LaunchedEffect
+        }
         val fastHit = BackgroundImageManager.peekBlurred(source, effectiveSoftwareBlur)
         if (fastHit != null) {
             bitmap = fastHit
@@ -68,6 +107,10 @@ fun PageBackgroundLayer(
             blurPx = effectiveSoftwareBlur,
             proxyPort = proxyPort,
         )
+        if (!isStarted) {
+            bitmap = null
+            return@LaunchedEffect
+        }
         if (loaded != null) {
             bitmap = loaded
         } else if (BackgroundImageManager.peekRaw(source) == null) {

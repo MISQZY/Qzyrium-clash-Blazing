@@ -190,12 +190,53 @@ object VpnIpcClient {
     @Volatile
     private var wantLogs: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingLogEntries = ArrayList<LogEntry>(32)
+    private var pendingLogsFlushScheduled: Boolean = false
+    private val flushLogsRunnable = Runnable {
+        pendingLogsFlushScheduled = false
+        flushPendingLogs()
+    }
     private val staleBindResetRunnable = Runnable {
         val shouldReset = synchronized(lock) {
             serviceMessenger == null
         }
         if (shouldReset && _snapshot.value.state.isActive) {
             resetToDisconnected()
+        }
+    }
+
+    private fun flushPendingLogs() {
+        if (pendingLogEntries.isEmpty()) return
+        if (!wantLogs) {
+            pendingLogEntries.clear()
+            return
+        }
+        val batch = ArrayList(pendingLogEntries)
+        pendingLogEntries.clear()
+        _logs.update { cur ->
+            val seen = HashSet<Long>(cur.size + batch.size)
+            for (e in cur) seen.add(e.id)
+            val appended = batch.filter { seen.add(it.id) }
+            if (appended.isEmpty()) return@update cur
+            val mergedSize = cur.size + appended.size
+            if (mergedSize > VpnIpcContract.MAX_CLIENT_LOGS) {
+                val dropCount = mergedSize - VpnIpcContract.MAX_CLIENT_LOGS
+                if (dropCount >= cur.size) {
+                    appended.takeLast(VpnIpcContract.MAX_CLIENT_LOGS)
+                } else {
+                    cur.drop(dropCount) + appended
+                }
+            } else {
+                cur + appended
+            }
+        }
+    }
+
+    private fun clearPendingLogsOnMain() {
+        mainHandler.post {
+            mainHandler.removeCallbacks(flushLogsRunnable)
+            pendingLogsFlushScheduled = false
+            pendingLogEntries.clear()
         }
     }
 
@@ -219,6 +260,9 @@ object VpnIpcClient {
             }
             VpnIpcContract.MSG_LOGS_SNAPSHOT -> {
                 val data = msg.data ?: return@Handler true
+                mainHandler.removeCallbacks(flushLogsRunnable)
+                pendingLogsFlushScheduled = false
+                pendingLogEntries.clear()
                 if (wantLogs) {
                     _logs.value = VpnIpcContract.bundleToLogsSnapshot(data).distinctBy { it.id }
                 }
@@ -227,15 +271,14 @@ object VpnIpcClient {
             VpnIpcContract.MSG_LOG_ENTRY -> {
                 val data = msg.data ?: return@Handler true
                 if (wantLogs) {
-                    val entry = VpnIpcContract.bundleToLogEntry(data)
-                    _logs.update { cur ->
-                        if (cur.any { it.id == entry.id }) return@update cur
-                        val base = if (cur.size >= VpnIpcContract.MAX_CLIENT_LOGS) {
-                            cur.drop(cur.size - VpnIpcContract.MAX_CLIENT_LOGS + 1)
-                        } else {
-                            cur
-                        }
-                        base + entry
+                    pendingLogEntries.add(VpnIpcContract.bundleToLogEntry(data))
+                    if (pendingLogEntries.size > VpnIpcContract.MAX_CLIENT_LOGS) {
+                        val excess = pendingLogEntries.size - VpnIpcContract.MAX_CLIENT_LOGS
+                        pendingLogEntries.subList(0, excess).clear()
+                    }
+                    if (!pendingLogsFlushScheduled) {
+                        pendingLogsFlushScheduled = true
+                        mainHandler.postDelayed(flushLogsRunnable, 150L)
                     }
                 }
                 true
@@ -332,6 +375,7 @@ object VpnIpcClient {
         if (wasBound) {
             runCatching { ctx.unbindService(connection) }
         }
+        clearPendingLogsOnMain()
         _logs.value = emptyList()
     }
 
@@ -342,6 +386,7 @@ object VpnIpcClient {
             remote = serviceMessenger
         }
         if (!subscribed) {
+            clearPendingLogsOnMain()
             _logs.value = emptyList()
         }
         if (remote != null) {
@@ -352,6 +397,7 @@ object VpnIpcClient {
     }
 
     fun clearLogs() {
+        clearPendingLogsOnMain()
         _logs.value = emptyList()
         val remote = synchronized(lock) { serviceMessenger } ?: return
         val msg = Message.obtain(null, VpnIpcContract.MSG_CLEAR_LOGS)

@@ -6,6 +6,7 @@ import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.ProxyNodeInfo
 import com.qzyrium.vpn.data.VpnConnectionState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -51,26 +52,41 @@ internal fun QzyriumViewModel.performSelectProxyNode(groupName: String, nodeName
     }
     if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
         recomputeGlobeLocations()
-        viewModelScope.launch {
-            val ok = apiClient.selectProxy(groupName, nodeName)
-            if (ok) {
-                apiClient.closeAllConnections()
-                recomputeGlobeLocations()
-            } else {
-                if (previousNow != null) {
-                    updateSettings { cur ->
-                        cur.copy(selectedGroupProxies = cur.selectedGroupProxies + (groupName to previousNow))
+        lateinit var selectJob: Job
+        selectJob = viewModelScope.launch {
+            try {
+                val ok = apiClient.selectProxy(groupName, nodeName)
+                if (!isActive) return@launch
+                if (ok) {
+                    apiClient.closeAllConnections()
+                    if (isActive) {
+                        recomputeGlobeLocations()
+                    }
+                } else {
+                    val stillCurrent = _uiState.value.proxyGroups
+                        .firstOrNull { it.name == groupName }?.now == nodeName
+                    if (stillCurrent) {
+                        if (previousNow != null) {
+                            updateSettings { cur ->
+                                cur.copy(selectedGroupProxies = cur.selectedGroupProxies + (groupName to previousNow))
+                            }
+                        }
+                        refreshLiveProxies()
+                        showToast(
+                            msg(
+                                "Не удалось переключить узел в «$groupName»",
+                                "Failed to switch node in \"$groupName\"",
+                            ),
+                        )
                     }
                 }
-                refreshLiveProxies()
-                showToast(
-                    msg(
-                        "Не удалось переключить узел в «$groupName»",
-                        "Failed to switch node in \"$groupName\"",
-                    ),
-                )
+            } finally {
+                proxySelectJobs.remove(groupName, selectJob)
             }
         }
+        proxySelectJobs.put(groupName, selectJob)?.cancel()
+    } else {
+        proxySelectJobs.remove(groupName)?.cancel()
     }
 }
 

@@ -102,6 +102,7 @@ internal fun QzyriumViewModel.performApplyCustomBackgroundCrop(crop: NormalizedC
 }
 
 internal fun QzyriumViewModel.performClearCustomBackground() {
+    clearLiveBackgroundBlur()
     viewModelScope.launch(Dispatchers.IO) {
         BackgroundImageManager.deleteCustomBackgroundFiles(getApplication())
     }
@@ -221,6 +222,7 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String) {
                 } else {
                     "Restored backup ($count profiles)"
                 }
+                clearLiveBackgroundBlur()
                 _uiState.update {
                     it.copy(
                         settings = settings,

@@ -78,6 +78,7 @@ import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
+import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
@@ -89,7 +90,6 @@ private val HeaderCardShape = RoundedCornerShape(14.dp)
 private val TileCardShape = RoundedCornerShape(12.dp)
 private val TypeBadgeShape = RoundedCornerShape(6.dp)
 private val ChevronBadgeShape = RoundedCornerShape(8.dp)
-private val ServiceResultShape = RoundedCornerShape(8.dp)
 private val ServiceIpBoxShape = RoundedCornerShape(10.dp)
 
 @Immutable
@@ -899,6 +899,7 @@ private fun ServiceCheckModal(
     onNotifyCopied: (String) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     val clipboard = LocalClipboardManager.current
     val copiedMsg = tr("IP скопирован", "IP copied")
     val selectedTabIdx = if (slice.activeTab.equals("default", ignoreCase = true)) 1 else 0
@@ -906,8 +907,8 @@ private fun ServiceCheckModal(
     QzyriumModalDialog(
         title = tr("Проверка сервисов и IP", "Service Check & Exit IP"),
         onDismiss = onDismiss,
-        primaryActionLabel = if (slice.running) null else tr("Повторить", "Recheck"),
-        onPrimaryAction = if (slice.running) null else onRecheck,
+        primaryActionLabel = if (slice.running) tr("Проверка…", "Checking…") else tr("Повторить", "Recheck"),
+        onPrimaryAction = { if (!slice.running) onRecheck() },
     ) {
         QzyriumSegmentedControl(
             options = listOf(
@@ -1038,9 +1039,13 @@ private fun ServiceCheckModal(
                 val detailText = res.statusText.trim()
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(ServiceResultShape)
-                        .background(c.muted.copy(alpha = 0.28f))
+                        .tvFocusableListRow(
+                            focusableWhenReadOnly = isTv,
+                            cornerRadius = 8.dp,
+                            baseColor = c.muted.copy(alpha = 0.28f),
+                            surfaceColor = c.popover,
+                            focusedBorderWidth = 1.5.dp,
+                        )
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,

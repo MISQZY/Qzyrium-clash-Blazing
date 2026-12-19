@@ -20,8 +20,10 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,10 +38,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.ParsedMihomoLog
 import com.qzyrium.vpn.data.LogEntry
-import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
@@ -51,14 +53,13 @@ import com.qzyrium.vpn.ui.theme.QzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 private val LogsListShape = RoundedCornerShape(14.dp)
-
-@Immutable
-private data class LogsUiSlice(
-    val logs: List<LogEntry>,
-    val logsPaused: Boolean,
-)
 
 @Immutable
 private data class PreparedLogRow(
@@ -97,20 +98,16 @@ private fun buildHighlightedLogPayload(
 
 @Composable
 fun LogsScreen(
-    state: QzyriumUiState,
+    logsFlow: StateFlow<List<LogEntry>>,
+    logsPaused: Boolean,
     onTogglePause: () -> Unit,
     onClear: () -> Unit,
 ) {
-    // Isolate LogsScreenContent from 1-second VPN traffic/connection ticks in QzyriumUiState.
-    val slice = remember(state.logs, state.logsPaused) {
-        LogsUiSlice(
-            logs = state.logs,
-            logsPaused = state.logsPaused,
-        )
-    }
+    val logs by logsFlow.collectAsStateWithLifecycle()
 
     LogsScreenContent(
-        slice = slice,
+        logs = logs,
+        logsPaused = logsPaused,
         onTogglePause = onTogglePause,
         onClear = onClear,
     )
@@ -118,7 +115,8 @@ fun LogsScreen(
 
 @Composable
 private fun LogsScreenContent(
-    slice: LogsUiSlice,
+    logs: List<LogEntry>,
+    logsPaused: Boolean,
     onTogglePause: () -> Unit,
     onClear: () -> Unit,
 ) {
@@ -136,56 +134,60 @@ private fun LogsScreenContent(
         else -> "all"
     }
 
-    // Cache JNI-parsed lines & styled payloads by LogEntry.id so scrolling never invokes NativeCore.
-    val parseCache = remember { HashMap<Long, ParsedMihomoLog>() }
-    val annotatedCache = remember(c) { HashMap<Long, AnnotatedString>() }
+    // Cache JNI-parsed lines & styled payloads off-main-thread on Dispatchers.Default (zero mutation during composition).
+    val parseCache = remember { ConcurrentHashMap<Long, ParsedMihomoLog>() }
+    val annotatedCache = remember(c) { ConcurrentHashMap<Long, AnnotatedString>() }
+    var preparedLogs by remember { mutableStateOf<List<PreparedLogRow>>(emptyList()) }
 
-    val preparedLogs = remember(slice.logs, levelFilter, c) {
-        if (slice.logs.isEmpty()) {
-            parseCache.clear()
-            annotatedCache.clear()
-            return@remember emptyList<PreparedLogRow>()
-        }
-        if (parseCache.size > slice.logs.size + 256) {
-            val activeIds = slice.logs.mapTo(HashSet(slice.logs.size)) { it.id }
-            parseCache.keys.retainAll(activeIds)
-            annotatedCache.keys.retainAll(activeIds)
-        }
-        val base = if (levelFilter == "all") {
-            slice.logs
-        } else {
-            slice.logs.filter { it.level.equals(levelFilter, ignoreCase = true) }
-        }
-        val result = ArrayList<PreparedLogRow>(base.size)
-        for (i in base.lastIndex downTo 0) {
-            val entry = base[i]
-            val parsed = parseCache.getOrPut(entry.id) {
-                NativeCore.safeParseMihomoLogLine(entry.payload)
+    LaunchedEffect(logs, levelFilter, c) {
+        preparedLogs = withContext(Dispatchers.Default) {
+            if (logs.isEmpty()) {
+                parseCache.clear()
+                annotatedCache.clear()
+                return@withContext emptyList()
             }
-            val highlighted = annotatedCache.getOrPut(entry.id) {
-                buildHighlightedLogPayload(parsed, entry.payload, c)
+            if (parseCache.size > logs.size + 256) {
+                val activeIds = logs.mapTo(HashSet(logs.size)) { it.id }
+                parseCache.keys.retainAll(activeIds)
+                annotatedCache.keys.retainAll(activeIds)
             }
-            val (lvlBadge, lvlColor) = when (entry.level.lowercase()) {
-                "error" -> "ERROR" to c.logError
-                "warning" -> "WARN" to c.logWarning
-                "debug" -> "DEBUG" to c.logDebug
-                else -> "INFO" to c.logInfo
+            val base = if (levelFilter == "all") {
+                logs
+            } else {
+                logs.filter { it.level.equals(levelFilter, ignoreCase = true) }
             }
-            result.add(
-                PreparedLogRow(
-                    id = entry.id,
-                    time = entry.time,
-                    levelBadge = lvlBadge,
-                    levelColor = lvlColor,
-                    highlightedPayload = highlighted,
-                ),
-            )
+            val result = ArrayList<PreparedLogRow>(base.size)
+            for (i in base.lastIndex downTo 0) {
+                ensureActive()
+                val entry = base[i]
+                val parsed = parseCache.computeIfAbsent(entry.id) {
+                    NativeCore.safeParseMihomoLogLine(entry.payload)
+                }
+                val highlighted = annotatedCache.computeIfAbsent(entry.id) {
+                    buildHighlightedLogPayload(parsed, entry.payload, c)
+                }
+                val (lvlBadge, lvlColor) = when (entry.level.lowercase()) {
+                    "error" -> "ERROR" to c.logError
+                    "warning" -> "WARN" to c.logWarning
+                    "debug" -> "DEBUG" to c.logDebug
+                    else -> "INFO" to c.logInfo
+                }
+                result.add(
+                    PreparedLogRow(
+                        id = entry.id,
+                        time = entry.time,
+                        levelBadge = lvlBadge,
+                        levelColor = lvlColor,
+                        highlightedPayload = highlighted,
+                    ),
+                )
+            }
+            result
         }
-        result
     }
 
     val countText = trCount(preparedLogs.size, "запись", "записи", "записей", "entry", "entries")
-    val pausedSuffix = if (slice.logsPaused) " · ${tr("пауза", "paused")}" else ""
+    val pausedSuffix = if (logsPaused) " · ${tr("пауза", "paused")}" else ""
     val subtitleText = "$countText$pausedSuffix"
 
     val allLabel = tr("Все", "All")
@@ -218,17 +220,17 @@ private fun LogsScreenContent(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 QzyriumIconButton(
-                    icon = if (slice.logsPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                    contentDescription = if (slice.logsPaused) tr("Продолжить", "Resume") else tr("Пауза", "Pause"),
-                    active = slice.logsPaused,
+                    icon = if (logsPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    contentDescription = if (logsPaused) tr("Продолжить", "Resume") else tr("Пауза", "Pause"),
+                    active = logsPaused,
                     onClick = onTogglePause,
                 )
                 QzyriumIconButton(
                     icon = Icons.Rounded.DeleteSweep,
                     contentDescription = tr("Очистить", "Clear"),
-                    tint = if (slice.logs.isNotEmpty()) c.mutedForeground else c.mutedForeground.copy(alpha = 0.4f),
-                    enabled = isTv || slice.logs.isNotEmpty(),
-                    onClick = { if (slice.logs.isNotEmpty()) onClear() },
+                    tint = if (logs.isNotEmpty()) c.mutedForeground else c.mutedForeground.copy(alpha = 0.4f),
+                    enabled = isTv || logs.isNotEmpty(),
+                    onClick = { if (logs.isNotEmpty()) onClear() },
                 )
             }
         }
@@ -240,7 +242,7 @@ private fun LogsScreenContent(
         )
 
         if (preparedLogs.isEmpty()) {
-            val hasUnfiltered = slice.logs.isNotEmpty()
+            val hasUnfiltered = logs.isNotEmpty()
             QzyriumEmptyState(
                 icon = Icons.Rounded.Terminal,
                 title = if (hasUnfiltered) tr("Совпадений не найдено", "No matches") else tr("Логи пусты", "No log entries"),

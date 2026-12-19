@@ -11,16 +11,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -312,7 +319,10 @@ internal fun AdaptiveQzyriumShell(
                     Modifier
                         .fillMaxSize()
                         .background(c.background)
-                        .padding(innerPadding),
+                        .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .imePadding(),
                 )
             }
         }
@@ -399,7 +409,8 @@ internal fun QzyriumDestinationContent(
             onLoadMergedRules = viewModel::loadMergedProfileRulesAsync,
         )
         NavDestination.LOGS -> LogsScreen(
-            state = state,
+            logsFlow = viewModel.logs,
+            logsPaused = state.logsPaused,
             onTogglePause = viewModel::toggleLogsPaused,
             onClear = viewModel::clearLogs,
         )
@@ -416,6 +427,7 @@ internal fun QzyriumDestinationContent(
             onClearBackgroundImage = viewModel::clearCustomBackground,
             onSetBackgroundEnabled = viewModel::setBackgroundEnabled,
             onSetBackgroundBlur = viewModel::setBackgroundBlur,
+            onClearLiveBackgroundBlur = viewModel::clearLiveBackgroundBlur,
             onSetTun = onSetTun,
             onSetIpv6 = viewModel::setIpv6,
             onSetAllowLan = viewModel::setAllowLan,
@@ -477,7 +489,8 @@ private fun PhoneDesktopTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(c.sidebar)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
     ) {
         Row(
             modifier = Modifier
@@ -559,7 +572,8 @@ private fun PhoneDesktopBottomBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(c.sidebar)
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
     ) {
         HorizontalDivider(thickness = 0.5.dp, color = c.foreground.copy(alpha = 0.06f))
         Row(

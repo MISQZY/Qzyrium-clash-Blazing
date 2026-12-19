@@ -3,6 +3,7 @@ package com.qzyrium.vpn.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,23 +11,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,10 +54,13 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
+import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SettingsMihomoCoreCard(
@@ -79,9 +83,6 @@ internal fun SettingsMihomoCoreCard(
     onOpenConfigPreview: () -> Unit,
     onOpenTvPortsDialog: () -> Unit,
     onSaveNetworkPorts: (mixedPort: Int, ctrlPort: Int, delayUrl: String, userAgent: String) -> Boolean,
-    geoFileSizes: Map<GeoDatabaseKind, Long>,
-    geoUpdatingKinds: Set<GeoDatabaseKind>,
-    onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
     val s = settings
@@ -191,12 +192,16 @@ internal fun SettingsMihomoCoreCard(
                         label = tr("Сохранить параметры", "Save Network Settings"),
                         active = true,
                         onClick = {
-                            onSaveNetworkPorts(
+                            val saved = onSaveNetworkPorts(
                                 mixedPortText.toIntOrNull() ?: -1,
                                 ctrlPortText.toIntOrNull() ?: -1,
                                 delayUrlText,
                                 uaText,
                             )
+                            if (saved) {
+                                if (delayUrlText.isBlank()) onDelayUrlTextChange(s.delayTestUrl)
+                                if (uaText.isBlank()) onUaTextChange(s.userAgent)
+                            }
                         },
                     )
                 }
@@ -210,16 +215,6 @@ internal fun SettingsMihomoCoreCard(
                 }
             }
         }
-
-        Spacer(Modifier.height(14.dp))
-        HorizontalDivider(color = c.border.copy(alpha = 0.45f))
-        Spacer(Modifier.height(12.dp))
-
-        GeoDatabasesSection(
-            geoFileSizes = geoFileSizes,
-            geoUpdatingKinds = geoUpdatingKinds,
-            onUpdateGeoDatabase = onUpdateGeoDatabase,
-        )
     }
 }
 
@@ -305,7 +300,7 @@ private fun GeoUpdateActionChip(
     Row(
         modifier = modifier
             .dpadFocusableSurface(
-                focused = focused && !updating,
+                focused = focused,
                 shape = RoundedCornerShape(10.dp),
                 backgroundColor = bgColor,
                 focusedBackgroundColor = bgColor,
@@ -313,9 +308,9 @@ private fun GeoUpdateActionChip(
                 focusedBorderWidth = 1.8.dp,
             )
             .dpadClickable(
-                enabled = !updating,
+                enabled = true,
                 onFocusChange = { focused = it },
-                onClick = onClick,
+                onClick = { if (!updating) onClick() },
             )
             .padding(
                 horizontal = if (isTv) 12.dp else 10.dp,
@@ -356,21 +351,33 @@ internal fun RenderedConfigPreviewDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     val clipboard = LocalClipboardManager.current
     var loading by remember { mutableStateOf(true) }
     var yamlText by remember { mutableStateOf<String?>(null) }
+    var yamlChunks by remember { mutableStateOf<List<String>>(emptyList()) }
+    var lineCount by remember { mutableIntStateOf(0) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isTv) {
         loading = true
         onLoadConfig()
             .onSuccess { yaml ->
+                val chunkSize = if (isTv) 10 else 20
+                val (count, chunks) = withContext(Dispatchers.Default) {
+                    val lines = yaml.lines()
+                    lines.size to lines.chunked(chunkSize).map { it.joinToString("\n") }
+                }
                 yamlText = yaml
+                lineCount = count
+                yamlChunks = chunks
                 errorText = null
             }
             .onFailure { err ->
                 yamlText = null
+                lineCount = 0
+                yamlChunks = emptyList()
                 errorText = err.message ?: "Failed to render configuration"
             }
         loading = false
@@ -406,8 +413,8 @@ internal fun RenderedConfigPreviewDialog(
                 ) {
                     Text(
                         text = tr(
-                            "${rendered.lineSequence().count()} строк",
-                            "${rendered.lineSequence().count()} lines",
+                            "$lineCount строк",
+                            "$lineCount lines",
                         ),
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
@@ -423,21 +430,43 @@ internal fun RenderedConfigPreviewDialog(
                         },
                     )
                 }
-                SelectionContainer {
-                    Text(
-                        text = rendered,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = c.foreground,
+                val previewList: @Composable () -> Unit = {
+                    LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 160.dp, max = 380.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(c.muted.copy(alpha = 0.45f))
-                            .verticalScroll(rememberScrollState())
-                            .padding(12.dp),
-                    )
+                            .background(c.muted.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        itemsIndexed(
+                            items = yamlChunks,
+                            key = { idx, _ -> idx },
+                            contentType = { _, _ -> "yaml-chunk" },
+                        ) { _, chunk ->
+                            Text(
+                                text = chunk,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = c.foreground,
+                                modifier = Modifier
+                                    .tvFocusableListRow(
+                                        focusableWhenReadOnly = isTv,
+                                        cornerRadius = 6.dp,
+                                        surfaceColor = c.popover,
+                                        focusedBorderWidth = 1.5.dp,
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                if (isTv) {
+                    previewList()
+                } else {
+                    SelectionContainer { previewList() }
                 }
             }
         }
@@ -569,6 +598,7 @@ internal fun TvPortsEditDialog(
 
 @Composable
 internal fun SettingsResourcesBackupCard(
+    geoFileSizes: Map<GeoDatabaseKind, Long>,
     geoUpdatingKinds: Set<GeoDatabaseKind>,
     isTv: Boolean,
     expanded: Boolean,
@@ -584,20 +614,13 @@ internal fun SettingsResourcesBackupCard(
         expanded = expanded,
         onToggle = onToggleExpanded,
     ) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (kind in GeoDatabaseKind.entries) {
-                val updating = kind in geoUpdatingKinds
-                item(key = "geo-${kind.name}") {
-                    QzyriumFocusableChip(
-                        label = if (updating) "${kind.displayName}…" else kind.displayName,
-                        active = updating,
-                        onClick = { if (!updating) onUpdateGeoDatabase(kind) },
-                    )
-                }
-            }
-        }
+        GeoDatabasesSection(
+            geoFileSizes = geoFileSizes,
+            geoUpdatingKinds = geoUpdatingKinds,
+            onUpdateGeoDatabase = onUpdateGeoDatabase,
+        )
         if (!isTv) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "backup-export") {
                     QzyriumFocusableChip(

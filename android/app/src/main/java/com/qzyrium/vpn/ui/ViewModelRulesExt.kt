@@ -146,12 +146,17 @@ private fun buildRuleLine(
 }
 
 private fun canonicalRuleLine(raw: String): String =
-    raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(",")
+    raw.split(",")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .mapIndexed { idx, part -> if (idx == 0) part.uppercase() else part }
+        .joinToString(",")
 
 internal fun QzyriumViewModel.performToggleBaseRule(rule: VisualRuleItem) {
     val srcRule = rule.sourceRule?.takeIf { it.isNotBlank() } ?: return
     val srcOcc = rule.sourceOccurrence ?: 0
-    val nextDeleted = !rule.isDeleted
+    val currentlyActive = !rule.isDeleted && rule.enabled
+    val nextDeleted = currentlyActive
     mutateActiveProfileRules { current ->
         val existingIdx = current.indexOfFirst {
             it.sourceRule == srcRule && (it.sourceOccurrence ?: 0) == srcOcc

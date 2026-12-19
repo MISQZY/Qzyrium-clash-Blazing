@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Text
@@ -178,7 +179,10 @@ fun RulesScreen(
     // Per-App Split Tunneling Picker Modal
     if (showAppsDialog) {
         SplitTunnelAppsDialog(
-            state = state,
+            splitMode = state.settings.splitTunnelMode,
+            selectedPackages = state.settings.splitTunnelPackages,
+            installedApps = state.installedApps,
+            loadingInstalledApps = state.loadingInstalledApps,
             onTogglePackage = onToggleSplitPackage,
             onReloadApps = onLoadInstalledApps,
             onDismiss = { showAppsDialog = false },
@@ -280,11 +284,14 @@ private fun RulesScreenContent(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 // 1. Routing Mode — clean segmented control directly on canvas (no outer box!)
                 item(key = "routing_mode", contentType = "routing-mode") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         QzyriumSectionLabel(title = tr("РЕЖИМ МАРШРУТИЗАЦИИ", "ROUTING MODE"))
                         QzyriumSegmentedControl(
                             options = listOf(
@@ -332,7 +339,10 @@ private fun RulesScreenContent(
 
                 // 2. Per-App Split Tunneling — clean segmented control + quiet action link
                 item(key = "app_routing", contentType = "app-routing") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         QzyriumSectionLabel(
                             title = tr("ПРИЛОЖЕНИЯ (SPLIT-TUNNEL)", "PER-APP ROUTING"),
                             trailing = if (splitMode != SplitTunnelMode.DISABLED) {
@@ -382,7 +392,10 @@ private fun RulesScreenContent(
 
                 // 3. Quick Presets — ONE unified grouped surface (2 grouped columns on TV/Tablet)
                 item(key = "presets_group", contentType = "presets-group") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(bottom = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         QzyriumSectionLabel(title = tr("БЫСТРЫЕ ПРАВИЛА", "QUICK PRESETS"))
                         if (isPhone) {
                             PresetColumnCard(
@@ -417,9 +430,12 @@ private fun RulesScreenContent(
                     }
                 }
 
-                // 4. Custom Sites — ONE unified grouped surface with quiet header action
-                item(key = "custom_sites", contentType = "custom-sites") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 4. Custom Sites — lazy virtualized rows with quiet header action
+                item(key = "custom_sites_header", contentType = "custom-sites-header") {
+                    Column(
+                        modifier = Modifier.padding(bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         QzyriumSectionLabel(
                             title = tr("СВОИ САЙТЫ (${userSiteRules.size})", "CUSTOM SITES (${userSiteRules.size})"),
                             trailing = {
@@ -442,24 +458,26 @@ private fun RulesScreenContent(
                                 color = c.mutedForeground,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
-                        } else {
-                            QzyriumGroupedSurface {
-                                Column(
-                                    modifier = Modifier.padding(vertical = 4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    userSiteRules.forEach { item ->
-                                        CustomSiteListRow(
-                                            item = item,
-                                            isRu = slice.isRu,
-                                            onToggle = { onToggleRule(item.id) },
-                                            onEdit = { onEditRule(item) },
-                                            onRemove = { onRemoveRule(item.id) },
-                                        )
-                                    }
-                                }
-                            }
                         }
+                    }
+                }
+
+                items(
+                    items = userSiteRules,
+                    key = { it.id },
+                    contentType = { "custom-site-row" },
+                ) { item ->
+                    QzyriumGroupedSurface(
+                        modifier = Modifier.padding(bottom = 6.dp),
+                        cornerRadius = 12.dp,
+                    ) {
+                        CustomSiteListRow(
+                            item = item,
+                            isRu = slice.isRu,
+                            onToggle = { onToggleRule(item.id) },
+                            onEdit = { onEditRule(item) },
+                            onRemove = { onRemoveRule(item.id) },
+                        )
                     }
                 }
             }

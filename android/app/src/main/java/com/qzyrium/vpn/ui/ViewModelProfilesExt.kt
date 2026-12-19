@@ -104,8 +104,10 @@ private fun QzyriumViewModel.runProfileImportOp(
     successMsg: (ProfileItem) -> String,
     operation: suspend () -> Result<ProfileItem>,
 ) {
-    viewModelScope.launch {
+    if (activeImportCount.incrementAndGet() == 1) {
         _uiState.update { it.copy(importingProfile = true) }
+    }
+    viewModelScope.launch {
         try {
             operation().onSuccess { item ->
                 invalidateProfileYamlCache(clearGlobeSignature = clearGlobeSignature)
@@ -128,7 +130,10 @@ private fun QzyriumViewModel.runProfileImportOp(
                 showToast(err.message ?: failureFallbackMsg())
             }
         } finally {
-            _uiState.update { it.copy(importingProfile = false) }
+            val remaining = activeImportCount.decrementAndGet().coerceAtLeast(0)
+            if (remaining == 0) {
+                _uiState.update { it.copy(importingProfile = false) }
+            }
         }
     }
 }

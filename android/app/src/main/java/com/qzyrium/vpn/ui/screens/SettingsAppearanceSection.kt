@@ -31,7 +31,9 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,12 +55,12 @@ import com.qzyrium.vpn.core.AppIconStyle
 import com.qzyrium.vpn.core.MAX_BACKGROUND_BLUR
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.CustomThemePack
-import com.qzyrium.vpn.ui.components.DesktopSwitch
 import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
+import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
@@ -88,8 +90,12 @@ internal fun SettingsInterfaceCard(
     onClearBackgroundImage: () -> Unit,
     onSetBackgroundEnabled: (Boolean) -> Unit,
     onSetBackgroundBlur: (Int, Boolean) -> Unit,
+    onClearLiveBackgroundBlur: () -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    DisposableEffect(Unit) {
+        onDispose { onClearLiveBackgroundBlur() }
+    }
     QzyriumFocusableCard(modifier = Modifier.fillMaxWidth()) {
         SettingsSectionHeader(
             iconRes = R.drawable.ic_tabler_settings,
@@ -229,63 +235,65 @@ internal fun SettingsInterfaceCard(
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             customThemes.forEach { pack ->
-                                val isActive = settings.activeThemeId == pack.id
-                                var rowFocused by remember { mutableStateOf(false) }
-                                val modeLbl = if (pack.mode.equals("light", ignoreCase = true)) {
-                                    tr("светлая", "light")
-                                } else {
-                                    tr("тёмная", "dark")
-                                }
-                                val rowShape = RoundedCornerShape(8.dp)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .dpadFocusableSurface(
-                                            focused = rowFocused,
-                                            shape = rowShape,
-                                            backgroundColor = c.card,
-                                            focusedBackgroundColor = mixColor(c.primary, 0.14f, c.card),
-                                            borderColor = if (isActive) c.primary else c.border,
-                                            focusedBorderColor = c.primary,
-                                            borderWidth = 1.dp,
-                                            focusedBorderWidth = 1.8.dp,
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(
+                                key(pack.id) {
+                                    val isActive = settings.activeThemeId == pack.id
+                                    var rowFocused by remember { mutableStateOf(false) }
+                                    val modeLbl = if (pack.mode.equals("light", ignoreCase = true)) {
+                                        tr("светлая", "light")
+                                    } else {
+                                        tr("тёмная", "dark")
+                                    }
+                                    val rowShape = RoundedCornerShape(8.dp)
+                                    Row(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .dpadClickable(
-                                                onFocusChange = { rowFocused = it },
-                                                onClick = { onSelectThemeId(pack.id) },
+                                            .fillMaxWidth()
+                                            .dpadFocusableSurface(
+                                                focused = rowFocused,
+                                                shape = rowShape,
+                                                backgroundColor = c.card,
+                                                focusedBackgroundColor = mixColor(c.primary, 0.14f, c.card),
+                                                borderColor = if (isActive) c.primary else c.border,
+                                                focusedBorderColor = c.primary,
+                                                borderWidth = 1.dp,
+                                                focusedBorderWidth = 1.8.dp,
                                             )
-                                            .padding(end = 8.dp),
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            text = pack.name,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (isActive || rowFocused) c.primary else c.foreground,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${pack.id} · $modeLbl",
-                                            fontSize = 12.sp,
-                                            color = c.mutedForeground,
-                                            maxLines = 1,
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .dpadClickable(
+                                                    onFocusChange = { rowFocused = it },
+                                                    onClick = { onSelectThemeId(pack.id) },
+                                                )
+                                                .padding(end = 8.dp),
+                                        ) {
+                                            Text(
+                                                text = pack.name,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (isActive || rowFocused) c.primary else c.foreground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${pack.id} · $modeLbl",
+                                                fontSize = 12.sp,
+                                                color = c.mutedForeground,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        QzyriumFocusableChip(
+                                            label = tr("Удалить", "Delete"),
+                                            icon = Icons.Rounded.DeleteOutline,
+                                            active = false,
+                                            accentColor = c.destructive,
+                                            onClick = { onDeleteCustomTheme(pack.id) },
                                         )
                                     }
-                                    QzyriumFocusableChip(
-                                        label = tr("Удалить", "Delete"),
-                                        icon = Icons.Rounded.DeleteOutline,
-                                        active = false,
-                                        accentColor = c.destructive,
-                                        onClick = { onDeleteCustomTheme(pack.id) },
-                                    )
                                 }
                             }
                         }
@@ -309,36 +317,18 @@ internal fun SettingsInterfaceCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f).padding(end = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = tr("Фон страницы", "Page Background"),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = c.foreground,
-                    )
-                    Text(
-                        text = when {
-                            hasCustomBg -> tr("Установлено пользовательское изображение", "Custom image active")
-                            hasProfileBackground -> tr("Используется фон из активной подписки", "Using background from active profile")
-                            else -> tr("Своё изображение или фон из подписки", "Custom image or subscription wallpaper")
-                        },
-                        fontSize = 12.sp,
-                        color = c.mutedForeground,
-                    )
-                }
-                DesktopSwitch(
-                    checked = settings.backgroundEnabled,
-                    onCheckedChange = onSetBackgroundEnabled,
-                )
-            }
+            QzyriumToggleRow(
+                title = tr("Фон страницы", "Page Background"),
+                description = when {
+                    hasCustomBg -> tr("Установлено пользовательское изображение", "Custom image active")
+                    hasProfileBackground -> tr("Используется фон из активной подписки", "Using background from active profile")
+                    else -> tr("Своё изображение или фон из подписки", "Custom image or subscription wallpaper")
+                },
+                checked = settings.backgroundEnabled,
+                onToggle = { onSetBackgroundEnabled(!settings.backgroundEnabled) },
+                horizontalPadding = 4.dp,
+                verticalPadding = 4.dp,
+            )
 
             if (!isTv) {
                 Row(
@@ -369,46 +359,100 @@ internal fun SettingsInterfaceCard(
                 }
             }
 
-            // Blur slider with generous spacing so thumb never overlaps the icon
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .alpha(if (settings.backgroundEnabled) 1f else 0.45f),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.BlurOn,
-                    contentDescription = tr("Размытие фона", "Background blur"),
-                    tint = c.mutedForeground,
-                    modifier = Modifier.size(18.dp),
-                )
-                Slider(
-                    value = sliderBlur,
-                    onValueChange = {
-                        sliderBlur = it
-                        onSetBackgroundBlur(it.roundToInt(), false)
-                    },
-                    onValueChangeFinished = {
-                        onSetBackgroundBlur(sliderBlur.roundToInt(), true)
-                    },
-                    valueRange = 0f..MAX_BACKGROUND_BLUR.toFloat(),
-                    enabled = settings.backgroundEnabled,
-                    colors = SliderDefaults.colors(
-                        thumbColor = c.primary,
-                        activeTrackColor = c.primary,
-                        inactiveTrackColor = c.border,
-                    ),
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${sliderBlur.roundToInt()}px",
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = c.mutedForeground,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+            if (isTv) {
+                val currentBlur = settings.backgroundBlur.coerceIn(0, MAX_BACKGROUND_BLUR)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (settings.backgroundEnabled) 1f else 0.45f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BlurOn,
+                        contentDescription = tr("Размытие фона", "Background blur"),
+                        tint = c.mutedForeground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = tr("Размытие", "Blur"),
+                        fontSize = 14.sp,
+                        color = c.foreground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    QzyriumFocusableChip(
+                        label = "−",
+                        active = false,
+                        onClick = {
+                            if (settings.backgroundEnabled) {
+                                val next = (currentBlur - 4).coerceIn(0, MAX_BACKGROUND_BLUR)
+                                sliderBlur = next.toFloat()
+                                onSetBackgroundBlur(next, true)
+                            }
+                        },
+                    )
+                    Text(
+                        text = "${currentBlur}px",
+                        fontSize = 13.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.mutedForeground,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    QzyriumFocusableChip(
+                        label = "+",
+                        active = false,
+                        onClick = {
+                            if (settings.backgroundEnabled) {
+                                val next = (currentBlur + 4).coerceIn(0, MAX_BACKGROUND_BLUR)
+                                sliderBlur = next.toFloat()
+                                onSetBackgroundBlur(next, true)
+                            }
+                        },
+                    )
+                }
+            } else {
+                // Blur slider with generous spacing so thumb never overlaps the icon
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (settings.backgroundEnabled) 1f else 0.45f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BlurOn,
+                        contentDescription = tr("Размытие фона", "Background blur"),
+                        tint = c.mutedForeground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Slider(
+                        value = sliderBlur,
+                        onValueChange = {
+                            sliderBlur = it
+                            onSetBackgroundBlur(it.roundToInt(), false)
+                        },
+                        onValueChangeFinished = {
+                            onSetBackgroundBlur(sliderBlur.roundToInt(), true)
+                        },
+                        valueRange = 0f..MAX_BACKGROUND_BLUR.toFloat(),
+                        enabled = settings.backgroundEnabled,
+                        colors = SliderDefaults.colors(
+                            thumbColor = c.primary,
+                            activeTrackColor = c.primary,
+                            inactiveTrackColor = c.border,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${sliderBlur.roundToInt()}px",
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = c.mutedForeground,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
 

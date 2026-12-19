@@ -309,13 +309,7 @@ internal class CachedBgBitmapHolder {
             drawTop = top
             return existing
         }
-        val target = if (existing != null && !existing.isRecycled && width == bw && height == bh) {
-            existing.eraseColor(android.graphics.Color.TRANSPARENT)
-            existing
-        } else {
-            existing?.recycle()
-            runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
-        }
+        val target = runCatching { Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
 
         val canvas = AndroidCanvas(target)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -353,8 +347,7 @@ internal class CachedBgBitmapHolder {
         return target
     }
 
-    fun recycle() {
-        bitmap?.recycle()
+    fun clear() {
         bitmap = null
         width = 0
         height = 0

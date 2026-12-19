@@ -94,13 +94,7 @@ private class CachedPowerButtonBitmap {
         if (existing != null && !existing.isRecycled && width == w && height == h && key == hash) {
             return existing
         }
-        val target = if (existing != null && !existing.isRecycled && width == w && height == h) {
-            existing.eraseColor(android.graphics.Color.TRANSPARENT)
-            existing
-        } else {
-            existing?.recycle()
-            runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
-        }
+        val target = runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull() ?: return null
 
         val canvas = AndroidCanvas(target)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -286,8 +280,7 @@ private class CachedPowerButtonBitmap {
         return target
     }
 
-    fun recycle() {
-        bitmap?.recycle()
+    fun clear() {
         bitmap = null
         width = 0
         height = 0
@@ -356,7 +349,7 @@ fun DesktopPowerButton(
     val buttonSize = size
     val bitmapCache = remember { CachedPowerButtonBitmap() }
     DisposableEffect(Unit) {
-        onDispose { bitmapCache.recycle() }
+        onDispose { bitmapCache.clear() }
     }
 
     Box(

@@ -399,12 +399,12 @@ val QzyriumDarkColors: QzyriumColors = run {
 val QzyriumLightColors: QzyriumColors = run {
     val background = oklchColor(0.975f, 0.002f, 160f)
     val foreground = oklchColor(0.17f, 0.004f, 160f)
-    val primary = oklchColor(0.60f, 0.19f, 149f)
+    val primary = oklchColor(0.48f, 0.19f, 149f)
     val card = oklchColor(0.995f, 0.001f, 160f)
     val border = oklchColor(0.91f, 0.003f, 160f)
     val info = oklchColor(0.60f, 0.18f, 250f)
     val success = oklchColor(0.58f, 0.11f, 178f)
-    val warning = oklchColor(0.68f, 0.15f, 62f)
+    val warning = oklchColor(0.50f, 0.15f, 62f)
     val destructive = oklchColor(0.577f, 0.215f, 27f)
     val mutedFg = oklchColor(0.40f, 0.005f, 160f)
     QzyriumColors(
