@@ -246,6 +246,17 @@ pub(crate) fn restore_window(
     show_main_window(window, true);
 }
 
+fn fallback_scale_factor() -> f32 {
+    #[cfg(windows)]
+    {
+        tray_popup::win_hover::system_scale_factor()
+    }
+    #[cfg(not(windows))]
+    {
+        1.0
+    }
+}
+
 fn resolve_logical_work_area(scale: f32, cx: &gpui::App) -> tray_popup::LogicalRect {
     #[cfg(windows)]
     if let Some(wa) = tray_popup::win_hover::primary_work_area_physical() {
@@ -589,16 +600,7 @@ pub(crate) fn spawn_window_coordinator(
                     let scale = main_win
                         .as_ref()
                         .and_then(|h| h.update(cx, |_, w, _| w.scale_factor()).ok())
-                        .unwrap_or_else(|| {
-                            #[cfg(windows)]
-                            {
-                                tray_popup::win_hover::system_scale_factor()
-                            }
-                            #[cfg(not(windows))]
-                            {
-                                1.0
-                            }
-                        })
+                        .unwrap_or_else(fallback_scale_factor)
                         .max(1.0);
 
                     let rect = PhysicalTrayRect {
