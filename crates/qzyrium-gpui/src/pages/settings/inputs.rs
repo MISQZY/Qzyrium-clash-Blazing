@@ -58,11 +58,19 @@ impl SettingsPageView {
                 match ev {
                     SliderEvent::Change(val) => {
                         let blur = val.end().round().clamp(0.0, MAX_BACKGROUND_BLUR as f32) as u32;
-                        st_blur.update(cx, |s, cx| s.set_background_blur(blur, false, cx));
+                        st_blur.update(cx, |s, cx| {
+                            if s.has_any_background_source() && s.background_enabled {
+                                s.set_background_blur(blur, false, cx);
+                            }
+                        });
                     }
                     SliderEvent::Release(val) => {
                         let blur = val.end().round().clamp(0.0, MAX_BACKGROUND_BLUR as f32) as u32;
-                        st_blur.update(cx, |s, cx| s.set_background_blur(blur, true, cx));
+                        st_blur.update(cx, |s, cx| {
+                            if s.has_any_background_source() && s.background_enabled {
+                                s.set_background_blur(blur, true, cx);
+                            }
+                        });
                     }
                 }
             });

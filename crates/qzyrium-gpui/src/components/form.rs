@@ -1,6 +1,6 @@
 //! Shared form and control factories used across GPUI settings and page views.
 
-use crate::components::{lucide_icon, render_emoji_text, render_switch_visual};
+use crate::components::{info_tooltip_icon, lucide_icon, render_emoji_text, render_switch_visual};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ToastKind};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
@@ -18,7 +18,15 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Horizontal setting row with title, optional description, and right-aligned control.
+fn help_tooltip_id(prefix: &str, title: &str, desc: &str) -> gpui::SharedString {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    title.hash(&mut hasher);
+    desc.hash(&mut hasher);
+    gpui::SharedString::from(format!("{prefix}-{:x}", hasher.finish()))
+}
+
+/// Horizontal setting row with title, optional tooltip icon, and right-aligned control.
 pub fn setting_row<E: IntoElement>(
     p: &QzyriumPalette,
     title: String,
@@ -37,11 +45,21 @@ pub fn setting_row<E: IntoElement>(
                 .flex_1()
                 .min_w(px(200.0))
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(div().text_xs().font_medium().text_color(p.foreground).child(title))
-                .when(!desc.is_empty(), |c| {
-                    c.child(div().text_xs().text_color(p.muted_foreground).child(desc))
+                .items_center()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_medium()
+                        .text_color(p.foreground)
+                        .child(title.clone()),
+                )
+                .when(!desc.is_empty(), |row| {
+                    row.child(info_tooltip_icon(
+                        p,
+                        help_tooltip_id("setting-help", &title, &desc),
+                        desc,
+                    ))
                 }),
         )
         .child(div().max_w_full().min_w(px(0.)).child(control))
@@ -137,11 +155,30 @@ pub fn toggle_pill(
     on: bool,
     on_click: impl Fn(&mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .on_click(move |_, _, cx| on_click(cx))
-        .child(render_switch_visual(on, p))
+    toggle_pill_disabled(p, id, on, false, on_click)
+}
+
+/// Animated shadcn-style switch wrapper that renders dimmed and non-interactive when `disabled`.
+pub fn toggle_pill_disabled(
+    p: &QzyriumPalette,
+    id: &'static str,
+    on: bool,
+    disabled: bool,
+    on_click: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    if disabled {
+        div()
+            .id(id)
+            .opacity(0.45)
+            .cursor_default()
+            .child(render_switch_visual(false, p))
+    } else {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .on_click(move |_, _, cx| on_click(cx))
+            .child(render_switch_visual(on, p))
+    }
 }
 
 /// Horizontal setting row pairing a left title/description with a right-aligned switch pill.
@@ -263,10 +300,20 @@ pub fn multiline_field(
         .gap(px(8.))
         .text_xs()
         .text_color(p.foreground)
-        .child(div().font_medium().child(label.clone()))
-        .when(!hint.is_empty(), |el| {
-            el.child(div().text_color(p.muted_foreground).child(hint))
-        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .child(div().font_medium().child(label.clone()))
+                .when(!hint.is_empty(), |row| {
+                    row.child(info_tooltip_icon(
+                        p,
+                        help_tooltip_id("field-help", &label, &hint),
+                        hint,
+                    ))
+                }),
+        )
         .child(
             div()
                 .font_family(crate::theme::default_mono_font_family())

@@ -119,7 +119,11 @@ impl SettingsPageView {
                             .child(setting_row(
                                 &p,
                                 cx.t("networksettings", "systemProxy"),
-                                cx.t_args("networksettings", "endpoint", &[("host", &host), ("port", &mixed_port.to_string())]),
+                                format!(
+                                    "{}\n\n{}",
+                                    cx.t_args("networksettings", "endpoint", &[("host", &host), ("port", &mixed_port.to_string())]),
+                                    cx.t("networksettings", "applicationsThatHonorWindowsProxySettingsWillUseThisEndpointTUNCanCaptureTrafficFromOtherApplications"),
+                                ),
                                 div().id("sp-en-tog")
                                     .when(disabled, |el| el.opacity(0.5))
                                     .when(!disabled, |el| el.cursor_pointer().on_click(move |_, _, cx| {
@@ -139,8 +143,6 @@ impl SettingsPageView {
                                 c.child(multiline_field(&p, cx.t("networksettings", "pacScript"),
                                     cx.t("networksettings", "pacScriptHint"), &self.sp_pac_input, 7))
                             })
-                            .child(div().text_xs().text_color(p.muted_foreground).child(cx.t("networksettings",
-                                "applicationsThatHonorWindowsProxySettingsWillUseThisEndpointTUNCanCaptureTrafficFromOtherApplications")))
                             .child(multiline_field(&p, cx.t("networksettings", "bypassList"),
                                 cx.t("networksettings", "oneHostOrWildcardPerLineLocalDestinationsAreExcludedByDefault"),
                                 &self.sp_bypass_input, 9)),

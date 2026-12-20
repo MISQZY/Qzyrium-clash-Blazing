@@ -46,6 +46,16 @@ impl AppState {
         self.profile_background_paths.insert(url, path);
     }
 
+    /// Returns true if the user has selected a custom background or the active profile provides one.
+    pub fn has_any_background_source(&self) -> bool {
+        self.custom_background_path.is_some()
+            || self
+                .active_profile()
+                .and_then(|p| p.background.as_deref())
+                .map(str::trim)
+                .is_some_and(|u| !u.is_empty())
+    }
+
     /// Resolve the active base (unblurred) page background PNG path when display is enabled.
     /// Custom user background ALWAYS overrides any subscription header background.
     fn effective_base_background(&self) -> Option<PathBuf> {

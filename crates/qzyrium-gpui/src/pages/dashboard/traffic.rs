@@ -1,5 +1,7 @@
 use super::DashboardLayout;
-use crate::components::{app_tooltip, lucide_icon, quota_health_color, quota_progress_bar};
+use crate::components::{
+    app_tooltip, info_tooltip_icon, lucide_icon, quota_health_color, quota_progress_bar,
+};
 use crate::format::{format_bytes_locale, format_speed_locale};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState};
@@ -82,7 +84,8 @@ pub(super) fn render_announce_box(
         .when_some(centered_mb, |el, mb| {
             el.flex_shrink_0().mb(px(mb)).text_center()
         })
-        .px(px(10.0))
+        .pl(px(10.0))
+        .pr(px(crate::components::SCROLLBAR_GUTTER))
         .py(px(5.0))
         .rounded(px(8.0))
         .bg(p.card)
@@ -241,19 +244,11 @@ pub(super) fn render_traffic_grid(
                         .text_color(p.muted_foreground)
                         .child(cx.t("dashboard", "sessionTraffic")),
                 )
-                .child(
-                    div()
-                        .id("dashboard-traffic-help")
-                        .p(px(2.0))
-                        .rounded_full()
-                        .cursor_pointer()
-                        .tooltip(app_tooltip(traffic_tooltip))
-                        .child(lucide_icon(
-                            "circle-question-mark",
-                            px(12.0),
-                            p.muted_foreground.opacity(0.60),
-                        )),
-                ),
+                .child(info_tooltip_icon(
+                    p,
+                    "dashboard-traffic-help",
+                    traffic_tooltip,
+                )),
         )
         .child(
             div()

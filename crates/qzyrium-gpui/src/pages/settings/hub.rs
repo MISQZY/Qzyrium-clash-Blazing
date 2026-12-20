@@ -2,7 +2,7 @@ use super::{SettingsPageView, admin_elevation_banner, persist_capture_settings};
 use crate::components::form::mode_card;
 use crate::components::toolbar::outline_btn;
 use crate::components::{
-    app_tooltip, card_frame, lucide_icon, page_heading, page_spacing, render_switch_visual,
+    card_frame, info_tooltip_icon, lucide_icon, page_heading, page_spacing, render_switch_visual,
     surface_card, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
@@ -164,6 +164,7 @@ impl SettingsPageView {
                     .size_full()
                     .overflow_y_scroll()
                     .p(page_spacing(window).0)
+                    .pr(page_spacing(window).0 + px(6.0))
                     .child(
                         div()
                             .w_full()
@@ -365,13 +366,12 @@ impl SettingsPageView {
                                                             .font_semibold()
                                                             .text_color(p.foreground)
                                                             .child(cx.t("networksettings", "networkSection")),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(p.muted_foreground)
-                                                    .child(cx.t("networksettings", "networkSectionDescription")),
+                                                    )
+                                                    .child(info_tooltip_icon(
+                                                        &p,
+                                                        "net-section-help",
+                                                        cx.t("networksettings", "networkSectionDescription"),
+                                                    )),
                                             ),
                                     )
                                     .children(network_rows.into_iter().enumerate().map(|(idx, (key, label, status_desc, target_tab, icon, override_opt))| {
@@ -442,20 +442,14 @@ impl SettingsPageView {
                                                     .when_some(override_opt, |bar, (ovr_key, is_on)| {
                                                         bar.when(!is_on, |bar| {
                                                             let hint = hint_lbl.clone();
-                                                            bar.child(
-                                                                div()
-                                                                    .id(SharedString::from(format!("net-hint-{}", ovr_key)))
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .justify_center()
-                                                                    .cursor_pointer()
-                                                                    .tooltip(app_tooltip(hint))
-                                                                    .child(lucide_icon(
-                                                                        "circle-question-mark",
-                                                                        px(15.0),
-                                                                        p.muted_foreground,
-                                                                    )),
-                                                            )
+                                                            bar.child(info_tooltip_icon(
+                                                                &p,
+                                                                SharedString::from(format!(
+                                                                    "net-hint-{}",
+                                                                    ovr_key
+                                                                )),
+                                                                hint,
+                                                            ))
                                                         })
                                                         .child(
                                                             div()

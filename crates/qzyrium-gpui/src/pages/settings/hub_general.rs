@@ -1,9 +1,10 @@
 use super::{SettingsPageView, inline_save_btn};
 use crate::components::form::{
-    icon_select, setting_input_row, setting_row, setting_toggle_row, settings_select, toggle_pill,
+    icon_select, setting_input_row, setting_row, setting_toggle_row, settings_select,
+    toggle_pill_disabled,
 };
 use crate::components::toolbar::outline_btn;
-use crate::components::{app_tooltip, lucide_icon};
+use crate::components::{app_tooltip, info_tooltip_icon, lucide_icon};
 use crate::i18n::ActiveI18n;
 use crate::state::SidebarPosition;
 use crate::theme::ActiveQzyriumPalette;
@@ -183,8 +184,10 @@ impl SettingsPageView {
                     .child({
                         let s_bg = this.state.read(cx);
                         let has_custom_bg = s_bg.custom_background_path.is_some();
+                        let has_bg = s_bg.has_any_background_source();
                         let bg_loading = s_bg.background_loading;
                         let bg_enabled = s_bg.background_enabled;
+                        let bg_controls_active = has_bg && bg_enabled;
                         let bg_blur = s_bg.background_blur;
                         let st_pick = this.state.clone();
                         let st_clear = this.state.clone();
@@ -203,8 +206,8 @@ impl SettingsPageView {
                                     .flex_1()
                                     .min_w(px(160.0))
                                     .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
+                                    .items_center()
+                                    .gap(px(5.0))
                                     .child(
                                         div()
                                             .text_xs()
@@ -212,12 +215,11 @@ impl SettingsPageView {
                                             .text_color(p.foreground)
                                             .child(cx.t("networksettings", "pageBackground")),
                                     )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(p.muted_foreground)
-                                            .child(cx.t("networksettings", "pageBackgroundHint")),
-                                    ),
+                                    .child(info_tooltip_icon(
+                                        &p,
+                                        "setting-help-page-background",
+                                        cx.t("networksettings", "pageBackgroundHint"),
+                                    )),
                             )
                             .child(
                                 div()
@@ -291,7 +293,7 @@ impl SettingsPageView {
                                             .items_center()
                                             .gap(px(6.0))
                                             .tooltip(app_tooltip(blur_tip))
-                                            .when(!bg_enabled, |el| el.opacity(0.45))
+                                            .when(!bg_controls_active, |el| el.opacity(0.45))
                                             .child(
                                                 div()
                                                     .flex_shrink_0()
@@ -312,7 +314,7 @@ impl SettingsPageView {
                                                     .child(
                                                         Slider::new(&this.bg_blur_slider)
                                                             .w(px(88.0))
-                                                            .disabled(!bg_enabled),
+                                                            .disabled(!bg_controls_active),
                                                     ),
                                             )
                                             .child(
@@ -326,11 +328,20 @@ impl SettingsPageView {
                                                     .child(format!("{bg_blur}px")),
                                             ),
                                     )
-                                    .child(toggle_pill(&p, "set-bg-enabled", bg_enabled, move |cx| {
-                                        st_toggle.update(cx, |s, cx| {
-                                            s.set_background_enabled(!s.background_enabled, cx);
-                                        });
-                                    })),
+                                    .child(toggle_pill_disabled(
+                                        &p,
+                                        "set-bg-enabled",
+                                        bg_enabled,
+                                        !has_bg,
+                                        move |cx| {
+                                            st_toggle.update(cx, |s, cx| {
+                                                s.set_background_enabled(
+                                                    !s.background_enabled,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    )),
                             )
                     })
                     // Sidebar Position

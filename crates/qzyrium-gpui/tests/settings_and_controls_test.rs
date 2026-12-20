@@ -364,3 +364,49 @@ fn sysproxy_tun_warning_modal_flow(cx: &mut TestAppContext) {
 
     let _ = std::fs::remove_dir_all(&sandbox_dir);
 }
+
+#[gpui::test]
+fn background_source_detection(cx: &mut TestAppContext) {
+    let (_rt, sandbox_dir, services) = create_test_services();
+    cx.update(|app| {
+        init_gpui_headless(app, "en", "dark", &[]);
+    });
+
+    let state = cx.new(|cx| AppState::new(services.clone(), cx));
+    assert!(!cx.read(|app| state.read(app).has_any_background_source()));
+
+    // Custom background path enables controls.
+    cx.update(|app| {
+        state.update(app, |s, _| {
+            s.custom_background_path = Some(sandbox_dir.join("bg.png"));
+        });
+    });
+    assert!(cx.read(|app| state.read(app).has_any_background_source()));
+
+    // Clearing custom background disables again when profile has no background.
+    cx.update(|app| {
+        state.update(app, |s, _| {
+            s.custom_background_path = None;
+            s.profiles_ui.items.push(qzyrium_core::ProfileItem {
+                id: "prof-bg".to_string(),
+                name: "BG".to_string(),
+                profile_type: "remote".to_string(),
+                background: Some("   ".to_string()),
+                ..Default::default()
+            });
+            s.profiles_ui.active_id = Some("prof-bg".to_string());
+        });
+    });
+    assert!(!cx.read(|app| state.read(app).has_any_background_source()));
+
+    // Active profile with non-empty background URL enables controls.
+    cx.update(|app| {
+        state.update(app, |s, _| {
+            s.profiles_ui.items[0].background =
+                Some("https://example.com/bg.png".to_string());
+        });
+    });
+    assert!(cx.read(|app| state.read(app).has_any_background_source()));
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+}
