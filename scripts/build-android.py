@@ -263,7 +263,7 @@ def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
             raise RuntimeError(f"Refusing untrusted hev-socks5-tunnel download URL: {aar_url}")
         raw = http_get_bytes(aar_url)
         verify_sha256(raw, aar.get("digest"), aar["name"])
-        extracted = 0
+        extracted_abis: set[str] = set()
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             for member in zf.namelist():
                 if not member.endswith("libhev-socks5-tunnel.so"):
@@ -278,10 +278,11 @@ def fetch_hev_socks5_tunnel(abis: list[str], strict: bool = False) -> None:
                                 raise RuntimeError(f"Extracted {member} exceeds {MAX_DECOMPRESSED_BYTES} bytes")
                             (dest_dir / "libhev-socks5-tunnel.so").write_bytes(lib_bytes)
                         print(f"Extracted jniLibs/{abi}/libhev-socks5-tunnel.so")
-                        extracted += 1
-        if extracted < len(abis):
+                        extracted_abis.add(abi)
+        missing_abis = [abi for abi in abis if abi not in extracted_abis]
+        if missing_abis:
             raise RuntimeError(
-                f"Expected libhev-socks5-tunnel.so for {len(abis)} ABIs, extracted {extracted}"
+                f"Expected libhev-socks5-tunnel.so for ABIs {', '.join(abis)}, missing: {', '.join(missing_abis)}"
             )
     except Exception as exc:
         if strict:

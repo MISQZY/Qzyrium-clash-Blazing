@@ -52,7 +52,7 @@ jobs:
           rustup default stable
           rustc --version
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: desktop-checks
       - name: Check desktop release tag
@@ -77,7 +77,7 @@ jobs:
       - *python
       - *rust
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: desktop-functional-${{ matrix.os }}
       - &linux-deps
@@ -142,7 +142,7 @@ jobs:
       - *python
       - *rust
       - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: desktop-package-${{ matrix.platform }}
       - *linux-deps

@@ -125,18 +125,18 @@ Section
     try_polite_close:
       IntCmp $R2 0 0 try_force_close try_force_close
       StrCpy $R2 1
-      nsExec::ExecToStack 'taskkill /IM "${APP_EXE}"'
-      nsExec::ExecToStack 'taskkill /IM "qzyrium-vpn.exe"'
+      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /IM "${APP_EXE}"'
+      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /IM "qzyrium-vpn.exe"'
       Sleep 1000
       Goto wait_unlock_loop
     try_force_close:
       IntCmp $R2 1 0 check_lock_timeout check_lock_timeout
       IntCmp $R1 8 0 wait_before_force 0
       StrCpy $R2 2
-      nsExec::ExecToStack 'taskkill /F /IM "${APP_EXE}"'
-      nsExec::ExecToStack 'taskkill /F /IM "qzyrium-vpn.exe"'
-      nsExec::ExecToStack 'taskkill /F /IM "mihomo.exe"'
-      nsExec::ExecToStack 'sc stop QzyriumTunService'
+      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}"'
+      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
+      nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "mihomo.exe"'
+      nsExec::ExecToStack '"$SYSDIR\sc.exe" stop QzyriumTunService'
       Sleep 1000
       Goto wait_unlock_loop
     wait_before_force:
@@ -193,18 +193,18 @@ SectionEnd
 !ifdef SETUP
 Section "Uninstall"
   ; Stop running application & core cleanly before removing files
-  nsExec::ExecToStack 'taskkill /F /IM "${APP_EXE}"'
-  nsExec::ExecToStack 'taskkill /F /IM "qzyrium-vpn.exe"'
-  nsExec::ExecToStack 'taskkill /F /IM "mihomo.exe"'
+  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXE}"'
+  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "qzyrium-vpn.exe"'
+  nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /IM "mihomo.exe"'
   Sleep 500
   ; Remove TUN helper service if installed
   IfFileExists "$INSTDIR\qzyrium-service.exe" 0 +2
     nsExec::ExecToStack '"$INSTDIR\qzyrium-service.exe" --uninstall'
   ; Remove autostart Run entry, legacy scheduled tasks, and registered URI schemes
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCT}"
-  nsExec::ExecToStack 'schtasks.exe /Delete /TN "${PRODUCT}" /F'
-  nsExec::ExecToStack 'schtasks.exe /Delete /TN "${PRODUCT} Elevate" /F'
-  nsExec::ExecToStack 'schtasks.exe /Delete /TN "Qzyrium-clash-blazing-elevate" /F'
+  nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "${PRODUCT}" /F'
+  nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "${PRODUCT} Elevate" /F'
+  nsExec::ExecToStack '"$SYSDIR\schtasks.exe" /Delete /TN "Qzyrium-clash-blazing-elevate" /F'
   DeleteRegKey HKCU "Software\Classes\clash"
   DeleteRegKey HKCU "Software\Classes\clash-meta"
   DeleteRegKey HKCU "Software\Classes\clashmeta"

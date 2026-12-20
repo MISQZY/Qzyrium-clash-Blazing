@@ -189,7 +189,10 @@ def latest_core(core_spec=None):
         expected_sha = _fetch_checksum_fallback(assets, repo, asset["name"])
     if not expected_sha or len(expected_sha) != 64:
         raise ValueError(f"No verified SHA-256 checksum for {asset['name']} in {repo}. Supply --mihomo PATH.")
-    archive = fetch(asset["browser_download_url"], expected_sha)
+    dl_url = asset.get("browser_download_url") or ""
+    if not _is_official_repo_download_url(dl_url, repo):
+        raise ValueError(f"Refusing untrusted core download URL: {dl_url}")
+    archive = fetch(dl_url, expected_sha)
     if OS == "windows":
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
             exes = [file for file in z.namelist() if file.lower().endswith(".exe")]
