@@ -194,9 +194,7 @@ impl DesktopHooks for DesktopBridgeHooks {
         }
         #[cfg(target_os = "linux")]
         {
-            is_elevated()
-                || qzyrium_desktop::elevation::binary_has_tun_caps(&self.get_core_binary_path())
-                || qzyrium_desktop::elevation::has_linux_cap_tools()
+            is_elevated() || qzyrium_desktop::elevation::has_linux_cap_tools()
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {

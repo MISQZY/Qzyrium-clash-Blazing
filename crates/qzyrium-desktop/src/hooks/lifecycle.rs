@@ -2,7 +2,7 @@
 use super::service_sync::ServiceSyncMode;
 use super::DesktopBridgeHooks;
 #[cfg(target_os = "linux")]
-use crate::paths::channel_binary_path;
+use crate::paths::{channel_binary_path, core_binary_name};
 use crate::paths::locate_sidecar_for_channel;
 #[cfg(windows)]
 use crate::win_sys;
@@ -260,32 +260,77 @@ impl DesktopBridgeHooks {
         current_bin: PathBuf,
         selected_channel: &str,
     ) -> Result<(PathBuf, bool)> {
-        if is_elevated() || qzyrium_desktop::elevation::binary_has_tun_caps(&current_bin) {
+        if is_elevated() {
             return Ok((current_bin, false));
         }
-        // Bundled AppImage/read-only sidecars cannot accept xattr capabilities in place;
-        // copy into the writable per-user channel directory before running `pkexec setcap`.
-        let writable_dest = channel_binary_path(&self.data_dir, selected_channel);
-        let target_bin = if current_bin != writable_dest && !writable_dest.exists() {
+        let bin_check = current_bin.clone();
+        let has_caps = tokio::task::spawn_blocking(move || {
+            qzyrium_desktop::elevation::binary_has_tun_caps(&bin_check)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Linux TUN capability check panicked: {e}"))?;
+        if has_caps {
+            return Ok((current_bin, false));
+        }
+        // Derive channel from explicit binary path if it lives under `<data_dir>/cores/<channel>/`
+        // (e.g. `cores/local/mihomo` from local core import) so we never clobber `cores/release/mihomo`.
+        let cores_root = self.data_dir.join("cores");
+        let effective_channel = current_bin
+            .strip_prefix(&cores_root)
+            .ok()
+            .and_then(|rel| rel.components().next())
+            .and_then(|c| c.as_os_str().to_str())
+            .filter(|ch| !ch.is_empty() && *ch != core_binary_name())
+            .unwrap_or(selected_channel);
+        let writable_dest = channel_binary_path(&self.data_dir, effective_channel);
+
+        if current_bin != writable_dest {
+            // Bundled AppImage/read-only sidecars cannot accept xattr capabilities in place;
+            // always stage a fresh copy into a temp file beside `writable_dest`, apply `pkexec setcap`
+            // BEFORE promoting it or switching `active_binary_path`, and clean up on failure.
             let src = current_bin.clone();
             let dst = writable_dest.clone();
             tokio::task::spawn_blocking(move || -> Result<()> {
-                let bytes = std::fs::read(&src)?;
-                qzyrium_core::atomic::write_atomic_executable(&dst, &bytes, false)
+                use std::os::unix::fs::PermissionsExt;
+                let parent = dst
+                    .parent()
+                    .ok_or_else(|| anyhow::anyhow!("Invalid target core path"))?;
+                std::fs::create_dir_all(parent)?;
+                let (file, staged_path) = tempfile::Builder::new()
+                    .prefix(".mihomo-tun-")
+                    .tempfile_in(parent)?
+                    .keep()
+                    .map_err(|e| e.error)?;
+                drop(file);
+                let stage_res = (|| -> Result<()> {
+                    std::fs::copy(&src, &staged_path)?;
+                    std::fs::set_permissions(
+                        &staged_path,
+                        std::fs::Permissions::from_mode(0o755),
+                    )?;
+                    qzyrium_desktop::elevation::grant_linux_tun_caps(&staged_path)?;
+                    qzyrium_core::atomic::rename_with_retry(&staged_path, &dst)?;
+                    Ok(())
+                })();
+                if let Err(e) = stage_res {
+                    let _ = std::fs::remove_file(&staged_path);
+                    return Err(e);
+                }
+                Ok(())
             })
-            .await??;
+            .await
+            .map_err(|e| anyhow::anyhow!("Linux TUN capability task panicked: {e}"))??;
             self.set_active_binary(writable_dest.clone()).await;
-            writable_dest
-        } else {
-            current_bin
-        };
-        let bin_for_cap = target_bin.clone();
+            return Ok((writable_dest, true));
+        }
+
+        let bin_for_cap = current_bin.clone();
         tokio::task::spawn_blocking(move || {
             qzyrium_desktop::elevation::grant_linux_tun_caps(&bin_for_cap)
         })
         .await
         .map_err(|e| anyhow::anyhow!("Linux TUN capability task panicked: {e}"))??;
-        Ok((target_bin, true))
+        Ok((current_bin, true))
     }
 
     pub(super) async fn start_core_impl(&self) -> Result<()> {

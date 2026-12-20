@@ -1,6 +1,8 @@
 #[cfg(windows)]
 mod ipc {
     use qzyrium_service::security::OwnedSecurityDescriptor;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, GENERIC_WRITE, HANDLE,
@@ -10,6 +12,21 @@ mod ipc {
         CreateFileW, ReadFile, WriteFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_FLAG_FIRST_PIPE_INSTANCE,
         FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
     };
+
+    struct ServerControl {
+        stop: Arc<AtomicBool>,
+        finished: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    static SERVER_CONTROL: Mutex<Option<ServerControl>> = Mutex::new(None);
+
+    struct FinishGuard(Arc<AtomicBool>);
+    impl Drop for FinishGuard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
 
     #[cfg(not(test))]
     const PIPE_NAME: &str = r"\\.\pipe\QzyriumVPNRustIPC";
@@ -86,15 +103,62 @@ mod ipc {
         }
     }
 
+    pub fn stop_server() {
+        let Some(mut ctrl) = SERVER_CONTROL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        else {
+            return;
+        };
+        ctrl.stop.store(true, Ordering::SeqCst);
+        let name = pipe_name();
+        // Wake ConnectNamedPipe by opening & immediately closing a dummy client handle
+        // until the listener thread observes `stop == true`, closes the pipe, and exits.
+        for _ in 0..25 {
+            if ctrl.finished.load(Ordering::SeqCst) {
+                break;
+            }
+            unsafe {
+                if let Ok(h) = CreateFileW(
+                    &name,
+                    GENERIC_WRITE.0,
+                    FILE_SHARE_NONE,
+                    None,
+                    OPEN_EXISTING,
+                    FILE_FLAGS_AND_ATTRIBUTES(0),
+                    None,
+                ) {
+                    let _ = CloseHandle(h);
+                }
+            }
+            if ctrl.finished.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if ctrl.finished.load(Ordering::SeqCst) {
+            if let Some(handle) = ctrl.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
     pub fn spawn_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
+        stop_server();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        std::thread::spawn(move || {
+        let stop = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let stop_t = stop.clone();
+        let finished_t = finished.clone();
+        let handle = std::thread::spawn(move || {
+            let _finish_guard = FinishGuard(finished_t);
             let name = pipe_name();
             let sd = pipe_security_descriptor_for_current_user();
             let sa = sd.as_ref().map(OwnedSecurityDescriptor::security_attributes);
             let mut first = true;
             loop {
-                if tx.is_closed() {
+                if tx.is_closed() || stop_t.load(Ordering::SeqCst) {
                     break;
                 }
                 let sa_ptr = sa
@@ -120,7 +184,12 @@ mod ipc {
                 };
                 if h.is_invalid() {
                     first = false;
-                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    for _ in 0..10 {
+                        if tx.is_closed() || stop_t.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
                     continue;
                 }
                 first = false;
@@ -128,6 +197,13 @@ mod ipc {
                     ConnectNamedPipe(h, core::ptr::null_mut()) != 0
                         || GetLastError() == ERROR_PIPE_CONNECTED
                 };
+                if tx.is_closed() || stop_t.load(Ordering::SeqCst) {
+                    unsafe {
+                        DisconnectNamedPipe(h);
+                        let _ = CloseHandle(h);
+                    }
+                    break;
+                }
                 if connected {
                     let mut buf = [0u8; 4096];
                     let mut read = 0u32;
@@ -154,6 +230,11 @@ mod ipc {
                     let _ = CloseHandle(h);
                 }
             }
+        });
+        *SERVER_CONTROL.lock().unwrap_or_else(|e| e.into_inner()) = Some(ServerControl {
+            stop,
+            finished,
+            handle: Some(handle),
         });
         rx
     }
@@ -205,6 +286,8 @@ mod ipc {
         stream.write_all(payload.as_bytes()).is_ok()
     }
 
+    pub fn stop_server() {}
+
     pub fn spawn_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         std::thread::spawn(move || {
@@ -244,6 +327,12 @@ pub fn notify_running_instance(deep_link: Option<&str>) -> bool {
 /// Spawn a background IPC listener receiving activation and deep-link messages from secondary launches.
 pub fn spawn_single_instance_ipc_server() -> tokio::sync::mpsc::UnboundedReceiver<Option<String>> {
     ipc::spawn_server()
+}
+
+/// Stop the background single-instance IPC listener and release its OS pipe handle so an
+/// elevated child process can immediately bind the single-instance pipe.
+pub fn stop_single_instance_ipc_server() {
+    ipc::stop_server();
 }
 
 /// Holds the OS single-instance lock for the lifetime of the application.
@@ -372,4 +461,11 @@ fn ipc_pipe_security_descriptor_builds_and_roundtrips() {
         msg.as_deref(),
         Some("clash://install-config?url=https://example.com")
     );
+    // Stopping must release the pipe handle immediately so a replacement can rebind.
+    stop_single_instance_ipc_server();
+    let mut rx2 = spawn_single_instance_ipc_server();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(notify_running_instance(None));
+    assert_eq!(rx2.blocking_recv(), Some(None));
+    stop_single_instance_ipc_server();
 }

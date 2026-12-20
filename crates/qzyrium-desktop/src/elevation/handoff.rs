@@ -173,13 +173,86 @@ pub fn restart_as_admin() -> anyhow::Result<()> {
     anyhow::bail!("Restart as administrator is only supported on Windows")
 }
 
+/// Returns `true` when a libcap operator/flags suffix (e.g. `=ep`, `+ep`, `=pe`, `+eip`)
+/// results in both effective (`e`) and permitted (`p`) bits set.
+fn clause_grants_ep(flags_expr: &str) -> bool {
+    let mut effective = false;
+    let mut permitted = false;
+    let mut op: Option<char> = None;
+    let mut saw_flag = false;
+
+    for ch in flags_expr.chars() {
+        match ch {
+            '=' | '+' | '-' => {
+                if ch == '=' {
+                    effective = false;
+                    permitted = false;
+                }
+                op = Some(ch);
+            }
+            'e' | 'E' => {
+                saw_flag = true;
+                match op {
+                    Some('=' | '+') => effective = true,
+                    Some('-') => effective = false,
+                    _ => return false,
+                }
+            }
+            'p' | 'P' => {
+                saw_flag = true;
+                match op {
+                    Some('=' | '+') => permitted = true,
+                    Some('-') => permitted = false,
+                    _ => return false,
+                }
+            }
+            'i' | 'I' => {
+                saw_flag = true;
+                if op.is_none() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+
+    saw_flag && effective && permitted
+}
+
 /// Returns `true` when `getcap` output shows both `cap_net_admin` and `cap_net_bind_service`
-/// effective/permitted (`+ep` or `=ep`).
+/// with effective + permitted (`=ep` / `+ep` / `=eip` / `=pe`) on the same file line.
 pub fn output_has_tun_caps(getcap_stdout: &str) -> bool {
-    let lower = getcap_stdout.to_ascii_lowercase();
-    lower.contains("cap_net_admin")
-        && lower.contains("cap_net_bind_service")
-        && (lower.contains("=ep") || lower.contains("+ep"))
+    for line in getcap_stdout.lines() {
+        let mut has_net_admin = false;
+        let mut has_net_bind = false;
+        for token in line.split_whitespace() {
+            let Some(op_idx) = token.find(['=', '+']) else {
+                continue;
+            };
+            let (caps_part, flags_expr) = token.split_at(op_idx);
+            if caps_part.is_empty() || !clause_grants_ep(flags_expr) {
+                continue;
+            }
+            for cap in caps_part.split(',') {
+                if cap.eq_ignore_ascii_case("cap_net_admin") {
+                    has_net_admin = true;
+                } else if cap.eq_ignore_ascii_case("cap_net_bind_service") {
+                    has_net_bind = true;
+                }
+            }
+        }
+        if has_net_admin && has_net_bind {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn is_executable_file(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
 }
 
 #[cfg(target_os = "linux")]
@@ -187,15 +260,16 @@ fn find_linux_tool(candidates: &[&str]) -> Option<std::path::PathBuf> {
     for candidate in candidates {
         let p = std::path::Path::new(candidate);
         if p.is_absolute() {
-            if p.is_file() {
+            if is_executable_file(p) {
                 return Some(p.to_path_buf());
             }
-        } else if std::process::Command::new("which")
-            .arg(candidate)
-            .output()
-            .is_ok_and(|o| o.status.success())
-        {
-            return Some(p.to_path_buf());
+        } else if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let full = dir.join(p);
+                if is_executable_file(&full) {
+                    return Some(full);
+                }
+            }
         }
     }
     None
@@ -203,8 +277,17 @@ fn find_linux_tool(candidates: &[&str]) -> Option<std::path::PathBuf> {
 
 #[cfg(target_os = "linux")]
 pub fn has_linux_cap_tools() -> bool {
-    find_linux_tool(&["/usr/bin/pkexec", "pkexec"]).is_some()
-        && find_linux_tool(&["/usr/sbin/setcap", "/sbin/setcap", "setcap"]).is_some()
+    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        find_linux_tool(&["/usr/bin/pkexec", "pkexec"]).is_some()
+            && find_linux_tool(&[
+                "/usr/sbin/setcap",
+                "/sbin/setcap",
+                "/usr/bin/setcap",
+                "setcap",
+            ])
+            .is_some()
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -212,7 +295,12 @@ pub fn binary_has_tun_caps(binary: &std::path::Path) -> bool {
     if !binary.is_file() {
         return false;
     }
-    let Some(getcap) = find_linux_tool(&["/usr/sbin/getcap", "/sbin/getcap", "getcap"]) else {
+    let Some(getcap) = find_linux_tool(&[
+        "/usr/sbin/getcap",
+        "/sbin/getcap",
+        "/usr/bin/getcap",
+        "getcap",
+    ]) else {
         return false;
     };
     std::process::Command::new(getcap)
@@ -237,8 +325,13 @@ pub fn grant_linux_tun_caps(binary: &std::path::Path) -> anyhow::Result<()> {
     }
     let pkexec = find_linux_tool(&["/usr/bin/pkexec", "pkexec"])
         .ok_or_else(|| anyhow::anyhow!("pkexec is required to grant TUN capabilities on Linux"))?;
-    let setcap = find_linux_tool(&["/usr/sbin/setcap", "/sbin/setcap", "setcap"])
-        .ok_or_else(|| anyhow::anyhow!("setcap is required to grant TUN capabilities on Linux"))?;
+    let setcap = find_linux_tool(&[
+        "/usr/sbin/setcap",
+        "/sbin/setcap",
+        "/usr/bin/setcap",
+        "setcap",
+    ])
+    .ok_or_else(|| anyhow::anyhow!("setcap is required to grant TUN capabilities on Linux"))?;
     let canonical = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
     let status = std::process::Command::new(pkexec)
         .arg(setcap)
@@ -266,6 +359,22 @@ mod caps_tests {
         ));
         assert!(output_has_tun_caps(
             "/usr/local/bin/mihomo = cap_net_admin,cap_net_bind_service+ep\n"
+        ));
+        assert!(output_has_tun_caps(
+            "/home/my user/Qzyrium - Clash/mihomo cap_net_admin=ep cap_net_bind_service=pe\n"
+        ));
+        assert!(output_has_tun_caps(
+            "/home/u/mihomo cap_net_admin,cap_net_bind_service=eip\n"
+        ));
+        // Must reject partial/non-effective capability clauses (H-10)
+        assert!(!output_has_tun_caps(
+            "/home/u/mihomo cap_net_admin=p cap_net_bind_service=ep\n"
+        ));
+        assert!(!output_has_tun_caps(
+            "/home/u/mihomo cap_net_admin=e cap_net_bind_service=ep\n"
+        ));
+        assert!(!output_has_tun_caps(
+            "/home/u/mihomo cap_net_admin=ep-e cap_net_bind_service=ep\n"
         ));
         assert!(!output_has_tun_caps(
             "/home/u/mihomo cap_net_bind_service=ep\n"

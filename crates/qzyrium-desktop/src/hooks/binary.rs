@@ -216,7 +216,16 @@ impl DesktopBridgeHooks {
             if had_user_binary {
                 let d = dest.clone();
                 let b = backup.clone();
-                tokio::task::spawn_blocking(move || std::fs::copy(&d, &b)).await??;
+                tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                    let _ = std::fs::remove_file(&b);
+                    #[cfg(unix)]
+                    if std::fs::hard_link(&d, &b).is_ok() {
+                        return Ok(());
+                    }
+                    std::fs::copy(&d, &b)?;
+                    Ok(())
+                })
+                .await??;
             }
             let running = self.is_any_core_running().await;
             let cand_mv = candidate.clone();
