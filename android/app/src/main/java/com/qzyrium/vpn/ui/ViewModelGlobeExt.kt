@@ -4,7 +4,6 @@ import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.core.awaitResponse
-import com.qzyrium.vpn.data.ConnectionEntry
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.NavDestination
@@ -168,15 +167,15 @@ internal fun QzyriumViewModel.startDashboardGlobePolling() {
     globePollJob = viewModelScope.launch {
         while (isActive && appInForeground && _uiState.value.activeDestination == NavDestination.DASHBOARD) {
             if (_uiState.value.vpn.state == VpnConnectionState.CONNECTED) {
-                val (_, _, items) = apiClient.getConnections()
-                recomputeGlobeLocations(liveConnections = items)
+                val chains = apiClient.getConnectionChains(apiClient.port, apiClient.secret)
+                recomputeGlobeLocations(liveConnectionChains = chains)
             }
             delay(10_000L)
         }
     }
 }
 
-internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnections: List<ConnectionEntry>? = null) {
+internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnectionChains: List<List<String>>? = null) {
     globeResolveJob?.cancel()
     globeResolveJob = viewModelScope.launch(Dispatchers.IO) {
         val st = _uiState.value
@@ -190,7 +189,9 @@ internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnections: List<Conn
             return@launch
         }
         val activeId = st.activeProfile?.id
-        val conns = liveConnections ?: st.connections
+        val chains = liveConnectionChains ?: st.connections.mapNotNull { c ->
+            c.chains.takeIf { it.isNotEmpty() }
+        }
         // Skip JSON serialization + JNI roundtrip when routing inputs haven't changed.
         var sig = activeId.hashCode()
         sig = sig * 31 + st.settings.mode.ordinal
@@ -199,9 +200,9 @@ internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnections: List<Conn
             sig = sig * 31 + g.name.hashCode()
             sig = sig * 31 + g.now.hashCode()
         }
-        val uniqueChains = HashSet<List<String>>(conns.size)
-        for (c in conns) {
-            if (c.chains.isNotEmpty()) uniqueChains.add(c.chains)
+        val uniqueChains = HashSet<List<String>>(chains.size)
+        for (c in chains) {
+            if (c.isNotEmpty()) uniqueChains.add(c)
         }
         sig = sig * 31 + uniqueChains.hashCode()
         if (sig == lastGlobeResolveSignature && st.globeLocations.routes.isNotEmpty()) {
@@ -225,7 +226,7 @@ internal fun QzyriumViewModel.recomputeGlobeLocations(liveConnections: List<Conn
             runDir = repository.runDir.absolutePath,
             groups = st.proxyGroups,
             nodes = st.proxyNodes,
-            connections = conns,
+            connectionChains = chains,
             origin = cachedGlobeOrigin,
             fallbackCountry = fallbackCountryCode(),
             mode = st.settings.mode,

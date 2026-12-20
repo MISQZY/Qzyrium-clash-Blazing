@@ -496,8 +496,49 @@ object SafeImageLoader {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
+        scaleDownIfNeeded(decoded, maxEdgePx)
+    }.getOrNull()
+
+    /**
+     * Streaming/direct file decoder backed by [BitmapFactory.decodeFile] so callers never allocate
+     * an intermediate full-file `ByteArray` on the JVM heap.
+     */
+    fun decodeBoundedFileBitmap(
+        file: File,
+        maxEdgePx: Int,
+        maxSourceDimPx: Int,
+        maxSourcePixels: Long = Long.MAX_VALUE,
+    ): Bitmap? = runCatching {
+        if (!file.isFile || file.length() <= 0L || maxEdgePx <= 0 || maxSourceDimPx <= 0) {
+            return@runCatching null
+        }
+        val path = file.absolutePath
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val outW = bounds.outWidth
+        val outH = bounds.outHeight
+        if (outW <= 0 || outH <= 0 ||
+            outW > maxSourceDimPx || outH > maxSourceDimPx ||
+            outW.toLong() * outH.toLong() > maxSourcePixels
+        ) {
+            return@runCatching null
+        }
+
+        var sample = 1
+        while (max(outW / sample, outH / sample) > maxEdgePx * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeFile(path, opts) ?: return@runCatching null
+        scaleDownIfNeeded(decoded, maxEdgePx)
+    }.getOrNull()
+
+    private fun scaleDownIfNeeded(decoded: Bitmap, maxEdgePx: Int): Bitmap {
         val maxSide = max(decoded.width, decoded.height)
-        if (maxSide <= maxEdgePx) return@runCatching decoded
+        if (maxSide <= maxEdgePx) return decoded
 
         val scale = maxEdgePx.toFloat() / maxSide.toFloat()
         val targetW = max(1, (decoded.width * scale).roundToInt())
@@ -509,6 +550,6 @@ object SafeImageLoader {
             throw t
         }
         if (scaled !== decoded) decoded.recycle()
-        scaled
-    }.getOrNull()
+        return scaled
+    }
 }

@@ -411,9 +411,16 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         VpnIpcClient.setLogsSubscribed(false)
     }
 
+    private fun syncTrafficSubscription() {
+        VpnIpcClient.setTrafficSubscribed(
+            appInForeground && _uiState.value.activeDestination == NavDestination.DASHBOARD,
+        )
+    }
+
     fun onAppForegroundChanged(inForeground: Boolean) {
         appInForeground = inForeground
         if (inForeground) {
+            syncTrafficSubscription()
             VpnIpcClient.bind(getApplication())
             val dest = _uiState.value.activeDestination
             if (dest == NavDestination.CONNECTIONS) {
@@ -439,9 +446,16 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             connectionsPollJob = null
             globePollJob?.cancel()
             globePollJob = null
+            globeResolveJob?.cancel()
+            globeResolveJob = null
+            offlineProxiesJob?.cancel()
+            offlineProxiesJob = null
+            loadingAppsJob?.cancel()
+            loadingAppsJob = null
             serviceCheckJob?.cancel()
             serviceCheckJob = null
             stopLogsCollection()
+            syncTrafficSubscription()
             VpnIpcClient.unbind(getApplication())
             // Release transient UI lists and idle HTTP sockets while backgrounded to minimize RAM.
             // Preserve paused logs so resuming doesn't permanently wipe the user's paused log view.
@@ -452,6 +466,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     connections = emptyList(),
                     liveRules = emptyList(),
+                    loadingInstalledApps = false,
                     serviceCheckIp = null,
                     serviceCheckRunning = false,
                     serviceCheckResults = emptyList(),
@@ -461,6 +476,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
+                apiClient.evictIdleConnections()
                 NetworkClients.evictSharedPool()
                 BackgroundImageManager.clearMemory()
             }
@@ -472,6 +488,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
             if (_uiState.value.activeDestination != NavDestination.LOGS) {
                 _logs.value = emptyList()
             }
+            invalidateProfileYamlCache()
             _uiState.update {
                 it.copy(
                     installedApps = emptyList(),
@@ -480,14 +497,17 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             viewModelScope.launch(Dispatchers.IO) {
+                apiClient.evictIdleConnections()
                 NetworkClients.evictSharedPool()
                 BackgroundImageManager.clearMemory()
+                ProfileLogoCache.clearMemory()
             }
         }
     }
 
     fun selectDestination(dest: NavDestination) {
         _uiState.update { it.copy(activeDestination = dest) }
+        syncTrafficSubscription()
         if (dest == NavDestination.CONNECTIONS && appInForeground) {
             startConnectionsPolling()
         } else {

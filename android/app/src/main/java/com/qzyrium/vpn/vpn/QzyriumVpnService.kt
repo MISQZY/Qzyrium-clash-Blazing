@@ -80,6 +80,7 @@ class QzyriumVpnService : VpnService() {
 
         private val ipcClients = CopyOnWriteArraySet<Messenger>()
         private val logSubscribers = CopyOnWriteArraySet<Messenger>()
+        private val trafficSubscribers = CopyOnWriteArraySet<Messenger>()
 
         private fun sendIpcMessage(client: Messenger, what: Int, bundle: android.os.Bundle? = null) {
             try {
@@ -89,6 +90,7 @@ class QzyriumVpnService : VpnService() {
             } catch (_: DeadObjectException) {
                 ipcClients.remove(client)
                 logSubscribers.remove(client)
+                trafficSubscribers.remove(client)
             } catch (e: Exception) {
                 Log.w(TAG, "IPC broadcast failed: ${e.message}")
             }
@@ -107,9 +109,9 @@ class QzyriumVpnService : VpnService() {
         }
 
         private fun broadcastTraffic(t: VpnTrafficSnapshot) {
-            if (ipcClients.isEmpty()) return
+            if (trafficSubscribers.isEmpty()) return
             val bundle = VpnIpcContract.trafficToBundle(t)
-            for (client in ipcClients) {
+            for (client in trafficSubscribers) {
                 sendIpcMessage(client, VpnIpcContract.MSG_TRAFFIC, bundle)
             }
         }
@@ -245,7 +247,7 @@ class QzyriumVpnService : VpnService() {
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
-                    if (ipcClients.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
+                    if (trafficSubscribers.isNotEmpty() && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning()) {
                         trafficMonitor.syncTotalsAndOpen()
                     }
                 }
@@ -277,7 +279,7 @@ class QzyriumVpnService : VpnService() {
         trafficMonitor = VpnTrafficMonitor(
             scope = scope,
             apiClient = apiClient,
-            isUiActive = { isScreenInteractive && ipcClients.isNotEmpty() },
+            isUiActive = { isScreenInteractive && trafficSubscribers.isNotEmpty() },
             isConnected = { _snapshot.value.state == VpnConnectionState.CONNECTED },
             isCoreConnected = { _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() },
             currentTraffic = { _traffic.value },
@@ -315,11 +317,6 @@ class QzyriumVpnService : VpnService() {
                         controllerSecret = NetworkClients.sessionControllerSecret,
                     ),
                 )
-                sendIpcMessage(
-                    client,
-                    VpnIpcContract.MSG_TRAFFIC,
-                    VpnIpcContract.trafficToBundle(_traffic.value),
-                )
                 if (msg.arg1 == 1) {
                     logSubscribers.add(client)
                     sendIpcMessage(
@@ -328,8 +325,16 @@ class QzyriumVpnService : VpnService() {
                         VpnIpcContract.logsSnapshotToBundle(currentLogsSnapshot()),
                     )
                 }
-                if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && !trafficMonitor.hasOpenSocket) {
-                    trafficMonitor.syncTotalsAndOpen()
+                if (msg.arg2 == 1) {
+                    trafficSubscribers.add(client)
+                    sendIpcMessage(
+                        client,
+                        VpnIpcContract.MSG_TRAFFIC,
+                        VpnIpcContract.trafficToBundle(_traffic.value),
+                    )
+                    if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && !trafficMonitor.hasOpenSocket) {
+                        trafficMonitor.syncTotalsAndOpen()
+                    }
                 }
                 true
             }
@@ -338,10 +343,33 @@ class QzyriumVpnService : VpnService() {
                 if (client != null) {
                     ipcClients.remove(client)
                     logSubscribers.remove(client)
+                    trafficSubscribers.remove(client)
                 }
-                if (ipcClients.isEmpty()) {
+                if (trafficSubscribers.isEmpty()) {
                     // Zero background polling, WebSocket wakeups, or idle OkHttp timers when UI is hidden.
                     trafficMonitor.suspendAndEvictSockets("UI detached")
+                }
+                true
+            }
+            VpnIpcContract.MSG_SET_TRAFFIC_SUBSCRIBED -> {
+                val client = msg.replyTo ?: return@Handler true
+                if (msg.arg1 == 1) {
+                    val newlyAdded = trafficSubscribers.add(client)
+                    if (newlyAdded) {
+                        sendIpcMessage(
+                            client,
+                            VpnIpcContract.MSG_TRAFFIC,
+                            VpnIpcContract.trafficToBundle(_traffic.value),
+                        )
+                    }
+                    if (isScreenInteractive && _snapshot.value.state == VpnConnectionState.CONNECTED && processManager.isRunning() && !trafficMonitor.hasOpenSocket) {
+                        trafficMonitor.syncTotalsAndOpen()
+                    }
+                } else {
+                    trafficSubscribers.remove(client)
+                    if (trafficSubscribers.isEmpty()) {
+                        trafficMonitor.suspendAndEvictSockets("Traffic unsubscribed")
+                    }
                 }
                 true
             }
@@ -515,6 +543,7 @@ class QzyriumVpnService : VpnService() {
         }
         ipcClients.clear()
         logSubscribers.clear()
+        trafficSubscribers.clear()
         scope.cancel()
         super.onDestroy()
     }
@@ -565,7 +594,12 @@ class QzyriumVpnService : VpnService() {
             profileYaml = yaml,
             settings = settings,
             customRules = profile.customRules,
-            onLogLine = { lvl, line -> appendLog(lvl, line, "mihomo") },
+            onLogLine = { lvl, line ->
+                if (isScreenInteractive || logSubscribers.isNotEmpty() || MihomoProcessManager.isHighSeverityLogLevel(lvl)) {
+                    appendLog(lvl, line, "mihomo")
+                }
+            },
+            shouldAcceptVerboseLogs = { isScreenInteractive || logSubscribers.isNotEmpty() },
             onUnexpectedExit = { code ->
                 scope.launch {
                     lifecycleMutex.withLock {
@@ -715,7 +749,7 @@ class QzyriumVpnService : VpnService() {
             enableTun = settings.enableTun,
             mixedPort = settings.mixedPort,
         )
-        if (isScreenInteractive && ipcClients.isNotEmpty()) {
+        if (isScreenInteractive && trafficSubscribers.isNotEmpty()) {
             trafficMonitor.open()
         }
         QzyriumTileService.requestTileSync(applicationContext)

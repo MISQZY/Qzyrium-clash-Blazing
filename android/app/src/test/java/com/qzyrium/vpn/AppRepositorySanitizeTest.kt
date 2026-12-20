@@ -41,7 +41,7 @@ class AppRepositorySanitizeTest {
 
         assertEquals(1024, cleaned.mixedPort)
         assertEquals(1025, cleaned.controllerPort)
-        assertEquals("info", cleaned.logLevel)
+        assertEquals("warning", cleaned.logLevel)
         assertEquals("clash.meta/qzyrium", cleaned.userAgent)
         assertEquals("https://www.gstatic.com/generate_204", cleaned.delayTestUrl)
         assertEquals(30_000, cleaned.delayTestTimeoutMs)

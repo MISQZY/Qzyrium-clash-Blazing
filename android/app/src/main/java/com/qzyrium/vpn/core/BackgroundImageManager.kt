@@ -54,8 +54,8 @@ object BackgroundImageManager {
     private const val PREVIEW_MAX_EDGE_PX = 960
     private const val SOFTWARE_BLUR_EDGE_PX = 320
 
-    private val rawMemoryCache = object : LruCache<String, ImageBitmap>(4) {}
-    private val blurredMemoryCache = object : LruCache<String, ImageBitmap>(6) {}
+    private val rawMemoryCache = object : LruCache<String, ImageBitmap>(1) {}
+    private val blurredMemoryCache = object : LruCache<String, ImageBitmap>(3) {}
     private val failedRemoteKeys = mutableSetOf<String>()
     private val inFlight = mutableMapOf<String, CompletableDeferred<ImageBitmap?>>()
     private val cacheLock = Any()
@@ -206,25 +206,39 @@ object BackgroundImageManager {
         proxyPort: Int? = null,
     ): ImageBitmap? = withContext(Dispatchers.IO) {
         val src = source?.trim()?.takeIf { it.isNotEmpty() } ?: return@withContext null
+        val appContext = context.applicationContext
         val clampedBlur = blurPx.coerceIn(0, MAX_BACKGROUND_BLUR)
         val needSoftwareBlur = clampedBlur > 0 && Build.VERSION.SDK_INT < Build.VERSION_CODES.S
 
         if (needSoftwareBlur) {
+            val blurredKey = "$src#$clampedBlur"
             synchronized(cacheLock) {
-                blurredMemoryCache.get("$src#$clampedBlur")?.let { return@withContext it }
+                blurredMemoryCache.get(blurredKey)?.let { return@withContext it }
+            }
+            // Fast path on API < 31: if the wallpaper file is already on disk, decode directly
+            // at 320px software-blur scale without decoding or caching a full-res 1280px raw bitmap.
+            val directSoftwareSource = decodeSoftwareSource(appContext, src)
+            if (directSoftwareSource != null) {
+                val blurred = fastDownscaledBlur(directSoftwareSource, clampedBlur)
+                if (blurred !== directSoftwareSource) directSoftwareSource.recycle()
+                val result = blurred.asImageBitmap()
+                synchronized(cacheLock) {
+                    blurredMemoryCache.put(blurredKey, result)
+                }
+                return@withContext result
             }
         }
 
-        val rawBitmap = loadRawBitmap(context.applicationContext, src, proxyPort)
+        val rawBitmap = loadRawBitmap(appContext, src, proxyPort)
             ?: return@withContext null
         if (!needSoftwareBlur) return@withContext rawBitmap
 
-        // Pre-bake a fast 1/4-scale 3-pass box blur in memory for API 24–30 devices.
+        // Pre-bake a fast 1/4-scale 3-pass box blur in memory for API 24–30 devices (remote just cached).
         val blurredKey = "$src#$clampedBlur"
         synchronized(cacheLock) {
             blurredMemoryCache.get(blurredKey)?.let { return@withContext it }
         }
-        val softwareSource = decodeSoftwareSource(context.applicationContext, src) ?: return@withContext rawBitmap
+        val softwareSource = decodeSoftwareSource(appContext, src) ?: return@withContext rawBitmap
         val blurred = fastDownscaledBlur(softwareSource, clampedBlur)
         if (blurred !== softwareSource) softwareSource.recycle()
         val result = blurred.asImageBitmap()
@@ -277,9 +291,7 @@ object BackgroundImageManager {
 
     private fun loadLocalFileBitmap(appContext: Context, path: String): ImageBitmap? {
         val file = resolveConfinedBackgroundFile(appContext, path) ?: return null
-        if (file.length() <= 0L || file.length() > MAX_INPUT_BYTES) return null
-        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-        val bmp = decodeBitmapBytesBounded(bytes, MAX_OUTPUT_EDGE_PX) ?: return null
+        val bmp = decodeFileBounded(file, MAX_OUTPUT_EDGE_PX) ?: return null
         val img = bmp.asImageBitmap()
         synchronized(cacheLock) { rawMemoryCache.put(path, img) }
         return img
@@ -293,8 +305,7 @@ object BackgroundImageManager {
     ): ImageBitmap? {
         val cacheFile = remoteCacheFileFor(appContext, src)
         if (cacheFile.isFile && cacheFile.length() > 0L) {
-            val bytes = runCatching { cacheFile.readBytes() }.getOrNull()
-            val bmp = bytes?.let { decodeBitmapBytesBounded(it, MAX_OUTPUT_EDGE_PX) }
+            val bmp = decodeFileBounded(cacheFile, MAX_OUTPUT_EDGE_PX)
             if (bmp != null) {
                 val img = bmp.asImageBitmap()
                 synchronized(cacheLock) {
@@ -337,9 +348,27 @@ object BackgroundImageManager {
         } else {
             resolveConfinedBackgroundFile(appContext, src)
         } ?: return null
-        if (file.length() <= 0L || file.length() > MAX_INPUT_BYTES) return null
-        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-        return decodeBitmapBytesBounded(bytes, SOFTWARE_BLUR_EDGE_PX)
+        return decodeFileBounded(file, SOFTWARE_BLUR_EDGE_PX)
+    }
+
+    private fun decodeFileBounded(file: File, maxEdge: Int): Bitmap? {
+        if (!file.isFile) return null
+        val len = file.length()
+        if (len <= 0L || len > MAX_INPUT_BYTES) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decoded = runCatching {
+                decodeWithImageDecoder(
+                    source = ImageDecoder.createSource(file),
+                    maxEdge = maxEdge,
+                )
+            }.getOrNull()
+            if (decoded != null) return decoded
+        }
+        return SafeImageLoader.decodeBoundedFileBitmap(
+            file = file,
+            maxEdgePx = maxEdge,
+            maxSourceDimPx = MAX_IMAGE_DIM_PX,
+        )
     }
 
     internal fun backgroundsDir(appContext: Context): File =

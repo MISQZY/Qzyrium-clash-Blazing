@@ -370,7 +370,7 @@ fun QzyriumGlobe(
                 arcPaint.strokeWidth = 1.9f * this.density
                 dashPaint.strokeWidth = 2.4f * this.density
                 leaderPaint.strokeWidth = 1.0f * this.density
-                labelPaint.textSize = (if (autoRotate) 12.5f else 11.5f) * this.density
+                labelPaint.textSize = (if (!interactive) 12.5f else 11.5f) * this.density
 
                 val cachedBg = bgHolder.getOrRender(
                     w = wInt,

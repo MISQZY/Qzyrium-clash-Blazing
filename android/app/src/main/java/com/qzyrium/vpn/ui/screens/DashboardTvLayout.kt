@@ -20,12 +20,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +57,9 @@ import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.vpnStatusPresentation
 import com.qzyrium.vpn.vpn.VpnIpcClient
+import kotlinx.coroutines.delay
+
+private const val TV_GLOBE_IDLE_TIMEOUT_MS = 60_000L
 
 /**
  * 10-foot Living-Room Android TV Dashboard designed specifically for 16:9 TV screens (`960x540dp`)
@@ -80,9 +91,29 @@ internal fun TvDashboardLayout(
         RoutingMode.RULE -> tr("По правилам", "Rule mode")
     }
 
+    // Pause TV globe auto-rotation when VPN is disconnected or after 60s of remote inactivity
+    // so low-end Android TV sticks do not continuously render 30 FPS idle frames.
+    var tvActivityTick by remember { mutableIntStateOf(0) }
+    var globeAutoRotateActive by remember { mutableStateOf(connected) }
+    LaunchedEffect(connected, slice.globeLocations.routes, tvActivityTick) {
+        if (!connected) {
+            globeAutoRotateActive = false
+            return@LaunchedEffect
+        }
+        globeAutoRotateActive = true
+        delay(TV_GLOBE_IDLE_TIMEOUT_MS)
+        globeAutoRotateActive = false
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (connected && event.type == KeyEventType.KeyDown) {
+                    tvActivityTick++
+                }
+                false
+            }
             .padding(horizontal = 24.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -147,7 +178,7 @@ internal fun TvDashboardLayout(
                     connected = connected,
                     globeLocations = slice.globeLocations,
                     interactive = false,
-                    autoRotate = true,
+                    autoRotate = globeAutoRotateActive,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

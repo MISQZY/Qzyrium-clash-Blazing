@@ -6,9 +6,9 @@ import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.core.SafeImageLoader
 import com.qzyrium.vpn.data.AppSettings
-import com.qzyrium.vpn.data.ConnectionEntry
 import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.CustomThemePack
+import com.qzyrium.vpn.data.DEFAULT_LOG_LEVEL
 import com.qzyrium.vpn.data.GlobeLocations
 import com.qzyrium.vpn.data.GlobePoint
 import com.qzyrium.vpn.data.ProxyGroup
@@ -298,7 +298,7 @@ class NativeCore {
             controllerPort: Int,
             settingsJson: String = "",
             customRulesJson: String = "[]",
-            logLevel: String = "info",
+            logLevel: String = DEFAULT_LOG_LEVEL,
         ): String {
             if (isLoaded) {
                 // Prefer structured result API so exact YAML/settings/rules errors surface to UI/logs.
@@ -746,7 +746,7 @@ class NativeCore {
             runDir: String,
             groups: List<ProxyGroup>,
             nodes: Map<String, ProxyNodeInfo>,
-            connections: List<ConnectionEntry>,
+            connectionChains: List<List<String>>,
             origin: GlobePoint?,
             fallbackCountry: String,
             mode: RoutingMode,
@@ -758,7 +758,11 @@ class NativeCore {
             return runCatching {
                 val groupsJson = json.encodeToString(groups)
                 val nodesJson = json.encodeToString(nodes)
-                val connectionsJson = json.encodeToString(connections)
+                val connectionsJson = json.encodeToString(
+                    connectionChains.mapNotNull { chains ->
+                        chains.takeIf { it.isNotEmpty() }?.let { GlobeConnectionChainDto(chains = it) }
+                    },
+                )
                 val originJson = if (origin != null) json.encodeToString(origin) else ""
                 val raw = resolveGlobeLocations(
                     profileYaml = profileYaml,
@@ -792,7 +796,7 @@ class NativeCore {
             profileYaml: String,
             mixedPort: Int,
             controllerPort: Int,
-            logLevel: String = "info",
+            logLevel: String = DEFAULT_LOG_LEVEL,
         ): String {
             val normalizedYaml = profileYaml.trimStart('\uFEFF')
             val firstContentLine = normalizedYaml.lineSequence()
@@ -964,4 +968,9 @@ private data class ThemeValidationResultDto(
     val ok: Boolean = false,
     val theme: CustomThemePack? = null,
     val error: String? = null,
+)
+
+@Serializable
+private data class GlobeConnectionChainDto(
+    val chains: List<String>,
 )

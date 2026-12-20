@@ -39,6 +39,7 @@ object VpnIpcContract {
     const val MSG_SET_LOGS_SUBSCRIBED = 3
     const val MSG_CLEAR_LOGS = 4
     const val MSG_UPDATE_MODE = 5
+    const val MSG_SET_TRAFFIC_SUBSCRIBED = 6
 
     // Service (:vpn process) -> Client (UI process)
     const val MSG_SNAPSHOT = 10
@@ -189,6 +190,8 @@ object VpnIpcClient {
     private var serviceMessenger: Messenger? = null
     @Volatile
     private var wantLogs: Boolean = false
+    @Volatile
+    private var wantTraffic: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingLogEntries = ArrayList<LogEntry>(32)
     private var pendingLogsFlushScheduled: Boolean = false
@@ -294,6 +297,7 @@ object VpnIpcClient {
             mainHandler.removeCallbacks(staleBindResetRunnable)
             val remote = Messenger(service)
             val logsWanted: Boolean
+            val trafficWanted: Boolean
             synchronized(lock) {
                 if (!bindRequested) {
                     // Unbound before connection completed; do not register.
@@ -301,8 +305,9 @@ object VpnIpcClient {
                 }
                 serviceMessenger = remote
                 logsWanted = wantLogs
+                trafficWanted = wantTraffic
             }
-            sendRegister(remote, logsWanted)
+            sendRegister(remote, logsWanted, trafficWanted)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -368,6 +373,7 @@ object VpnIpcClient {
             wasBound = bindRequested
             bindRequested = false
             wantLogs = false
+            wantTraffic = false
         }
         if (remote != null) {
             sendUnregister(remote)
@@ -391,6 +397,19 @@ object VpnIpcClient {
         }
         if (remote != null) {
             val msg = Message.obtain(null, VpnIpcContract.MSG_SET_LOGS_SUBSCRIBED, if (subscribed) 1 else 0, 0)
+            msg.replyTo = replyMessenger
+            sendSafe(remote, msg)
+        }
+    }
+
+    fun setTrafficSubscribed(enabled: Boolean) {
+        val remote: Messenger?
+        synchronized(lock) {
+            wantTraffic = enabled
+            remote = serviceMessenger
+        }
+        if (remote != null) {
+            val msg = Message.obtain(null, VpnIpcContract.MSG_SET_TRAFFIC_SUBSCRIBED, if (enabled) 1 else 0, 0)
             msg.replyTo = replyMessenger
             sendSafe(remote, msg)
         }
@@ -433,8 +452,13 @@ object VpnIpcClient {
         }
     }
 
-    private fun sendRegister(remote: Messenger, logsWanted: Boolean) {
-        val msg = Message.obtain(null, VpnIpcContract.MSG_REGISTER_CLIENT, if (logsWanted) 1 else 0, 0)
+    private fun sendRegister(remote: Messenger, logsWanted: Boolean, trafficWanted: Boolean) {
+        val msg = Message.obtain(
+            null,
+            VpnIpcContract.MSG_REGISTER_CLIENT,
+            if (logsWanted) 1 else 0,
+            if (trafficWanted) 1 else 0,
+        )
         msg.replyTo = replyMessenger
         sendSafe(remote, msg)
     }

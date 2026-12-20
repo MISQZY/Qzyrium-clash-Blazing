@@ -2,6 +2,7 @@ package com.qzyrium.vpn
 
 import com.qzyrium.vpn.core.FileIoUtils
 import com.qzyrium.vpn.core.JsonFormats
+import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.data.AppSettings
@@ -61,7 +62,7 @@ class MihomoAndFileIoTest {
         assertEquals(9099, kernel["controllerPort"]!!.jsonPrimitive.int)
         assertTrue(kernel["allowLan"]!!.jsonPrimitive.boolean)
         assertTrue(kernel["ipv6"]!!.jsonPrimitive.boolean)
-        assertEquals("info", kernel["logLevel"]!!.jsonPrimitive.content)
+        assertEquals("warning", kernel["logLevel"]!!.jsonPrimitive.content)
         assertTrue(kernel["mobilePowerSave"]!!.jsonPrimitive.boolean)
 
         val secret = kernel["controllerSecret"]!!.jsonPrimitive.content
@@ -100,11 +101,71 @@ class MihomoAndFileIoTest {
         assertFalse(minKernel["allowLan"]!!.jsonPrimitive.boolean)
         assertFalse(minKernel["ipv6"]!!.jsonPrimitive.boolean)
 
-        // Verify sanitizeLogLevel directly
+        // Verify sanitizeLogLevel directly (existing saved values like "info" remain valid; invalid/null defaults to "warning")
         assertEquals("silent", sanitizeLogLevel(" SILENT "))
+        assertEquals("info", sanitizeLogLevel("info"))
         assertEquals("warning", sanitizeLogLevel("Warning"))
-        assertEquals("info", sanitizeLogLevel("unknown"))
-        assertEquals("info", sanitizeLogLevel(null))
+        assertEquals("warning", sanitizeLogLevel("unknown"))
+        assertEquals("warning", sanitizeLogLevel(null))
+        assertEquals("warning", AppSettings().logLevel)
+    }
+
+    @Test
+    fun highSeverityLogFilterSkipsVerboseLinesAndAcceptsWarningsErrorsFatals() {
+        assertFalse(MihomoProcessManager.isHighSeverityRawLogLine("""time="2026-01-01T12:00:00Z" level=info msg="TCP connected""""))
+        assertFalse(MihomoProcessManager.isHighSeverityRawLogLine("""time="2026-01-01T12:00:00Z" level=debug msg="dns query""""))
+        assertFalse(MihomoProcessManager.isHighSeverityRawLogLine("""level=trace msg="frame""""))
+        assertFalse(MihomoProcessManager.isHighSeverityRawLogLine("ordinary stdout line without level"))
+
+        assertTrue(MihomoProcessManager.isHighSeverityRawLogLine("""time="2026-01-01T12:00:00Z" level=warning msg="dial timeout""""))
+        assertTrue(MihomoProcessManager.isHighSeverityRawLogLine("""level=warn msg="retrying""""))
+        assertTrue(MihomoProcessManager.isHighSeverityRawLogLine("""time="2026-01-01T12:00:00Z" level=error msg="bind failed""""))
+        assertTrue(MihomoProcessManager.isHighSeverityRawLogLine("""level=fatal msg="crash""""))
+        assertTrue(MihomoProcessManager.isHighSeverityRawLogLine("panic: runtime error"))
+
+        assertFalse(MihomoProcessManager.isHighSeverityLogLevel("info"))
+        assertFalse(MihomoProcessManager.isHighSeverityLogLevel("debug"))
+        assertTrue(MihomoProcessManager.isHighSeverityLogLevel("warning"))
+        assertTrue(MihomoProcessManager.isHighSeverityLogLevel("error"))
+        assertTrue(MihomoProcessManager.isHighSeverityLogLevel("fatal"))
+    }
+
+    @Test
+    fun parseConnectionChainsJsonExtractsOnlyNonEmptyChainsAndIgnoresMetadata() {
+        val payload = """
+            {
+              "downloadTotal": 123456,
+              "uploadTotal": 65432,
+              "connections": [
+                {
+                  "id": "conn-1",
+                  "metadata": {"host": "example.com", "destinationIP": "93.184.216.34", "network": "tcp"},
+                  "upload": 100,
+                  "download": 200,
+                  "start": "2026-01-01T00:00:00Z",
+                  "chains": ["DE-Frankfurt", "PROXY"],
+                  "rule": "MATCH",
+                  "rulePayload": ""
+                },
+                {
+                  "id": "conn-2",
+                  "chains": []
+                },
+                {
+                  "id": "conn-3",
+                  "chains": ["DIRECT"]
+                }
+              ]
+            }
+        """.trimIndent()
+        val chains = MihomoApiClient.parseConnectionChainsJson(payload)
+        assertEquals(
+            listOf(listOf("DE-Frankfurt", "PROXY"), listOf("DIRECT")),
+            chains,
+        )
+
+        val nullConnections = """{"downloadTotal":0,"uploadTotal":0,"connections":null}"""
+        assertEquals(emptyList<List<String>>(), MihomoApiClient.parseConnectionChainsJson(nullConnections))
     }
 
     @Test

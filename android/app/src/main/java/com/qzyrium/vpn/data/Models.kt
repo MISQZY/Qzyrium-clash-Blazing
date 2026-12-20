@@ -124,9 +124,10 @@ data class ProfileItem(
 )
 
 val VALID_LOG_LEVELS: Set<String> = setOf("silent", "error", "warning", "info", "debug")
+const val DEFAULT_LOG_LEVEL: String = "warning"
 
 fun sanitizeLogLevel(raw: String?): String =
-    raw?.trim()?.lowercase(Locale.US)?.takeIf { it in VALID_LOG_LEVELS } ?: "info"
+    raw?.trim()?.lowercase(Locale.US)?.takeIf { it in VALID_LOG_LEVELS } ?: DEFAULT_LOG_LEVEL
 
 @Serializable
 data class AppSettings(
@@ -138,7 +139,7 @@ data class AppSettings(
     val controllerPort: Int = 9095,
     val allowLan: Boolean = false,
     val ipv6: Boolean = false,
-    val logLevel: String = "info", // "silent" | "error" | "warning" | "info" | "debug"
+    val logLevel: String = DEFAULT_LOG_LEVEL, // "silent" | "error" | "warning" | "info" | "debug"
     val enableTun: Boolean = true,
     val autoConnectOnBoot: Boolean = false,
     val autoUpdateProfiles: Boolean = true,

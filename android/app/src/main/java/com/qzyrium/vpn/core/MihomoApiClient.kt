@@ -11,6 +11,7 @@ import com.qzyrium.vpn.data.TrafficSample
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -38,6 +39,35 @@ class MihomoApiClient(
     @Volatile var port: Int = 9095,
     @Volatile var secret: String = NetworkClients.sessionControllerSecret,
 ) {
+    companion object {
+        @Serializable
+        private data class ConnectionsChainsEnvelope(
+            val connections: List<ConnectionChainOnly>? = null,
+        )
+
+        @Serializable
+        private data class ConnectionChainOnly(
+            val chains: List<String>? = null,
+        )
+
+        /**
+         * Lightweight streaming parser for `/connections` that skips all metadata fields and
+         * allocates only each connection's non-empty `chains` list.
+         */
+        internal fun parseConnectionChainsJson(body: String): List<List<String>> {
+            val envelope = JsonFormats.Default.decodeFromString<ConnectionsChainsEnvelope>(body)
+            val conns = envelope.connections ?: return emptyList()
+            val out = ArrayList<List<String>>(conns.size)
+            for (conn in conns) {
+                val chains = conn.chains
+                if (!chains.isNullOrEmpty()) {
+                    out.add(chains)
+                }
+            }
+            return out
+        }
+    }
+
     private val json get() = JsonFormats.Default
     private val mediaTypeJson = "application/json; charset=utf-8".toMediaType()
 
@@ -336,6 +366,27 @@ class MihomoApiClient(
         val dlTotal = (root["downloadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
         val ulTotal = (root["uploadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
         dlTotal to ulTotal
+    }
+
+    /**
+     * Lightweight `/connections` query that extracts only each connection's `chains` array
+     * without allocating full [ConnectionEntry] metadata objects or a full JSON DOM tree.
+     */
+    suspend fun getConnectionChains(
+        port: Int = this.port,
+        secret: String = this.secret,
+    ): List<List<String>> {
+        val reqBuilder = Request.Builder()
+            .url("http://127.0.0.1:$port/connections")
+            .get()
+        if (secret.isNotBlank()) {
+            reqBuilder.header("Authorization", "Bearer $secret")
+        }
+        return executeRequest(reqBuilder.build(), default = emptyList()) { resp ->
+            if (!resp.isSuccessful) return@executeRequest emptyList()
+            val body = resp.body?.string() ?: return@executeRequest emptyList()
+            parseConnectionChainsJson(body)
+        }
     }
 
     suspend fun getConnections(): Triple<Long, Long, List<ConnectionEntry>> = executeJson(

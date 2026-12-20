@@ -36,6 +36,34 @@ class MihomoProcessManager(private val context: Context) {
         private const val PID_FILE_NAME = "mihomo.pid"
         private val PID_TO_STRING_REGEX = Regex("""pid=(\d+)""")
 
+        /**
+         * Allocation-free fast filter for Mihomo stdout lines when the screen is off and nobody is
+         * viewing the Logs screen. Accepts only warning/error/fatal/panic lines so info/debug bursts
+         * skip logfmt parsing, SimpleDateFormat, and LogEntry allocations entirely.
+         */
+        internal fun isHighSeverityRawLogLine(trimmed: String): Boolean {
+            if (trimmed.startsWith("panic:", ignoreCase = true) ||
+                trimmed.startsWith("fatal error:", ignoreCase = true)
+            ) {
+                return true
+            }
+            val idx = trimmed.indexOf("level=")
+            if (idx < 0) return false
+            val start = idx + 6
+            if (start >= trimmed.length) return false
+            return trimmed.regionMatches(start, "warn", 0, 4, ignoreCase = true) ||
+                trimmed.regionMatches(start, "error", 0, 5, ignoreCase = true) ||
+                trimmed.regionMatches(start, "fatal", 0, 5, ignoreCase = true) ||
+                trimmed.regionMatches(start, "panic", 0, 5, ignoreCase = true)
+        }
+
+        internal fun isHighSeverityLogLevel(level: String): Boolean =
+            level.equals("warning", ignoreCase = true) ||
+                level.equals("warn", ignoreCase = true) ||
+                level.equals("error", ignoreCase = true) ||
+                level.equals("fatal", ignoreCase = true) ||
+                level.equals("panic", ignoreCase = true)
+
         internal fun buildCoreSettingsJson(settings: AppSettings): String {
             val resolvedLogLevel = sanitizeLogLevel(settings.logLevel)
             val obj = buildJsonObject {
@@ -158,6 +186,7 @@ class MihomoProcessManager(private val context: Context) {
         settings: AppSettings,
         customRules: List<CustomRuleItem>,
         onLogLine: (level: String, message: String) -> Unit,
+        shouldAcceptVerboseLogs: () -> Boolean = { true },
         onUnexpectedExit: ((exitCode: Int) -> Unit)? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
@@ -242,9 +271,15 @@ class MihomoProcessManager(private val context: Context) {
                         while (line != null) {
                             val trimmed = line.trim()
                             if (trimmed.isNotEmpty()) {
-                                val parsed = NativeCore.parseLogfmtFast(trimmed)
-                                if (parsed.message.isNotBlank()) {
-                                    onLogLine(parsed.level ?: "info", parsed.message)
+                                val acceptVerbose = shouldAcceptVerboseLogs()
+                                if (acceptVerbose || isHighSeverityRawLogLine(trimmed)) {
+                                    val parsed = NativeCore.parseLogfmtFast(trimmed)
+                                    if (parsed.message.isNotBlank()) {
+                                        val lvl = parsed.level ?: "info"
+                                        if (acceptVerbose || isHighSeverityLogLevel(lvl)) {
+                                            onLogLine(lvl, parsed.message)
+                                        }
+                                    }
                                 }
                             }
                             line = reader.readLine()
