@@ -8,6 +8,7 @@ pub(super) struct Endpoint<'a> {
     pub(super) depth: f32,
     pub(super) active: bool,
     pub(super) color: Hsla,
+    pub(super) alpha: f32,
     pub(super) name: &'a str,
     pub(super) count: usize,
 }
@@ -28,7 +29,11 @@ pub(super) fn paint_labels(
             e.name.to_owned()
         };
         let mut style = window.text_style();
-        style.color = if e.active { e.color } else { foreground };
+        style.color = if e.active {
+            e.color
+        } else {
+            foreground.opacity(e.alpha)
+        };
         style.font_weight = gpui::FontWeight::MEDIUM;
         let run = style.to_run(text.len());
         let line = window
@@ -154,8 +159,21 @@ fn route_tooltip_localizes_and_collapses_duplicate_endpoints() {
 
 #[cfg(test)]
 mod reveal_tests {
-    use super::super::{REVEAL_SECONDS, Reveal};
+    use super::super::geometry::CachedRouteGeom;
+    use super::super::{REVEAL_SECONDS, Reveal, sync_route_reveals};
+    use std::collections::HashMap;
     use std::time::{Duration, Instant};
+
+    fn dummy_route(id: &str, dest: [f32; 3]) -> CachedRouteGeom {
+        CachedRouteGeom {
+            id: id.to_string(),
+            color_index: 0,
+            arc_segments: Vec::new(),
+            hop_vecs: Vec::new(),
+            dest_vec: dest,
+            destination: id.to_string(),
+        }
+    }
 
     #[test]
     fn shutdown_retraces_startup() {
@@ -197,5 +215,62 @@ mod reveal_tests {
         reveal.reverse(now, true);
         assert_eq!(reveal.frame(now, false, false), 0.);
         assert_eq!(reveal.frame(now, false, true), 0.);
+    }
+
+    #[test]
+    fn sync_route_reveals_animates_only_new_or_changed_routes() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(3);
+        let t2 = t1 + Duration::from_secs(1);
+        let t3 = t2 + Duration::from_secs(1);
+
+        let a = dummy_route("a", [1.0, 0.0, 0.0]);
+        let b = dummy_route("b", [0.0, 1.0, 0.0]);
+        let mut reveals = HashMap::new();
+        reveals.insert("a".to_string(), Reveal::new(t0));
+
+        // Adding B starts B at 0 while leaving A fully revealed.
+        sync_route_reveals(&mut reveals, std::slice::from_ref(&a), &[a.clone(), b.clone()], t1);
+        assert_eq!(reveals["a"].sample(t1, true), REVEAL_SECONDS);
+        assert_eq!(reveals["b"].sample(t1, true), 0.);
+
+        // Reordering preserves both reveals.
+        sync_route_reveals(
+            &mut reveals,
+            &[a.clone(), b.clone()],
+            &[b.clone(), a.clone()],
+            t2,
+        );
+        assert_eq!(reveals["a"].sample(t2, true), REVEAL_SECONDS);
+        assert_eq!(reveals["b"].sample(t2, true), 1.);
+
+        // Changing A's destination coordinates restarts A without touching B.
+        let a_moved = dummy_route("a", [0.0, 0.0, 1.0]);
+        sync_route_reveals(
+            &mut reveals,
+            &[b.clone(), a.clone()],
+            &[b.clone(), a_moved.clone()],
+            t3,
+        );
+        assert_eq!(reveals["a"].sample(t3, true), 0.);
+        assert_eq!(reveals["b"].sample(t3, true), 2.);
+
+        // Removing B prunes it so re-adding B animates freshly.
+        let t4 = t3 + Duration::from_secs(1);
+        sync_route_reveals(
+            &mut reveals,
+            &[b.clone(), a_moved.clone()],
+            std::slice::from_ref(&a_moved),
+            t4,
+        );
+        assert!(!reveals.contains_key("b"));
+        sync_route_reveals(
+            &mut reveals,
+            std::slice::from_ref(&a_moved),
+            &[a_moved.clone(), b],
+            t4,
+        );
+        assert_eq!(reveals["b"].sample(t4, true), 0.);
+        assert_eq!(reveals["a"].sample(t4, true), 1.);
     }
 }

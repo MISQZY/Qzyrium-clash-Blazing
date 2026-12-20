@@ -21,13 +21,14 @@ pub(crate) use tooltip::route_path;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState};
 use crate::theme::{ActiveQzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla};
-use geometry::{CachedGlobeGeometry, GlobeLayout, GlobeProjection};
+use geometry::{CachedGlobeGeometry, CachedRouteGeom, GlobeLayout, GlobeProjection};
 use gpui::{
     BorderStyle, Bounds, BoxShadow, Context, Corners, Edges, Entity, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     PathBuilder, Pixels, Point, Render, ScrollEvent, Styled, Window, canvas, div, point, px, quad,
     size,
 };
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 use tooltip::{Endpoint, paint_labels};
@@ -80,6 +81,24 @@ impl Reveal {
     }
 }
 
+fn sync_route_reveals(
+    route_reveals: &mut HashMap<String, Reveal>,
+    prev_routes: &[CachedRouteGeom],
+    next_routes: &[CachedRouteGeom],
+    now: Instant,
+) {
+    let next_ids: HashSet<&str> = next_routes.iter().map(|r| r.id.as_str()).collect();
+    route_reveals.retain(|id, _| next_ids.contains(id.as_str()));
+    for next in next_routes {
+        let unchanged = prev_routes.iter().any(|prev| {
+            prev.id == next.id && prev.dest_vec == next.dest_vec && prev.hop_vecs == next.hop_vecs
+        });
+        if !unchanged || !route_reveals.contains_key(&next.id) {
+            route_reveals.insert(next.id.clone(), Reveal::new(now));
+        }
+    }
+}
+
 pub struct GlobeView {
     pub target_camera: GlobeCamera,
     pub rendered_camera: GlobeCamera,
@@ -89,7 +108,8 @@ pub struct GlobeView {
     pub running: bool,
     last_globe_version: u64,
     globe_reveal: Reveal,
-    route_reveal: Reveal,
+    origin_reveal: Reveal,
+    route_reveals: HashMap<String, Reveal>,
     highlight_since: Instant,
     geom: Arc<CachedGlobeGeometry>,
     highlight_route_id: Option<String>,
@@ -132,7 +152,10 @@ impl GlobeView {
             let now = Instant::now();
             if running_changed {
                 this.globe_reveal.reverse(now, this.running);
-                this.route_reveal.reverse(now, this.running);
+                this.origin_reveal.reverse(now, this.running);
+                for reveal in this.route_reveals.values_mut() {
+                    reveal.reverse(now, this.running);
+                }
                 this.running = next_running;
             }
 
@@ -144,20 +167,21 @@ impl GlobeView {
             }
 
             if version_changed || running_changed {
-                if this
-                    .geom
-                    .routes
-                    .iter()
-                    .map(|r| &r.id)
-                    .ne(s.globe_locations.routes.iter().map(|r| &r.id))
-                {
-                    this.route_reveal = Reveal::new(now);
-                }
-                this.last_globe_version = next_ver;
-                this.geom = Arc::new(CachedGlobeGeometry::from_locations(
+                let next_geom = Arc::new(CachedGlobeGeometry::from_locations(
                     &s.globe_locations,
                     cx.locale(),
                 ));
+                if this.geom.origin_vec.is_none() && next_geom.origin_vec.is_some() {
+                    this.origin_reveal = Reveal::new(now);
+                }
+                sync_route_reveals(
+                    &mut this.route_reveals,
+                    &this.geom.routes,
+                    &next_geom.routes,
+                    now,
+                );
+                this.last_globe_version = next_ver;
+                this.geom = next_geom;
             }
             if highlight_changed {
                 this.highlight_since = now;
@@ -167,6 +191,12 @@ impl GlobeView {
         });
 
         let cam = GlobeCamera::default();
+        let now = Instant::now();
+        let route_reveals = geom
+            .routes
+            .iter()
+            .map(|r| (r.id.clone(), Reveal::new(now)))
+            .collect();
         Self {
             target_camera: cam,
             rendered_camera: cam,
@@ -175,9 +205,10 @@ impl GlobeView {
             last_frame_at: None,
             running,
             last_globe_version: globe_version,
-            globe_reveal: Reveal::new(Instant::now()),
-            route_reveal: Reveal::new(Instant::now()),
-            highlight_since: Instant::now(),
+            globe_reveal: Reveal::new(now),
+            origin_reveal: Reveal::new(now),
+            route_reveals,
+            highlight_since: now,
             geom,
             highlight_route_id,
             dragging: None,
@@ -261,15 +292,34 @@ impl Render for GlobeView {
         let is_dark = p.mode == ThemeModeKind::Dark;
         let camera = self.rendered_camera;
         let running = self.running;
-        let animate = window.is_window_active() && !super::reduced_motion();
+        // Reveal animations are finite 2.5s oneshots; only reduced_motion disables them
+        // so new routes appearing while another window is focused still draw in smoothly.
+        let animate = !super::reduced_motion();
         let now = Instant::now();
         let power = self.globe_reveal.frame(now, running, animate) / REVEAL_SECONDS;
-        let age = self.route_reveal.frame(now, running, animate);
+        let origin_age = self.origin_reveal.frame(now, running, animate);
+        let route_ages: Vec<f32> = self
+            .geom
+            .routes
+            .iter()
+            .map(|route| {
+                self.route_reveals
+                    .entry(route.id.clone())
+                    .or_insert_with(|| Reveal::new(now))
+                    .frame(now, running, animate)
+            })
+            .collect();
+        let any_route_visible = route_ages.iter().any(|&a| a > 0.);
+        let any_route_animating = route_ages.iter().any(|&a| a < REVEAL_SECONDS);
         if !running
-            && age == 0.
-            && (self.geom.origin_vec.is_some() || !self.geom.routes.is_empty())
+            && origin_age == 0.
+            && !any_route_visible
+            && (self.geom.origin_vec.is_some()
+                || !self.geom.routes.is_empty()
+                || !self.route_reveals.is_empty())
         {
             self.geom = Arc::default();
+            self.route_reveals.clear();
             self.highlight_route_id = None;
         }
         let geom = self.geom.clone();
@@ -281,17 +331,18 @@ impl Render for GlobeView {
         };
         let playing = if running {
             power < 1.
-                || (!geom.routes.is_empty()
-                    && (age < REVEAL_SECONDS || (highlight_id.is_some() && active_age < 4.8)))
+                || (self.geom.origin_vec.is_some() && origin_age < REVEAL_SECONDS)
+                || (!self.geom.routes.is_empty()
+                    && (any_route_animating || (highlight_id.is_some() && active_age < 4.8)))
         } else {
-            power > 0. || age > 0.
+            power > 0. || origin_age > 0. || any_route_visible
         };
         if playing {
             window.request_animation_frame();
         }
         let points = land_points();
         let intensity = super::ease_ui(power);
-        let markers = super::ease_ui(age / 0.35);
+        let origin_markers = super::ease_ui(origin_age / 0.35);
         let dot_color = mix_hsla(
             p.globe_active.opacity(if is_dark { 0.84 } else { 0.71 }),
             intensity,
@@ -302,7 +353,7 @@ impl Render for GlobeView {
         // `box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--foreground) 18%, transparent)`
         let rim_color = p.foreground.opacity(0.18);
         let glow_primary = p.globe_active.opacity(intensity);
-        let origin_color = p.muted_foreground.opacity(0.60 * markers);
+        let origin_color = p.muted_foreground.opacity(0.60 * origin_markers);
 
         let globe_canvas = canvas(
             |_bounds, _window, _cx| {},
@@ -402,26 +453,32 @@ impl Render for GlobeView {
                 });
 
                 // 3. Origin and routes
-                if age > 0. {
+                if origin_age > 0. || any_route_visible {
                     window.paint_layer(|window| {
-                        if let Some(origin) = geom.origin_vec {
-                            if let Some((sx, sy, _)) =
-                                proj.project_front(origin, cx_pt, cy_pt, radius)
-                            {
-                                paint_circle_quad(window, sx, sy, 2.5, origin_color);
+                        if origin_age > 0. {
+                            if let Some(origin) = geom.origin_vec {
+                                if let Some((sx, sy, _)) =
+                                    proj.project_front(origin, cx_pt, cy_pt, radius)
+                                {
+                                    paint_circle_quad(window, sx, sy, 2.5, origin_color);
+                                }
                             }
                         }
 
                         let mut endpoints: Vec<Endpoint> = Vec::new();
-                        for route in &geom.routes {
+                        for (route, r_age) in geom.routes.iter().zip(route_ages.iter().copied()) {
+                            if r_age <= 0. {
+                                continue;
+                            }
                             let is_active = highlight_id
                                 .as_deref()
                                 .map(|id| id == route.id)
                                 .unwrap_or(false);
                             let has_highlight = highlight_id.is_some();
+                            let r_markers = super::ease_ui(r_age / 0.35);
                             let base_col =
-                                globe_route_color(route.color_index, is_dark).opacity(markers);
-                            let t = (age - 0.35) / 1.6;
+                                globe_route_color(route.color_index, is_dark).opacity(r_markers);
+                            let t = (r_age - 0.35) / 1.6;
                             let draw = super::ease_ui(if is_active { active_age.min(t) } else { t });
                             let alpha = if is_active {
                                 0.2 + 0.75 * draw
@@ -430,7 +487,7 @@ impl Render for GlobeView {
                             } else {
                                 0.8 - 0.45 * super::ease_ui((t - 0.2) / 0.8)
                             };
-                            let fade = super::cubic_bezier((age - 1.7) / 0.8, 0., 0., 0.58, 1.);
+                            let fade = super::cubic_bezier((r_age - 1.7) / 0.8, 0., 0., 0.58, 1.);
                             let tint = if has_highlight && !is_active {
                                 base_col.opacity(0.35)
                             } else {
@@ -529,6 +586,7 @@ impl Render for GlobeView {
                                     endpoints.iter_mut().find(|e| e.x == ex && e.y == ey)
                                 {
                                     group.count += 1;
+                                    group.alpha = group.alpha.max(r_markers);
                                     if is_active {
                                         group.active = true;
                                         group.color = base_col;
@@ -540,6 +598,7 @@ impl Render for GlobeView {
                                         depth,
                                         active: is_active,
                                         color: base_col,
+                                        alpha: r_markers,
                                         name: &route.destination,
                                         count: 1,
                                     });
@@ -549,7 +608,7 @@ impl Render for GlobeView {
                         paint_labels(
                             &mut endpoints,
                             [ox + 8., oy + 8., ox + available - 8., oy + h - 140.],
-                            p.foreground.opacity(markers),
+                            p.foreground,
                             window,
                             cx,
                         );
