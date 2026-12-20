@@ -7,6 +7,7 @@ use base64::{engine::general_purpose, Engine};
 use reqwest::header::HeaderMap;
 use reqwest::Url;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Deterministic local cache path for a subscription logo URL (e.g. `<logos_dir>/<sha256_16>.<ext>`).
@@ -31,24 +32,62 @@ pub fn logo_cache_path(url: &str, logos_dir: &Path) -> PathBuf {
     logos_dir.join(format!("{}.{}", short, ext))
 }
 
+pub(crate) fn validate_svg_payload(bytes: &[u8]) -> Result<()> {
+    static RE_EVENT_HANDLER: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_HREF: OnceLock<regex::Regex> = OnceLock::new();
+
+    if bytes.is_empty() {
+        bail!("Empty SVG payload");
+    }
+    let text = std::str::from_utf8(bytes).context("SVG payload is not valid UTF-8")?;
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("<svg")
+        || lower.contains("<script")
+        || lower.contains("javascript:")
+        || lower.contains("<foreignobject")
+        || lower.contains("<use")
+        || lower.contains("<image")
+        || lower.contains("<animate")
+        || lower.contains("<set")
+        || lower.contains("<!entity")
+        || lower.contains("<iframe")
+        || lower.contains("<object")
+        || lower.contains("<embed")
+        || lower.contains("href=")
+        || lower.contains("xlink:href")
+        || lower.contains("data:")
+    {
+        bail!("Rejected unsafe SVG payload");
+    }
+    let re_event = RE_EVENT_HANDLER
+        .get_or_init(|| regex::Regex::new(r"(?i)\bon[a-z]+\s*=").unwrap());
+    let re_href = RE_HREF
+        .get_or_init(|| regex::Regex::new(r"(?i)\b(?:xlink:)?href\s*=").unwrap());
+    if re_event.is_match(&lower) || re_href.is_match(&lower) {
+        bail!("Rejected unsafe SVG payload");
+    }
+    Ok(())
+}
+
+fn payload_looks_like_svg(bytes: &[u8]) -> bool {
+    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let trimmed = stripped
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map(|i| &stripped[i..])
+        .unwrap_or(&[]);
+    let head = std::str::from_utf8(&trimmed[..trimmed.len().min(64)])
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    head.starts_with("<svg") || head.starts_with("<?xml") || head.starts_with("<!doctype svg")
+}
+
 fn validate_logo_payload(bytes: &[u8], is_svg: bool) -> Result<()> {
     if bytes.is_empty() {
         bail!("Empty profile logo payload");
     }
-    if is_svg {
-        let text = std::str::from_utf8(bytes).context("SVG profile logo is not valid UTF-8")?;
-        let lower = text.to_ascii_lowercase();
-        if !lower.contains("<svg")
-            || lower.contains("<script")
-            || lower.contains("javascript:")
-            || lower.contains("<foreignobject")
-            || lower.contains("onload=")
-            || lower.contains("onerror=")
-            || lower.contains("onclick=")
-        {
-            bail!("Rejected unsafe SVG profile logo");
-        }
-        return Ok(());
+    if is_svg || payload_looks_like_svg(bytes) {
+        return validate_svg_payload(bytes);
     }
     let valid_magic = bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
         || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
@@ -62,7 +101,7 @@ fn validate_logo_payload(bytes: &[u8], is_svg: bool) -> Result<()> {
     Ok(())
 }
 
-/// Download and atomically cache a subscription logo (`https://`, `http://`, or `data:image/...;base64,...`).
+/// Download and atomically cache a subscription logo (`https://` or `data:image/...;base64,...`).
 pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBuf> {
     const MAX_LOGO_BYTES: usize = 4 * 1024 * 1024;
     let trimmed = url.trim();
@@ -106,18 +145,18 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
             bail!("Inline profile logo exceeds 4 MiB limit");
         }
         decoded
-    } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+    } else if trimmed.starts_with("https://") {
         let initial_url = Url::parse(trimmed).context("Invalid profile logo URL")?;
         let resp = fetch_external_safe(
             &initial_url,
             SafeFetchOpts {
-                allow_http: true,
+                allow_http: false,
                 max_redirects: 5,
                 timeout: Duration::from_secs(10),
                 proxy_url: None,
                 user_agent: Some(APP_USER_AGENT),
             },
-            |u| validate_external_url(u, true),
+            |u| validate_external_url(u, false),
             |_| HeaderMap::new(),
         )
         .await?
@@ -128,7 +167,7 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
         }
         raw
     } else {
-        bail!("Unsupported profile logo URL scheme");
+        bail!("Unsupported profile logo URL scheme (only https:// and data:image/ are allowed)");
     };
 
     validate_logo_payload(&bytes, is_svg)?;
@@ -137,4 +176,45 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
         .await
         .context("Logo write task panicked")??;
     Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_logo_payload_blocks_malicious_svg_even_without_svg_extension() {
+        let safe_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z"/></svg>"#;
+        assert!(validate_logo_payload(safe_svg, true).is_ok());
+        assert!(validate_logo_payload(safe_svg, false).is_ok());
+
+        for bad in [
+            r#"<svg><use href="https://evil/a.svg#x"/></svg>"#,
+            r#"<svg><image xlink:href="https://evil/a.png"/></svg>"#,
+            r#"<svg><animate attributeName="href" to="javascript:alert(1)"/></svg>"#,
+            r#"<svg><set attributeName="onmouseover" to="alert(1)"/></svg>"#,
+            r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg>&xxe;</svg>"#,
+            r#"<svg onmouseover = "alert(1)"><rect width="10" height="10"/></svg>"#,
+            r#"<svg><a href = "https://evil.example">x</a></svg>"#,
+            r#"<svg><feImage result="data:image/png;base64,AAAA"/></svg>"#,
+        ] {
+            assert!(
+                validate_logo_payload(bad.as_bytes(), true).is_err(),
+                "expected SVG to be rejected (hint=true): {bad}"
+            );
+            assert!(
+                validate_logo_payload(bad.as_bytes(), false).is_err(),
+                "expected SVG to be rejected via content sniffing (hint=false): {bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn download_profile_logo_rejects_plain_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = download_profile_logo("http://example.com/logo.png", dir.path())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("scheme"), "{err}");
+    }
 }

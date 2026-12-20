@@ -3,7 +3,7 @@ use super::{background_url_cache_path, MAX_BACKGROUND_BYTES};
 use crate::atomic::write_atomic;
 use crate::net::{
     fetch_external_safe, read_response_capped, validate_external_url, with_proxy_fallback,
-    SafeFetchOpts, APP_USER_AGENT,
+    SafeFetchOpts, SecurityPolicyError, APP_USER_AGENT,
 };
 use anyhow::{bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
@@ -33,15 +33,21 @@ pub fn validate_background_url(raw: &str) -> Result<Url> {
                 b'<' | b'>' | b'"' | b'\'' | b'`' | b'\\' | b'{' | b'}'
             )
     }) {
-        bail!("Background URL contains disallowed control or injection characters");
+        return Err(SecurityPolicyError::new(
+            "Background URL contains disallowed control or injection characters",
+        )
+        .into());
     }
 
     let parsed = Url::parse(trimmed).context("Invalid background image URL")?;
     if parsed.scheme() != "https" {
-        bail!("Background image URL must use https://");
+        return Err(SecurityPolicyError::new("Background image URL must use https://").into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        bail!("Background image URL must not contain embedded credentials");
+        return Err(SecurityPolicyError::new(
+            "Background image URL must not contain embedded credentials",
+        )
+        .into());
     }
     // Reject obvious SVG / script extensions early (actual bytes are still decoded & re-encoded).
     let path_lower = parsed.path().to_ascii_lowercase();
@@ -52,7 +58,10 @@ pub fn validate_background_url(raw: &str) -> Result<Url> {
         || path_lower.ends_with(".js")
         || path_lower.ends_with(".xml")
     {
-        bail!("Unsupported background image format (only raster PNG, JPEG, WebP are allowed)");
+        return Err(SecurityPolicyError::new(
+            "Unsupported background image format (only raster PNG, JPEG, WebP are allowed)",
+        )
+        .into());
     }
 
     // Block loopback, RFC1918 private, link-local / cloud metadata, CGNAT, multicast, .local/.internal.
@@ -137,11 +146,18 @@ async fn fetch_background_bytes(initial_url: &Url, proxy_url: Option<&str>) -> R
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
     {
-        if !is_allowed_content_type(ct) {
-            bail!("Rejected unsafe background Content-Type: {ct}");
-        }
+        validate_background_content_type(ct)?;
     }
     read_response_capped(resp, MAX_BACKGROUND_BYTES).await
+}
+
+fn validate_background_content_type(ct: &str) -> Result<()> {
+    if !is_allowed_content_type(ct) {
+        return Err(
+            SecurityPolicyError::new(format!("Rejected unsafe background Content-Type: {ct}")).into(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -181,5 +197,34 @@ mod tests {
 
         assert!(validate_background_url("https://cdn.example.com/wallpapers/emerald.png").is_ok());
         assert!(validate_background_url("https://cdn.example.com/img?id=42&fmt=webp").is_ok());
+    }
+
+    #[test]
+    fn policy_rejections_return_security_policy_error_to_prevent_proxy_retry() {
+        use crate::net::is_security_policy_error;
+
+        for url in [
+            "http://example.com/bg.png",
+            "https://user:pass@example.com/bg.png",
+            "https://example.com/evil.svg",
+            "https://example.com/page.html",
+            "https://127.0.0.1/bg.png",
+        ] {
+            let err = validate_background_url(url).unwrap_err();
+            assert!(
+                is_security_policy_error(&err),
+                "expected SecurityPolicyError for {url}, got {err:#}"
+            );
+        }
+
+        for ct in ["image/svg+xml", "text/html; charset=utf-8", "application/javascript"] {
+            let err = validate_background_content_type(ct).unwrap_err();
+            assert!(
+                is_security_policy_error(&err),
+                "expected SecurityPolicyError for Content-Type {ct}, got {err:#}"
+            );
+        }
+        assert!(validate_background_content_type("image/png").is_ok());
+        assert!(validate_background_content_type("image/webp; charset=binary").is_ok());
     }
 }

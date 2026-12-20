@@ -3,8 +3,8 @@ use super::types::extract_github_asset_sha256;
 use crate::atomic::{verify_sha256, write_atomic_executable};
 use crate::models::CoreVersionInfo;
 use crate::net::{
-    build_client, fetch_external_safe, read_response_capped, shared_client, validate_external_url,
-    with_proxy_fallback, HttpClientOpts, SafeFetchOpts,
+    build_client, fetch_external_safe, is_security_policy_error, read_response_capped,
+    shared_client, validate_external_url, with_proxy_fallback, HttpClientOpts, SafeFetchOpts,
 };
 use anyhow::{bail, Context, Result};
 use reqwest::header::HeaderMap;
@@ -18,6 +18,7 @@ pub const DEFAULT_MIHOMO_REPO: &str = "MetaCubeX/mihomo";
 pub const PRIZRAK_CORE_REPO: &str = "legiz-ru/Prizrak-Core";
 const MAX_CORE_ARCHIVE_BYTES: usize = 100 * 1024 * 1024;
 const MAX_CORE_BINARY_BYTES: usize = 200 * 1024 * 1024;
+const MAX_CORE_ZIP_ENTRIES: usize = 256;
 const MAX_VERSION_TXT_BYTES: usize = 4 * 1024;
 const MAX_CHECKSUMS_TXT_BYTES: usize = 2 * 1024 * 1024;
 
@@ -353,11 +354,13 @@ async fn fetch_https_capped(
     fallback_proxy: Option<&str>,
 ) -> Result<Vec<u8>> {
     let parsed = reqwest::Url::parse(url_str).context("Invalid HTTPS URL")?;
+    validate_external_url(&parsed, false)?;
     let env_proxy = env_https_proxy();
     if let Some(ref proxy) = env_proxy {
-        if let Ok(bytes) = fetch_https_capped_once(&parsed, timeout, max_bytes, Some(proxy)).await
-        {
-            return Ok(bytes);
+        match fetch_https_capped_once(&parsed, timeout, max_bytes, Some(proxy)).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(err) if is_security_policy_error(&err) => return Err(err),
+            Err(_) => {}
         }
     }
     let dedup_fallback =
@@ -568,11 +571,20 @@ fn unpack_core_archive(
     if is_zip {
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor).context("Invalid core zip archive")?;
-        // Pick best candidate index (Windows: first .exe; Unix: binary matching prefix or largest non-doc file)
+        if archive.len() > MAX_CORE_ZIP_ENTRIES {
+            bail!(
+                "Core zip archive contains too many entries (max {})",
+                MAX_CORE_ZIP_ENTRIES
+            );
+        }
+        // Pick best candidate index (Windows: first non-dir .exe; Unix: binary matching prefix or largest non-doc file)
         let mut chosen_idx: Option<usize> = None;
         let mut best_score: (u8, u64) = (0, 0);
         for i in 0..archive.len() {
             let entry = archive.by_index(i)?;
+            if entry.is_dir() {
+                continue;
+            }
             let name_lower = entry.name().to_ascii_lowercase();
             if cfg!(windows) {
                 if name_lower.ends_with(".exe") {
@@ -798,5 +810,65 @@ mod tests {
         assert_eq!(normalize_core_channel("LOCAL"), "local");
         assert_eq!(normalize_core_channel("release"), "stable");
         assert_eq!(normalize_core_channel(""), "stable");
+    }
+
+    #[test]
+    fn unpack_core_archive_caps_zip_entries_and_skips_directories() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("mihomo.exe");
+
+        // 1. Archive with > MAX_CORE_ZIP_ENTRIES is rejected
+        let mut too_many_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut too_many_buf);
+            let opts = SimpleFileOptions::default();
+            for i in 0..=MAX_CORE_ZIP_ENTRIES {
+                zw.start_file(format!("file-{i}.txt"), opts).unwrap();
+                zw.write_all(b"x").unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        let err = unpack_core_archive(too_many_buf.into_inner(), true, "mihomo", &dest)
+            .unwrap_err();
+        assert!(err.to_string().contains("too many entries"), "{err}");
+
+        // 2. Directory entry named `fake.exe/` must be skipped; real binary must be extracted
+        let mut dir_entry_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut dir_entry_buf);
+            let opts = SimpleFileOptions::default();
+            zw.add_directory("fake.exe/", opts).unwrap();
+            zw.start_file("mihomo.exe", opts).unwrap();
+            zw.write_all(b"MZ-real-binary").unwrap();
+            zw.finish().unwrap();
+        }
+        unpack_core_archive(dir_entry_buf.into_inner(), true, "mihomo", &dest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"MZ-real-binary");
+
+        // 3. Archive with ONLY directory entry `fake.exe/` fails
+        let mut only_dir_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut only_dir_buf);
+            let opts = SimpleFileOptions::default();
+            zw.add_directory("fake.exe/", opts).unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(unpack_core_archive(only_dir_buf.into_inner(), true, "mihomo", &dest).is_err());
+    }
+
+    #[tokio::test]
+    async fn fetch_https_capped_rejects_blocked_ip_even_with_proxy() {
+        let err = fetch_https_capped(
+            "https://127.0.0.1/mihomo.zip",
+            Duration::from_secs(2),
+            1024,
+            Some("http://127.0.0.1:7895"),
+        )
+        .await
+        .unwrap_err();
+        assert!(is_security_policy_error(&err), "{err:#}");
     }
 }

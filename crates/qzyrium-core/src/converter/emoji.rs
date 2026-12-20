@@ -100,9 +100,8 @@ pub async fn download_emoji_svg(emoji: &str, emoji_dir: &Path) -> Result<PathBuf
         .error_for_status()?;
     const MAX_EMOJI_BYTES: usize = 512 * 1024;
     let bytes = read_response_capped(resp, MAX_EMOJI_BYTES).await?;
-    if bytes.is_empty() {
-        bail!("Invalid emoji SVG size");
-    }
+    super::logos::validate_svg_payload(&bytes)
+        .context("Fetched emoji SVG failed security validation")?;
     let dest_clone = dest.clone();
     tokio::task::spawn_blocking(move || write_atomic(&dest_clone, &bytes, false))
         .await
@@ -143,5 +142,20 @@ mod emoji_tests {
             split_emoji_segments("DE -> JP"),
             vec![(false, "DE -> JP".into())]
         );
+    }
+
+    #[test]
+    fn emoji_svg_validation_accepts_twemoji_and_rejects_active_svg() {
+        let valid = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36"><path fill="#3B88C3" d="M36 27a4 4 0 0 1-4 4H4z"/></svg>"##;
+        assert!(super::super::logos::validate_svg_payload(valid).is_ok());
+
+        for bad in [
+            b"<svg><script>alert(1)</script></svg>".as_slice(),
+            b"<svg onload=\"alert(1)\"><path d=\"M0 0\"/></svg>".as_slice(),
+            b"<svg><use href=\"#x\"/></svg>".as_slice(),
+            b"<svg><image href=\"https://evil/x\"/></svg>".as_slice(),
+        ] {
+            assert!(super::super::logos::validate_svg_payload(bad).is_err());
+        }
     }
 }

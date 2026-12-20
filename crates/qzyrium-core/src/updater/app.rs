@@ -5,10 +5,12 @@ use super::types::{
 };
 use crate::atomic::{is_valid_sha256_hex, verify_sha256, write_atomic_executable};
 use crate::net::{
-    build_client, read_response_capped, read_response_capped_with_progress, shared_client,
-    with_proxy_fallback, HttpClientOpts,
+    build_client, fetch_external_safe, read_response_capped, read_response_capped_with_progress,
+    shared_client, validate_external_url, with_proxy_fallback, HttpClientOpts, SafeFetchOpts,
+    SecurityPolicyError, APP_USER_AGENT,
 };
 use anyhow::{bail, Context, Result};
+use reqwest::header::HeaderMap;
 use reqwest::Client;
 use serde_json::Value;
 use std::path::Path;
@@ -303,6 +305,19 @@ fn is_trusted_app_release_host(host: &str) -> bool {
     )
 }
 
+fn validate_app_installer_url(url: &reqwest::Url) -> Result<()> {
+    validate_external_url(url, false)?;
+    let Some(host) = url.host_str() else {
+        return Err(SecurityPolicyError::new("App installer URL is missing host").into());
+    };
+    if !is_trusted_app_release_host(host) {
+        return Err(
+            SecurityPolicyError::new(format!("Untrusted app installer host: {}", host)).into(),
+        );
+    }
+    Ok(())
+}
+
 /// Download the platform installer with optional 0..=100 progress callback,
 /// retrying through `fallback_proxy` if direct access fails.
 pub async fn download_app_installer_with_progress(
@@ -314,15 +329,7 @@ pub async fn download_app_installer_with_progress(
     on_progress: Option<std::sync::Arc<dyn Fn(u8) + Send + Sync>>,
 ) -> Result<std::path::PathBuf> {
     let parsed = reqwest::Url::parse(download_url).context("Invalid installer URL")?;
-    if parsed.scheme() != "https" {
-        bail!("App installer download must use HTTPS");
-    }
-    let Some(host) = parsed.host_str() else {
-        bail!("App installer URL is missing host");
-    };
-    if !is_trusted_app_release_host(host) {
-        bail!("Untrusted app installer host: {}", host);
-    }
+    validate_app_installer_url(&parsed)?;
     let expected = expected_sha256
         .map(str::trim)
         .filter(|h| is_valid_sha256_hex(h))
@@ -335,27 +342,23 @@ pub async fn download_app_installer_with_progress(
         .to_string();
 
     let bytes = with_proxy_fallback(fallback_proxy, |proxy| {
-        let url = download_url.to_string();
+        let url = parsed.clone();
         let progress = on_progress.clone();
         async move {
-            let client = match proxy.as_deref() {
-                Some(p) => build_client(HttpClientOpts {
-                    proxy_url: Some(p),
-                    ..Default::default()
-                })?,
-                None => shared_client()?.clone(),
-            };
-            let resp = client
-                .get(&url)
-                .timeout(Duration::from_secs(180))
-                .send()
-                .await?
-                .error_for_status()?;
-            if let Some(final_host) = resp.url().host_str() {
-                if !is_trusted_app_release_host(final_host) {
-                    bail!("App installer redirected to untrusted host: {}", final_host);
-                }
-            }
+            let resp = fetch_external_safe(
+                &url,
+                SafeFetchOpts {
+                    allow_http: false,
+                    max_redirects: 8,
+                    timeout: Duration::from_secs(180),
+                    proxy_url: proxy.as_deref(),
+                    user_agent: Some(APP_USER_AGENT),
+                },
+                validate_app_installer_url,
+                |_| HeaderMap::new(),
+            )
+            .await?
+            .error_for_status()?;
             read_response_capped_with_progress(resp, 250 * 1024 * 1024, progress.as_deref()).await
         }
     })
@@ -369,4 +372,36 @@ pub async fn download_app_installer_with_progress(
         .await
         .context("Installer save task panicked")??;
     Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::is_security_policy_error;
+
+    #[test]
+    fn validate_app_installer_url_returns_security_policy_error_for_untrusted_hosts() {
+        for ok in [
+            "https://github.com/org/repo/releases/download/v1.0.0/setup.exe",
+            "https://objects.githubusercontent.com/some/asset",
+            "https://release-assets.githubusercontent.com/some/asset",
+            "https://github-releases.githubusercontent.com/some/asset",
+        ] {
+            let u = reqwest::Url::parse(ok).unwrap();
+            assert!(validate_app_installer_url(&u).is_ok(), "expected {ok} to pass");
+        }
+        for bad in [
+            "http://github.com/org/repo/releases/download/v1.0.0/setup.exe",
+            "https://evil.example.com/setup.exe",
+            "https://github.com.evil.example/setup.exe",
+            "https://127.0.0.1/setup.exe",
+        ] {
+            let u = reqwest::Url::parse(bad).unwrap();
+            let err = validate_app_installer_url(&u).unwrap_err();
+            assert!(
+                is_security_policy_error(&err),
+                "expected SecurityPolicyError for {bad}, got {err:#}"
+            );
+        }
+    }
 }

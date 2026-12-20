@@ -1,8 +1,9 @@
 use super::classifier::{check_single_target, unreachable_results};
+use super::presets::validate_service_check_targets;
 use crate::api_client::MihomoApiClient;
-use crate::config_builder::{parse_yaml_to_json, strip_untrusted_profile_keys};
+use crate::config_builder::{parse_yaml_to_json, sanitize_provider_paths, strip_untrusted_profile_keys};
 use crate::models::{ProxyIpInfo, ServiceCheckResult, ServiceCheckTarget};
-use crate::net::{build_client, HttpClientOpts};
+use crate::net::{build_client, read_response_capped, HttpClientOpts};
 use crate::process::hidden_tokio_command;
 use anyhow::{bail, Context, Result};
 use reqwest::Client;
@@ -10,11 +11,17 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 const CHECK_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const MAX_IP_INFO_JSON_BYTES: usize = 256 * 1024;
 
 /// Check proxy exit IP info via ipwho.is through the configured proxy client.
 pub async fn fetch_proxy_ip_info(client: &Client) -> Option<ProxyIpInfo> {
-    let resp = client.get("https://ipwho.is/").send().await.ok()?;
-    let val: Value = resp.json().await.ok()?;
+    fetch_proxy_ip_info_from_url(client, "https://ipwho.is/").await
+}
+
+async fn fetch_proxy_ip_info_from_url(client: &Client, url: &str) -> Option<ProxyIpInfo> {
+    let resp = client.get(url).send().await.ok()?;
+    let bytes = read_response_capped(resp, MAX_IP_INFO_JSON_BYTES).await.ok()?;
+    let val: Value = serde_json::from_slice(&bytes).ok()?;
     let ip = val["ip"].as_str()?.to_string();
     let org_lower = val["connection"]["org"]
         .as_str()
@@ -129,6 +136,7 @@ async fn run_checks_via_proxy(
     port: u16,
     targets: &[ServiceCheckTarget],
 ) -> Result<(Option<ProxyIpInfo>, Vec<ServiceCheckResult>)> {
+    validate_service_check_targets(targets)?;
     let proxy_url = format!("http://127.0.0.1:{}", port);
     let client = build_client(HttpClientOpts {
         user_agent: Some(CHECK_USER_AGENT),
@@ -185,6 +193,9 @@ pub async fn run_service_checks_for_node(
     node_name: &str,
     targets: &[ServiceCheckTarget],
 ) -> (Option<ProxyIpInfo>, Vec<ServiceCheckResult>) {
+    if let Err(err) = validate_service_check_targets(targets) {
+        return (None, unreachable_results(targets, &err.to_string()));
+    }
     static CHECK_SERIALIZER: std::sync::OnceLock<tokio::sync::Mutex<()>> =
         std::sync::OnceLock::new();
     let _serial = CHECK_SERIALIZER
@@ -252,11 +263,13 @@ pub async fn run_service_checks_isolated(
     node_name: &str,
     targets: &[ServiceCheckTarget],
 ) -> Result<(Option<ProxyIpInfo>, Vec<ServiceCheckResult>)> {
+    validate_service_check_targets(targets)?;
     if !mihomo_binary.exists() {
         bail!("Mihomo binary not found for isolated service check");
     }
     let mut doc: Value = parse_yaml_to_json(profile_yaml)
         .context("Invalid active profile YAML for isolated service check")?;
+    sanitize_provider_paths(&mut doc)?;
     let Some(map) = doc.as_object_mut() else {
         bail!("Profile YAML must be a mapping");
     };
@@ -327,6 +340,7 @@ pub async fn run_service_checks_isolated(
     }
     if !ready {
         let _ = child.kill().await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
         bail!("Timed out waiting for isolated service-check proxy listener");
     }
 
@@ -336,4 +350,68 @@ pub async fn run_service_checks_isolated(
     let _ = child.wait().await;
     drop(tmp);
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn service_check_runners_reject_invalid_targets_on_entry() {
+        let bad_targets = vec![ServiceCheckTarget::http(
+            "ssrf",
+            "SSRF",
+            "https://127.0.0.1/internal",
+            "200",
+        )];
+        let api = MihomoApiClient::new(19095, Some("sec".into()));
+        let (ip, results) =
+            run_service_checks_for_node(&api, 17895, "node", &bad_targets).await;
+        assert!(ip.is_none());
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, "unreachable");
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_bin = dir.path().join("mihomo.exe");
+        std::fs::write(&fake_bin, b"stub").unwrap();
+        assert!(run_service_checks_isolated(
+            &fake_bin,
+            dir.path(),
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+            "node",
+            &bad_targets,
+        )
+        .await
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn fetch_proxy_ip_info_caps_json_response_size() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await;
+            let oversized = MAX_IP_INFO_JSON_BYTES + 1024;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {oversized}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        });
+
+        let client = build_client(HttpClientOpts {
+            no_proxy: true,
+            timeout: Some(Duration::from_secs(2)),
+            ..Default::default()
+        })
+        .unwrap();
+        let info = fetch_proxy_ip_info_from_url(&client, &format!("http://{addr}/")).await;
+        assert!(info.is_none(), "oversized ipwho.is JSON must be rejected");
+        server.await.unwrap();
+    }
 }

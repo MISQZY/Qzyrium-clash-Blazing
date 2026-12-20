@@ -35,6 +35,9 @@ struct EncryptedBackupEnvelope {
 
 /// Returns `true` if `raw_json` is a Qzyrium password-encrypted backup envelope.
 pub fn is_encrypted_backup_json(raw_json: &str) -> bool {
+    if raw_json.len() > MAX_BACKUP_BYTES || !raw_json.contains(ENCRYPTED_BACKUP_FORMAT) {
+        return false;
+    }
     serde_json::from_str::<Value>(raw_json)
         .ok()
         .and_then(|v| v.get("format")?.as_str().map(|s| s == ENCRYPTED_BACKUP_FORMAT))
@@ -74,7 +77,10 @@ pub fn encrypt_backup_json(plaintext_json: &str, password: &str) -> Result<Strin
         &mut key_bytes,
     );
 
-    let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
+    let unbound_res = UnboundKey::new(&AES_256_GCM, &key_bytes);
+    key_bytes.fill(0);
+    std::hint::black_box(&key_bytes);
+    let unbound = unbound_res
         .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM key"))?;
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
@@ -148,7 +154,10 @@ pub fn decrypt_backup_json(raw_json: &str, password: &str) -> Result<String> {
         &mut key_bytes,
     );
 
-    let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
+    let unbound_res = UnboundKey::new(&AES_256_GCM, &key_bytes);
+    key_bytes.fill(0);
+    std::hint::black_box(&key_bytes);
+    let unbound = unbound_res
         .map_err(|_| anyhow::anyhow!("Failed to initialize AES-256-GCM key"))?;
     let key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_arr);
@@ -185,6 +194,9 @@ pub async fn import_backup_json_with_password(
     profile_mgr: &ProfileManager,
     data_dir: &Path,
 ) -> Result<BackupArchive> {
+    if raw_json.len() > MAX_BACKUP_BYTES {
+        bail!("Backup JSON exceeds 100 MiB size limit");
+    }
     let plain = if is_encrypted_backup_json(raw_json) {
         let Some(pw) = password.filter(|p| !p.is_empty()) else {
             bail!("Encrypted backup requires a password");
@@ -429,7 +441,7 @@ pub fn redact_diagnostic_text(input: &str) -> String {
     let re_url_userinfo = RE_URL_USERINFO
         .get_or_init(|| regex::Regex::new(r"([a-zA-Z][a-zA-Z0-9+.-]*://)[^\s/@\x22'<>]+@").unwrap());
     let re_proxy_uri = RE_PROXY_URI.get_or_init(|| {
-        regex::Regex::new(r"(?i)\b(?:vless|vmess|trojan|ss|ssr|hysteria2|hy2|tuic|wireguard|wg)://[^\s\x22'<>]+").unwrap()
+        regex::Regex::new(r"(?i)\b(?:vless|vmess|trojan|ss|ssr|hysteria2|hysteria|hy2|tuic|wireguard|wg|socks5|socks|snell)://[^\s\x22'<>]+").unwrap()
     });
     let re_uuid = RE_UUID.get_or_init(|| {
         regex::Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
@@ -442,7 +454,10 @@ pub fn redact_diagnostic_text(input: &str) -> String {
     let re_ipv4 =
         RE_IPV4.get_or_init(|| regex::Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").unwrap());
     let re_ipv6 = RE_IPV6.get_or_init(|| {
-        regex::Regex::new(r"(?i)\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b|\b(?:[0-9a-f]{1,4}:)*::(?:[0-9a-f]{1,4}:)*[0-9a-f]{1,4}\b").unwrap()
+        regex::Regex::new(
+            r"(?i)(?P<pre>^|[^0-9a-zA-Z_:])(?P<ip>(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}\b|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}\b)?|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}\b)",
+        )
+        .unwrap()
     });
 
     let mut out = String::with_capacity(input.len());
@@ -451,10 +466,16 @@ pub fn redact_diagnostic_text(input: &str) -> String {
         if lower.contains("secret")
             || lower.contains("password")
             || lower.contains("token=")
+            || lower.contains("\"token\":")
             || lower.contains("authorization:")
             || lower.contains("x-hwid")
             || lower.contains("bearer ")
             || lower.contains("cookie:")
+            || lower.contains("set-cookie:")
+            || lower.contains("private-key")
+            || lower.contains("auth-str")
+            || lower.contains("psk")
+            || lower.contains("api_key")
         {
             out.push_str("[REDACTED LINE]\n");
         } else {
@@ -473,11 +494,12 @@ pub fn redact_diagnostic_text(input: &str) -> String {
                 }
             });
             let s = re_ipv6.replace_all(&s, |caps: &regex::Captures| {
-                let ip = &caps[0];
+                let pre = &caps["pre"];
+                let ip = &caps["ip"];
                 if ip == "::1" || ip == "::" {
-                    ip.to_string()
+                    format!("{pre}{ip}")
                 } else {
-                    "[REDACTED_IPV6]".to_string()
+                    format!("{pre}[REDACTED_IPV6]")
                 }
             });
             out.push_str(&s);
@@ -530,7 +552,12 @@ fn redact_diagnostic_settings(settings: &Value) -> Value {
         }
     }
     if let Some(g) = redacted.get_mut("general").and_then(|v| v.as_object_mut()) {
-        for key in ["customBackgroundUrl", "customBackgroundPath", "subscriptionUserAgent"] {
+        for key in [
+            "customBackgroundUrl",
+            "customBackgroundPath",
+            "subscriptionUserAgent",
+            "userAgent",
+        ] {
             if g.get(key)
                 .and_then(|v| v.as_str())
                 .is_some_and(|s| !s.trim().is_empty())
@@ -538,10 +565,28 @@ fn redact_diagnostic_settings(settings: &Value) -> Value {
                 g.insert(key.to_string(), json!("[REDACTED]"));
             }
         }
+        if let Some(targets) = g
+            .get("serviceCheckTargets")
+            .and_then(|v| v.as_array())
+        {
+            if !targets.is_empty() {
+                g.insert(
+                    "serviceCheckTargets".to_string(),
+                    json!(format!("[REDACTED: {} entries]", targets.len())),
+                );
+            }
+        }
     }
     if let Some(k) = redacted.get_mut("kernel").and_then(|v| v.as_object_mut()) {
         k.insert("controllerSecret".to_string(), json!("[REDACTED]"));
-        for key in ["coreDownloadMirror", "customCoreRepo", "customCoreAssetPrefix"] {
+        for key in [
+            "coreDownloadMirror",
+            "coreCustomRepo",
+            "coreCustomAssetPrefix",
+            "coreCustomTag",
+            "customCoreRepo",
+            "customCoreAssetPrefix",
+        ] {
             if k.get(key)
                 .and_then(|v| v.as_str())
                 .is_some_and(|s| !s.trim().is_empty())
@@ -620,9 +665,7 @@ pub fn export_diagnostics_zip(
         zip.finish()?;
     }
     staged.as_file().sync_all()?;
-    staged
-        .persist(dest_path)
-        .map_err(|e| e.error)
+    crate::atomic::persist_with_retry(staged, dest_path)
         .with_context(|| format!("Failed to save diagnostics archive {:?}", dest_path))?;
     Ok(())
 }
@@ -733,5 +776,82 @@ mod diagnostics_tests {
         parsed["ciphertext"] = json!(ct);
         let tampered = serde_json::to_string(&parsed).unwrap();
         assert!(decrypt_backup_json(&tampered, "correct-horse-battery-staple").is_err());
+    }
+
+    #[test]
+    fn redact_diagnostic_settings_matches_default_app_config_keys() {
+        let mut cfg = crate::settings::default_app_config_json();
+        cfg["general"]["userAgent"] = json!("SENTINEL_UA/9.9");
+        cfg["general"]["customBackgroundPath"] = json!(r"C:\Users\SentinelUser\bg.png");
+        cfg["general"]["serviceCheckTargets"] = json!([{
+            "id": "corp",
+            "name": "Corp",
+            "url": "https://sentinel.corp.internal/ping",
+            "expected": "200"
+        }]);
+        cfg["kernel"]["controllerSecret"] = json!("SENTINEL_CTRL_SECRET");
+        cfg["kernel"]["coreDownloadMirror"] = json!("https://sentinel-mirror.example");
+        cfg["kernel"]["coreCustomRepo"] = json!("sentinel-org/sentinel-core");
+        cfg["kernel"]["coreCustomAssetPrefix"] = json!("sentinel-prefix");
+        cfg["kernel"]["coreCustomTag"] = json!("v9.9.9-sentinel-tag");
+        cfg["sysProxy"]["pacScript"] = json!("PROXY sentinel.pac:8080");
+        cfg["selectedGroupProxies"] = json!({ "PROXY": "Sentinel-Node" });
+
+        let redacted = redact_diagnostic_settings(&cfg);
+        let serialized = serde_json::to_string(&redacted).unwrap();
+        for sentinel in [
+            "SENTINEL_UA",
+            "SentinelUser",
+            "sentinel.corp.internal",
+            "SENTINEL_CTRL_SECRET",
+            "sentinel-mirror.example",
+            "sentinel-org",
+            "sentinel-prefix",
+            "v9.9.9-sentinel-tag",
+            "sentinel.pac",
+            "Sentinel-Node",
+        ] {
+            assert!(
+                !serialized.contains(sentinel),
+                "default_app_config_json redaction leaked {sentinel}: {serialized}"
+            );
+        }
+    }
+
+    #[test]
+    fn redact_diagnostic_text_redacts_ipv6_variants_proxy_uris_and_secret_keywords() {
+        let sample = [
+            "[12:00:00] [INFO] connected to [::dead:beef]:443 and ::2001:1 and 2001:db8:: and 2001:0db8:85a3:0000:0000:8a2e:0370:7334 local ::1",
+            "dialing hysteria://u:p@1.2.3.4:443 socks://a:b@5.6.7.8:1080 socks5://x@9.9.9.9:1080 snell://psk@4.4.4.4:1234",
+            "private-key: AAAA-secret-key",
+            "auth-str: my-hysteria-auth",
+            "psk: my-snell-psk",
+            r#"{"token":"eyJhbGciOi"}"#,
+            "api_key=abc12345",
+            "Set-Cookie: session=xyz987",
+        ]
+        .join("\n");
+
+        let out = redact_diagnostic_text(&sample);
+        for leaked in [
+            "dead:beef",
+            "::2001:1",
+            "2001:db8::",
+            "0370:7334",
+            "hysteria://",
+            "socks://",
+            "socks5://",
+            "snell://",
+            "AAAA-secret-key",
+            "my-hysteria-auth",
+            "my-snell-psk",
+            "eyJhbGciOi",
+            "abc12345",
+            "xyz987",
+        ] {
+            assert!(!out.contains(leaked), "redacted text leaked {leaked}: {out}");
+        }
+        assert!(out.contains("[12:00:00]"), "timestamp should be preserved: {out}");
+        assert!(out.contains("::1"), "loopback ::1 should be preserved: {out}");
     }
 }

@@ -3,12 +3,20 @@ use super::mmdb::LocalGeoIp;
 use crate::models::{
     ConnectionItem, GlobeLocations, GlobePoint, GlobeRoute, ProxyGroup, ProxyNode,
 };
-use crate::net::{build_client, HttpClientOpts};
+use crate::net::{build_client, read_response_capped, HttpClientOpts};
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::Duration;
+
+const MAX_ORIGIN_JSON_BYTES: usize = 256 * 1024;
+
+async fn fetch_json_capped(client: &Client, url: &str) -> Option<Value> {
+    let resp = client.get(url).send().await.ok()?;
+    let bytes = read_response_capped(resp, MAX_ORIGIN_JSON_BYTES).await.ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
 
 fn parse_origin_point(val: &Value, country_key: &str) -> Option<GlobePoint> {
     let (lat, lon) = (val["latitude"].as_f64()?, val["longitude"].as_f64()?);
@@ -47,21 +55,17 @@ pub async fn fetch_direct_origin() -> Option<GlobePoint> {
         })
         .as_ref()?;
 
-    if let Ok(resp) = client.get("https://ipwho.is/").send().await {
-        if let Ok(val) = resp.json::<Value>().await {
-            if val["success"].as_bool().unwrap_or(false) {
-                if let Some(pt) = parse_origin_point(&val, "country") {
-                    return Some(pt);
-                }
+    if let Some(val) = fetch_json_capped(client, "https://ipwho.is/").await {
+        if val["success"].as_bool().unwrap_or(false) {
+            if let Some(pt) = parse_origin_point(&val, "country") {
+                return Some(pt);
             }
         }
     }
 
-    if let Ok(resp) = client.get("https://ipapi.co/json/").send().await {
-        if let Ok(val) = resp.json::<Value>().await {
-            if let Some(pt) = parse_origin_point(&val, "country_name") {
-                return Some(pt);
-            }
+    if let Some(val) = fetch_json_capped(client, "https://ipapi.co/json/").await {
+        if let Some(pt) = parse_origin_point(&val, "country_name") {
+            return Some(pt);
         }
     }
 
@@ -427,5 +431,42 @@ mod globe_tests {
         };
         assert_eq!(resolve(VpnMode::Global).routes[0].name, "Berlin → Tokyo");
         assert!(resolve(VpnMode::Direct).routes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_json_capped_rejects_oversized_response_and_parses_valid_json() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let valid_body = r#"{"success":true,"latitude":52.52,"longitude":13.40,"country":"Germany"}"#;
+            for (cl, body) in [(MAX_ORIGIN_JSON_BYTES + 1, ""), (valid_body.len(), valid_body)] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {cl}\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let client = build_client(HttpClientOpts {
+            no_proxy: true,
+            timeout: Some(Duration::from_secs(2)),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(fetch_json_capped(&client, &format!("http://{addr}/big"))
+            .await
+            .is_none());
+        let ok = fetch_json_capped(&client, &format!("http://{addr}/ok"))
+            .await
+            .unwrap();
+        assert_eq!(ok["country"], "Germany");
+        server.await.unwrap();
     }
 }

@@ -22,7 +22,18 @@ pub fn blurred_background_cache_path(
 ) -> PathBuf {
     let clamped = blur.min(MAX_BACKGROUND_BLUR);
     let fname = source.file_name().and_then(|n| n.to_str()).unwrap_or("bg");
-    let key = format!("{fname}:{clamped}");
+    let (len, mtime_nanos) = std::fs::metadata(source)
+        .map(|m| {
+            let nanos = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (m.len(), nanos)
+        })
+        .unwrap_or((0, 0));
+    let key = format!("{fname}:{clamped}:{len}:{mtime_nanos}");
     backgrounds_dir.join(format!(
         "blur-{}-r{clamped}.png",
         sha256_short_16(key.as_bytes())
@@ -318,6 +329,21 @@ mod tests {
         let (w3, h3, bgra3) = render_background_bgra(&src_path, 4, dir.path(), true).unwrap();
         assert_eq!((w3, h3), (16, 12));
         assert_eq!(bgra3, bgra);
+
+        // 4. Replacing the same-named file must invalidate the blur cache path and render new pixels
+        let mut img2 = RgbaImage::new(20, 12);
+        for p in img2.pixels_mut() {
+            *p = image::Rgba([220, 30, 15, 255]); // R=220, G=30, B=15, A=255
+        }
+        std::fs::write(&src_path, encode_rgba_png(&img2).unwrap()).unwrap();
+        let disk_cache2 = blurred_background_cache_path(&src_path, 4, dir.path());
+        assert_ne!(
+            disk_cache2, disk_cache,
+            "replacing file with new length/mtime must produce a distinct blur cache path"
+        );
+        let (w4, h4, bgra4) = render_background_bgra(&src_path, 4, dir.path(), true).unwrap();
+        assert_eq!((w4, h4), (20, 12));
+        assert_eq!(&bgra4[0..4], &[15, 30, 220, 255]);
         clear_background_memory_cache();
     }
 }

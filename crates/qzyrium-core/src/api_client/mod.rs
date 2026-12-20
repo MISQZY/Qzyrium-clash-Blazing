@@ -39,7 +39,10 @@ impl MihomoApiClient {
             no_proxy: true,
             ..Default::default()
         })
-        .expect("Failed to initialize local Mihomo HTTP client");
+        .unwrap_or_else(|err| {
+            tracing::warn!("Failed to initialize custom Mihomo HTTP client, using default: {err}");
+            Client::new()
+        });
 
         Self {
             client,

@@ -152,7 +152,7 @@ pub fn rename_with_retry(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn persist_with_retry(mut file: NamedTempFile, target: &Path) -> Result<()> {
+pub(crate) fn persist_with_retry(mut file: NamedTempFile, target: &Path) -> Result<()> {
     const RETRY_DELAYS_MS: [u64; 8] = [10, 20, 40, 60, 80, 100, 120, 150];
     for delay_ms in RETRY_DELAYS_MS {
         match file.persist(target) {
@@ -174,7 +174,7 @@ fn persist_with_retry(mut file: NamedTempFile, target: &Path) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn persist_with_retry(file: NamedTempFile, target: &Path) -> Result<()> {
+pub(crate) fn persist_with_retry(file: NamedTempFile, target: &Path) -> Result<()> {
     file.persist(target)
         .map(|_| ())
         .map_err(|e| e.error)
@@ -191,15 +191,22 @@ pub fn write_atomic(path: &Path, content: &[u8], keep_backup: bool) -> Result<()
     persist_with_retry(file, path)
 }
 
-/// Atomically write an executable file and set `0o755` permissions on Unix platforms.
+/// Atomically write an executable file and set `0o755` permissions on Unix platforms
+/// BEFORE persisting so there is never a `0o600` window at the target path.
 pub fn write_atomic_executable(path: &Path, content: &[u8], keep_backup: bool) -> Result<()> {
-    write_atomic(path, content, keep_backup)?;
+    let file = stage(path, content)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+        file.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("Failed to set 0o755 permissions on {}", path.display()))?;
     }
-    Ok(())
+    if keep_backup && path.try_exists()? {
+        let old = fs::read(path)?;
+        persist_with_retry(stage(path, &old)?, &backup_path(path))?;
+    }
+    persist_with_retry(file, path)
 }
 
 struct Replacement {
@@ -313,5 +320,22 @@ mod tests {
         rename_with_retry(&src, &dst).unwrap();
         assert!(!src.exists());
         assert_eq!(fs::read(&dst).unwrap(), payload);
+    }
+
+    #[test]
+    fn write_atomic_executable_writes_and_keeps_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("tool.bin");
+        write_atomic_executable(&bin, b"v1", true).unwrap();
+        assert_eq!(fs::read(&bin).unwrap(), b"v1");
+        write_atomic_executable(&bin, b"v2", true).unwrap();
+        assert_eq!(fs::read(&bin).unwrap(), b"v2");
+        assert_eq!(fs::read(backup_path(&bin)).unwrap(), b"v1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&bin).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
     }
 }

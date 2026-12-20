@@ -154,7 +154,9 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
             let is_cgnat = a == 100 && (64..=127).contains(&b);
-            v4.is_loopback()
+            a == 0
+                || a >= 240
+                || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
@@ -177,14 +179,35 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                 );
                 return is_blocked_ip(IpAddr::V4(v4));
             }
+            // IPv4-translated IPv6 (::ffff:0:a.b.c.d)
+            if segs[0..4] == [0, 0, 0, 0] && segs[4] == 0xffff && segs[5] == 0 {
+                let v4 = Ipv4Addr::new(
+                    (segs[6] >> 8) as u8,
+                    (segs[6] & 0xff) as u8,
+                    (segs[7] >> 8) as u8,
+                    (segs[7] & 0xff) as u8,
+                );
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
             let seg0 = segs[0];
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            let is_site_local = (seg0 & 0xffc0) == 0xfec0;
             let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_nat64_well_known =
+                seg0 == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0];
+            let is_nat64_local = seg0 == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+            let is_6to4 = seg0 == 0x2002;
+            let is_teredo = seg0 == 0x2001 && segs[1] == 0x0000;
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || is_link_local
+                || is_site_local
                 || is_ula
+                || is_nat64_well_known
+                || is_nat64_local
+                || is_6to4
+                || is_teredo
         }
     }
 }
@@ -317,10 +340,12 @@ where
 
     let mut current_url = initial_url.clone();
     for hop in 0..=opts.max_redirects {
+        // Always resolve and validate destination IPs BEFORE issuing any request,
+        // even when forwarding through a proxy, so blocked IPs fail closed.
+        let addrs = resolve_and_validate_external_url(&current_url, opts.allow_http).await?;
         let client = if let Some(ref c) = proxied_client {
             c.clone()
         } else {
-            let addrs = resolve_and_validate_external_url(&current_url, opts.allow_http).await?;
             let host = current_url
                 .host_str()
                 .ok_or_else(|| SecurityPolicyError::new("URL is missing hostname"))?;
@@ -545,5 +570,92 @@ mod tests {
         assert_eq!(body, b"hello");
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn is_blocked_ip_covers_reserved_ipv4_and_transition_ipv6_ranges() {
+        for blocked in [
+            "0.0.0.0",
+            "0.1.2.3",
+            "240.0.0.1",
+            "254.1.2.3",
+            "255.255.255.255",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:0:127.0.0.1",
+            "::ffff:0:10.0.0.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::8.8.8.8",
+            "64:ff9b:1::1",
+            "2002:7f00:0001::1",
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+            "fec0::1",
+            "fe80::1",
+            "fc00::1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(is_blocked_ip(ip), "expected {blocked} to be blocked");
+        }
+        for allowed in ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700:4700::1111"] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(!is_blocked_ip(ip), "expected {allowed} to be allowed");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_external_safe_fails_closed_on_blocked_ip_even_with_proxy() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let proxy_hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = proxy_hits.clone();
+        let proxy_task = tokio::spawn(async move {
+            while let Ok((_sock, _)) = listener.accept().await {
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let proxy_url = format!("http://{proxy_addr}");
+
+        for blocked in [
+            "https://127.0.0.1/secret",
+            "https://0.1.2.3/secret",
+            "https://240.0.0.1/secret",
+            "https://[64:ff9b::127.0.0.1]/secret",
+            "https://[2002:7f00:1::1]/secret",
+            "https://localhost/secret",
+        ] {
+            let url = Url::parse(blocked).unwrap();
+            let err = fetch_external_safe(
+                &url,
+                SafeFetchOpts {
+                    allow_http: false,
+                    max_redirects: 3,
+                    timeout: Duration::from_secs(2),
+                    proxy_url: Some(&proxy_url),
+                    user_agent: Some(APP_USER_AGENT),
+                },
+                |_| Ok(()),
+                |_| HeaderMap::new(),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                is_security_policy_error(&err),
+                "expected SecurityPolicyError for {blocked}, got {err:#}"
+            );
+        }
+
+        assert_eq!(
+            proxy_hits.load(Ordering::SeqCst),
+            0,
+            "proxy must never be contacted for blocked IPs"
+        );
+        proxy_task.abort();
     }
 }
