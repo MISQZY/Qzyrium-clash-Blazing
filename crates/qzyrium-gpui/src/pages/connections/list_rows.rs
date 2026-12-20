@@ -4,7 +4,8 @@ use super::ConnectionsPageView;
 use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value};
 use crate::components::process_icon::process_icon;
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, copy_with_toast, lucide_icon, render_emoji_text,
+    BadgeTone, app_tooltip, badge_pill, badge_pill_el, copy_with_toast, lucide_icon,
+    proxy_target_colors, render_emoji_text,
 };
 use crate::format::format_elapsed_since_rfc3339_locale;
 use crate::i18n::ActiveI18n;
@@ -64,6 +65,26 @@ fn wrap_row_actions_spring(
         },
     )
     .into_any_element()
+}
+
+fn process_icon_slot(
+    proc_path: &str,
+    proc_name: &str,
+    slot_px: f32,
+    icon_px: f32,
+    p: &QzyriumPalette,
+) -> Div {
+    div()
+        .size(px(slot_px))
+        .rounded(px(9.0))
+        .flex_shrink_0()
+        .bg(crate::theme::mix_hsla(p.muted, 0.55, p.background))
+        .border_1()
+        .border_color(p.border.opacity(0.65))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(process_icon(proc_path, proc_name, icon_px, p.muted_foreground))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -142,6 +163,7 @@ fn row_traffic_tail(
     dl_pulse: Option<TrafficPulse>,
     ul_pulse: Option<TrafficPulse>,
     animate_pulse: bool,
+    elapsed: Option<&str>,
     row_key: &str,
     is_hovered: bool,
     actions: Div,
@@ -152,8 +174,26 @@ fn row_traffic_tail(
         .flex_shrink_0()
         .flex()
         .items_center()
+        .when_some(elapsed.filter(|s| !s.is_empty()), |tail, dur| {
+            tail.child(
+                div()
+                    .min_w(px(52.0))
+                    .mr(px(12.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(4.0))
+                    .text_size(px(10.5))
+                    .font_family(mono.clone())
+                    .text_color(p.muted_foreground.opacity(0.85))
+                    .child(lucide_icon("clock", px(11.0), p.muted_foreground.opacity(0.75)))
+                    .child(dur.to_string()),
+            )
+        })
         .child(
             div()
+                .min_w(px(78.0))
                 .flex()
                 .flex_col()
                 .items_end()
@@ -192,7 +232,11 @@ fn row_traffic_tail(
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .child(lucide_icon("chevron-right", px(14.0), p.muted_foreground)),
+                .child(lucide_icon(
+                    "chevron-right",
+                    px(14.0),
+                    p.muted_foreground.opacity(0.7),
+                )),
         )
 }
 
@@ -237,7 +281,7 @@ pub(super) fn render_process_group_row(
         SharedString::from(format!("proc-close-{}", p_cl)),
         "proc-close-btn",
         cx.t("connections", "closeProcessConnections"),
-        6.0,
+        7.0,
         move |cx| {
             st_qr.update(cx, |s, cx| {
                 s.connections_ui.quick_rule_target = Some(QuickRuleTarget {
@@ -259,7 +303,7 @@ pub(super) fn render_process_group_row(
     div()
         .id(("proc-group-wrap", idx))
         .w_full()
-        .h(px(68.0))
+        .h(px(74.0))
         .pb(px(8.0))
         .child(
             div()
@@ -302,7 +346,7 @@ pub(super) fn render_process_group_row(
                         .flex()
                         .items_center()
                         .gap(px(12.0))
-                        .child(process_icon(proc_path, proc_name, 28., p_c.muted_foreground))
+                        .child(process_icon_slot(proc_path, proc_name, 38.0, 24.0, &p_c))
                         .child(
                             div()
                                 .flex_1()
@@ -310,7 +354,7 @@ pub(super) fn render_process_group_row(
                                 .overflow_hidden()
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .gap(px(3.0))
                                 .child(
                                     div()
                                         .flex()
@@ -325,12 +369,12 @@ pub(super) fn render_process_group_row(
                                                 .child(proc_name.to_string()),
                                         )
                                         .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .whitespace_nowrap()
-                                                .text_size(px(11.0))
-                                                .text_color(p_c.muted_foreground)
-                                                .child(sess_lbl),
+                                            badge_pill(&p_c, sess_lbl, BadgeTone::Primary, false)
+                                                .px(px(7.0))
+                                                .py(px(1.5))
+                                                .rounded(px(5.0))
+                                                .text_size(px(10.5))
+                                                .font_medium(),
                                         ),
                                 )
                                 .when(!proc_path.is_empty(), |c| {
@@ -339,7 +383,7 @@ pub(super) fn render_process_group_row(
                                             .truncate()
                                             .text_size(px(10.5))
                                             .font_family(crate::theme::default_mono_font_family())
-                                            .text_color(p_c.muted_foreground)
+                                            .text_color(p_c.muted_foreground.opacity(0.78))
                                             .child(proc_path.to_string()),
                                     )
                                 }),
@@ -353,6 +397,7 @@ pub(super) fn render_process_group_row(
                     dl_pulse,
                     ul_pulse,
                     animate_pulse,
+                    None,
                     &row_key,
                     is_hovered,
                     actions,
@@ -374,6 +419,7 @@ pub(super) fn render_flat_connection_row(
     dl_pulse: Option<TrafficPulse>,
     ul_pulse: Option<TrafficPulse>,
     animate_pulse: bool,
+    in_process_drilldown: bool,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let p_c = p.clone();
@@ -392,11 +438,20 @@ pub(super) fn render_flat_connection_row(
         .cloned()
         .collect::<Vec<_>>()
         .join(" → ");
+    let final_target = conn
+        .chains
+        .first()
+        .map(String::as_str)
+        .unwrap_or(&chain_str);
     let elapsed = format_elapsed_since_rfc3339_locale(&conn.start, cx.locale());
+    let mono = crate::theme::mono_font(cx);
+    let chip_hover_border = p_c.primary.opacity(0.45);
+    let chip_hover_bg = crate::theme::mix_hsla(p_c.muted, 0.72, p_c.background);
 
     let cid_det = conn.id.clone();
     let cid_close = conn.id.clone();
     let host_copy = host_disp.clone();
+    let host_tip = host_disp.clone();
     let qt = QuickRuleTarget::from_connection(conn);
     let st_det = state.clone();
     let st_copy = state.clone();
@@ -415,7 +470,7 @@ pub(super) fn render_flat_connection_row(
         SharedString::from(format!("conn-close-{}", cid_close)),
         "conn-close-btn",
         cx.t("connections", "closeConnection"),
-        5.0,
+        7.0,
         move |cx| {
             st_qr.update(cx, |s, cx| {
                 s.connections_ui.quick_rule_target = Some(qt.clone());
@@ -432,15 +487,15 @@ pub(super) fn render_flat_connection_row(
     div()
         .id(("conn-row-wrap", idx))
         .w_full()
-        .h(px(64.0))
-        .pb(px(6.0))
+        .h(px(76.0))
+        .pb(px(8.0))
         .child(
             div()
                 .id(SharedString::from(format!("conn-row-{}", conn.id)))
                 .w_full()
                 .h_full()
                 .px(px(14.0))
-                .rounded(px(10.0))
+                .rounded(px(11.0))
                 .bg(p_c.card)
                 .border_1()
                 .border_color(p_c.border)
@@ -468,11 +523,12 @@ pub(super) fn render_flat_connection_row(
                         });
                     }
                 })
-                .child(process_icon(
+                .child(process_icon_slot(
                     &conn.process_path,
                     conn.display_process(),
-                    22.,
-                    p_c.muted_foreground,
+                    36.0,
+                    22.0,
+                    &p_c,
                 ))
                 .child(
                     div()
@@ -481,12 +537,26 @@ pub(super) fn render_flat_connection_row(
                         .overflow_hidden()
                         .flex()
                         .flex_col()
-                        .gap(px(3.0))
+                        .gap(px(5.0))
+                        // Top line: Process name (outside drilldown), Network, Type, Rule
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
+                                .min_w(px(0.0))
+                                .overflow_hidden()
+                                .when(!in_process_drilldown, |row| {
+                                    row.child(
+                                        div()
+                                            .max_w(px(220.0))
+                                            .truncate()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(p_c.foreground)
+                                            .child(conn.display_process().to_string()),
+                                    )
+                                })
                                 .child(
                                     badge_pill(
                                         &p_c,
@@ -494,18 +564,71 @@ pub(super) fn render_flat_connection_row(
                                         BadgeTone::Custom(net_color.opacity(0.14), net_color),
                                         true,
                                     )
-                                    .px(px(5.0))
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .border_1()
+                                    .border_color(net_color.opacity(0.28))
                                     .font_semibold(),
                                 )
+                                .when(!conn.conn_type.is_empty(), |row| {
+                                    row.child(
+                                        badge_pill(
+                                            &p_c,
+                                            conn.conn_type.to_ascii_uppercase(),
+                                            BadgeTone::MutedSubtle,
+                                            true,
+                                        )
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .border_1()
+                                        .border_color(p_c.border.opacity(0.7)),
+                                    )
+                                })
+                                .when(!conn.rule.is_empty(), |row| {
+                                    row.child(
+                                        badge_pill(
+                                            &p_c,
+                                            conn.rule.clone(),
+                                            BadgeTone::Muted,
+                                            false,
+                                        )
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .text_color(p_c.muted_foreground),
+                                    )
+                                }),
+                        )
+                        // Bottom line: Destination code-chip (click to copy) + semantic route chain badge
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .min_w(px(0.0))
+                                .overflow_hidden()
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("copy-host-{}", conn.id)))
+                                        .max_w(px(360.0))
                                         .min_w(px(0.0))
-                                        .truncate()
-                                        .text_xs()
-                                        .font_family(crate::theme::default_mono_font_family())
-                                        .font_medium()
-                                        .text_color(p_c.foreground)
+                                        .px(px(7.0))
+                                        .py(px(2.5))
+                                        .rounded(px(6.0))
+                                        .bg(crate::theme::mix_hsla(
+                                            p_c.muted,
+                                            0.55,
+                                            p_c.background,
+                                        ))
+                                        .border_1()
+                                        .border_color(p_c.border.opacity(0.75))
+                                        .hover(move |st| {
+                                            st.border_color(chip_hover_border).bg(chip_hover_bg)
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .cursor_pointer()
+                                        .tooltip(app_tooltip(host_tip))
                                         .on_click(move |_, _, cx| {
                                             cx.stop_propagation();
                                             let copied_lbl = cx.t("connections", "copied");
@@ -516,36 +639,36 @@ pub(super) fn render_flat_connection_row(
                                                 cx,
                                             );
                                         })
-                                        .child(crate::components::flag_text(&host_disp)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .text_size(px(11.0))
-                                .text_color(p_c.muted_foreground)
-                                .child(conn.display_process().to_string())
-                                .when(!conn.rule.is_empty(), |r| {
-                                    r.child(format!("· {}", conn.rule))
-                                })
-                                .when(!chain_str.is_empty(), |r| {
-                                    r.child(
-                                        div().text_color(p_c.primary).child(render_emoji_text(
-                                            &chain_str,
-                                            emoji_paths,
-                                            12.0,
+                                        .child(
+                                            div()
+                                                .min_w(px(0.0))
+                                                .truncate()
+                                                .text_size(px(11.0))
+                                                .font_family(mono.clone())
+                                                .text_color(p_c.foreground)
+                                                .child(crate::components::flag_text(&host_disp)),
+                                        )
+                                        .child(lucide_icon(
+                                            "copy",
+                                            px(11.0),
+                                            p_c.muted_foreground.opacity(0.75),
                                         )),
-                                    )
-                                })
-                                .when(!elapsed.is_empty(), |r| {
-                                    r.child(
-                                        div()
-                                            .font_family(crate::theme::default_mono_font_family())
-                                            .child(format!("· {}", elapsed)),
+                                )
+                                .when(!chain_str.is_empty(), |row| {
+                                    row.child(
+                                        badge_pill_el(
+                                            &p_c,
+                                            render_emoji_text(&chain_str, emoji_paths, 11.5),
+                                            proxy_target_colors(&p_c, final_target).into(),
+                                            false,
+                                        )
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(10.5))
+                                        .font_medium()
+                                        .max_w(px(260.0))
+                                        .overflow_hidden(),
                                     )
                                 }),
                         ),
@@ -558,11 +681,12 @@ pub(super) fn render_flat_connection_row(
                     dl_pulse,
                     ul_pulse,
                     animate_pulse,
+                    Some(elapsed.as_str()),
                     &row_key,
                     is_hovered,
                     actions,
                     cx.locale(),
-                    crate::theme::mono_font(cx),
+                    mono,
                 )),
         )
 }

@@ -335,7 +335,19 @@ impl ConnectionsPageView {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(process_icon(&path_str, &proc_name, 34., p.muted_foreground))
+                    .child(
+                        div()
+                            .size(px(42.0))
+                            .rounded(px(10.0))
+                            .flex_shrink_0()
+                            .bg(crate::theme::mix_hsla(p.muted, 0.55, p.background))
+                            .border_1()
+                            .border_color(p.border.opacity(0.65))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(process_icon(&path_str, &proc_name, 26., p.muted_foreground)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -614,6 +626,7 @@ impl ConnectionsPageView {
                                         dl_pulse,
                                         ul_pulse,
                                         animate_pulse,
+                                        !no_selected_process,
                                         cx,
                                     ));
                                 }
