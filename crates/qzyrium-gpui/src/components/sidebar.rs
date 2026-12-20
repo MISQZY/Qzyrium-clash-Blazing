@@ -3,8 +3,9 @@ use crate::i18n::ActiveI18n;
 use crate::state::{AppState, NavTab, SidebarPosition, TunnelMode};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette, mix_hsla};
 use gpui::{
-    App, Div, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, BorderStyle, Bounds, Corners, Div, Edges, Entity, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Task, Window, canvas, div, point,
+    prelude::FluentBuilder as _, px, quad, size,
 };
 use gpui_component::StyledExt;
 use qzyrium_core::VpnStatusKind;
@@ -96,68 +97,155 @@ fn link_hover(
     (progress, hover)
 }
 
+fn ripple_eased(t: f32, stopping: bool) -> f32 {
+    let u = (if stopping { 1.0 - t } else { t }).clamp(0.0, 1.0);
+    super::cubic_bezier(u, 0.0, 0.0, 0.58, 1.0)
+}
+
+const fn ripple_timings(busy: bool) -> (u64, u64, u64) {
+    if busy {
+        // (active_ms, pause_ms, frame_ms): ~30 FPS wave, 0 FPS pause
+        (900, 350, 33)
+    } else {
+        // ~28 FPS gentle pulse, 0 FPS rest pause
+        (1400, 1600, 36)
+    }
+}
+
 #[derive(Default)]
 struct VpnRippleDotView {
-    dot_color: gpui::Hsla,
+    dot_color: Hsla,
     has_halo: bool,
     animate_ripple: bool,
+    busy: bool,
     stopping: bool,
-    ms: u64,
+    wave_k: Option<f32>,
+    ticker: Option<Task<()>>,
+}
+
+impl VpnRippleDotView {
+    fn sync(
+        &mut self,
+        dot_color: Hsla,
+        has_halo: bool,
+        animate_ripple: bool,
+        busy: bool,
+        stopping: bool,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.dot_color == dot_color
+            && self.has_halo == has_halo
+            && self.animate_ripple == animate_ripple
+            && self.busy == busy
+            && self.stopping == stopping
+            && self.ticker.is_some() == animate_ripple
+        {
+            return;
+        }
+
+        let restart_ticker = animate_ripple
+            && (self.ticker.is_none() || self.busy != busy || self.stopping != stopping);
+        self.dot_color = dot_color;
+        self.has_halo = has_halo;
+        self.animate_ripple = animate_ripple;
+        self.busy = busy;
+        self.stopping = stopping;
+
+        if !animate_ripple {
+            self.ticker = None;
+            self.wave_k = None;
+        } else if restart_ticker {
+            self.wave_k = None;
+            self.ticker = Some(cx.spawn(async move |this, cx| {
+                let (active_ms, pause_ms, frame_ms) = ripple_timings(busy);
+                let frame_dur = std::time::Duration::from_millis(frame_ms);
+                let pause_dur = std::time::Duration::from_millis(pause_ms);
+                loop {
+                    let started = std::time::Instant::now();
+                    loop {
+                        let elapsed = started.elapsed().as_millis() as u64;
+                        if elapsed >= active_ms {
+                            break;
+                        }
+                        let k = ripple_eased(elapsed as f32 / active_ms as f32, stopping);
+                        if this
+                            .update(cx, |v, cx| {
+                                v.wave_k = Some(k);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        cx.background_executor().timer(frame_dur).await;
+                    }
+                    if this
+                        .update(cx, |v, cx| {
+                            v.wave_k = None;
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    cx.background_executor().timer(pause_dur).await;
+                }
+            }));
+        }
+
+        cx.notify();
+    }
 }
 
 impl gpui::Render for VpnRippleDotView {
     fn render(&mut self, _window: &mut Window, _cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let dot_color = self.dot_color;
-        let stopping = self.stopping;
-        let ms = self.ms.max(1);
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(16.0))
-            .rounded_full()
-            .relative()
-            .flex_shrink_0()
-            .when(self.animate_ripple, |r| {
-                use gpui::AnimationExt;
-                r.child(
-                    div()
-                        .absolute()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(dot_color)
-                        .with_animation(
-                            ("vpn-ripple", ms as usize),
-                            gpui::Animation::new(std::time::Duration::from_millis(ms)).repeat(),
-                            move |ring, t| {
-                                let k = super::cubic_bezier(
-                                    (if stopping { 1. - t } else { t / 0.7 }).min(1.0),
-                                    0.0,
-                                    0.0,
-                                    0.58,
-                                    1.0,
-                                );
-                                let size = 14.0 * (0.75 + 0.6 * k);
-                                ring.size(px(size))
-                                    .left(px(8.0 - size / 2.0))
-                                    .top(px(8.0 - size / 2.0))
-                                    .opacity(0.6 * (1.0 - k))
-                            },
-                        ),
-                )
-            })
-            .when(!self.animate_ripple && self.has_halo, |r| {
-                r.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded_full()
-                        .bg(dot_color.opacity(0.22))
-                        .border_1()
-                        .border_color(dot_color.opacity(0.4)),
-                )
-            })
-            .child(div().size(px(10.0)).rounded_full().bg(dot_color))
+        let has_halo = self.has_halo;
+        let animate_ripple = self.animate_ripple;
+        let wave_k = self.wave_k;
+
+        canvas(
+            |_, _, _| {},
+            move |bounds: Bounds<Pixels>, _, window, _| {
+                let cx_f = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                let cy_f = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+
+                if let Some(k) = wave_k {
+                    let d = 14.0 * (0.75 + 0.6 * k);
+                    let alpha = (0.65 * (1.0 - k)).clamp(0.0, 1.0);
+                    if alpha > 0.01 {
+                        window.paint_quad(quad(
+                            Bounds::new(point(px(cx_f - d * 0.5), px(cy_f - d * 0.5)), size(px(d), px(d))),
+                            Corners::all(px(d * 0.5)),
+                            Hsla::transparent_black(),
+                            Edges::all(px(1.0)),
+                            dot_color.opacity(alpha),
+                            BorderStyle::Solid,
+                        ));
+                    }
+                } else if !animate_ripple && has_halo {
+                    window.paint_quad(quad(
+                        Bounds::new(point(px(cx_f - 8.0), px(cy_f - 8.0)), size(px(16.0), px(16.0))),
+                        Corners::all(px(8.0)),
+                        dot_color.opacity(0.22),
+                        Edges::all(px(1.0)),
+                        dot_color.opacity(0.4),
+                        BorderStyle::Solid,
+                    ));
+                }
+
+                window.paint_quad(quad(
+                    Bounds::new(point(px(cx_f - 5.0), px(cy_f - 5.0)), size(px(10.0), px(10.0))),
+                    Corners::all(px(5.0)),
+                    dot_color,
+                    Edges::default(),
+                    Hsla::transparent_black(),
+                    BorderStyle::default(),
+                ));
+            },
+        )
+        .size(px(16.0))
+        .flex_shrink_0()
     }
 }
 
@@ -391,14 +479,10 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
 
     let ripple_dot = window.use_state(cx, |_, _| VpnRippleDotView::default());
     let stopping = busy && !matches!(status_kind, VpnStatusKind::Starting);
-    // Animate ripple ONLY during Starting or busy transitions; render a crisp static soft halo when connected.
-    let animate_ripple = frame.animate && (matches!(status_kind, VpnStatusKind::Starting) || busy);
-    ripple_dot.update(cx, |v, _| {
-        v.dot_color = dot_color;
-        v.has_halo = has_halo;
-        v.animate_ripple = animate_ripple;
-        v.stopping = stopping;
-        v.ms = 1250;
+    // Low-FPS timer-paced canvas ripple with 0-FPS rest pause; stops fully when idle/unfocused/low-memory.
+    let animate_ripple = frame.animate && (has_halo || busy);
+    ripple_dot.update(cx, |v, cx| {
+        v.sync(dot_color, has_halo, animate_ripple, busy, stopping, cx);
     });
 
     div()
@@ -733,4 +817,35 @@ pub fn render_sidebar(
                     }),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ripple_eased_respects_bounds_and_direction() {
+        assert!((ripple_eased(0.0, false) - 0.0).abs() < 1e-4);
+        assert!((ripple_eased(1.0, false) - 1.0).abs() < 1e-4);
+        assert!(ripple_eased(0.4, false) > ripple_eased(0.1, false));
+
+        assert!((ripple_eased(0.0, true) - 1.0).abs() < 1e-4);
+        assert!((ripple_eased(1.0, true) - 0.0).abs() < 1e-4);
+        assert!(ripple_eased(0.4, true) < ripple_eased(0.1, true));
+
+        assert_eq!(ripple_eased(-2.0, false), 0.0);
+        assert_eq!(ripple_eased(2.0, false), 1.0);
+    }
+
+    #[test]
+    fn ripple_timings_pace_low_fps_and_pause() {
+        let (busy_active, busy_pause, busy_frame) = ripple_timings(true);
+        assert!(busy_frame >= 30);
+        assert!(busy_active > 0 && busy_pause > 0);
+
+        let (idle_active, idle_pause, idle_frame) = ripple_timings(false);
+        assert!(idle_frame >= 33);
+        assert!(idle_pause > busy_pause);
+        assert!(idle_active > busy_active);
+    }
 }
