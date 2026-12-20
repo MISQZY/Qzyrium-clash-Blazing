@@ -157,6 +157,7 @@ pub(super) fn apply(
             original,
             applied,
             owner_pid: Some(std::process::id()),
+            service_originals: Default::default(),
         };
         save_journal(&dir, &record)?;
         if let Err(e) = record.applied.write(&settings) {

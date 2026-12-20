@@ -19,6 +19,8 @@ impl DesktopBridgeHooks {
                 DesktopSysProxy::apply_manual(false, "127.0.0.1", 0, &[], Some(&dir))
             })
             .await??;
+            #[cfg(windows)]
+            win_sys::stop_proxy_watchdog();
             *self.pac_server.lock().await = None;
             return Ok(());
         }
@@ -86,7 +88,18 @@ impl DesktopBridgeHooks {
     }
 
     pub(crate) async fn clear_proxy(&self) -> Result<()> {
-        self.apply_sys_proxy_from_settings(false, &serde_json::Value::Null, 0)
-            .await
+        #[cfg(windows)]
+        {
+            let res = self
+                .apply_sys_proxy_from_settings(false, &serde_json::Value::Null, 0)
+                .await;
+            win_sys::stop_proxy_watchdog();
+            res
+        }
+        #[cfg(not(windows))]
+        {
+            self.apply_sys_proxy_from_settings(false, &serde_json::Value::Null, 0)
+                .await
+        }
     }
 }

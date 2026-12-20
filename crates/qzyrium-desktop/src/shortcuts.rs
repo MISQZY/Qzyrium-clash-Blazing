@@ -26,9 +26,45 @@ fn toggle_routing_shortcut(
     cx: &mut gpui::Context<AppState>,
 ) -> bool {
     let enable = !currently_enabled;
+    let can_transition = !s.busy && (!enable || target_mode != "tun" || s.can_use_tun);
     let was_stopped = s.core_status != qzyrium_gpui::CoreState::Running;
     s.set_connection_routing(if enable { target_mode } else { "off" }, cx);
-    enable && was_stopped
+    enable && was_stopped && can_transition
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn tokenize_shortcut(input: &str) -> Option<Vec<&str>> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Support a literal trailing `+` key (e.g. "Ctrl++" or "Ctrl + +") while
+    // rejecting dangling separators ("Alt+", "+") or excess pluses ("Ctrl+++").
+    let (head, has_trailing_plus) = if let Some(before_plus) = trimmed.strip_suffix('+') {
+        let before_trim = before_plus.trim_end();
+        let prefix = before_trim.strip_suffix('+')?;
+        (prefix.trim_end(), true)
+    } else {
+        (trimmed, false)
+    };
+
+    let mut tokens = Vec::new();
+    if !head.is_empty() {
+        for part in head.split('+') {
+            let t = part.trim();
+            if t.is_empty() {
+                return None;
+            }
+            tokens.push(t);
+        }
+    }
+    if has_trailing_plus {
+        tokens.push("+");
+    }
+    if tokens.is_empty() {
+        return None;
+    }
+    Some(tokens)
 }
 
 fn spawn_event_dispatcher(
@@ -38,8 +74,8 @@ fn spawn_event_dispatcher(
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
-        let mut applied = None;
-        let mut rollback = false;
+        let mut applied: Option<Value> = None;
+        let mut pending_rollback: Option<Value> = None;
         while let Some(event) = incoming.recv().await {
             let mut deferred_start = false;
             cx.update(|cx| match event {
@@ -62,19 +98,23 @@ fn spawn_event_dispatcher(
                         if value != s.settings["general"]["shortcuts"] {
                             return;
                         }
+                        let was_rollback = pending_rollback.as_ref() == Some(&value);
+                        // Clear pending_rollback whenever the rollback finishes or a new value arrives.
+                        pending_rollback = None;
                         match result {
                             Ok(()) => {
                                 applied = Some(value);
-                                rollback = false;
                             }
                             Err(key) => {
-                                if !rollback {
-                                    if let Some(old) = &applied {
-                                        rollback = true;
-                                        s.save_settings_patch(
-                                            json!({"general":{"shortcuts":old}}),
-                                            cx,
-                                        );
+                                if !was_rollback {
+                                    if let Some(old) = applied.clone() {
+                                        if old != value {
+                                            pending_rollback = Some(old.clone());
+                                            s.save_settings_patch(
+                                                json!({"general":{"shortcuts":old}}),
+                                                cx,
+                                            );
+                                        }
                                     }
                                 }
                                 s.push_toast(
@@ -102,7 +142,10 @@ fn spawn_event_dispatcher(
                     }
                 }
                 state.update(cx, |s, cx| {
-                    if !s.busy && s.core_status != qzyrium_gpui::CoreState::Running {
+                    if !s.busy
+                        && s.core_status != qzyrium_gpui::CoreState::Running
+                        && (s.tun_enabled || s.sys_proxy_enabled)
+                    {
                         s.start_kernel(cx);
                     }
                 });
@@ -114,7 +157,7 @@ fn spawn_event_dispatcher(
 
 #[cfg(windows)]
 mod win_backend {
-    use super::{spawn_event_dispatcher, Event, ACTIONS};
+    use super::{spawn_event_dispatcher, tokenize_shortcut, Event, ACTIONS};
     use gpui::{App, Entity};
     use qzyrium_gpui::AppState;
     use serde_json::Value;
@@ -137,10 +180,11 @@ mod win_backend {
     fn parse(input: &str) -> Option<(u32, u32)> {
         let mut mods = 0;
         let mut key = None;
-        for word in input.split('+') {
-            let w = word.trim().to_ascii_lowercase();
+        for word in tokenize_shortcut(input)? {
+            let w = word.to_ascii_lowercase();
             let flag = match w.as_str() {
-                "ctrl" | "control" | "cmdorctrl" | "commandorcontrol" => MOD_CONTROL.0,
+                "ctrl" | "control" | "cmdorctrl" | "commandorcontrol" | "cmdorcontrol"
+                | "commandorctrl" => MOD_CONTROL.0,
                 "alt" | "option" => MOD_ALT.0,
                 "shift" => MOD_SHIFT.0,
                 "win" | "super" | "meta" | "cmd" | "command" => MOD_WIN.0,
@@ -165,7 +209,7 @@ mod win_backend {
                         "right" => 39,
                         "down" => 40,
                         "-" | "minus" => 0xBD,
-                        "=" | "equal" | "plus" => 0xBB,
+                        "=" | "+" | "equal" | "plus" => 0xBB,
                         "[" | "bracketleft" => 0xDB,
                         "]" | "bracketright" => 0xDD,
                         "\\" | "backslash" => 0xDC,
@@ -284,7 +328,12 @@ mod win_backend {
             while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
                 match msg.message {
                     WM_APP => {
-                        let Ok(value) = rx.try_recv() else { continue };
+                        let Ok(mut value) = rx.try_recv() else { continue };
+                        // Drain to the latest pending settings value so a dropped PostThreadMessageW
+                        // can never leave the worker one update behind.
+                        while let Ok(newer) = rx.try_recv() {
+                            value = newer;
+                        }
                         let result = bindings(&value).and_then(|next| {
                             release(&current);
                             if let Err(failed) = register(&next) {
@@ -339,9 +388,22 @@ mod win_backend {
         #[test]
         fn shortcut_aliases_and_limits() {
             assert_eq!(parse("Ctrl + Alt + Q"), parse("option+CmdOrCtrl+q"));
+            assert_eq!(parse("CmdOrControl+Q"), parse("CommandOrCtrl+Q"));
+            assert_eq!(parse("Ctrl++"), parse("Ctrl+Plus"));
+            assert_eq!(parse("Ctrl + +"), parse("Ctrl+="));
+            assert_eq!(parse("Q+Ctrl"), parse("Ctrl+Q"));
             assert!(parse("F24").is_some());
-            for v in ["F25", "X", "Shift+X", "Alt+", "Win+Ctrl+Ctrl+Q", "Ctrl+Q+W"] {
-                assert!(parse(v).is_none());
+            for v in [
+                "F25",
+                "X",
+                "Shift+X",
+                "Alt+",
+                "+",
+                "Ctrl+++",
+                "Win+Ctrl+Ctrl+Q",
+                "Ctrl+Q+W",
+            ] {
+                assert!(parse(v).is_none(), "should reject {v}");
             }
             assert!(bindings(&json!({"tun":"ctrl+Q","sysProxy":"Control+q"})).is_err());
         }
@@ -350,7 +412,7 @@ mod win_backend {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod unix_backend {
-    use super::{spawn_event_dispatcher, Event, ACTIONS};
+    use super::{spawn_event_dispatcher, tokenize_shortcut, Event, ACTIONS};
     use global_hotkey::hotkey::{Code, HotKey, Modifiers};
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
     use gpui::{App, Entity};
@@ -392,12 +454,9 @@ mod unix_backend {
 
     fn parse_unix_hotkey(input: &str) -> Option<HotKey> {
         let mut seen_mods = Modifiers::empty();
-        let mut normalized = Vec::new();
-        for raw in input.split('+') {
-            let token = raw.trim();
-            if token.is_empty() {
-                return None;
-            }
+        let mut mods_out: Vec<&'static str> = Vec::new();
+        let mut main_key: Option<String> = None;
+        for token in tokenize_shortcut(input)? {
             let lower = token.to_ascii_lowercase();
             let maybe_mod = match lower.as_str() {
                 "ctrl" | "control" => Some((Modifiers::CONTROL, "Control")),
@@ -421,16 +480,23 @@ mod unix_backend {
                     return None;
                 }
                 seen_mods |= flag;
-                normalized.push(canon.to_string());
+                mods_out.push(canon);
             } else {
+                if main_key.is_some() {
+                    return None;
+                }
                 let canon_key = match lower.as_str() {
                     "return" => "Enter",
-                    "plus" => "Equal",
+                    "esc" => "Escape",
+                    "plus" | "+" | "=" | "equal" => "Equal",
                     _ => token,
                 };
-                normalized.push(canon_key.to_string());
+                main_key = Some(canon_key.to_string());
             }
         }
+        let key_token = main_key?;
+        let mut normalized: Vec<String> = mods_out.into_iter().map(String::from).collect();
+        normalized.push(key_token);
         let hk: HotKey = normalized.join("+").parse().ok()?;
         let has_primary_mod = hk
             .mods
@@ -484,6 +550,9 @@ mod unix_backend {
         if let Err(failed) = register_all(manager, &next) {
             if register_all(manager, current).is_err() {
                 current.clear();
+                if let Ok(mut map) = id_map.write() {
+                    map.clear();
+                }
             }
             let label = value[ACTIONS[(failed - 1) as usize]]
                 .as_str()
@@ -506,18 +575,100 @@ mod unix_backend {
         ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<crate::UiWindowCmd>,
         cx: &mut App,
     ) {
-        let manager = match GlobalHotKeyManager::new() {
-            Ok(m) => m,
-            Err(e) => {
-                warn!("Global shortcuts unavailable on this session: {e}");
-                return;
-            }
-        };
+        // On Linux, `global-hotkey` only supports X11; in a pure Wayland session without
+        // XWayland (`DISPLAY` unset/empty), skip installing rather than faking `Ok(())`.
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY")
+            .filter(|v| !v.is_empty())
+            .is_none()
+        {
+            warn!("Global shortcuts disabled on pure Wayland session (DISPLAY is unset)");
+            return;
+        }
+
         let id_map: Arc<RwLock<HashMap<u32, i32>>> = Arc::new(RwLock::new(HashMap::new()));
         let (events, incoming) = tokio::sync::mpsc::unbounded_channel();
 
-        let tx_ev = events.clone();
-        let map_ev = id_map.clone();
+        // macOS requires GlobalHotKeyManager on the main thread (AppKit/Carbon);
+        // Linux X11 runs `apply_bindings` on a dedicated worker thread so XGrabKey/XUngrabKey
+        // round-trips never block the GPUI UI thread.
+        #[cfg(target_os = "macos")]
+        {
+            let manager = match GlobalHotKeyManager::new() {
+                Ok(m) => m,
+                Err(e) => {
+                    warn!("Global shortcuts unavailable on this session: {e}");
+                    return;
+                }
+            };
+            let mut current = Vec::new();
+            let initial = state.read(cx).settings["general"]["shortcuts"].clone();
+            let mut last = if initial.is_object() {
+                let res = apply_bindings(&manager, &mut current, &id_map, &initial);
+                let _ = events.send(Event::Applied(initial.clone(), res));
+                initial
+            } else {
+                Value::Null
+            };
+
+            let events_obs = events.clone();
+            let map_obs = id_map.clone();
+            cx.observe(&state, move |entity, cx| {
+                let shortcuts = &entity.read(cx).settings["general"]["shortcuts"];
+                if shortcuts.is_object() && shortcuts != &last {
+                    last = shortcuts.clone();
+                    let res = apply_bindings(&manager, &mut current, &map_obs, &last);
+                    let _ = events_obs.send(Event::Applied(last.clone(), res));
+                }
+            })
+            .detach();
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Value>();
+            let events_worker = events.clone();
+            let map_worker = id_map.clone();
+            std::thread::spawn(move || {
+                let manager = match GlobalHotKeyManager::new() {
+                    Ok(m) => m,
+                    Err(e) => {
+                        warn!("Global shortcuts unavailable on this X11 session: {e}");
+                        return;
+                    }
+                };
+                let mut current = Vec::new();
+                while let Ok(mut value) = cmd_rx.recv() {
+                    while let Ok(newer) = cmd_rx.try_recv() {
+                        value = newer;
+                    }
+                    let res = apply_bindings(&manager, &mut current, &map_worker, &value);
+                    if events_worker.send(Event::Applied(value, res)).is_err() {
+                        break;
+                    }
+                }
+                unregister_all(&manager, &current);
+            });
+
+            let initial = state.read(cx).settings["general"]["shortcuts"].clone();
+            let mut last = if initial.is_object() {
+                let _ = cmd_tx.send(initial.clone());
+                initial
+            } else {
+                Value::Null
+            };
+            cx.observe(&state, move |entity, cx| {
+                let shortcuts = &entity.read(cx).settings["general"]["shortcuts"];
+                if shortcuts.is_object() && shortcuts != &last {
+                    last = shortcuts.clone();
+                    let _ = cmd_tx.send(last.clone());
+                }
+            })
+            .detach();
+        }
+
+        let tx_ev = events;
+        let map_ev = id_map;
         std::thread::spawn(move || {
             let receiver = GlobalHotKeyEvent::receiver();
             while let Ok(ev) = receiver.recv() {
@@ -533,26 +684,6 @@ mod unix_backend {
             }
         });
 
-        let mut current = Vec::new();
-        let initial = state.read(cx).settings["general"]["shortcuts"].clone();
-        let mut last = if initial.is_object() {
-            let res = apply_bindings(&manager, &mut current, &id_map, &initial);
-            let _ = events.send(Event::Applied(initial.clone(), res));
-            initial
-        } else {
-            Value::Null
-        };
-
-        cx.observe(&state, move |entity, cx| {
-            let shortcuts = &entity.read(cx).settings["general"]["shortcuts"];
-            if shortcuts.is_object() && shortcuts != &last {
-                last = shortcuts.clone();
-                let res = apply_bindings(&manager, &mut current, &id_map, &last);
-                let _ = events.send(Event::Applied(last.clone(), res));
-            }
-        })
-        .detach();
-
         spawn_event_dispatcher(state, ui_cmd_tx, incoming, cx);
     }
 
@@ -567,9 +698,27 @@ mod unix_backend {
                 parse_unix_hotkey("Ctrl + Alt + Q"),
                 parse_unix_hotkey("option+Control+q")
             );
+            assert_eq!(parse_unix_hotkey("Q+Ctrl"), parse_unix_hotkey("Ctrl+Q"));
+            assert_eq!(
+                parse_unix_hotkey("Ctrl++"),
+                parse_unix_hotkey("Ctrl+Plus")
+            );
+            assert_eq!(parse_unix_hotkey("Ctrl + +"), parse_unix_hotkey("Ctrl+="));
+            assert_eq!(
+                parse_unix_hotkey("CmdOrControl+Q"),
+                parse_unix_hotkey("CommandOrCtrl+Q")
+            );
             assert!(parse_unix_hotkey("Win + Shift + T").is_some());
             assert!(parse_unix_hotkey("F12").is_some());
-            for bad in ["X", "Shift+X", "Alt+", "Win+Ctrl+Ctrl+Q", "Ctrl+Q+W"] {
+            for bad in [
+                "X",
+                "Shift+X",
+                "Alt+",
+                "+",
+                "Ctrl+++",
+                "Win+Ctrl+Ctrl+Q",
+                "Ctrl+Q+W",
+            ] {
                 assert!(parse_unix_hotkey(bad).is_none(), "should reject {bad}");
             }
             assert!(unix_bindings(&json!({"tun":"ctrl+Q","sysProxy":"Control+q"})).is_err());

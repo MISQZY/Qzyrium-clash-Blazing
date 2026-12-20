@@ -136,6 +136,19 @@ fn replace_binary_with_extension_atomically(
             source_bin.display()
         );
     }
+    // Resolve symlinks on target_bin so updating a symlinked AppImage/executable updates
+    // the real backing file without destroying the symlink.
+    let resolved_target = if std::fs::symlink_metadata(target_bin)
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        std::fs::canonicalize(target_bin).with_context(|| {
+            format!("Failed to resolve symlink target {}", target_bin.display())
+        })?
+    } else {
+        target_bin.to_path_buf()
+    };
+    let target_bin = resolved_target.as_path();
+
     if !target_bin.is_file() {
         bail!(
             "Refusing to create new executable; target does not exist: {}",
@@ -169,16 +182,49 @@ fn replace_binary_with_extension_atomically(
     let bak_path = parent.join(format!(".{file_name}.update.old"));
 
     let _ = std::fs::remove_file(&tmp_path);
-    std::fs::copy(source_bin, &tmp_path).with_context(|| {
-        format!(
-            "Failed to stage updated executable to {}",
-            tmp_path.display()
-        )
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755));
+    let stage_res: Result<()> = (|| {
+        let mut src_file = std::fs::File::open(source_bin)
+            .with_context(|| format!("Failed to open update source {}", source_bin.display()))?;
+        let mut tmp_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)
+            .with_context(|| {
+                format!(
+                    "Failed to stage updated executable to {}",
+                    tmp_path.display()
+                )
+            })?;
+        std::io::copy(&mut src_file, &mut tmp_file).with_context(|| {
+            format!(
+                "Failed to write updated executable to {}",
+                tmp_path.display()
+            )
+        })?;
+        tmp_file.sync_all().with_context(|| {
+            format!(
+                "Failed to flush staged executable to disk: {}",
+                tmp_path.display()
+            )
+        })?;
+        drop(tmp_file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755))
+                .with_context(|| {
+                    format!(
+                        "Failed to set executable permissions on {}",
+                        tmp_path.display()
+                    )
+                })?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = stage_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
     }
 
     let _ = std::fs::remove_file(&bak_path);
@@ -237,6 +283,23 @@ fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_stat_state(stat: &str) -> Option<&str> {
+    // `/proc/<pid>/stat` format: `<pid> (<comm>) <state> ...`.
+    // `<comm>` may contain spaces or parentheses, so anchor on the LAST `)`.
+    stat.rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_zombie(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .as_deref()
+        .and_then(parse_proc_stat_state)
+        == Some("Z")
+}
+
 #[cfg(target_os = "linux")]
 fn wait_for_pid_exit_unix(pid: u32, timeout: Duration) {
     if pid == 0 {
@@ -244,6 +307,9 @@ fn wait_for_pid_exit_unix(pid: u32, timeout: Duration) {
     }
     let deadline = std::time::Instant::now() + timeout;
     while std::time::Instant::now() < deadline {
+        if is_linux_zombie(pid) {
+            return;
+        }
         // `kill(pid, 0)` returns 0 if the process exists (or -1 with EPERM if owned by another user).
         let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
         if rc != 0 {
@@ -253,6 +319,55 @@ fn wait_for_pid_exit_unix(pid: u32, timeout: Duration) {
             }
         }
         std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn strip_appimage_mount_paths(
+    val: &std::ffi::OsStr,
+    appdir: Option<&Path>,
+) -> Option<OsString> {
+    let filtered: Vec<PathBuf> = std::env::split_paths(val)
+        .filter(|entry| {
+            let s = entry.to_string_lossy();
+            if s.starts_with("/tmp/.mount_") {
+                return false;
+            }
+            if let Some(dir) = appdir {
+                if !dir.as_os_str().is_empty() && entry.starts_with(dir) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    if filtered.is_empty() {
+        None
+    } else {
+        std::env::join_paths(filtered).ok()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn scrub_appimage_env(cmd: &mut std::process::Command) {
+    let appdir = std::env::var_os("APPDIR")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty());
+    for key in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+        cmd.env_remove(key);
+    }
+    for key in ["LD_LIBRARY_PATH", "PATH", "XDG_DATA_DIRS"] {
+        if let Some(val) = std::env::var_os(key) {
+            match strip_appimage_mount_paths(&val, appdir.as_deref()) {
+                Some(cleaned) => {
+                    cmd.env(key, cleaned);
+                }
+                None if key != "PATH" => {
+                    cmd.env_remove(key);
+                }
+                None => {}
+            }
+        }
     }
 }
 
@@ -289,6 +404,7 @@ pub fn run_appimage_update(args: AppImageUpdateArgs, data_dir: &Path) -> Result<
     if let Err(e) = replace_appimage_atomically(&source_appimage, &args.target_appimage) {
         if args.target_appimage.is_file() {
             let mut fallback = std::process::Command::new(&args.target_appimage);
+            scrub_appimage_env(&mut fallback);
             fallback.arg("--update-relaunch");
             if args.relaunch_silent {
                 fallback.arg("--silent");
@@ -299,6 +415,7 @@ pub fn run_appimage_update(args: AppImageUpdateArgs, data_dir: &Path) -> Result<
     }
 
     let mut cmd = std::process::Command::new(&args.target_appimage);
+    scrub_appimage_env(&mut cmd);
     cmd.arg("--update-relaunch");
     if args.relaunch_silent {
         cmd.arg("--silent");
@@ -394,10 +511,18 @@ pub fn run_portable_update(args: PortableUpdateArgs, data_dir: &Path) -> Result<
 
 /// Remove any leftover `.{name}.update.old` / `.{name}.update.tmp` files adjacent to a portable exe.
 pub fn cleanup_portable_update_artifacts(portable_exe: &Path) {
-    let Some(parent) = portable_exe.parent() else {
+    let resolved = if std::fs::symlink_metadata(portable_exe)
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        std::fs::canonicalize(portable_exe).ok()
+    } else {
+        None
+    };
+    let effective = resolved.as_deref().unwrap_or(portable_exe);
+    let Some(parent) = effective.parent() else {
         return;
     };
-    let Some(name) = portable_exe.file_name().and_then(|n| n.to_str()) else {
+    let Some(name) = effective.file_name().and_then(|n| n.to_str()) else {
         return;
     };
     for suffix in [".update.old", ".update.tmp"] {
@@ -645,5 +770,50 @@ mod tests {
         replace_appimage_atomically(&src, &dst).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"new-appimage");
         assert!(!dir.path().join(".Qzyrium.AppImage.update.old").exists());
+    }
+
+    #[test]
+    fn parses_proc_stat_zombie_and_scrubs_appimage_mount_paths() {
+        assert_eq!(
+            parse_proc_stat_state("4242 (Qzyrium - Clash (Blaze)) Z 1 4242 4242 0 -1"),
+            Some("Z")
+        );
+        assert_eq!(parse_proc_stat_state("4242 (qzyrium) S 1 4242"), Some("S"));
+        assert_eq!(parse_proc_stat_state("malformed"), None);
+
+        let joined = std::env::join_paths([
+            PathBuf::from("/tmp/.mount_QzyriuABC/usr/lib"),
+            PathBuf::from("/usr/lib"),
+            PathBuf::from("/custom/appdir/lib"),
+        ])
+        .unwrap();
+        let cleaned =
+            strip_appimage_mount_paths(&joined, Some(Path::new("/custom/appdir"))).unwrap();
+        let kept: Vec<PathBuf> = std::env::split_paths(&cleaned).collect();
+        assert_eq!(kept, vec![PathBuf::from("/usr/lib")]);
+
+        let only_mount = OsString::from("/tmp/.mount_QzyriuABC/usr/lib");
+        assert!(strip_appimage_mount_paths(&only_mount, None).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_appimage_atomically_preserves_symlink_and_updates_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("new.AppImage");
+        let real_dst = dir.path().join("Qzyrium-real.AppImage");
+        let link_dst = dir.path().join("Qzyrium.AppImage");
+        std::fs::write(&src, b"new-appimage").unwrap();
+        std::fs::write(&real_dst, b"old-appimage").unwrap();
+        std::os::unix::fs::symlink(&real_dst, &link_dst).unwrap();
+
+        replace_appimage_atomically(&src, &link_dst).unwrap();
+
+        assert!(std::fs::symlink_metadata(&link_dst)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&real_dst).unwrap(), b"new-appimage");
+        assert_eq!(std::fs::read(&link_dst).unwrap(), b"new-appimage");
     }
 }
