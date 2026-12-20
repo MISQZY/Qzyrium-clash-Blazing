@@ -31,6 +31,7 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 urlencoding = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
 tempfile = "3"
 
@@ -39,7 +40,6 @@ winres = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-tray-icon = "0.27"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Globalization",

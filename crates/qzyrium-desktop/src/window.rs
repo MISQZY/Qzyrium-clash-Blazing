@@ -204,7 +204,7 @@ pub(crate) fn open_main_window(
                     shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
                     cx.quit();
                     true
-                } else if close_action == "core-only" || low_memory {
+                } else if close_action == "core-only" || low_memory || !cfg!(windows) {
                     let _ = cmd_tx.send(UiWindowCmd::EnterHeadless);
                     false
                 } else {
@@ -510,7 +510,7 @@ pub(crate) fn spawn_window_coordinator(
                     detach_gpu_if_empty_and_trim(
                         cx,
                         had_any,
-                        true,
+                        cfg!(windows),
                         Some((hover_gen.clone(), gen_at_cmd)),
                     )
                     .await;

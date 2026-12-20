@@ -1,23 +1,14 @@
-#[cfg(windows)]
 mod icon;
-#[cfg(windows)]
 mod labels;
 
 use anyhow::Result;
-#[cfg(windows)]
 use icon::{cached_status_icon, TrayVisualState};
-#[cfg(windows)]
 use labels::TrayLabels;
 use qzyrium_core::{VpnMode, VpnStatusKind};
-#[cfg(windows)]
 use std::collections::HashMap;
-#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(windows)]
 use std::sync::{Arc, RwLock};
-#[cfg(windows)]
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-#[cfg(windows)]
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -42,7 +33,6 @@ pub enum TrayAction {
     Quit,
 }
 
-#[cfg(windows)]
 pub struct TrayController {
     tray: TrayIcon,
     static_actions: HashMap<String, TrayAction>,
@@ -76,7 +66,6 @@ pub struct TrayController {
     last_tooltip: String,
 }
 
-#[cfg(windows)]
 impl TrayController {
     pub fn new(locale: &str) -> Result<Self> {
         let is_ru = locale.starts_with("ru");
@@ -148,12 +137,16 @@ impl TrayController {
 
         let icon = cached_status_icon(TrayVisualState::Inactive)?;
 
-        let tray = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
+            .with_id("com.qzyrium.vpn")
+            .with_autosave_name("com.qzyrium.vpn.tray")
             .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
+            .with_menu_on_left_click(cfg!(target_os = "macos"))
             .with_tooltip(crate::PRODUCT_NAME)
-            .with_icon(icon)
-            .build()?;
+            .with_icon(icon);
+        #[cfg(target_os = "linux")]
+        let builder = builder.with_title(crate::PRODUCT_NAME);
+        let tray = builder.build()?;
 
         Ok(Self {
             tray,
@@ -200,9 +193,9 @@ impl TrayController {
             let receiver = TrayIconEvent::receiver();
             while let Ok(ev) = receiver.recv() {
                 match ev {
-                    // Hover enter over tray icon -> open compact control window when trayHoverMode == "window"
+                    // Hover enter over tray icon -> open compact control window when trayHoverMode == "window" (Windows only)
                     TrayIconEvent::Enter { position, rect, .. } => {
-                        if hover_flag.load(Ordering::Relaxed) {
+                        if cfg!(windows) && hover_flag.load(Ordering::Relaxed) {
                             let (x, y, w, h) = if rect.size.width > 0 && rect.size.height > 0 {
                                 (
                                     rect.position.x,
@@ -226,16 +219,17 @@ impl TrayController {
                             }
                         }
                     }
-                    // Right-click -> immediately dismiss hover popup so Windows context menu never collides!
+                    // Right-click -> immediately dismiss hover popup so context menu never collides
                     TrayIconEvent::Click {
                         button: MouseButton::Right,
                         ..
                     } => {
-                        if tx_click.send(TrayAction::HidePopup).is_err() {
+                        if cfg!(windows) && tx_click.send(TrayAction::HidePopup).is_err() {
                             break;
                         }
                     }
-                    // Left-click / Double-click -> always dismiss popup and open Main Window
+                    // Left-click / Double-click -> open Main Window on Windows & Linux
+                    // (On macOS, left-click opens the native menu bar menu instead.)
                     TrayIconEvent::DoubleClick {
                         button: MouseButton::Left,
                         ..
@@ -244,7 +238,11 @@ impl TrayController {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
                         ..
-                    } if tx_click.send(TrayAction::Open).is_err() => break,
+                    } if !cfg!(target_os = "macos")
+                        && tx_click.send(TrayAction::Open).is_err() =>
+                    {
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -276,7 +274,8 @@ impl TrayController {
     }
 
     pub fn set_hover_window_enabled(&self, enabled: bool) {
-        self.popup_on_left_click.store(enabled, Ordering::Relaxed);
+        self.popup_on_left_click
+            .store(cfg!(windows) && enabled, Ordering::Relaxed);
     }
 
     /// Update dynamic Profiles & primary Selector Proxy Group submenus only when changed.
@@ -427,7 +426,6 @@ impl TrayController {
     }
 }
 
-#[cfg(windows)]
 fn rebuild_check_submenu<'a>(
     submenu: &Submenu,
     items_slot: &mut Vec<CheckMenuItem>,
@@ -446,40 +444,5 @@ fn rebuild_check_submenu<'a>(
             let _ = submenu.append(&item);
             items_slot.push(item);
         }
-    }
-}
-
-#[cfg(not(windows))]
-pub struct TrayController;
-
-#[cfg(not(windows))]
-impl TrayController {
-    pub fn new(_locale: &str) -> Result<Self> {
-        anyhow::bail!("System tray is only supported on Windows")
-    }
-
-    pub fn start_event_channel(&self) -> tokio::sync::mpsc::UnboundedReceiver<TrayAction> {
-        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        rx
-    }
-
-    pub fn set_hover_window_enabled(&self, _enabled: bool) {}
-
-    pub fn sync_dynamic_submenus(
-        &mut self,
-        _profiles: &[(String, String, bool)],
-        _primary_group: Option<(&str, &[(String, bool)])>,
-    ) {
-    }
-
-    pub fn sync_state(
-        &mut self,
-        _status: VpnStatusKind,
-        _tun_enabled: bool,
-        _sys_proxy_enabled: bool,
-        _mode: VpnMode,
-        _locale: &str,
-        _tooltip: &str,
-    ) {
     }
 }

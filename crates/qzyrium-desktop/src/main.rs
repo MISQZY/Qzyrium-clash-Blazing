@@ -321,24 +321,32 @@ fn run_app() -> Result<()> {
     );
     monitors::spawn_traffic_ws(&tokio_handle, &api_client, core_epoch_rx, traffic_tx);
 
-    // The Linux tray backend needs a GTK event loop which GPUI does not provide.
-    let tray = if cfg!(windows) {
-        TrayController::new(&locale).ok()
-    } else {
+    // Windows (Win32) and Linux (pure-Rust ksni StatusNotifierItem over D-Bus) can initialize
+    // before `app.run`. macOS AppKit `NSStatusItem` must be created on the main thread inside
+    // `app.run` after `NSApplication` is initialized.
+    let pre_run_tray = if cfg!(target_os = "macos") {
         None
+    } else {
+        match TrayController::new(&locale) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                warn!("System tray unavailable: {e}");
+                None
+            }
+        }
     };
-    let has_tray = tray.is_some();
+    let has_tray_pre = pre_run_tray.is_some();
     let monitor = hooks.clone();
     let hidden = cfg!(windows)
         && (start_hidden(
-            has_tray,
+            has_tray_pre,
             startup_deep_link.is_some(),
             std::env::args().skip(1),
-        ) || (has_tray && startup_deep_link.is_none() && silent_setting));
+        ) || (has_tray_pre && startup_deep_link.is_none() && silent_setting));
 
     let mut app = gpui_platform::application()
         .with_assets(QzyriumAssets)
-        .with_quit_mode(if has_tray {
+        .with_quit_mode(if has_tray_pre || cfg!(target_os = "macos") {
             QuitMode::Explicit
         } else {
             QuitMode::LastWindowClosed
@@ -353,6 +361,21 @@ fn run_app() -> Result<()> {
         } else {
             init_gpui(cx, &locale, &theme_pref, &startup_themes);
         }
+
+        let tray = pre_run_tray.or_else(|| {
+            if cfg!(target_os = "macos") {
+                match TrayController::new(&locale) {
+                    Ok(t) => Some(t),
+                    Err(e) => {
+                        warn!("macOS menu bar tray unavailable: {e}");
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        });
+        let has_tray = tray.is_some();
 
         let state_entity = cx.new(|cx| qzyrium_gpui::AppState::new(services.clone(), cx));
         if hidden {
