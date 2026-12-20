@@ -1,313 +1,56 @@
-use super::ProxyRecoverySnapshot;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 use super::{
-    is_owned_by_journal, journal_path, parse_bypass_list, read_journal, save_journal,
-    split_proxy_endpoint, Recovery,
+    is_owned_by_journal, journal_path, parse_bypass_list, read_journal, restore, save_journal,
+    split_proxy_endpoint, ProxyRecoverySnapshot, Recovery,
 };
 #[cfg(target_os = "linux")]
-use super::{normalize_kde_proxy_endpoint, parse_gvariant_string_list, restore};
 use anyhow::Result;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 use qzyrium_core::net::format_host_port;
-#[cfg(target_os = "macos")]
-use std::collections::BTreeMap;
-use std::path::Path;
 #[cfg(target_os = "linux")]
-use std::path::PathBuf;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use tracing::info;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
-use tracing::warn;
+use tracing::{info, warn};
 
-#[cfg(target_os = "macos")]
-fn run_networksetup(args: &[&str]) -> Result<String> {
-    let output = std::process::Command::new("networksetup")
-        .args(args)
-        .output()?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!(
-            "networksetup {} failed (status {}): {}",
-            args.first().copied().unwrap_or(""),
-            output.status,
-            stderr.trim()
-        );
+/// Parse a GVariant string array returned by `gsettings get ... ignore-hosts`
+/// (e.g. `['localhost', '127.0.0.0/8', '::1']` or `@as []`) into clean entries.
+fn parse_gvariant_string_list(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let Some(start) = trimmed.find('[') else {
+        return Vec::new();
+    };
+    let Some(end) = trimmed.rfind(']') else {
+        return Vec::new();
+    };
+    if start >= end {
+        return Vec::new();
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-#[cfg(target_os = "macos")]
-fn list_macos_network_services() -> Result<Vec<String>> {
-    let stdout = run_networksetup(&["-listallnetworkservices"])?;
-    Ok(stdout
-        .lines()
-        .skip(1)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.starts_with('*'))
+    trimmed[start + 1..end]
+        .split(',')
+        .map(|item| item.trim().trim_matches(['\'', '"']).trim())
+        .filter(|s| !s.is_empty())
         .map(String::from)
-        .collect())
+        .collect()
 }
 
-#[cfg(target_os = "macos")]
-fn format_macos_endpoint(server: &str, port: &str) -> String {
-    if let Ok(port_num) = port.parse::<u16>() {
-        format_host_port(server, port_num)
-    } else if server.contains(':') && !server.starts_with('[') {
-        format!("[{server}]:{port}")
-    } else {
-        format!("{server}:{port}")
+/// Normalize a KDE `kioslaverc` proxy endpoint (e.g. `http://127.0.0.1:7895` or `http://[::1]:7895/`)
+/// into a canonical `host:port` (or `[ipv6]:port`) string.
+fn normalize_kde_proxy_endpoint(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
     }
-}
-
-#[cfg(target_os = "macos")]
-fn read_macos_service_snapshot(svc: &str) -> Result<ProxyRecoverySnapshot> {
-    let mut snap = ProxyRecoverySnapshot::default();
-    let web_text = run_networksetup(&["-getwebproxy", svc])?;
-    let mut enabled = false;
-    let mut server = String::new();
-    let mut port = String::new();
-    for line in web_text.lines() {
-        if let Some(val) = line.strip_prefix("Enabled:") {
-            enabled = val.trim().eq_ignore_ascii_case("yes");
-        } else if let Some(val) = line.strip_prefix("Server:") {
-            server = val.trim().to_string();
-        } else if let Some(val) = line.strip_prefix("Port:") {
-            port = val.trim().to_string();
-        }
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    let (host_part, port_part) = without_scheme.rsplit_once(':')?;
+    let host = host_part.trim().trim_matches(['[', ']']);
+    let port: u16 = port_part.trim().parse().ok()?;
+    if host.is_empty() || port == 0 {
+        return None;
     }
-    snap.proxy_enable = Some(u32::from(enabled));
-    if enabled && !server.is_empty() && !port.is_empty() && port != "0" {
-        snap.proxy_server = Some(format_macos_endpoint(&server, &port));
-    }
-
-    let auto_text = run_networksetup(&["-getautoproxyurl", svc])?;
-    let mut auto_enabled = false;
-    let mut url = String::new();
-    for line in auto_text.lines() {
-        if let Some(val) = line.strip_prefix("Enabled:") {
-            auto_enabled = val.trim().eq_ignore_ascii_case("yes");
-        } else if let Some(val) = line.strip_prefix("URL:") {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() && trimmed != "(null)" {
-                url = trimmed.to_string();
-            }
-        }
-    }
-    if auto_enabled && !url.is_empty() {
-        snap.auto_config_url = Some(url);
-    }
-
-    let bypass_text = run_networksetup(&["-getproxybypassdomains", svc])?;
-    let domains: Vec<&str> = bypass_text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with("There aren't any"))
-        .collect();
-    if !domains.is_empty() {
-        snap.proxy_override = Some(domains.join(";"));
-    }
-    Ok(snap)
-}
-
-#[cfg(target_os = "macos")]
-fn read_macos_all_snapshots(
-    services: &[String],
-) -> Result<BTreeMap<String, ProxyRecoverySnapshot>> {
-    let mut map = BTreeMap::new();
-    for svc in services {
-        map.insert(svc.clone(), read_macos_service_snapshot(svc)?);
-    }
-    Ok(map)
-}
-
-#[cfg(target_os = "macos")]
-fn write_macos_bypass_domains(svc: &str, proxy_override: &Option<String>) -> Result<()> {
-    let bypass = proxy_override
-        .as_deref()
-        .map(parse_bypass_list)
-        .unwrap_or_default();
-    if bypass.is_empty() {
-        run_networksetup(&["-setproxybypassdomains", svc, "Empty"])?;
-    } else {
-        let mut args: Vec<&str> = Vec::with_capacity(bypass.len() + 2);
-        args.push("-setproxybypassdomains");
-        args.push(svc);
-        args.extend(bypass.iter().map(String::as_str));
-        run_networksetup(&args)?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn write_macos_service_snapshot(svc: &str, target: &ProxyRecoverySnapshot) -> Result<()> {
-    let pac_enabled = target
-        .auto_config_url
-        .as_deref()
-        .is_some_and(|u| !u.trim().is_empty());
-    let manual_enabled = target.proxy_enable == Some(1)
-        && target
-            .proxy_server
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-
-    if pac_enabled {
-        let pac = target.auto_config_url.as_deref().unwrap_or("");
-        run_networksetup(&["-setwebproxystate", svc, "off"])?;
-        run_networksetup(&["-setsecurewebproxystate", svc, "off"])?;
-        run_networksetup(&["-setsocksfirewallproxystate", svc, "off"])?;
-        run_networksetup(&["-setautoproxyurl", svc, pac])?;
-        run_networksetup(&["-setautoproxystate", svc, "on"])?;
-        write_macos_bypass_domains(svc, &target.proxy_override)?;
-    } else if manual_enabled {
-        let server = target.proxy_server.as_deref().unwrap_or("127.0.0.1:7895");
-        let (host_clean, port) = split_proxy_endpoint(server);
-        run_networksetup(&["-setautoproxystate", svc, "off"])?;
-        run_networksetup(&["-setwebproxy", svc, host_clean, port])?;
-        run_networksetup(&["-setsecurewebproxy", svc, host_clean, port])?;
-        run_networksetup(&["-setsocksfirewallproxy", svc, host_clean, port])?;
-        write_macos_bypass_domains(svc, &target.proxy_override)?;
-    } else {
-        run_networksetup(&["-setwebproxystate", svc, "off"])?;
-        run_networksetup(&["-setsecurewebproxystate", svc, "off"])?;
-        run_networksetup(&["-setsocksfirewallproxystate", svc, "off"])?;
-        run_networksetup(&["-setautoproxystate", svc, "off"])?;
-        write_macos_bypass_domains(svc, &target.proxy_override)?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn restore_macos_from_journal(
-    dir: &Path,
-    services: &[String],
-    expected_owner_pid: Option<u32>,
-) -> Result<bool> {
-    if !journal_path(dir).try_exists()? {
-        return Ok(false);
-    }
-    let Some(recovery) = read_journal(dir)? else {
-        return Ok(false);
-    };
-    if let Some(expected_pid) = expected_owner_pid {
-        if recovery.owner_pid.is_some_and(|pid| pid != expected_pid) {
-            return Ok(false);
-        }
-    }
-    let mut restored_any = false;
-    for svc in services {
-        let current_svc = read_macos_service_snapshot(svc)?;
-        if is_owned_by_journal(&recovery.applied, &current_svc) {
-            let orig = recovery
-                .service_originals
-                .get(svc)
-                .unwrap_or(&recovery.original);
-            write_macos_service_snapshot(svc, orig)?;
-            restored_any = true;
-        }
-    }
-    std::fs::remove_file(journal_path(dir))?;
-    Ok(restored_any)
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn restore_if_owned_by(owner_pid: u32, recovery_dir: Option<&Path>) -> Result<bool> {
-    let Some(dir) = recovery_dir else {
-        return Ok(false);
-    };
-    if !journal_path(dir).try_exists()? {
-        return Ok(false);
-    }
-    let services = list_macos_network_services()?;
-    restore_macos_from_journal(dir, &services, Some(owner_pid))
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn apply(
-    enable: bool,
-    recovery_dir: Option<&Path>,
-    configure: impl FnOnce(&mut ProxyRecoverySnapshot),
-) -> Result<()> {
-    if !enable {
-        if let Some(dir) = recovery_dir {
-            if !journal_path(dir).try_exists()? {
-                return Ok(());
-            }
-            let services = list_macos_network_services()?;
-            if restore_macos_from_journal(dir, &services, None)? {
-                info!("Restored previous macOS system proxy from recovery journal");
-            }
-            // Never blindly wipe user/corporate proxies when recovery_dir is tracked.
-            return Ok(());
-        }
-        let services = list_macos_network_services()?;
-        let empty = ProxyRecoverySnapshot::default();
-        for svc in &services {
-            write_macos_service_snapshot(svc, &empty)?;
-        }
-        info!("Updated macOS system proxy (enable=false)");
-        return Ok(());
-    }
-
-    let services = list_macos_network_services()?;
-    let current_map = read_macos_all_snapshots(&services)?;
-    let previous = match recovery_dir {
-        Some(dir) => read_journal(dir)?,
-        None => None,
-    };
-
-    let mut service_originals = BTreeMap::new();
-    for svc in &services {
-        let cur = current_map.get(svc).cloned().unwrap_or_default();
-        let orig = match previous.as_ref() {
-            Some(r) if is_owned_by_journal(&r.applied, &cur) => r
-                .service_originals
-                .get(svc)
-                .cloned()
-                .unwrap_or_else(|| r.original.clone()),
-            _ => cur,
-        };
-        service_originals.insert(svc.clone(), orig);
-    }
-    let original = services
-        .first()
-        .and_then(|svc| service_originals.get(svc).cloned())
-        .unwrap_or_default();
-
-    let mut target = ProxyRecoverySnapshot::default();
-    configure(&mut target);
-    if let Some(dir) = recovery_dir {
-        save_journal(
-            dir,
-            &Recovery {
-                original,
-                applied: target.clone(),
-                owner_pid: Some(std::process::id()),
-                service_originals,
-            },
-        )?;
-    }
-
-    let mut written_services: Vec<&str> = Vec::with_capacity(services.len());
-    for svc in &services {
-        if let Err(e) = write_macos_service_snapshot(svc, &target) {
-            for prev_svc in written_services {
-                if let Some(prev_snap) = current_map.get(prev_svc) {
-                    let _ = write_macos_service_snapshot(prev_svc, prev_snap);
-                }
-            }
-            if let Some(dir) = recovery_dir {
-                if let Some(ref old) = previous {
-                    let _ = save_journal(dir, old);
-                } else {
-                    let _ = std::fs::remove_file(journal_path(dir));
-                }
-            }
-            return Err(e);
-        }
-        written_services.push(svc.as_str());
-    }
-    info!("Updated macOS system proxy (enable=true)");
-    Ok(())
+    Some(format_host_port(host, port))
 }
 
 #[cfg(target_os = "linux")]
@@ -736,15 +479,25 @@ pub(super) fn apply(
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(super) fn apply(
-    enable: bool,
-    _: Option<&Path>,
-    _: impl FnOnce(&mut ProxyRecoverySnapshot),
-) -> Result<()> {
-    anyhow::ensure!(
-        !enable,
-        "System proxy integration unavailable on this platform"
-    );
-    Ok(())
+#[cfg(test)]
+mod tests {
+    use super::{normalize_kde_proxy_endpoint, parse_gvariant_string_list};
+
+    #[test]
+    fn parses_linux_gvariant_and_kde_proxy_helpers() {
+        assert_eq!(
+            parse_gvariant_string_list("['localhost', '127.0.0.0/8', '::1']"),
+            vec!["localhost", "127.0.0.0/8", "::1"]
+        );
+        assert!(parse_gvariant_string_list("@as []").is_empty());
+        assert_eq!(
+            normalize_kde_proxy_endpoint("http://127.0.0.1:7895"),
+            Some("127.0.0.1:7895".to_string())
+        );
+        assert_eq!(
+            normalize_kde_proxy_endpoint("http://[::1]:7895/"),
+            Some("[::1]:7895".to_string())
+        );
+        assert_eq!(normalize_kde_proxy_endpoint(""), None);
+    }
 }

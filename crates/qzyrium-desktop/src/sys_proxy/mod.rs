@@ -1,5 +1,7 @@
-#[cfg(not(windows))]
-mod unix;
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -22,7 +24,7 @@ pub(super) struct ProxyRecoverySnapshot {
 }
 
 /// Split a formatted `host:port` (or `[ipv6]:port`) proxy endpoint into `(clean_host, port)`.
-#[cfg(any(not(windows), test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(super) fn split_proxy_endpoint(server: &str) -> (&str, &str) {
     let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", "7895"));
     let host_clean = host.trim_matches(['[', ']']);
@@ -37,7 +39,7 @@ pub(super) fn split_proxy_endpoint(server: &str) -> (&str, &str) {
 }
 
 /// Parse a semicolon-separated Windows-style bypass string into clean Unix bypass entries.
-#[cfg(any(not(windows), test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(super) fn parse_bypass_list(override_str: &str) -> Vec<String> {
     override_str
         .split(';')
@@ -45,50 +47,6 @@ pub(super) fn parse_bypass_list(override_str: &str) -> Vec<String> {
         .filter(|s| !s.is_empty() && *s != "<local>")
         .map(String::from)
         .collect()
-}
-
-/// Parse a GVariant string array returned by `gsettings get ... ignore-hosts`
-/// (e.g. `['localhost', '127.0.0.0/8', '::1']` or `@as []`) into clean entries.
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn parse_gvariant_string_list(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-    let Some(start) = trimmed.find('[') else {
-        return Vec::new();
-    };
-    let Some(end) = trimmed.rfind(']') else {
-        return Vec::new();
-    };
-    if start >= end {
-        return Vec::new();
-    }
-    trimmed[start + 1..end]
-        .split(',')
-        .map(|item| item.trim().trim_matches(['\'', '"']).trim())
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect()
-}
-
-/// Normalize a KDE `kioslaverc` proxy endpoint (e.g. `http://127.0.0.1:7895` or `http://[::1]:7895/`)
-/// into a canonical `host:port` (or `[ipv6]:port`) string.
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn normalize_kde_proxy_endpoint(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let without_scheme = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed)
-        .trim_end_matches('/');
-    let (host_part, port_part) = without_scheme.rsplit_once(':')?;
-    let host = host_part.trim().trim_matches(['[', ']']);
-    let port: u16 = port_part.trim().parse().ok()?;
-    if host.is_empty() || port == 0 {
-        return None;
-    }
-    Some(format_host_port(host, port))
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux", test))]
@@ -241,9 +199,13 @@ impl DesktopSysProxy {
         {
             windows::restore_if_owned_by(owner_pid, recovery_dir)
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
-            unix::restore_if_owned_by(owner_pid, recovery_dir)
+            macos::restore_if_owned_by(owner_pid, recovery_dir)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux::restore_if_owned_by(owner_pid, recovery_dir)
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
@@ -261,9 +223,22 @@ impl DesktopSysProxy {
         {
             windows::apply(enable, recovery_dir, configure)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         {
-            unix::apply(enable, recovery_dir, configure)
+            macos::apply(enable, recovery_dir, configure)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux::apply(enable, recovery_dir, configure)
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (recovery_dir, configure);
+            anyhow::ensure!(
+                !enable,
+                "System proxy integration unavailable on this platform"
+            );
+            Ok(())
         }
     }
 }
@@ -412,23 +387,5 @@ mod tests {
             auto_config_url: Some("http://127.0.0.1:41234/proxy.pac".into()),
         };
         assert!(is_owned_by_journal(&applied_pac, &still_pac));
-    }
-
-    #[test]
-    fn parses_linux_gvariant_and_kde_proxy_helpers() {
-        assert_eq!(
-            parse_gvariant_string_list("['localhost', '127.0.0.0/8', '::1']"),
-            vec!["localhost", "127.0.0.0/8", "::1"]
-        );
-        assert!(parse_gvariant_string_list("@as []").is_empty());
-        assert_eq!(
-            normalize_kde_proxy_endpoint("http://127.0.0.1:7895"),
-            Some("127.0.0.1:7895".to_string())
-        );
-        assert_eq!(
-            normalize_kde_proxy_endpoint("http://[::1]:7895/"),
-            Some("[::1]:7895".to_string())
-        );
-        assert_eq!(normalize_kde_proxy_endpoint(""), None);
     }
 }
