@@ -7,21 +7,47 @@ use anyhow::Result;
 use qzyrium_core::net::format_host_port;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 use std::path::PathBuf;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 use tracing::warn;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ProxyRecoverySnapshot {
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub(super) proxy_enable: Option<u32>,
     pub(super) proxy_server: Option<String>,
     pub(super) proxy_override: Option<String>,
     pub(super) auto_config_url: Option<String>,
 }
 
-#[cfg(any(windows, test))]
+/// Split a formatted `host:port` (or `[ipv6]:port`) proxy endpoint into `(clean_host, port)`.
+#[cfg(any(not(windows), test))]
+pub(super) fn split_proxy_endpoint(server: &str) -> (&str, &str) {
+    let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", "7895"));
+    let host_clean = host.trim_matches(['[', ']']);
+    (
+        if host_clean.is_empty() {
+            "127.0.0.1"
+        } else {
+            host_clean
+        },
+        if port.is_empty() { "7895" } else { port },
+    )
+}
+
+/// Parse a semicolon-separated Windows-style bypass string into clean Unix bypass entries.
+#[cfg(any(not(windows), test))]
+pub(super) fn parse_bypass_list(override_str: &str) -> Vec<String> {
+    override_str
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "<local>")
+        .map(String::from)
+        .collect()
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Recovery {
     pub(super) original: ProxyRecoverySnapshot,
@@ -30,14 +56,14 @@ pub(super) struct Recovery {
     pub(super) owner_pid: Option<u32>,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn journal_path(dir: &Path) -> PathBuf {
     dir.join("system-proxy-recovery.json")
 }
 
 // No journal means that this process does not own the proxy settings.
 // Reject corrupted snapshots without touching the live configuration.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn read_journal(dir: &Path) -> Result<Option<Recovery>> {
     match std::fs::read(journal_path(dir)) {
         Ok(data) => match serde_json::from_slice(&data) {
@@ -59,19 +85,19 @@ pub(super) fn read_journal(dir: &Path) -> Result<Option<Recovery>> {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn save_journal(dir: &Path, recovery: &Recovery) -> Result<()> {
     qzyrium_core::atomic::write_atomic(&journal_path(dir), &serde_json::to_vec(recovery)?, false)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn norm_opt(val: &Option<String>) -> Option<&str> {
     val.as_deref().map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Semantic ownership match: tolerates Windows normalizing empty `AutoConfigURL` or `ProxyOverride`
+/// Semantic ownership match: tolerates OS normalizing empty `AutoConfigURL` or `ProxyOverride`
 /// while never overwriting a proxy owned by another application.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn is_owned_by_journal(
     applied: &ProxyRecoverySnapshot,
     current: &ProxyRecoverySnapshot,
@@ -94,7 +120,7 @@ pub(super) fn is_owned_by_journal(
     false
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn restore(
     dir: &Path,
     current: &ProxyRecoverySnapshot,
@@ -161,7 +187,11 @@ impl DesktopSysProxy {
         {
             windows::restore_if_owned_by(owner_pid, recovery_dir)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            unix::restore_if_owned_by(owner_pid, recovery_dir)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (owner_pid, recovery_dir);
             Ok(false)
@@ -289,5 +319,16 @@ mod tests {
         ))?);
         assert!(!journal_path(dir.path()).exists());
         Ok(())
+    }
+
+    #[test]
+    fn split_proxy_endpoint_and_parse_bypass_list_handle_ipv4_ipv6_and_local() {
+        assert_eq!(split_proxy_endpoint("127.0.0.1:7895"), ("127.0.0.1", "7895"));
+        assert_eq!(split_proxy_endpoint("[::1]:10808"), ("::1", "10808"));
+        assert_eq!(split_proxy_endpoint("invalid"), ("127.0.0.1", "7895"));
+        assert_eq!(
+            parse_bypass_list("localhost; 127.* ; <local>; ; 192.168.*"),
+            vec!["localhost", "127.*", "192.168.*"]
+        );
     }
 }
