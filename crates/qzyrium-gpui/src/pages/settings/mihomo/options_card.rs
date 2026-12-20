@@ -1,16 +1,48 @@
-use super::super::{SettingsPageView, persist_capture_settings};
+use super::super::{SettingsPageView, apply_optimistic_settings_patch, persist_capture_settings};
 use crate::components::form::{
     accent_chip, setting_input_row, setting_row, settings_input, settings_select,
     settings_select_disabled, toggle_pill,
 };
 use crate::components::surface_card;
 use crate::i18n::ActiveI18n;
+use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
     Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::FluentBuilder as _,
     px,
 };
 use serde_json::{Value, json};
+
+fn update_kernel_option(
+    s: &mut AppState,
+    key: &'static str,
+    val: Value,
+    cx: &mut Context<AppState>,
+) {
+    let mut opts = s.settings["kernel"]["options"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    opts.insert(key.into(), val);
+    let next_opts = Value::Object(opts.clone());
+    apply_optimistic_settings_patch(
+        s,
+        json!({ "kernel": { "options": opts } }),
+        cx,
+        move |settings| {
+            settings["kernel"]["options"] = next_opts;
+        },
+        |s, cx| s.reload_core_if_running(cx),
+    );
+}
+
+fn toggle_kernel_option(s: &mut AppState, key: &'static str, cx: &mut Context<AppState>) {
+    let next = !s.settings["kernel"]["options"]
+        .get(key)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    update_kernel_option(s, key, json!(next), cx);
+}
 
 impl SettingsPageView {
     pub(super) fn render_mihomo_options_card(
@@ -270,33 +302,7 @@ impl SettingsPageView {
                         cx.t("networksettings", "coreUnifiedDelay"),
                         String::new(),
                         toggle_pill(&p, "kopt-ud", k_unified_delay, move |cx| {
-                            st_ud.update(cx, |s, cx| {
-                                let prev_opts = s.settings["kernel"]["options"].clone();
-                                let mut opts = prev_opts
-                                    .as_object()
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let next = !opts
-                                    .get("unified-delay")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false);
-                                opts.insert("unified-delay".into(), json!(next));
-                                s.settings["kernel"]["options"] = Value::Object(opts.clone());
-                                cx.notify();
-                                s.save_settings_patch_then(
-                                    json!({ "kernel": { "options": opts } }),
-                                    cx,
-                                    move |saved, s, cx| {
-                                        if saved {
-                                            s.reload_core_if_running(cx);
-                                        } else {
-                                            s.settings["kernel"]["options"] = prev_opts;
-                                            s.settings_snapshot_gen =
-                                                s.settings_snapshot_gen.wrapping_add(1);
-                                        }
-                                    },
-                                );
-                            });
+                            st_ud.update(cx, |s, cx| toggle_kernel_option(s, "unified-delay", cx));
                         }),
                     ))
                     .child(setting_row(
@@ -304,33 +310,7 @@ impl SettingsPageView {
                         cx.t("networksettings", "coreTcpConcurrent"),
                         String::new(),
                         toggle_pill(&p, "kopt-tc", k_tcp_conc, move |cx| {
-                            st_tc.update(cx, |s, cx| {
-                                let prev_opts = s.settings["kernel"]["options"].clone();
-                                let mut opts = prev_opts
-                                    .as_object()
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let next = !opts
-                                    .get("tcp-concurrent")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false);
-                                opts.insert("tcp-concurrent".into(), json!(next));
-                                s.settings["kernel"]["options"] = Value::Object(opts.clone());
-                                cx.notify();
-                                s.save_settings_patch_then(
-                                    json!({ "kernel": { "options": opts } }),
-                                    cx,
-                                    move |saved, s, cx| {
-                                        if saved {
-                                            s.reload_core_if_running(cx);
-                                        } else {
-                                            s.settings["kernel"]["options"] = prev_opts;
-                                            s.settings_snapshot_gen =
-                                                s.settings_snapshot_gen.wrapping_add(1);
-                                        }
-                                    },
-                                );
-                            });
+                            st_tc.update(cx, |s, cx| toggle_kernel_option(s, "tcp-concurrent", cx));
                         }),
                     ))
                     .child(setting_row(
@@ -347,27 +327,7 @@ impl SettingsPageView {
                             ],
                             move |val, cx| {
                                 st_fp.update(cx, |s, cx| {
-                                    let prev_opts = s.settings["kernel"]["options"].clone();
-                                    let mut opts = prev_opts
-                                        .as_object()
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    opts.insert("find-process-mode".into(), json!(val));
-                                    s.settings["kernel"]["options"] = Value::Object(opts.clone());
-                                    cx.notify();
-                                    s.save_settings_patch_then(
-                                        json!({ "kernel": { "options": opts } }),
-                                        cx,
-                                        move |saved, s, cx| {
-                                            if saved {
-                                                s.reload_core_if_running(cx);
-                                            } else {
-                                                s.settings["kernel"]["options"] = prev_opts;
-                                                s.settings_snapshot_gen =
-                                                    s.settings_snapshot_gen.wrapping_add(1);
-                                            }
-                                        },
-                                    );
+                                    update_kernel_option(s, "find-process-mode", json!(val), cx);
                                 });
                             },
                         ),

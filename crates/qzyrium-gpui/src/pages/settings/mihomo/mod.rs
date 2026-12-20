@@ -2,13 +2,14 @@ mod core_card;
 mod options_card;
 
 use super::{
-    SettingsPageView, subpage_footer_bar, subpage_header_with_reset, subpage_shell,
+    SettingsPageView, apply_optimistic_settings_patch, subpage_footer_bar,
+    subpage_header_with_reset, subpage_shell,
 };
 use crate::components::page_spacing;
 use crate::i18n::ActiveI18n;
 use crate::state::{CoreState, NavTab, ToastKind, normalized_core_channel};
 use crate::theme::ActiveQzyriumPalette;
-use gpui::{App, Context, IntoElement, ParentElement, Window, WindowAppearance};
+use gpui::{Context, IntoElement, ParentElement, Window, WindowAppearance};
 use serde_json::{Value, json};
 
 impl SettingsPageView {
@@ -66,47 +67,6 @@ impl SettingsPageView {
             },
             footer,
         )
-    }
-
-    pub fn is_mihomo_dirty(&self, cx: &App) -> bool {
-        let s = self.state.read(cx);
-        let channel = normalized_core_channel(&s.settings);
-        let saved_k = &s.settings["kernel"];
-        let kopts = &saved_k["options"];
-        let opt_str = |k: &str| kopts[k].as_str().unwrap_or("");
-        let opt_u64_s = |k: &str| kopts[k].as_u64().map(|v| v.to_string()).unwrap_or_default();
-
-        self.mixed_port_input.read(cx).value().trim()
-            != saved_k["mixedPort"].as_u64().unwrap_or(7895).to_string()
-            || self.ctrl_port_input.read(cx).value().trim()
-                != saved_k["controllerPort"]
-                    .as_u64()
-                    .unwrap_or(9095)
-                    .to_string()
-            || self.ctrl_secret_input.read(cx).value().as_str()
-                != saved_k["controllerSecret"].as_str().unwrap_or("")
-            || self.mirror_input.read(cx).value().trim()
-                != saved_k["coreDownloadMirror"].as_str().unwrap_or("")
-            || self.sub_timeout_input.read(cx).value().trim()
-                != saved_k["subscriptionTimeoutSeconds"]
-                    .as_u64()
-                    .unwrap_or(60)
-                    .to_string()
-            || (channel == "custom"
-                && (self.core_custom_repo_input.read(cx).value().trim()
-                    != saved_k["coreCustomRepo"].as_str().unwrap_or("")
-                    || self.core_custom_prefix_input.read(cx).value().trim()
-                        != saved_k["coreCustomAssetPrefix"].as_str().unwrap_or("")
-                    || self.core_custom_tag_input.read(cx).value().trim()
-                        != saved_k["coreCustomTag"].as_str().unwrap_or("")))
-            || self.core_iface_input.read(cx).value().trim() != opt_str("interface-name")
-            || self.core_fp_input.read(cx).value().trim() != opt_str("global-client-fingerprint")
-            || self.core_bind_addr_input.read(cx).value().trim() != opt_str("bind-address")
-            || self.core_http_port_input.read(cx).value().trim() != opt_u64_s("port")
-            || self.core_socks_port_input.read(cx).value().trim() != opt_u64_s("socks-port")
-            || self.core_ka_idle_input.read(cx).value().trim() != opt_u64_s("keep-alive-idle")
-            || self.core_ka_interval_input.read(cx).value().trim()
-                != opt_u64_s("keep-alive-interval")
     }
 
     fn save_mihomo_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -290,8 +250,7 @@ impl SettingsPageView {
         });
         self.state.update(cx, |s, cx| {
             let active_ch = normalized_core_channel(&s.settings);
-            let prev_kernel = s.settings["kernel"].clone();
-            let cur_k = &prev_kernel;
+            let cur_k = &s.settings["kernel"];
             let runtime_changed = cur_k["mixedPort"].as_u64() != Some(mp as u64)
                 || cur_k["controllerPort"].as_u64() != Some(cp as u64)
                 || cur_k["controllerSecret"].as_str().unwrap_or("") != sec
@@ -317,34 +276,35 @@ impl SettingsPageView {
                 kernel_patch.insert("coreCustomAssetPrefix".into(), json!(custom_prefix));
                 kernel_patch.insert("coreCustomTag".into(), json!(custom_tag));
             }
-            // Optimistically update in-memory settings so is_mihomo_dirty() clears immediately.
-            if let Some(k_obj) = s.settings["kernel"].as_object_mut() {
-                for (k, v) in &kernel_patch {
-                    k_obj.insert(k.clone(), v.clone());
-                }
-            }
-            cx.notify();
-            let patch = json!({ "kernel": Value::Object(kernel_patch) });
-            s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
-                if !saved {
-                    s.settings["kernel"] = prev_kernel;
-                    s.settings_snapshot_gen = s.settings_snapshot_gen.wrapping_add(1);
-                    return;
-                }
-                if source_changed {
-                    s.invalidate_core_update_check();
-                }
-                if runtime_changed {
-                    s.reload_core_if_running(cx);
-                }
-                if !runtime_changed || s.core_status != CoreState::Running {
-                    s.push_toast(
-                        cx.t("networksettings", "changesSaved"),
-                        ToastKind::Success,
-                        cx,
-                    );
-                }
-            });
+            let patch = json!({ "kernel": Value::Object(kernel_patch.clone()) });
+            apply_optimistic_settings_patch(
+                s,
+                patch,
+                cx,
+                move |settings| {
+                    // Optimistically update in-memory settings so is_mihomo_dirty() clears immediately.
+                    if let Some(k_obj) = settings["kernel"].as_object_mut() {
+                        for (k, v) in kernel_patch {
+                            k_obj.insert(k, v);
+                        }
+                    }
+                },
+                move |s, cx| {
+                    if source_changed {
+                        s.invalidate_core_update_check();
+                    }
+                    if runtime_changed {
+                        s.reload_core_if_running(cx);
+                    }
+                    if !runtime_changed || s.core_status != CoreState::Running {
+                        s.push_toast(
+                            cx.t("networksettings", "changesSaved"),
+                            ToastKind::Success,
+                            cx,
+                        );
+                    }
+                },
+            );
         });
     }
 

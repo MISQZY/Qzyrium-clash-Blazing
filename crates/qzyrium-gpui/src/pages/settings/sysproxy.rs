@@ -1,34 +1,22 @@
 use super::{
-    SettingsPageView, persist_proxy_settings, subpage_footer_bar, subpage_header_with_reset,
-    subpage_shell,
+    SettingsPageView, apply_optimistic_settings_patch, persist_proxy_settings, subpage_footer_bar,
+    subpage_header_with_reset, subpage_shell,
 };
 use crate::components::form::{
-    join_json_string_list, multiline_field, parse_string_list, setting_input_row, setting_row,
-    settings_select, warning_banner,
+    multiline_field, parse_string_list, setting_input_row, setting_row, settings_select,
+    warning_banner,
 };
 use crate::components::{page_spacing, render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
 use crate::state::{NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder as _,
+    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder as _,
 };
 use serde_json::json;
 
 impl SettingsPageView {
-    pub fn is_sysproxy_dirty(&self, cx: &App) -> bool {
-        let s = self.state.read(cx);
-        let sp_mode = s.settings["sysProxy"]["mode"].as_str().unwrap_or("manual");
-        let host = s.settings["sysProxy"]["host"].as_str().unwrap_or("127.0.0.1");
-        let saved_bypass = join_json_string_list(&s.settings["sysProxy"]["bypass"]);
-        let saved_pac = s.settings["sysProxy"]["pacScript"].as_str().unwrap_or("");
-        self.sp_host_input.read(cx).value().trim() != host
-            || parse_string_list(&self.sp_bypass_input.read(cx).value())
-                != parse_string_list(&saved_bypass)
-            || (sp_mode == "pac" && self.sp_pac_input.read(cx).value().as_str() != saved_pac)
-    }
-
     pub(super) fn render_sysproxy_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let appearance = window.appearance();
@@ -72,29 +60,25 @@ impl SettingsPageView {
                     this.sp_host_input
                         .update(cx, |i, cx| i.set_value(host.clone(), window, cx));
                     this.state.update(cx, |s, cx| {
-                        let prev_sp = s.settings["sysProxy"].clone();
-                        s.settings["sysProxy"]["host"] = json!(host);
-                        s.settings["sysProxy"]["bypass"] = json!(bypass);
-                        s.settings["sysProxy"]["pacScript"] = json!(pac);
-                        cx.notify();
-                        s.save_settings_patch_then(
-                            json!({
-                                "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
-                            }),
+                        let patch = json!({
+                            "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
+                        });
+                        apply_optimistic_settings_patch(
+                            s,
+                            patch,
                             cx,
-                            move |saved, s, cx| {
-                                if saved {
-                                    s.reapply_sys_proxy_if_active(cx);
-                                    s.push_toast(
-                                        cx.t("networksettings", "changesSaved"),
-                                        ToastKind::Success,
-                                        cx,
-                                    );
-                                } else {
-                                    s.settings["sysProxy"] = prev_sp;
-                                    s.settings_snapshot_gen =
-                                        s.settings_snapshot_gen.wrapping_add(1);
-                                }
+                            move |settings| {
+                                settings["sysProxy"]["host"] = json!(host);
+                                settings["sysProxy"]["bypass"] = json!(bypass);
+                                settings["sysProxy"]["pacScript"] = json!(pac);
+                            },
+                            |s, cx| {
+                                s.reapply_sys_proxy_if_active(cx);
+                                s.push_toast(
+                                    cx.t("networksettings", "changesSaved"),
+                                    ToastKind::Success,
+                                    cx,
+                                );
                             },
                         );
                     });

@@ -1,48 +1,46 @@
 use super::{
-    SettingsPageView, admin_elevation_banner, parse_u64_field, persist_capture_settings,
-    subpage_footer_bar, subpage_header_with_reset, subpage_shell,
+    SettingsPageView, admin_elevation_banner, apply_optimistic_settings_patch, parse_u64_field,
+    persist_capture_settings, subpage_footer_bar, subpage_header_with_reset, subpage_shell,
 };
 use crate::components::form::{
-    join_json_string_list, multiline_field, parse_string_list, setting_input_row, setting_row,
-    settings_select, toggle_pill, warning_banner,
+    multiline_field, parse_string_list, setting_input_row, setting_row, settings_select,
+    toggle_pill, warning_banner,
 };
 use crate::components::{page_spacing, render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
-use crate::state::{NavTab, ToastKind};
+use crate::state::{AppState, NavTab, ToastKind};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder as _,
+    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder as _,
 };
 use serde_json::json;
 
-impl SettingsPageView {
-    pub fn is_tun_dirty(&self, cx: &App) -> bool {
-        let s = self.state.read(cx);
-        let saved_tun = &s.settings["kernel"]["tun"];
-        let topts = &saved_tun["options"];
-        let saved_hijack = if saved_tun["dnsHijack"].is_array() {
-            join_json_string_list(&saved_tun["dnsHijack"])
-        } else {
-            "any:53\ntcp://any:53".into()
-        };
-        self.tun_mtu_input.read(cx).value().trim()
-            != saved_tun["mtu"].as_u64().unwrap_or(9000).to_string()
-            || parse_string_list(&self.tun_hijack_input.read(cx).value())
-                != parse_string_list(&saved_hijack)
-            || self.tun_device_input.read(cx).value().trim()
-                != topts["device"].as_str().unwrap_or("")
-            || self.tun_udp_timeout_input.read(cx).value().trim()
-                != topts["udp-timeout"]
-                    .as_u64()
-                    .map(|v| v.to_string())
-                    .unwrap_or_default()
-            || parse_string_list(&self.tun_route_addr_input.read(cx).value())
-                != parse_string_list(&join_json_string_list(&topts["route-address"]))
-            || parse_string_list(&self.tun_route_excl_input.read(cx).value())
-                != parse_string_list(&join_json_string_list(&topts["route-exclude-address"]))
-    }
+fn toggle_tun_option(
+    s: &mut AppState,
+    key: &'static str,
+    default: bool,
+    cx: &mut Context<AppState>,
+) {
+    let mut opts = s.settings["kernel"]["tun"]["options"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let next = !opts.get(key).and_then(|v| v.as_bool()).unwrap_or(default);
+    opts.insert(key.into(), json!(next));
+    let next_opts = serde_json::Value::Object(opts.clone());
+    apply_optimistic_settings_patch(
+        s,
+        json!({ "kernel": { "tun": { "options": opts } } }),
+        cx,
+        move |settings| {
+            settings["kernel"]["tun"]["options"] = next_opts;
+        },
+        |s, cx| s.reload_core_if_running(cx),
+    );
+}
 
+impl SettingsPageView {
     pub(super) fn render_tun_subpage(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let appearance = window.appearance();
@@ -155,24 +153,20 @@ impl SettingsPageView {
                         )
                     });
                     this.state.update(cx, |s, cx| {
-                        let prev_tun = s.settings["kernel"]["tun"].clone();
-                        s.settings["kernel"]["tun"]["mtu"] = json!(mtu);
-                        s.settings["kernel"]["tun"]["dnsHijack"] = json!(hijack);
-                        s.settings["kernel"]["tun"]["options"] =
-                            serde_json::Value::Object(opts.clone());
-                        cx.notify();
-                        s.save_settings_patch_then(
-                            json!({ "kernel": { "tun": { "mtu": mtu, "dnsHijack": hijack, "options": opts } } }),
+                        let patch = json!({
+                            "kernel": { "tun": { "mtu": mtu, "dnsHijack": hijack, "options": opts } }
+                        });
+                        apply_optimistic_settings_patch(
+                            s,
+                            patch,
                             cx,
-                            move |saved, s, cx| {
-                                if saved {
-                                    s.reload_after_save(true, cx);
-                                } else {
-                                    s.settings["kernel"]["tun"] = prev_tun;
-                                    s.settings_snapshot_gen =
-                                        s.settings_snapshot_gen.wrapping_add(1);
-                                }
+                            move |settings| {
+                                settings["kernel"]["tun"]["mtu"] = json!(mtu);
+                                settings["kernel"]["tun"]["dnsHijack"] = json!(hijack);
+                                settings["kernel"]["tun"]["options"] =
+                                    serde_json::Value::Object(opts);
                             },
+                            |s, cx| s.reload_after_save(true, cx),
                         );
                     });
                 }),
@@ -253,94 +247,13 @@ impl SettingsPageView {
                         |box_body| {
                             box_body
                                 .child(setting_row(&p, cx.t("networksettings", "tunAutoDetectInterface"), String::new(), toggle_pill(&p, "tun-opt-ad", tun_auto_detect, move |cx| {
-                                    st_ad.update(cx, |s, cx| {
-                                        let prev_opts = s.settings["kernel"]["tun"]["options"].clone();
-                                        let mut opts = prev_opts
-                                            .as_object()
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        let next = !opts
-                                            .get("auto-detect-interface")
-                                            .and_then(|v| v.as_bool())
-                                            .unwrap_or(true);
-                                        opts.insert("auto-detect-interface".into(), json!(next));
-                                        s.settings["kernel"]["tun"]["options"] =
-                                            serde_json::Value::Object(opts.clone());
-                                        cx.notify();
-                                        s.save_settings_patch_then(
-                                            json!({ "kernel": { "tun": { "options": opts } } }),
-                                            cx,
-                                            move |saved, s, cx| {
-                                                if saved {
-                                                    s.reload_core_if_running(cx);
-                                                } else {
-                                                    s.settings["kernel"]["tun"]["options"] = prev_opts;
-                                                    s.settings_snapshot_gen =
-                                                        s.settings_snapshot_gen.wrapping_add(1);
-                                                }
-                                            },
-                                        );
-                                    });
+                                    st_ad.update(cx, |s, cx| toggle_tun_option(s, "auto-detect-interface", true, cx));
                                 })))
                                 .child(setting_row(&p, cx.t("networksettings", "tunEndpointIndependentNat"), String::new(), toggle_pill(&p, "tun-opt-eim", tun_eim, move |cx| {
-                                    st_eim.update(cx, |s, cx| {
-                                        let prev_opts = s.settings["kernel"]["tun"]["options"].clone();
-                                        let mut opts = prev_opts
-                                            .as_object()
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        let next = !opts
-                                            .get("endpoint-independent-nat")
-                                            .and_then(|v| v.as_bool())
-                                            .unwrap_or(false);
-                                        opts.insert("endpoint-independent-nat".into(), json!(next));
-                                        s.settings["kernel"]["tun"]["options"] =
-                                            serde_json::Value::Object(opts.clone());
-                                        cx.notify();
-                                        s.save_settings_patch_then(
-                                            json!({ "kernel": { "tun": { "options": opts } } }),
-                                            cx,
-                                            move |saved, s, cx| {
-                                                if saved {
-                                                    s.reload_core_if_running(cx);
-                                                } else {
-                                                    s.settings["kernel"]["tun"]["options"] = prev_opts;
-                                                    s.settings_snapshot_gen =
-                                                        s.settings_snapshot_gen.wrapping_add(1);
-                                                }
-                                            },
-                                        );
-                                    });
+                                    st_eim.update(cx, |s, cx| toggle_tun_option(s, "endpoint-independent-nat", false, cx));
                                 })))
                                 .child(setting_row(&p, cx.t("networksettings", "tunDisableIcmpForwarding"), String::new(), toggle_pill(&p, "tun-opt-icmp", tun_no_icmp, move |cx| {
-                                    st_icmp.update(cx, |s, cx| {
-                                        let prev_opts = s.settings["kernel"]["tun"]["options"].clone();
-                                        let mut opts = prev_opts
-                                            .as_object()
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        let next = !opts
-                                            .get("disable-icmp-forwarding")
-                                            .and_then(|v| v.as_bool())
-                                            .unwrap_or(false);
-                                        opts.insert("disable-icmp-forwarding".into(), json!(next));
-                                        s.settings["kernel"]["tun"]["options"] =
-                                            serde_json::Value::Object(opts.clone());
-                                        cx.notify();
-                                        s.save_settings_patch_then(
-                                            json!({ "kernel": { "tun": { "options": opts } } }),
-                                            cx,
-                                            move |saved, s, cx| {
-                                                if saved {
-                                                    s.reload_core_if_running(cx);
-                                                } else {
-                                                    s.settings["kernel"]["tun"]["options"] = prev_opts;
-                                                    s.settings_snapshot_gen =
-                                                        s.settings_snapshot_gen.wrapping_add(1);
-                                                }
-                                            },
-                                        );
-                                    });
+                                    st_icmp.update(cx, |s, cx| toggle_tun_option(s, "disable-icmp-forwarding", false, cx));
                                 })))
                                 .child(setting_input_row(&p, cx.t("networksettings", "tunDevice"), String::new(), &self.tun_device_input, 220.0))
                                 .child(setting_input_row(&p, cx.t("networksettings", "tunUdpTimeout"), String::new(), &self.tun_udp_timeout_input, 220.0))
