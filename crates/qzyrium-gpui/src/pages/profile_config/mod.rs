@@ -376,7 +376,7 @@ impl Render for ProfileConfigPageView {
                     st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
                 },
             ))
-            // Scrollable section body with visual scrollbar and large-screen centered max-width
+            // Scrollable section body with visual scrollbar
             .child(
                 div()
                     .id("pc-scroll")
@@ -387,12 +387,10 @@ impl Render for ProfileConfigPageView {
                     .flex()
                     .flex_col()
                     .gap(px(16.0))
-                    .when_some(crate::components::page_content_max_width(window), |c, mw| {
-                        c.w_full().max_w(mw).mx_auto()
-                    })
                     // Override toggle banner (allows enabling OR disabling section override)
                     .child(
                         div()
+                            .w_full()
                             .flex_shrink_0()
                             .p(px(14.0))
                             .rounded(px(10.0))
@@ -471,8 +469,6 @@ impl Render for ProfileConfigPageView {
                 let bar = div()
                     .relative()
                     .w_full()
-                    .max_w(px(896.0))
-                    .mx_auto()
                     .min_h(px(52.0))
                     .flex_shrink_0()
                     .px(px(24.))

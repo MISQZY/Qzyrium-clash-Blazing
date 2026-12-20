@@ -795,18 +795,6 @@ pub fn page_spacing(window: &Window) -> (Pixels, Pixels) {
     }
 }
 
-/// Adaptive centered max-width for spacious form/card pages on ultra-wide screens.
-pub fn page_content_max_width(window: &Window) -> Option<Pixels> {
-    let w = window.viewport_size().width;
-    if w >= px(1800.) {
-        Some(px(1440.))
-    } else if w >= px(1440.) {
-        Some(px(1240.))
-    } else {
-        None
-    }
-}
-
 pub fn page_heading(label: impl Into<SharedString>, p: &QzyriumPalette) -> impl IntoElement {
     let label = label.into();
     let heading = div()

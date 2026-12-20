@@ -229,16 +229,14 @@ pub(super) fn subpage_shell(
     let (pad, _gap) = page_spacing(window);
     let body = div()
         .id(scroll_id)
+        .w_full()
         .flex_1()
         .min_h(px(0.0))
         .p(pad)
         .pr(pad + px(6.0))
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .when_some(crate::components::page_content_max_width(window), |el, mw| {
-            el.w_full().max_w(mw).mx_auto()
-        });
+        .gap(px(12.0));
     div()
         .size_full()
         .flex()

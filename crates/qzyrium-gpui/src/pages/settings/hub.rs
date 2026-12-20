@@ -168,9 +168,6 @@ impl SettingsPageView {
                     .child(
                         div()
                             .w_full()
-                            .when_some(crate::components::page_content_max_width(window), |el, mw| {
-                                el.max_w(mw).mx_auto()
-                            })
                             .flex()
                             .flex_col()
                             .gap(px(10.0))
