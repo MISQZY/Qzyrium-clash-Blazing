@@ -5,7 +5,7 @@ use crate::components::dialog::{
 };
 use crate::components::form::{checkbox_chip, disclosure_toggle, field_block, mode_card};
 use crate::components::{info_tooltip_icon, modal_backdrop, stable_label};
-use crate::components::toolbar::segmented_tabs;
+use crate::components::toolbar::segmented_tabs_full;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
@@ -80,7 +80,7 @@ impl ProfilesPageView {
                     }),
                 ))
                 // Remote vs Local tabs
-                .child(segmented_tabs(
+                .child(segmented_tabs_full(
                     &p,
                     [
                         mode_card(
@@ -226,43 +226,38 @@ impl ProfilesPageView {
                             .child(msg),
                     )
                 })
-                .child(
-                    dialog_footer(
-                        Some(
-                            dialog_cancel_btn(
-                                &p,
-                                "add-prof-cancel",
-                                cx.t("profiles", "cancel"),
-                                st_cancel,
-                            )
-                            .into_any_element(),
-                        ),
-                        [dialog_action_btn_el(
+                .child(dialog_footer(
+                    Some(
+                        dialog_cancel_btn(
                             &p,
-                            "add-prof-submit",
-                            stable_label(
-                                if submitting {
-                                    cx.t("profiles", "downloading")
-                                } else {
-                                    cx.t("profiles", "saveSubscription")
-                                },
-                                [
-                                    cx.t("profiles", "saveSubscription"),
-                                    cx.t("profiles", "downloading"),
-                                ],
-                            ),
-                            DialogBtnTone::Primary,
-                            cx.listener(|this, _, _, cx| {
-                                this.submit_add_profile(cx);
-                            }),
+                            "add-prof-cancel",
+                            cx.t("profiles", "cancel"),
+                            st_cancel,
                         )
-                        .when(submitting, |b| b.opacity(0.6))
-                        .into_any_element()],
+                        .into_any_element(),
+                    ),
+                    [dialog_action_btn_el(
+                        &p,
+                        "add-prof-submit",
+                        stable_label(
+                            if submitting {
+                                cx.t("profiles", "downloading")
+                            } else {
+                                cx.t("profiles", "saveSubscription")
+                            },
+                            [
+                                cx.t("profiles", "saveSubscription"),
+                                cx.t("profiles", "downloading"),
+                            ],
+                        ),
+                        DialogBtnTone::Primary,
+                        cx.listener(|this, _, _, cx| {
+                            this.submit_add_profile(cx);
+                        }),
                     )
-                    .pt(px(12.0))
-                    .border_t_1()
-                    .border_color(p.border.opacity(0.45)),
-                ),
+                    .when(submitting, |b| b.opacity(0.6))
+                    .into_any_element()],
+                )),
         )
     }
 }

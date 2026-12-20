@@ -165,12 +165,7 @@ pub fn render_sysproxy_tun_warning_dialog(
                     },
                 )),
             )
-            .child(
-                dialog_footer(footer_left, footer_right)
-                    .pt(px(12.0))
-                    .border_t_1()
-                    .border_color(p.border.opacity(0.45)),
-            ),
+            .child(dialog_footer(footer_left, footer_right)),
     )
     .into_any_element()
 }

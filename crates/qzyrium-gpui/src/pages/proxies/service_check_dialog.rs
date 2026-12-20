@@ -5,7 +5,7 @@ use crate::components::dialog::{
     dialog_cancel_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
 };
 use crate::components::form::mode_card;
-use crate::components::toolbar::segmented_tabs;
+use crate::components::toolbar::segmented_tabs_full;
 use crate::components::{
     BadgeTone, app_tooltip, badge_pill, copy_with_toast, lucide_icon, modal_backdrop,
     reduced_motion, render_emoji_text, rotating_icon,
@@ -77,7 +77,7 @@ pub(super) fn render_service_check_dialog(
                 }),
             ))
             // 2 Tabs: GeoCheck vs Custom Endpoints
-            .child(segmented_tabs(
+            .child(segmented_tabs_full(
                 &p,
                 [
                     mode_card(
@@ -271,8 +271,7 @@ pub(super) fn render_service_check_dialog(
                                         div()
                                             .w_full()
                                             .min_w(px(0.0))
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
+                                            .truncate()
                                             .text_xs()
                                             .font_semibold()
                                             .text_color(p.foreground)
@@ -288,8 +287,7 @@ pub(super) fn render_service_check_dialog(
                                                 .id(SharedString::from(format!("svc-detail-{idx}")))
                                                 .w_full()
                                                 .min_w(px(0.0))
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
+                                                .truncate()
                                                 .text_size(px(10.5))
                                                 .font_family(crate::theme::mono_font(cx))
                                                 .text_color(p.muted_foreground)
@@ -368,9 +366,6 @@ pub(super) fn render_service_check_dialog(
                     [dialog_cancel_btn(&p, "svc-done-btn", close_lbl, state_entity.clone())
                         .into_any_element()],
                 )
-                .pt(px(10.0))
-                .border_t_1()
-                .border_color(p.border.opacity(0.45))
             }),
     )
 }

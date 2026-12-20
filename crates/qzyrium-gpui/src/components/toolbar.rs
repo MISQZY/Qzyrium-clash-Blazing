@@ -212,3 +212,11 @@ pub fn segmented_tabs(
         .border_color(p.border)
         .children(items)
 }
+
+/// Full-width segmented-tab strip container for modals.
+pub fn segmented_tabs_full(
+    p: &QzyriumPalette,
+    items: impl IntoIterator<Item = AnyElement>,
+) -> Div {
+    segmented_tabs(p, items).w_full()
+}
