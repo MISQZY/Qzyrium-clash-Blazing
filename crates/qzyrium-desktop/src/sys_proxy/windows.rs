@@ -3,22 +3,59 @@ use super::{
     Recovery,
 };
 use anyhow::Result;
+use qzyrium_service::security::{current_user_sid_string, is_valid_sid_string, OwnedSecurityDescriptor};
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 use winreg::enums::*;
 use winreg::RegKey;
+
+/// Build an SDDL granting full mutex access to SYSTEM, Administrators, and the current user SID
+/// (falling back to Interactive Users if the user SID is unavailable) so both elevated and
+/// standard-privilege instances of the same user can coordinate `Local\QzyriumSysProxyLock`.
+fn sys_proxy_mutex_sddl(user_sid: Option<&str>) -> String {
+    match user_sid.filter(|s| is_valid_sid_string(s)) {
+        Some(sid) => format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})"),
+        None => "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)".to_string(),
+    }
+}
+
+fn sys_proxy_mutex_security_descriptor() -> Option<OwnedSecurityDescriptor> {
+    let sid = current_user_sid_string().ok();
+    let sddl = sys_proxy_mutex_sddl(sid.as_deref());
+    match OwnedSecurityDescriptor::from_sddl(&sddl) {
+        Ok(sd) => Some(sd),
+        Err(e) => {
+            warn!("Failed to build SysProxy mutex security descriptor: {}", e);
+            None
+        }
+    }
+}
 
 struct SysProxyMutexGuard(windows::Win32::Foundation::HANDLE);
 
 impl SysProxyMutexGuard {
     fn acquire() -> Option<Self> {
         use windows::core::w;
+        Self::acquire_named(w!("Local\\QzyriumSysProxyLock"))
+    }
+
+    fn acquire_named(name: windows::core::PCWSTR) -> Option<Self> {
         use windows::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+        use windows::Win32::Security::SECURITY_ATTRIBUTES;
         use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+
+        let sd = sys_proxy_mutex_security_descriptor();
+        let sa = sd.as_ref().map(OwnedSecurityDescriptor::security_attributes);
+        let sa_ptr = sa.as_ref().map(|s| s as *const SECURITY_ATTRIBUTES);
+
+        // Keep `sd` alive across `CreateMutexW`, then drop it immediately to call `LocalFree`.
+        let created = unsafe { CreateMutexW(sa_ptr, false, name) };
+        drop(sd);
+
+        let Ok(h) = created else {
+            return None;
+        };
         unsafe {
-            let Ok(h) = CreateMutexW(None, false, w!("Local\\QzyriumSysProxyLock")) else {
-                return None;
-            };
             let wait = WaitForSingleObject(h, 5000);
             if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
                 Some(Self(h))
@@ -194,4 +231,57 @@ fn flush_dns_async() {
             warn!("DNS flush skipped: {}", e);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sys_proxy_mutex_sddl_formats_valid_sid_and_falls_back() {
+        assert_eq!(
+            sys_proxy_mutex_sddl(Some("S-1-5-21-3623811015-3361044348-30300820-1013")),
+            "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;S-1-5-21-3623811015-3361044348-30300820-1013)"
+        );
+        assert_eq!(
+            sys_proxy_mutex_sddl(None),
+            "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)"
+        );
+        assert_eq!(
+            sys_proxy_mutex_sddl(Some("S-1-1-0")),
+            "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)"
+        );
+        assert_eq!(
+            sys_proxy_mutex_sddl(Some("bad)(inject")),
+            "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;IU)"
+        );
+    }
+
+    #[test]
+    fn sys_proxy_mutex_security_descriptor_and_create_mutex_succeed() {
+        let fallback_sd = OwnedSecurityDescriptor::from_sddl(&sys_proxy_mutex_sddl(None))
+            .expect("fallback SDDL must parse into a valid security descriptor");
+        assert!(!fallback_sd.as_raw().0.is_null());
+
+        let current_sd = sys_proxy_mutex_security_descriptor()
+            .expect("current-user SysProxy mutex security descriptor must build");
+        assert!(!current_sd.as_raw().0.is_null());
+
+        let test_name = windows::core::HSTRING::from(format!(
+            "Local\\QzyriumSysProxyLockTest{}",
+            std::process::id()
+        ));
+        let name = windows::core::PCWSTR(test_name.as_ptr());
+
+        let guard = SysProxyMutexGuard::acquire_named(name)
+            .expect("CreateMutexW with explicit DACL must succeed");
+        let reentrant = SysProxyMutexGuard::acquire_named(name)
+            .expect("re-opening SysProxy mutex must succeed");
+        drop(reentrant);
+        drop(guard);
+
+        let guard_again = SysProxyMutexGuard::acquire_named(name)
+            .expect("re-acquiring released SysProxy mutex must succeed");
+        drop(guard_again);
+    }
 }
