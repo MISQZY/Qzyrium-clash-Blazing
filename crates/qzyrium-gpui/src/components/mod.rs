@@ -14,9 +14,9 @@ pub mod tour;
 use crate::theme::QzyriumPalette;
 use gpui::{
     AnyElement, AnyView, App, Bounds, BoxShadow, ClipboardItem, Corners, Div, ElementId, Entity,
-    Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, Pixels,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div,
-    img, point,
+    Hsla, InteractiveElement, IntoElement, LineCap, LineJoin, ObjectFit, ParentElement,
+    PathBuilder, PathStyle, Pixels, SharedString, Stateful, StatefulInteractiveElement,
+    StrokeOptions, Styled, StyledImage, Window, canvas, div, img, point,
     prelude::FluentBuilder as _, px, size, svg,
 };
 use gpui_component::StyledExt as _;
@@ -248,6 +248,19 @@ mod tests {
         assert_eq!(dialog_opacity(260. / 440., true), (1., 0.));
         assert_eq!(dialog_opacity(1., true), (0., 0.));
     }
+
+    #[test]
+    fn checkbox_stroke_points_draws_progressively() {
+        assert_eq!(checkbox_stroke_points(0.0), None);
+        let (a, b, c) = checkbox_stroke_points(0.17).expect("first leg");
+        assert_eq!(a, [0.25, 0.52]);
+        assert!((b[0] - 0.34).abs() < 1e-4 && (b[1] - 0.605).abs() < 1e-4);
+        assert_eq!(c, None);
+        let (a, b, c) = checkbox_stroke_points(1.0).expect("full mark");
+        assert_eq!(a, [0.25, 0.52]);
+        assert_eq!(b, [0.43, 0.69]);
+        assert_eq!(c, Some([0.76, 0.34]));
+    }
 }
 
 /// Render any Lucide SVG icon from `gpui-kit-assets` (`icons/<name>.svg`).
@@ -332,9 +345,37 @@ impl RenderOnce for SwitchVisual {
     }
 }
 
-/// Theme-matched animated checkbox (`16×16px` rounded square with Lucide `check` glyph).
+/// Theme-matched animated checkbox (`16×16px` rounded square with rounded vector checkmark).
 pub fn render_checkbox_visual(checked: bool, p: &QzyriumPalette) -> impl IntoElement {
     render_checkbox_visual_sized(checked, 16.0, p)
+}
+
+type StrokePt = [f32; 2];
+type CheckboxStroke = (StrokePt, StrokePt, Option<StrokePt>);
+
+fn checkbox_stroke_points(draw: f32) -> Option<CheckboxStroke> {
+    if draw <= 0.01 {
+        return None;
+    }
+    let p0 = [0.25_f32, 0.52];
+    let p1 = [0.43_f32, 0.69];
+    let p2 = [0.76_f32, 0.34];
+    let split = 0.34_f32;
+    if draw <= split {
+        let u = (draw / split).clamp(0.0, 1.0);
+        Some((
+            p0,
+            [p0[0] + (p1[0] - p0[0]) * u, p0[1] + (p1[1] - p0[1]) * u],
+            None,
+        ))
+    } else {
+        let u = ((draw - split) / (1.0 - split)).clamp(0.0, 1.0);
+        Some((
+            p0,
+            p1,
+            Some([p1[0] + (p2[0] - p1[0]) * u, p1[1] + (p2[1] - p1[1]) * u]),
+        ))
+    }
 }
 
 /// Theme-matched animated checkbox with configurable square edge length in pixels.
@@ -382,8 +423,10 @@ impl RenderOnce for CheckboxVisual {
         if progress != target {
             window.request_animation_frame();
         }
-        let radius = if self.box_px <= 14.5 { 4.0 } else { 4.5 };
-        let icon_px = (self.box_px * 0.72).round();
+        let radius = if self.box_px <= 14.5 { 3.5 } else { 4.0 };
+        let draw = ((progress - 0.12) / 0.88).clamp(0.0, 1.0);
+        let alpha = (progress * 1.4).clamp(0.0, 1.0);
+        let check_color = self.check;
         div()
             .size(px(self.box_px))
             .rounded(px(radius))
@@ -399,11 +442,37 @@ impl RenderOnce for CheckboxVisual {
             .items_center()
             .justify_center()
             .when(progress > 0.05, |el| {
-                el.child(lucide_icon(
-                    "check",
-                    px(icon_px),
-                    self.check.opacity(progress),
-                ))
+                el.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds: Bounds<Pixels>, _, window, _| {
+                            let Some((a, b, c)) = checkbox_stroke_points(draw) else {
+                                return;
+                            };
+                            let ox: f32 = bounds.origin.x.into();
+                            let oy: f32 = bounds.origin.y.into();
+                            let s: f32 = bounds.size.width.min(bounds.size.height).into();
+                            let line_width = (s * 0.145).clamp(1.8, 2.3);
+                            let mut pb = PathBuilder::default().with_style(PathStyle::Stroke(
+                                StrokeOptions {
+                                    line_width,
+                                    line_cap: LineCap::Round,
+                                    line_join: LineJoin::Round,
+                                    ..Default::default()
+                                },
+                            ));
+                            pb.move_to(point(px(ox + s * a[0]), px(oy + s * a[1])));
+                            pb.line_to(point(px(ox + s * b[0]), px(oy + s * b[1])));
+                            if let Some(end) = c {
+                                pb.line_to(point(px(ox + s * end[0]), px(oy + s * end[1])));
+                            }
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, check_color.opacity(alpha));
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
             })
     }
 }
