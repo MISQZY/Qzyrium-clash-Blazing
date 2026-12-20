@@ -298,6 +298,130 @@ impl AppState {
         }
     }
 
+    pub fn request_toggle_kernel(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let starting = self.core_status != CoreState::Running;
+        let hide_warning = self.settings["general"]["hideSysProxyTunWarning"]
+            .as_bool()
+            .unwrap_or(false);
+        if starting && !self.tun_enabled && !hide_warning && self.active_profile().is_some() {
+            self.sysproxy_tun_warning_dont_show = false;
+            self.sysproxy_tun_warning_open = true;
+            self.closing_dialog = None;
+            cx.notify();
+            return;
+        }
+        self.toggle_kernel(cx);
+    }
+
+    fn persist_hide_sysproxy_tun_warning_if_checked(&mut self, cx: &mut Context<Self>) {
+        if self.sysproxy_tun_warning_dont_show {
+            self.settings["general"]["hideSysProxyTunWarning"] = json!(true);
+            self.save_settings_patch(
+                json!({ "general": { "hideSysProxyTunWarning": true } }),
+                cx,
+            );
+        }
+    }
+
+    pub fn continue_sysproxy_start(&mut self, cx: &mut Context<Self>) {
+        self.persist_hide_sysproxy_tun_warning_if_checked(cx);
+        self.sysproxy_tun_warning_open = false;
+        self.closing_dialog = None;
+        self.toggle_kernel(cx);
+    }
+
+    pub fn restart_as_admin_from_sysproxy_warning(&mut self, cx: &mut Context<Self>) {
+        self.persist_hide_sysproxy_tun_warning_if_checked(cx);
+        self.sysproxy_tun_warning_open = false;
+        self.closing_dialog = None;
+        self.restart_as_admin(cx);
+    }
+
+    fn on_core_started(&mut self, cx: &mut Context<Self>) {
+        self.core_status = CoreState::Running;
+        self.session_started_at = Some(std::time::Instant::now());
+        self.session_upload = 0;
+        self.session_download = 0;
+        self.traffic_accounting.reset();
+        self.refresh_running_core_state(cx);
+        if !self.app_update_check_succeeded
+            && self.settings["general"]["autoCheckUpdates"]
+                .as_bool()
+                .unwrap_or(true)
+        {
+            self.spawn_after(cx, std::time::Duration::from_secs(3), |s, cx| {
+                if !s.app_update_check_succeeded && !s.app_checking_update {
+                    s.check_for_app_updates(false, cx);
+                }
+            });
+        }
+    }
+
+    pub fn switch_to_tun_and_start(&mut self, cx: &mut Context<Self>) {
+        self.persist_hide_sysproxy_tun_warning_if_checked(cx);
+        self.sysproxy_tun_warning_open = false;
+        self.closing_dialog = None;
+        if self.busy {
+            return;
+        }
+        if !self.can_use_tun {
+            let title = cx.t("app", "adminPrivilegesRequired");
+            let body = cx.t("app", "tunStartRequiresAdmin");
+            self.push_rich_toast(Some(title), body, None, true, ToastKind::Warning, cx);
+            return;
+        }
+        let prev = (self.tun_enabled, self.sys_proxy_enabled);
+        self.core_restart_attempts = 0;
+        self.busy = true;
+        self.error = None;
+        self.core_status = CoreState::Starting;
+        cx.notify();
+
+        let write_tx = self.settings_write_tx.clone();
+        self.spawn_tokio(
+            cx,
+            move |services| async move {
+                let persisted = super::settings::write_settings_via_queue(
+                    &write_tx,
+                    json!({
+                        "kernel": { "tun": { "enable": true } },
+                        "sysProxy": { "enable": false }
+                    }),
+                )
+                .await?;
+                if let Err(err) = services.hooks.start_core().await {
+                    let _ = super::settings::write_settings_via_queue(
+                        &write_tx,
+                        json!({
+                            "kernel": { "tun": { "enable": prev.0 } },
+                            "sysProxy": { "enable": prev.1 }
+                        }),
+                    )
+                    .await;
+                    return Err(err);
+                }
+                Ok(persisted)
+            },
+            move |res, s, cx| {
+                s.busy = false;
+                match res {
+                    Ok((seq, val)) => {
+                        s.apply_persisted_settings(seq, val);
+                        s.tun_enabled = true;
+                        s.sys_proxy_enabled = false;
+                        s.on_core_started(cx);
+                    }
+                    Err(err) => s.handle_core_error(err, cx),
+                }
+                s.drain_pending_reload(cx);
+                cx.notify();
+            },
+        );
+    }
+
     pub fn toggle_kernel(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -359,23 +483,7 @@ impl AppState {
                                 s.sys_proxy_enabled = true;
                                 s.settings["sysProxy"]["enable"] = json!(true);
                             }
-                            s.core_status = CoreState::Running;
-                            s.session_started_at = Some(std::time::Instant::now());
-                            s.session_upload = 0;
-                            s.session_download = 0;
-                            s.traffic_accounting.reset();
-                            s.refresh_running_core_state(cx);
-                            if !s.app_update_check_succeeded
-                                && s.settings["general"]["autoCheckUpdates"]
-                                    .as_bool()
-                                    .unwrap_or(true)
-                            {
-                                s.spawn_after(cx, std::time::Duration::from_secs(3), |s, cx| {
-                                    if !s.app_update_check_succeeded && !s.app_checking_update {
-                                        s.check_for_app_updates(false, cx);
-                                    }
-                                });
-                            }
+                            s.on_core_started(cx);
                         } else {
                             s.core_status = CoreState::Stopped;
                             s.clear_session(cx);

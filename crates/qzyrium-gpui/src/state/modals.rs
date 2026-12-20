@@ -30,7 +30,7 @@ impl AppState {
         for &id in PAGE_DIALOG_IDS {
             self.finish_close(id);
         }
-        if !self.whats_new_open {
+        if !self.whats_new_open && !self.sysproxy_tun_warning_open {
             self.closing_dialog = None;
         }
     }
@@ -45,7 +45,7 @@ impl AppState {
             }
             self.finish_close(id);
         }
-        if !self.whats_new_open {
+        if !self.whats_new_open && !self.sysproxy_tun_warning_open {
             self.closing_dialog = None;
         }
     }
@@ -229,7 +229,13 @@ impl AppState {
     }
 
     fn active_dialog(&self) -> Option<&'static str> {
-        if self.whats_new_open { Some("whats-new-backdrop") } else { self.page_dialog() }
+        if self.whats_new_open {
+            Some("whats-new-backdrop")
+        } else if self.sysproxy_tun_warning_open {
+            Some("sysproxy-tun-warning-backdrop")
+        } else {
+            self.page_dialog()
+        }
     }
 
     pub fn close_active_modal(&mut self, cx: &mut Context<Self>) {
@@ -265,6 +271,7 @@ impl AppState {
     pub(super) fn finish_close(&mut self, id: &str) {
         match id {
             "whats-new-backdrop" => self.whats_new_open = false,
+            "sysproxy-tun-warning-backdrop" => self.sysproxy_tun_warning_open = false,
             "bg-crop-backdrop" => {
                 if let Some(session) = self.bg_crop_session.take() {
                     let _ = std::fs::remove_file(session.preview_path);

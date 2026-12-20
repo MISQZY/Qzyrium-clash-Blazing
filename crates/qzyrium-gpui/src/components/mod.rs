@@ -5,6 +5,7 @@ pub mod globe;
 pub mod power_button;
 pub mod process_icon;
 pub mod sidebar;
+pub mod sysproxy_tun_dialog;
 pub mod titlebar;
 pub mod toast;
 pub mod toolbar;

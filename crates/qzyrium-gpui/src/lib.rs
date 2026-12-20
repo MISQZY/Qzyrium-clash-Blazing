@@ -158,7 +158,11 @@ impl QzyriumRootView {
     }
     fn switch_tab_if_clear(&self, tab: NavTab, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            if !s.tour_open && !s.has_page_modal_open() && !s.whats_new_open {
+            if !s.tour_open
+                && !s.has_page_modal_open()
+                && !s.whats_new_open
+                && !s.sysproxy_tun_warning_open
+            {
                 s.set_tab(tab, cx);
             }
         });
@@ -176,7 +180,8 @@ impl Render for QzyriumRootView {
         }
         let s = self.state.read(cx);
         let page_modal_open = s.has_page_modal_open();
-        let closing = s.closing_dialog.is_some() && !s.whats_new_open;
+        let closing =
+            s.closing_dialog.is_some() && !s.whats_new_open && !s.sysproxy_tun_warning_open;
         let active_profile = s.active_profile().cloned();
         let active_logo_path = active_profile
             .as_ref()
@@ -193,6 +198,11 @@ impl Render for QzyriumRootView {
         let tour_el = components::tour::render_tour_overlay(self.state.clone(), window, cx);
         let whats_new_el =
             components::tour::render_whats_new_dialog(self.state.clone(), window, cx);
+        let sysproxy_tun_el = components::sysproxy_tun_dialog::render_sysproxy_tun_warning_dialog(
+            self.state.clone(),
+            window,
+            cx,
+        );
         let clipboard_el =
             components::tour::render_smart_clipboard_banner(self.state.clone(), window, cx);
 
@@ -482,6 +492,7 @@ impl Render for QzyriumRootView {
                     if !s.tour_open
                         && !s.has_page_modal_open()
                         && !s.whats_new_open
+                        && !s.sysproxy_tun_warning_open
                         && !s.sidebar_position.is_horizontal()
                     {
                         s.toggle_sidebar(cx);
@@ -490,7 +501,7 @@ impl Render for QzyriumRootView {
             }))
             .on_action(cx.listener(|this, _: &CloseModal, window, cx| {
                 let s = this.state.read(cx);
-                if !s.tour_open && !s.whats_new_open {
+                if !s.tour_open && !s.whats_new_open && !s.sysproxy_tun_warning_open {
                     if let ActivePage::Profiles(ref v) = this.active_page {
                         if v.update(cx, |v, cx| v.handle_escape_close(window, cx)) {
                             return;
@@ -501,7 +512,11 @@ impl Render for QzyriumRootView {
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 let s = this.state.read(cx);
-                if s.tour_open || s.has_page_modal_open() || s.whats_new_open {
+                if s.tour_open
+                    || s.has_page_modal_open()
+                    || s.whats_new_open
+                    || s.sysproxy_tun_warning_open
+                {
                     return;
                 }
                 match &this.active_page {
@@ -544,6 +559,7 @@ impl Render for QzyriumRootView {
             .child(toasts_el)
             .child(tour_el)
             .child(whats_new_el)
+            .child(sysproxy_tun_el)
     }
 }
 

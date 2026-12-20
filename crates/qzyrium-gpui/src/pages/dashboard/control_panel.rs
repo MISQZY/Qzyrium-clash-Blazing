@@ -170,7 +170,7 @@ pub(super) fn render_control_panel(
                     &p,
                     Some(tour_target_probe("connect", tour_open).into_any_element()),
                     move |_, cx| {
-                        toggle_entity.update(cx, |state, cx| state.toggle_kernel(cx));
+                        toggle_entity.update(cx, |state, cx| state.request_toggle_kernel(cx));
                     },
                 ))
                 // 24px normal-weight monospace duration; invisible when stopped (matches Electron)

@@ -84,5 +84,11 @@
   "trayModeDirect": "Direct",
   "trayProfiles": "Profiles",
   "trayProxies": "Proxies",
-  "trayQuit": "Quit"
+  "trayQuit": "Quit",
+  "sysProxyTunWarningTitle": "TUN mode is recommended",
+  "sysProxyTunWarningBodyAdmin": "You are starting the VPN in System Proxy mode, which only works with apps that respect system proxy settings. For full and reliable traffic capture across all apps, TUN mode is recommended. Restart the app as Administrator to use TUN mode.",
+  "sysProxyTunWarningBodyElevated": "You are starting the VPN in System Proxy mode, which only works with apps that respect system proxy settings. For full and reliable traffic capture across all apps, switching to TUN mode is recommended.",
+  "dontShowAgain": "Don't show again",
+  "continueWithSysProxy": "Continue with proxy",
+  "switchToTunAndConnect": "Switch to TUN & connect"
 }

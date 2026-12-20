@@ -252,3 +252,115 @@ fn icon_select_renders_builtin_custom_themes_and_unknown_fallback(cx: &mut TestA
         assert_eq!(vcx.read(|cx| root.read(cx).selected.clone()), selected_val);
     }
 }
+
+#[gpui::test]
+fn sysproxy_tun_warning_modal_flow(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_rt, sandbox_dir, services) = create_test_services();
+    cx.update(|app| {
+        init_gpui_headless(app, "ru", "dark", &[]);
+    });
+
+    let state = cx.new(|cx| {
+        let mut s = AppState::new(services.clone(), cx);
+        s.core_status = CoreState::Stopped;
+        s.tun_enabled = false;
+        s.sys_proxy_enabled = true;
+        s.settings = qzyrium_core::settings::default_app_config_json();
+        s.profiles_ui.items.push(qzyrium_core::ProfileItem {
+            id: "prof-1".to_string(),
+            name: "Test Profile".to_string(),
+            profile_type: "local".to_string(),
+            ..Default::default()
+        });
+        s.profiles_ui.active_id = Some("prof-1".to_string());
+        s
+    });
+
+    let wait_until = |cx: &mut TestAppContext, pred: &dyn Fn(&AppState) -> bool| {
+        for _ in 0..200 {
+            cx.run_until_parked();
+            if cx.read(|app| pred(state.read(app))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("timed out waiting for AppState condition");
+    };
+
+    // 1. Starting in sysproxy mode with active profile opens the warning modal.
+    cx.update(|app| {
+        state.update(app, |s, cx| s.request_toggle_kernel(cx));
+    });
+    assert!(cx.read(|app| state.read(app).sysproxy_tun_warning_open));
+    assert_eq!(cx.read(|app| state.read(app).core_status), CoreState::Stopped);
+
+    // 2. Continuing with "Don't show again" checked persists hideSysProxyTunWarning and starts core.
+    cx.update(|app| {
+        state.update(app, |s, cx| {
+            s.sysproxy_tun_warning_dont_show = true;
+            s.continue_sysproxy_start(cx);
+        });
+    });
+    wait_until(cx, &|s| !s.busy && s.core_status == CoreState::Running);
+    assert!(!cx.read(|app| state.read(app).sysproxy_tun_warning_open));
+    assert_eq!(
+        cx.read(|app| state.read(app).settings["general"]["hideSysProxyTunWarning"].as_bool()),
+        Some(true)
+    );
+    let persisted = _rt.block_on(services.settings.get_value());
+    assert_eq!(persisted["general"]["hideSysProxyTunWarning"].as_bool(), Some(true));
+
+    // 3. Stop core, then starting again skips the modal because hideSysProxyTunWarning is true.
+    cx.update(|app| {
+        state.update(app, |s, cx| s.toggle_kernel(cx));
+    });
+    wait_until(cx, &|s| !s.busy && s.core_status == CoreState::Stopped);
+
+    cx.update(|app| {
+        state.update(app, |s, cx| s.request_toggle_kernel(cx));
+    });
+    assert!(!cx.read(|app| state.read(app).sysproxy_tun_warning_open));
+    wait_until(cx, &|s| !s.busy && s.core_status == CoreState::Running);
+
+    // 4. Stop core, re-enable warning, verify TUN mode skips the modal.
+    cx.update(|app| {
+        state.update(app, |s, cx| s.toggle_kernel(cx));
+    });
+    wait_until(cx, &|s| !s.busy && s.core_status == CoreState::Stopped);
+
+    cx.update(|app| {
+        state.update(app, |s, cx| {
+            s.settings["general"]["hideSysProxyTunWarning"] = serde_json::json!(false);
+            s.tun_enabled = true;
+            s.sys_proxy_enabled = false;
+            s.can_use_tun = true;
+            s.request_toggle_kernel(cx);
+        });
+    });
+    assert!(!cx.read(|app| state.read(app).sysproxy_tun_warning_open));
+    wait_until(cx, &|s| !s.busy && s.core_status == CoreState::Running);
+
+    // 5. Stop core, reset to sysproxy mode, and verify switch_to_tun_and_start enables TUN and starts.
+    cx.update(|app| {
+        state.update(app, |s, cx| s.toggle_kernel(cx));
+    });
+    wait_until(cx, &|s| !s.busy && s.core_status == CoreState::Stopped);
+
+    cx.update(|app| {
+        state.update(app, |s, cx| {
+            s.tun_enabled = false;
+            s.sys_proxy_enabled = true;
+            s.can_use_tun = true;
+            s.sysproxy_tun_warning_open = true;
+            s.switch_to_tun_and_start(cx);
+        });
+    });
+    wait_until(cx, &|s| !s.busy && s.core_status == CoreState::Running);
+    assert!(cx.read(|app| {
+        let s = state.read(app);
+        !s.sysproxy_tun_warning_open && s.tun_enabled && !s.sys_proxy_enabled
+    }));
+
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+}

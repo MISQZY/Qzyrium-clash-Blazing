@@ -78,6 +78,7 @@ pub fn default_app_config_json() -> Value {
             "customLocalizations": [],
             "liteDashboard": false,
             "onlyVpnTraffic": true,
+            "hideSysProxyTunWarning": false,
             "silentStart": false,
             "autoCloseConnection": false,
             "connectionInterval": 2000,
