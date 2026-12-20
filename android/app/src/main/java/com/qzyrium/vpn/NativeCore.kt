@@ -26,12 +26,13 @@ import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
 import java.net.URI
 import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.security.SecureRandom
 import java.util.Locale
 import javax.crypto.Cipher
-import javax.crypto.SecretKeyFactory
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -216,8 +217,15 @@ class NativeCore {
 
         fun safeEncryptBackupJson(plaintextJson: String, password: String): Result<String> = runCatching {
             require(password.isNotEmpty()) { "Backup encryption password must not be empty" }
+            if (plaintextJson.toByteArray(Charsets.UTF_8).size > MAX_BACKUP_BYTES) {
+                error("Backup JSON exceeds 100 MiB size limit")
+            }
             if (isLoaded) {
-                val raw = encryptBackupJson(plaintextJson, password)
+                val raw = try {
+                    encryptBackupJson(plaintextJson, password)
+                } catch (_: UnsatisfiedLinkError) {
+                    null
+                }
                 if (!raw.isNullOrBlank()) {
                     val obj = json.parseToJsonElement(raw) as? JsonObject
                     if (obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true) {
@@ -234,9 +242,16 @@ class NativeCore {
         }
 
         fun safeDecryptBackupJson(rawJson: String, password: String): Result<String> = runCatching {
+            if (rawJson.toByteArray(Charsets.UTF_8).size > MAX_BACKUP_BYTES) {
+                error("Backup JSON exceeds 100 MiB size limit")
+            }
             if (password.isEmpty()) error("Encrypted backup requires a password")
             if (isLoaded) {
-                val raw = decryptBackupJson(rawJson, password)
+                val raw = try {
+                    decryptBackupJson(rawJson, password)
+                } catch (_: UnsatisfiedLinkError) {
+                    null
+                }
                 if (!raw.isNullOrBlank()) {
                     val obj = json.parseToJsonElement(raw) as? JsonObject
                     if (obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true) {
@@ -264,21 +279,78 @@ class NativeCore {
             val ciphertext: String,
         )
 
+        private const val MAX_BACKUP_BYTES = 100 * 1024 * 1024
         private const val BACKUP_ENC_FORMAT = "qzyrium-backup-encrypted"
         private const val BACKUP_ENC_AAD = "qzyrium-backup-encrypted:v1"
         private const val BACKUP_PBKDF2_ITERS = 600_000
 
+        /**
+         * Pure-JVM RFC 2898 / RFC 6070 PBKDF2-HMAC-SHA256 using `HmacSHA256` (available since API 1),
+         * avoiding `SecretKeyFactory("PBKDF2WithHmacSHA256")` which is missing on Android 7.0–7.1 (API 24–25)
+         * and matching Rust `ring::pbkdf2` UTF-8 password byte encoding.
+         */
+        internal fun pbkdf2HmacSha256(
+            passwordBytes: ByteArray,
+            salt: ByteArray,
+            iterations: Int,
+            keyLenBytes: Int = 32,
+        ): ByteArray {
+            require(iterations > 0) { "Invalid PBKDF2 iteration count in encrypted backup" }
+            require(keyLenBytes > 0) { "Invalid PBKDF2 key length" }
+            val mac = Mac.getInstance("HmacSHA256")
+            val keyMaterial = if (passwordBytes.isEmpty()) ByteArray(1) else passwordBytes
+            mac.init(SecretKeySpec(keyMaterial, "HmacSHA256"))
+            val hashLen = mac.macLength
+            val blockCount = (keyLenBytes + hashLen - 1) / hashLen
+            val derived = ByteArray(keyLenBytes)
+            val intBlock = ByteArray(4)
+            var offset = 0
+            for (blockIndex in 1..blockCount) {
+                intBlock[0] = ((blockIndex ushr 24) and 0xFF).toByte()
+                intBlock[1] = ((blockIndex ushr 16) and 0xFF).toByte()
+                intBlock[2] = ((blockIndex ushr 8) and 0xFF).toByte()
+                intBlock[3] = (blockIndex and 0xFF).toByte()
+                mac.update(salt)
+                mac.update(intBlock)
+                var u = mac.doFinal()
+                val t = u.copyOf()
+                try {
+                    for (iter in 2..iterations) {
+                        u = mac.doFinal(u)
+                        for (i in t.indices) {
+                            t[i] = (t[i].toInt() xor u[i].toInt()).toByte()
+                        }
+                    }
+                    val toCopy = minOf(hashLen, keyLenBytes - offset)
+                    System.arraycopy(t, 0, derived, offset, toCopy)
+                    offset += toCopy
+                } finally {
+                    u.fill(0)
+                    t.fill(0)
+                }
+            }
+            return derived
+        }
+
         private fun deriveAesKey(password: String, salt: ByteArray, iterations: Int): SecretKeySpec {
-            val spec = PBEKeySpec(password.toCharArray(), salt, iterations, 256)
-            return try {
-                val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-                SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+            val pwBytes = password.toByteArray(Charsets.UTF_8)
+            val keyBytes = try {
+                pbkdf2HmacSha256(pwBytes, salt, iterations, 32)
             } finally {
-                spec.clearPassword()
+                pwBytes.fill(0)
+            }
+            return try {
+                SecretKeySpec(keyBytes, "AES")
+            } finally {
+                keyBytes.fill(0)
             }
         }
 
         private fun encryptBackupJsonJvmFallback(plaintextJson: String, password: String): String {
+            val plaintextBytes = plaintextJson.toByteArray(Charsets.UTF_8)
+            if (plaintextBytes.size > MAX_BACKUP_BYTES) {
+                error("Backup JSON exceeds 100 MiB size limit")
+            }
             val rng = SecureRandom()
             val salt = ByteArray(16).also { rng.nextBytes(it) }
             val nonce = ByteArray(12).also { rng.nextBytes(it) }
@@ -286,7 +358,7 @@ class NativeCore {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce))
             cipher.updateAAD(BACKUP_ENC_AAD.toByteArray(Charsets.UTF_8))
-            val sealed = cipher.doFinal(plaintextJson.toByteArray(Charsets.UTF_8))
+            val sealed = cipher.doFinal(plaintextBytes)
             return json.encodeToString(
                 EncryptedBackupEnvelope(
                     format = BACKUP_ENC_FORMAT,
@@ -302,6 +374,9 @@ class NativeCore {
         }
 
         private fun decryptBackupJsonJvmFallback(rawJson: String, password: String): String {
+            if (rawJson.toByteArray(Charsets.UTF_8).size > MAX_BACKUP_BYTES) {
+                error("Backup JSON exceeds 100 MiB size limit")
+            }
             val env = runCatching { json.decodeFromString<EncryptedBackupEnvelope>(rawJson) }
                 .getOrElse { error("Invalid encrypted Qzyrium backup format") }
             if (env.format != BACKUP_ENC_FORMAT || env.version != 1) {
@@ -321,13 +396,20 @@ class NativeCore {
                 ?: error("Invalid nonce length in encrypted backup")
             val sealed = env.ciphertext.trim().decodeBase64()?.toByteArray()
                 ?: error("Invalid base64 ciphertext in encrypted backup")
+            if (sealed.size > MAX_BACKUP_BYTES) {
+                error("Encrypted backup payload exceeds 100 MiB size limit")
+            }
             val key = deriveAesKey(password, salt, env.iterations)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
             cipher.updateAAD(BACKUP_ENC_AAD.toByteArray(Charsets.UTF_8))
             val plain = runCatching { cipher.doFinal(sealed) }
                 .getOrElse { error("Incorrect backup password or corrupted encrypted backup") }
-            return plain.toString(Charsets.UTF_8)
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            return runCatching { decoder.decode(ByteBuffer.wrap(plain)).toString() }
+                .getOrElse { error("Decrypted backup is not valid UTF-8") }
         }
 
         fun safeConvertSubscription(raw: String): String {
@@ -914,10 +996,37 @@ class NativeCore {
                 // AppRepository backup / profile / subscription errors
                 trimmed == "Backup file exceeds 20 MiB limit" ->
                     "Файл резервной копии превышает лимит 20 МБ"
+                trimmed.contains("exceeds 100 MiB size limit") ->
+                    "Размер резервной копии превышает лимит 100 МБ"
+                trimmed == "Backup encryption password must not be empty" ->
+                    "Пароль шифрования резервной копии не может быть пустым"
                 trimmed == "Encrypted backup requires a password" ->
                     "Эта резервная копия зашифрована. Введите пароль перед восстановлением."
                 trimmed == "Incorrect backup password or corrupted encrypted backup" ->
                     "Неверный пароль резервной копии или файл повреждён."
+                trimmed == "Invalid encrypted Qzyrium backup format" ||
+                    trimmed.startsWith("Invalid encrypted Qzyrium backup format") ->
+                    "Некорректный формат зашифрованной резервной копии Qzyrium"
+                trimmed == "Unsupported encrypted backup format or version" ->
+                    "Неподдерживаемый формат или версия зашифрованной резервной копии"
+                trimmed == "Unsupported encrypted backup cipher or KDF" ->
+                    "Неподдерживаемый алгоритм шифрования или KDF в резервной копии"
+                trimmed.startsWith("Invalid PBKDF2 iteration count") ->
+                    "Некорректное число итераций PBKDF2 в зашифрованной резервной копии"
+                trimmed.startsWith("Invalid salt length") ||
+                    trimmed.startsWith("Invalid base64 salt") ->
+                    "Некорректная длина соли в зашифрованной резервной копии"
+                trimmed.startsWith("Invalid nonce length") ||
+                    trimmed.startsWith("Invalid base64 nonce") ->
+                    "Некорректная длина nonce в зашифрованной резервной копии"
+                trimmed.startsWith("Invalid base64 ciphertext") ->
+                    "Повреждённые зашифрованные данные в резервной копии"
+                trimmed.startsWith("Decrypted backup is not valid UTF-8") ->
+                    "Расшифрованная резервная копия содержит некорректные данные UTF-8"
+                trimmed == "Failed to encrypt backup payload" ->
+                    "Не удалось зашифровать резервную копию"
+                trimmed == "Invalid Qzyrium backup format" ->
+                    "Некорректный формат резервной копии Qzyrium"
                 trimmed == "No active profile configured" || trimmed == "No active profile selected" ->
                     "Активный профиль не выбран"
                 trimmed == "Only https:// subscription URLs are supported" ||

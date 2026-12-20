@@ -7,6 +7,7 @@ import com.qzyrium.vpn.data.ProfileItem
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.isHttpUrl
 import com.qzyrium.vpn.tv.TvWebImportServer
+import com.qzyrium.vpn.vpn.QzyriumAppWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -19,6 +20,7 @@ internal fun QzyriumViewModel.performSelectProfile(profileId: String) {
         val (activeId, profiles) = repository.setActiveProfile(profileId)
         invalidateProfileYamlCache(clearGlobeSignature = true)
         _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
+        QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
         reloadVpnOrRefreshOffline()
     }
 }
@@ -28,6 +30,7 @@ internal fun QzyriumViewModel.performDeleteProfile(profileId: String) {
         val wasActive = _uiState.value.activeProfile?.id == profileId
         val (activeId, profiles) = repository.deleteProfile(profileId)
         _uiState.update { it.copy(activeProfileId = activeId, profiles = profiles) }
+        QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
         reloadVpnOrRefreshOffline(
             shouldReloadWhenActive = wasActive,
             stopIfNoActiveProfile = true,
@@ -121,6 +124,7 @@ private fun QzyriumViewModel.runProfileImportOp(
                         toastMessage = successMsg(item),
                     )
                 }
+                QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
                 if (reloadActiveIfMatches) {
                     reloadVpnOrRefreshOffline(shouldReloadWhenActive = activeId == item.id)
                 } else if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) {
@@ -204,6 +208,7 @@ internal suspend fun QzyriumViewModel.performUpdateProfileChecked(
                 toastMessage = msg("Профиль обновлён", "Profile updated"),
             )
         }
+        QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
         null
     } else {
         val rawErr = result.exceptionOrNull()?.message

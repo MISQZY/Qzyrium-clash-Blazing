@@ -13,6 +13,7 @@ import com.qzyrium.vpn.core.NormalizedCropRect
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.ThemePreference
 import com.qzyrium.vpn.data.isActive
+import com.qzyrium.vpn.vpn.QzyriumAppWidgetProvider
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
@@ -273,6 +274,7 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String, password: Str
                     )
                 }
                 reloadVpnOrRefreshOffline(stopIfNoActiveProfile = true, activeProfileId = activeId)
+                QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
             }.onFailure { err ->
                 val isRu = _uiState.value.settings.language.startsWith("ru", ignoreCase = true)
                 val localized = err.message?.let { NativeCore.localizeCoreError(it, isRu) }

@@ -5,7 +5,10 @@
     <string name="vpn_status_connected">Подключено</string>
     <string name="vpn_status_connecting">Подключение…</string>
     <string name="vpn_status_disconnected">Отключено</string>
+    <string name="vpn_status_error">Ошибка подключения</string>
     <string name="action_connect">Подключить</string>
     <string name="action_disconnect">Отключить</string>
     <string name="widget_description">Статус VPN и быстрое подключение в одно касание</string>
+    <string name="widget_open_to_connect_title">Нажмите для подключения VPN</string>
+    <string name="widget_open_to_connect_body">Откройте Qzyrium Clash, чтобы завершить подключение</string>
 </resources>

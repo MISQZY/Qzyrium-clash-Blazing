@@ -649,6 +649,12 @@ internal fun SettingsResourcesBackupCard(
 ) {
     var backupPassword by remember { mutableStateOf("") }
     var showBackupPassword by remember { mutableStateOf(false) }
+    LaunchedEffect(expanded) {
+        if (!expanded) {
+            backupPassword = ""
+            showBackupPassword = false
+        }
+    }
     CollapsibleSettingsGroupCard(
         iconRes = R.drawable.ic_tabler_database,
         title = tr("Ресурсы и резервные копии", "Resources & Backup"),
@@ -706,6 +712,10 @@ internal fun SettingsResourcesBackupCard(
                 onValueChange = { backupPassword = it },
                 label = tr("Пароль шифрования копии (необязательно)", "Backup encryption password (optional)"),
                 placeholder = tr("Оставьте пустым для обычного JSON", "Leave empty for plain JSON"),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
                 visualTransformation = if (showBackupPassword) VisualTransformation.None else PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -715,14 +725,24 @@ internal fun SettingsResourcesBackupCard(
                     QzyriumFocusableChip(
                         label = tr("Экспорт бэкапа", "Export Backup"),
                         active = true,
-                        onClick = { onExportBackup(backupPassword) },
+                        onClick = {
+                            val pw = backupPassword
+                            backupPassword = ""
+                            showBackupPassword = false
+                            onExportBackup(pw)
+                        },
                     )
                 }
                 item(key = "backup-import") {
                     QzyriumFocusableChip(
                         label = tr("Восстановить", "Restore"),
                         active = false,
-                        onClick = { onImportBackup(backupPassword) },
+                        onClick = {
+                            val pw = backupPassword
+                            backupPassword = ""
+                            showBackupPassword = false
+                            onImportBackup(pw)
+                        },
                     )
                 }
                 if (backupPassword.isNotEmpty()) {

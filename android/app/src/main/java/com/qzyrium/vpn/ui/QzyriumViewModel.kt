@@ -46,6 +46,7 @@ import com.qzyrium.vpn.data.VpnServiceSnapshot
 import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.data.sanitizeLogLevel
 import com.qzyrium.vpn.tv.TvWebImportServer
+import com.qzyrium.vpn.vpn.QzyriumAppWidgetProvider
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.Dispatchers
@@ -201,6 +202,26 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     internal var lastGlobeResolveSignature: Int = 0
     @Volatile
     internal var initialUpdateCheckSucceeded: Boolean = false
+
+    @Volatile
+    internal var pendingBackupPassword: String? = null
+    @Volatile
+    internal var pendingBackupRequireEncryption: Boolean = false
+
+    fun prepareBackupExport(password: String) {
+        pendingBackupPassword = password.takeIf { it.isNotEmpty() }
+        pendingBackupRequireEncryption = password.isNotEmpty()
+    }
+
+    fun prepareBackupImport(password: String) {
+        pendingBackupPassword = password.takeIf { it.isNotEmpty() }
+        pendingBackupRequireEncryption = false
+    }
+
+    fun clearPendingBackup() {
+        pendingBackupPassword = null
+        pendingBackupRequireEncryption = false
+    }
 
     init {
         loadInitialData()
@@ -772,7 +793,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
     fun importCustomThemeJson(rawJson: String) = performImportCustomThemeJson(rawJson)
     fun deleteCustomTheme(id: String) = performDeleteCustomTheme(id)
     fun sampleThemeTemplateJson(): String = repository.sampleThemeTemplateJson()
-    fun setEnableTun(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(enableTun = enabled) }
+    fun setEnableTun(enabled: Boolean) {
+        updateSettings(reloadVpn = true) { it.copy(enableTun = enabled) }
+        QzyriumAppWidgetProvider.requestWidgetSync(getApplication())
+    }
     fun setIpv6(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(ipv6 = enabled) }
     fun setAllowLan(enabled: Boolean) = updateSettings(reloadVpn = true) { it.copy(allowLan = enabled) }
     fun setAutoConnectOnBoot(enabled: Boolean) = updateSettings { it.copy(autoConnectOnBoot = enabled) }
@@ -822,6 +846,7 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         proxySelectJobs.values.forEach { it.cancel() }
         proxySelectJobs.clear()
         VpnIpcClient.unbind(getApplication())
+        clearPendingBackup()
         tvServer?.stop()
         tvServer = null
         super.onCleared()

@@ -176,18 +176,22 @@ class QzyriumVpnService : VpnService() {
             }.getOrDefault(false)
             if (!sent) {
                 // Service wasn't running or background start was restricted; reset stale snapshot.
+                // Only update the `:vpn` process snapshot & widget when running inside `:vpn`,
+                // avoiding overwriting widget state with the main process's empty default snapshot.
                 VpnIpcClient.markDisconnectedLocally()
-                val cur = _snapshot.value
-                if (cur.state != VpnConnectionState.DISCONNECTED) {
-                    publishSnapshot(
-                        VpnServiceSnapshot(
-                            state = VpnConnectionState.DISCONNECTED,
-                            activeProfileName = cur.activeProfileName,
-                            mode = cur.mode,
-                        ),
-                    )
+                if (QzyriumAppWidgetProvider.isVpnProcess()) {
+                    val cur = _snapshot.value
+                    if (cur.state != VpnConnectionState.DISCONNECTED) {
+                        publishSnapshot(
+                            VpnServiceSnapshot(
+                                state = VpnConnectionState.DISCONNECTED,
+                                activeProfileName = cur.activeProfileName,
+                                mode = cur.mode,
+                            ),
+                        )
+                    }
+                    QzyriumTileService.requestTileSync(context.applicationContext)
                 }
-                QzyriumTileService.requestTileSync(context.applicationContext)
             }
         }
 

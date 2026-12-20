@@ -26,6 +26,7 @@ import com.qzyrium.vpn.data.isActive
 import com.qzyrium.vpn.ui.AdaptiveQzyriumShell
 import com.qzyrium.vpn.ui.QzyriumViewModel
 import com.qzyrium.vpn.ui.theme.QzyriumTheme
+import com.qzyrium.vpn.vpn.QzyriumAppWidgetProvider
 import com.qzyrium.vpn.vpn.QzyriumVpnService
 import com.qzyrium.vpn.vpn.VpnIpcClient
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_INTERNAL_AUTO_CONNECT_TOKEN = "com.qzyrium.vpn.INTERNAL_AUTO_CONNECT_TOKEN"
+        private const val STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION = "pending_backup_require_encryption"
         private const val MAX_BACKUP_IMPORT_BYTES = 20 * 1024 * 1024
         private const val MAX_THEME_IMPORT_BYTES = 256 * 1024
         private val pendingAutoConnectToken = AtomicReference<String?>(null)
@@ -56,6 +58,12 @@ class MainActivity : ComponentActivity() {
     private val viewModel: QzyriumViewModel by viewModels()
     private var pendingAutoConnectJob: Job? = null
     private var pendingEnableTunSwitch: Boolean = false
+    private var restoredPendingBackupRequireEncryption: Boolean = false
+
+    private fun clearPendingBackupState() {
+        restoredPendingBackupRequireEncryption = false
+        viewModel.clearPendingBackup()
+    }
 
     private fun localizedMsg(ru: String, en: String): String {
         val isRu = viewModel.uiState.value.settings.language.equals("ru", ignoreCase = true)
@@ -106,11 +114,15 @@ class MainActivity : ComponentActivity() {
     private fun registerJsonExportLauncher(
         successRu: String,
         successEn: String,
+        onCancel: () -> Unit = {},
         loadPayload: suspend () -> String,
     ) = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
-        if (uri == null) return@registerForActivityResult
+        if (uri == null) {
+            onCancel()
+            return@registerForActivityResult
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
                 val payload = loadPayload()
@@ -133,11 +145,15 @@ class MainActivity : ComponentActivity() {
         readErrEn: String,
         failErrRu: String,
         failErrEn: String,
+        onCancel: () -> Unit = {},
         onImport: (String) -> Unit,
     ) = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null) return@registerForActivityResult
+        if (uri == null) {
+            onCancel()
+            return@registerForActivityResult
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
                 val raw = FileIoUtils.readUriUtf8Bounded(
@@ -153,21 +169,30 @@ class MainActivity : ComponentActivity() {
                 ) ?: throw java.io.IOException(localizedMsg(readErrRu, readErrEn))
                 onImport(raw)
             }.onFailure { err ->
+                onCancel()
                 viewModel.showToast(err.message ?: localizedMsg(failErrRu, failErrEn))
             }
         }
     }
 
-    @Volatile
-    private var pendingBackupPassword: String = ""
-
     private val exportBackupLauncher = registerJsonExportLauncher(
         successRu = "Резервная копия экспортирована",
         successEn = "Backup exported",
+        onCancel = { clearPendingBackupState() },
         loadPayload = {
-            val pw = pendingBackupPassword
-            pendingBackupPassword = ""
-            viewModel.exportBackupJsonAsync(pw.ifEmpty { null })
+            val requireEncryption =
+                viewModel.pendingBackupRequireEncryption || restoredPendingBackupRequireEncryption
+            val pw = viewModel.pendingBackupPassword
+            clearPendingBackupState()
+            if (requireEncryption && pw.isNullOrEmpty()) {
+                throw IllegalStateException(
+                    localizedMsg(
+                        "Пароль шифрования был сброшен системой. Повторите экспорт зашифрованной копии.",
+                        "Backup encryption password was cleared by the system. Please retry encrypted export.",
+                    ),
+                )
+            }
+            viewModel.exportBackupJsonAsync(pw)
         },
     )
 
@@ -178,10 +203,11 @@ class MainActivity : ComponentActivity() {
         readErrEn = "Could not read selected file",
         failErrRu = "Ошибка импорта",
         failErrEn = "Import failed",
+        onCancel = { clearPendingBackupState() },
         onImport = {
-            val pw = pendingBackupPassword
-            pendingBackupPassword = ""
-            viewModel.importBackupJson(it, pw.ifEmpty { null })
+            val pw = viewModel.pendingBackupPassword
+            clearPendingBackupState()
+            viewModel.importBackupJson(it, pw)
         },
     )
 
@@ -209,8 +235,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun launchDocumentAction(action: () -> Unit) {
+    private fun launchDocumentAction(
+        onFailure: () -> Unit = {},
+        action: () -> Unit,
+    ) {
         runCatching(action).onFailure {
+            onFailure()
             viewModel.showToast(
                 localizedMsg(
                     "Файловый менеджер недоступен на этом устройстве",
@@ -279,6 +309,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        restoredPendingBackupRequireEncryption =
+            savedInstanceState?.getBoolean(STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION, false) ?: false
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
         if (savedInstanceState == null) {
@@ -299,17 +331,23 @@ class MainActivity : ComponentActivity() {
                     onToggleVpn = { toggleVpn(state.vpn.state) },
                     onSetTun = ::requestEnableTun,
                     onExportBackup = { password ->
-                        pendingBackupPassword = password
+                        viewModel.prepareBackupExport(password)
+                        restoredPendingBackupRequireEncryption = password.isNotEmpty()
                         val filename = if (password.isNotEmpty()) {
                             "qzyrium-android-backup-encrypted.json"
                         } else {
                             "qzyrium-android-backup.json"
                         }
-                        launchDocumentAction { exportBackupLauncher.launch(filename) }
+                        launchDocumentAction(onFailure = ::clearPendingBackupState) {
+                            exportBackupLauncher.launch(filename)
+                        }
                     },
                     onImportBackup = { password ->
-                        pendingBackupPassword = password
-                        launchDocumentAction { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
+                        viewModel.prepareBackupImport(password)
+                        restoredPendingBackupRequireEncryption = false
+                        launchDocumentAction(onFailure = ::clearPendingBackupState) {
+                            importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                        }
                     },
                     onImportThemeFile = {
                         launchDocumentAction { importThemeFileLauncher.launch(arrayOf("application/json", "*/*")) }
@@ -329,6 +367,14 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(
+            STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION,
+            viewModel.pendingBackupRequireEncryption || restoredPendingBackupRequireEncryption,
+        )
     }
 
     override fun onStart() {
@@ -356,6 +402,22 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_VIEW) {
             intent.dataString?.let { uri ->
                 viewModel.handleDeepLink(uri)
+            }
+        }
+        if (intent.action == QzyriumAppWidgetProvider.ACTION_WIDGET_CONNECT) {
+            intent.action = null
+            pendingAutoConnectJob?.cancel()
+            pendingAutoConnectJob = lifecycleScope.launch {
+                viewModel.uiState.first { it.initialDataLoaded }
+                val state = viewModel.uiState.value
+                if (state.activeProfile == null) {
+                    viewModel.selectDestination(NavDestination.PROFILES)
+                    viewModel.showToast(
+                        localizedMsg("Сначала добавьте профиль подписки", "Add a subscription profile first"),
+                    )
+                } else if (state.settings.enableTun) {
+                    prepareVpnPermissionIfNeeded(forTunSwitch = false)
+                }
             }
         }
         val incomingToken = intent.getStringExtra(EXTRA_INTERNAL_AUTO_CONNECT_TOKEN)

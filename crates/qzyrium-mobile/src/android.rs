@@ -186,11 +186,11 @@ mod jni_exports {
             opt fallback_proxy,
         ) => String bridge_check_app_update_ex;
         Java_com_qzyrium_vpn_NativeCore_encryptBackupJson(
-            opt plaintext_json,
+            req plaintext_json,
             opt password,
         ) => String bridge_encrypt_backup_json;
         Java_com_qzyrium_vpn_NativeCore_decryptBackupJson(
-            opt raw_json,
+            req raw_json,
             opt password,
         ) => String bridge_decrypt_backup_json;
     }

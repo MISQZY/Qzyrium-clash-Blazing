@@ -173,11 +173,11 @@ define_c_str_fns! {
         opt fallback_proxy,
     ) => String bridge_check_app_update_ex;
     qzyrium_encrypt_backup_json(
-        opt plaintext_json,
+        req plaintext_json,
         opt password,
     ) => String bridge_encrypt_backup_json;
     qzyrium_decrypt_backup_json(
-        opt raw_json,
+        req raw_json,
         opt password,
     ) => String bridge_decrypt_backup_json;
 }

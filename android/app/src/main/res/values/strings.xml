@@ -6,7 +6,10 @@
     <string name="vpn_status_connected">Connected</string>
     <string name="vpn_status_connecting">Connecting…</string>
     <string name="vpn_status_disconnected">Disconnected</string>
+    <string name="vpn_status_error">Connection Error</string>
     <string name="action_connect">Connect</string>
     <string name="action_disconnect">Disconnect</string>
     <string name="widget_description">Quick VPN status and one-tap connect/disconnect</string>
+    <string name="widget_open_to_connect_title">Tap to connect VPN</string>
+    <string name="widget_open_to_connect_body">Open Qzyrium Clash to finish connecting</string>
 </resources>

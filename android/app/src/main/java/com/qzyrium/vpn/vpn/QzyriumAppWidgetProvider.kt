@@ -1,5 +1,8 @@
 package com.qzyrium.vpn.vpn
 
+import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -8,16 +11,22 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
+import android.util.Log
 import android.widget.RemoteViews
+import androidx.core.app.NotificationCompat
 import com.qzyrium.vpn.MainActivity
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.TileAutoConnectActivity
 import com.qzyrium.vpn.data.AppRepository
+import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.isActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Home-screen VPN status & one-tap connect/disconnect AppWidget.
@@ -27,6 +36,20 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
 
     companion object {
         const val ACTION_WIDGET_TOGGLE = "com.qzyrium.vpn.action.WIDGET_TOGGLE"
+        const val ACTION_WIDGET_CONNECT = "com.qzyrium.vpn.action.WIDGET_CONNECT"
+        private const val VPN_CHANNEL_ID = "qzyrium_vpn_status"
+        private const val WIDGET_FALLBACK_NOTIFICATION_ID = 1043
+
+        internal fun isVpnProcess(): Boolean {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return Application.getProcessName()?.endsWith(":vpn") == true
+            }
+            return runCatching {
+                File("/proc/self/cmdline").readText(Charsets.US_ASCII)
+                    .trim('\u0000', ' ', '\n', '\r')
+                    .endsWith(":vpn")
+            }.getOrDefault(false)
+        }
 
         fun requestWidgetSync(context: Context) {
             val appCtx = context.applicationContext
@@ -43,11 +66,71 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        internal fun showConnectFallbackNotification(context: Context, hasProfile: Boolean) {
+            val appCtx = context.applicationContext
+            val nm = appCtx.getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    VPN_CHANNEL_ID,
+                    appCtx.getString(R.string.vpn_channel_name),
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = appCtx.getString(R.string.vpn_channel_desc)
+                    setShowBadge(false)
+                }
+                nm.createNotificationChannel(channel)
+            }
+            val launchIntent = if (hasProfile) {
+                Intent(appCtx, TileAutoConnectActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(appCtx, MainActivity::class.java).apply {
+                    action = ACTION_WIDGET_CONNECT
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+            }
+            val pi = PendingIntent.getActivity(
+                appCtx,
+                204,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification = NotificationCompat.Builder(appCtx, VPN_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_vpn_tile)
+                .setContentTitle(appCtx.getString(R.string.widget_open_to_connect_title))
+                .setContentText(appCtx.getString(R.string.widget_open_to_connect_body))
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            runCatching { nm.notify(WIDGET_FALLBACK_NOTIFICATION_ID, notification) }
+        }
+
         private fun buildRemoteViews(context: Context): RemoteViews {
-            val snap = QzyriumVpnService.snapshot.value
+            // Read the authoritative snapshot for the current process so main-process profile
+            // updates never clobber a live `:vpn` connection with an empty default snapshot.
+            val snap = if (isVpnProcess()) {
+                QzyriumVpnService.snapshot.value
+            } else {
+                VpnIpcClient.snapshot.value
+            }
+            val repo = AppRepository(context)
+            val settings = runCatching { repo.loadSettings() }.getOrElse { AppSettings() }
+            val (activeId, profiles) = runCatching { repo.loadProfiles() }.getOrDefault(null to emptyList())
+            val activeProfile = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
+            val hasProfile = activeProfile != null &&
+                runCatching { repo.profileYamlFile(activeProfile.id).isFile }.getOrDefault(false)
+            val needsVpnPerm = settings.enableTun &&
+                runCatching { VpnService.prepare(context) != null }.getOrDefault(false)
+
             val views = RemoteViews(context.packageName, R.layout.widget_qzyrium_vpn)
 
-            val title = snap.activeProfileName.ifBlank { context.getString(R.string.app_name) }
+            val title = if (snap.state.isActive && snap.activeProfileName.isNotBlank()) {
+                snap.activeProfileName
+            } else {
+                activeProfile?.name?.takeIf { it.isNotBlank() }
+                    ?: snap.activeProfileName.ifBlank { context.getString(R.string.app_name) }
+            }
             val (statusText, statusColor, buttonText, buttonBg) = when (snap.state) {
                 VpnConnectionState.CONNECTED -> WidgetVisual(
                     statusText = context.getString(R.string.vpn_status_connected),
@@ -61,7 +144,13 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
                     buttonText = context.getString(R.string.action_disconnect),
                     buttonBg = R.drawable.bg_widget_button_idle,
                 )
-                else -> WidgetVisual(
+                VpnConnectionState.ERROR -> WidgetVisual(
+                    statusText = context.getString(R.string.vpn_status_error),
+                    statusColor = 0xFFF87171.toInt(),
+                    buttonText = context.getString(R.string.action_connect),
+                    buttonBg = R.drawable.bg_widget_button_idle,
+                )
+                VpnConnectionState.DISCONNECTED -> WidgetVisual(
                     statusText = context.getString(R.string.vpn_status_disconnected),
                     statusColor = 0xFF94A3B8.toInt(),
                     buttonText = context.getString(R.string.action_connect),
@@ -86,18 +175,33 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_root, openPi)
 
-            // Deliver toggle clicks only to our non-exported action receiver so external apps
-            // cannot spoof broadcasts to toggle VPN state.
-            val toggleIntent = Intent(context, QzyriumWidgetActionReceiver::class.java).apply {
-                action = ACTION_WIDGET_TOGGLE
+            // When disconnected and user interaction is required (missing profile or VPN consent),
+            // bind directly to an Activity PendingIntent so Android 14/15 BAL never blocks it.
+            val actionPi = if (!snap.state.isActive && (!hasProfile || needsVpnPerm)) {
+                val connectIntent = Intent(context, MainActivity::class.java).apply {
+                    action = ACTION_WIDGET_CONNECT
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                PendingIntent.getActivity(
+                    context,
+                    203,
+                    connectIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+            } else {
+                // Deliver toggle clicks only to our non-exported action receiver so external apps
+                // cannot spoof broadcasts to toggle VPN state.
+                val toggleIntent = Intent(context, QzyriumWidgetActionReceiver::class.java).apply {
+                    action = ACTION_WIDGET_TOGGLE
+                }
+                PendingIntent.getBroadcast(
+                    context,
+                    202,
+                    toggleIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
             }
-            val togglePi = PendingIntent.getBroadcast(
-                context,
-                202,
-                toggleIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-            views.setOnClickPendingIntent(R.id.widget_toggle_btn, togglePi)
+            views.setOnClickPendingIntent(R.id.widget_toggle_btn, actionPi)
             return views
         }
     }
@@ -125,13 +229,22 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
  * Non-exported broadcast receiver executing widget toggle actions via our own [PendingIntent].
  */
 class QzyriumWidgetActionReceiver : BroadcastReceiver() {
+    companion object {
+        private const val TAG = "QzyriumWidgetReceiver"
+        private val actionInFlight = AtomicBoolean(false)
+    }
+
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != QzyriumAppWidgetProvider.ACTION_WIDGET_TOGGLE) return
+        if (!actionInFlight.compareAndSet(false, true)) return
 
         val appCtx = context.applicationContext
         if (QzyriumVpnService.snapshot.value.state.isActive) {
-            QzyriumVpnService.stopVpn(appCtx)
-            QzyriumAppWidgetProvider.requestWidgetSync(appCtx)
+            try {
+                QzyriumVpnService.stopVpn(appCtx)
+            } finally {
+                actionInFlight.set(false)
+            }
             return
         }
 
@@ -143,29 +256,19 @@ class QzyriumWidgetActionReceiver : BroadcastReceiver() {
                 val hasProfile = repo.getActiveProfileWithYaml() != null
                 val needsVpnPerm = settings.enableTun && VpnService.prepare(appCtx) != null
                 if (!hasProfile || needsVpnPerm) {
-                    val target = if (hasProfile) {
-                        TileAutoConnectActivity::class.java
-                    } else {
-                        MainActivity::class.java
-                    }
-                    runCatching {
-                        appCtx.startActivity(
-                            Intent(appCtx, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                        )
-                    }
+                    QzyriumAppWidgetProvider.showConnectFallbackNotification(appCtx, hasProfile = hasProfile)
                 } else {
                     val started = QzyriumVpnService.startVpn(appCtx)
                     if (!started) {
-                        runCatching {
-                            appCtx.startActivity(
-                                Intent(appCtx, TileAutoConnectActivity::class.java)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
+                        QzyriumAppWidgetProvider.showConnectFallbackNotification(appCtx, hasProfile = true)
                     }
                 }
                 QzyriumAppWidgetProvider.requestWidgetSync(appCtx)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Widget toggle action failed", t)
+                runCatching { QzyriumAppWidgetProvider.requestWidgetSync(appCtx) }
             } finally {
+                actionInFlight.set(false)
                 pending.finish()
             }
         }
