@@ -37,8 +37,9 @@ impl ProfilesPageView {
         let is_remote = prof.profile_type == "remote";
         let mut updated = prof;
         let n = self.info_name_input.read(cx).value().trim().to_string();
-        if !n.is_empty() {
+        if !n.is_empty() && n != updated.name {
             updated.name = n;
+            updated.name_source = Some("manual".to_string());
         }
         if is_remote {
             let u = self.info_url_input.read(cx).value().trim().to_string();
@@ -112,6 +113,7 @@ impl ProfilesPageView {
                         .id("prof-settings-scroll")
                         .flex_1()
                         .min_h(px(0.0))
+                        .pr(px(crate::components::SCROLLBAR_GUTTER))
                         .flex()
                         .flex_col()
                         .gap(px(12.0))

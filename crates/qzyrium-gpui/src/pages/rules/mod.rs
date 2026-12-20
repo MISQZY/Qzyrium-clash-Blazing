@@ -454,7 +454,7 @@ impl Render for RulesPageView {
                                                     .into_any_element()
                                             })
                                             .size_full()
-                                            .pr(px(12.0)),
+                                            .pr(px(crate::components::SCROLLBAR_GUTTER)),
                                         )
                                         .vertical_scrollbar(&self.rows),
                                 )

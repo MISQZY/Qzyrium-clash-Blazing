@@ -272,6 +272,7 @@ impl ProfilesPageView {
                             )),
                     ),
             )
+            .pr(px(crate::components::SCROLLBAR_GUTTER))
             .overflow_y_scrollbar()
     }
 

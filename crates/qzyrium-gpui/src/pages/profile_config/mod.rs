@@ -380,8 +380,10 @@ impl Render for ProfileConfigPageView {
             .child(
                 div()
                     .id("pc-scroll")
+                    .w_full()
                     .flex_1()
                     .min_h(px(0.0))
+                    .pr(px(crate::components::SCROLLBAR_GUTTER))
                     .flex()
                     .flex_col()
                     .gap(px(16.0))

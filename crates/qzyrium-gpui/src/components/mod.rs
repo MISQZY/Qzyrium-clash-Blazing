@@ -15,7 +15,8 @@ use crate::theme::QzyriumPalette;
 use gpui::{
     AnyElement, AnyView, App, Bounds, BoxShadow, ClipboardItem, Corners, Div, ElementId, Entity,
     Hsla, InteractiveElement, IntoElement, ObjectFit, ParentElement, PathBuilder, Pixels,
-    SharedString, Stateful, Styled, StyledImage, Window, canvas, div, img, point,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div,
+    img, point,
     prelude::FluentBuilder as _, px, size, svg,
 };
 use gpui_component::StyledExt as _;
@@ -24,6 +25,9 @@ use gpui_component::tooltip::Tooltip;
 use qzyrium_core::split_emoji_segments;
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+/// Right/bottom padding reserving space for `gpui-base`'s 16px overlay scrollbar.
+pub const SCROLLBAR_GUTTER: f32 = 18.0;
 
 /// Build a native `gpui_component::tooltip::Tooltip` closure suitable for `.tooltip(...)`.
 pub fn app_tooltip(
@@ -522,6 +526,31 @@ pub fn empty_state(
         .when_some(action, |el, act| el.child(div().mt(px(4.0)).child(act)))
 }
 
+/// Subtle circular `?` icon that shows an explanatory tooltip on hover.
+pub fn info_tooltip_icon(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let fg_hover = p.foreground;
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .p(px(2.0))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |st| st.bg(fg_hover.opacity(0.08)))
+        .tooltip(app_tooltip(text))
+        .child(lucide_icon(
+            "circle-question-mark",
+            px(13.0),
+            p.muted_foreground.opacity(0.65),
+        ))
+}
+
 /// Wrap `inner` in an occluding fixed-height vertical scroll container only when `should_scroll` is true.
 pub fn maybe_scroll_box(
     wrap_id: impl Into<ElementId>,
@@ -536,7 +565,13 @@ pub fn maybe_scroll_box(
             .w_full()
             .h(height)
             .occlude()
-            .child(inner.h(height).pr(px(12.0)).overflow_y_scrollbar().id(scroll_id))
+            .child(
+                inner
+                    .h(height)
+                    .pr(px(SCROLLBAR_GUTTER))
+                    .overflow_y_scrollbar()
+                    .id(scroll_id),
+            )
             .into_any_element()
     } else {
         inner.into_any_element()

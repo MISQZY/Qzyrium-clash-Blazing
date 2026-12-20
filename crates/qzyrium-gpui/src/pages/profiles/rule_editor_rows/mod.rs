@@ -264,7 +264,7 @@ impl ProfilesPageView {
                     }
                 })
                 .size_full()
-                .pr(px(12.0)),
+                .pr(px(crate::components::SCROLLBAR_GUTTER)),
             )
             .vertical_scrollbar(&self.rule_list_state)
     }

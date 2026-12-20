@@ -719,7 +719,7 @@ impl Render for ProxiesPageView {
                                         render_proxy_list_row(idx, &rows[idx], &render_ctx, cx)
                                     })
                                     .size_full()
-                                    .pr(px(14.0)),
+                                    .pr(px(crate::components::SCROLLBAR_GUTTER)),
                                 )
                                 .vertical_scrollbar(&self.list),
                         )

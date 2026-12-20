@@ -574,7 +574,7 @@ impl ConnectionsPageView {
                             })
                             .track_scroll(&self.proc_scroll)
                             .size_full()
-                            .pr(px(12.0)),
+                            .pr(px(crate::components::SCROLLBAR_GUTTER)),
                         )
                         .vertical_scrollbar(&self.proc_scroll),
                 )
@@ -621,7 +621,7 @@ impl ConnectionsPageView {
                             })
                             .track_scroll(&self.flat_scroll)
                             .size_full()
-                            .pr(px(12.0)),
+                            .pr(px(crate::components::SCROLLBAR_GUTTER)),
                         )
                         .vertical_scrollbar(&self.flat_scroll),
                 )

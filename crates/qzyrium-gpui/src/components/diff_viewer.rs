@@ -286,7 +286,7 @@ pub fn render_diff_pane(
                     })
                     .track_scroll(&scroll_u)
                     .size_full()
-                    .pr(px(10.0)),
+                    .pr(px(crate::components::SCROLLBAR_GUTTER)),
                 )
                 .vertical_scrollbar(&scroll_u)
         })
@@ -401,7 +401,7 @@ pub fn render_diff_pane(
                     })
                     .track_scroll(&scroll_s)
                     .size_full()
-                    .pr(px(10.0)),
+                    .pr(px(crate::components::SCROLLBAR_GUTTER)),
                 )
                 .vertical_scrollbar(&scroll_s)
         })
@@ -476,7 +476,7 @@ pub fn render_yaml_lines_pane(
             })
             .track_scroll(&scroll)
             .size_full()
-            .pr(px(10.0)),
+            .pr(px(crate::components::SCROLLBAR_GUTTER)),
         )
         .vertical_scrollbar(&scroll)
 }

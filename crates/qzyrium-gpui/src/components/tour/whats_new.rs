@@ -80,6 +80,7 @@ pub fn render_whats_new_dialog(
                     .w_full()
                     .min_h(px(160.0))
                     .max_h(px(400.0))
+                    .pr(px(crate::components::SCROLLBAR_GUTTER))
                     .flex()
                     .flex_col()
                     .gap(px(12.0))

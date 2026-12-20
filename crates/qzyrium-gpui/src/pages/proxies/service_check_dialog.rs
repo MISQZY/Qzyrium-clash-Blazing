@@ -195,7 +195,7 @@ pub(super) fn render_service_check_dialog(
                     .flex_1()
                     .min_h(px(160.0))
                     .max_h(px(340.0))
-                    .pr(px(10.0))
+                    .pr(px(crate::components::SCROLLBAR_GUTTER))
                     .flex()
                     .flex_col()
                     .gap(px(6.0))

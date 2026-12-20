@@ -84,7 +84,7 @@ pub fn render_providers_dialog(
                     .flex_1()
                     .min_h(px(140.0))
                     .max_h(px(380.0))
-                    .pr(px(10.0))
+                    .pr(px(crate::components::SCROLLBAR_GUTTER))
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
