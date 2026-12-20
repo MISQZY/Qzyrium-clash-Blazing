@@ -7,7 +7,6 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 use zip::write::SimpleFileOptions;
@@ -318,42 +317,52 @@ fn write_redacted_log_entry<W: Write + std::io::Seek>(
     Ok(())
 }
 
-pub fn export_diagnostics_zip(
-    dest_path: &Path,
-    settings: &Value,
-    app_version: &str,
-    core_version: &str,
-    is_elevated: bool,
-    mihomo_logs: &[LogMessage],
-    app_logs: &[LogMessage],
-) -> Result<()> {
-    if let Some(parent) = dest_path.parent() {
-        std::fs::create_dir_all(parent)?;
+fn redact_diagnostic_settings(settings: &Value) -> Value {
+    let mut redacted = settings.clone();
+    if let Some(root) = redacted.as_object_mut() {
+        if let Some(sel) = root
+            .get("selectedGroupProxies")
+            .and_then(|v| v.as_object())
+        {
+            if !sel.is_empty() {
+                root.insert(
+                    "selectedGroupProxies".to_string(),
+                    json!(format!("[REDACTED: {} entries]", sel.len())),
+                );
+            }
+        }
+        if let Some(targets) = root
+            .get("serviceCheckTargets")
+            .and_then(|v| v.as_array())
+        {
+            if !targets.is_empty() {
+                root.insert(
+                    "serviceCheckTargets".to_string(),
+                    json!(format!("[REDACTED: {} entries]", targets.len())),
+                );
+            }
+        }
     }
-    let file = File::create(dest_path)
-        .with_context(|| format!("Failed to create diagnostics archive {:?}", dest_path))?;
-    let mut zip = ZipWriter::new(file);
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-    // 1. system-info.json
-    let sys_info = json!({
-        "appVersion": app_version,
-        "coreVersion": core_version,
-        "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
-        "isElevated": is_elevated,
-        "exportedAt": chrono::Utc::now().to_rfc3339(),
-    });
-    zip.start_file("system-info.json", options)?;
-    zip.write_all(serde_json::to_string_pretty(&sys_info)?.as_bytes())?;
-
-    // 2. settings-redacted.json
-    let mut redacted_settings = settings.clone();
-    if let Some(k) = redacted_settings
-        .get_mut("kernel")
-        .and_then(|v| v.as_object_mut())
-    {
+    if let Some(g) = redacted.get_mut("general").and_then(|v| v.as_object_mut()) {
+        for key in ["customBackgroundUrl", "customBackgroundPath", "subscriptionUserAgent"] {
+            if g.get(key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                g.insert(key.to_string(), json!("[REDACTED]"));
+            }
+        }
+    }
+    if let Some(k) = redacted.get_mut("kernel").and_then(|v| v.as_object_mut()) {
         k.insert("controllerSecret".to_string(), json!("[REDACTED]"));
+        for key in ["coreDownloadMirror", "customCoreRepo", "customCoreAssetPrefix"] {
+            if k.get(key)
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                k.insert(key.to_string(), json!("[REDACTED]"));
+            }
+        }
         if let Some(opts) = k.get_mut("options").and_then(|v| v.as_object_mut()) {
             if opts.contains_key("authentication") {
                 opts.insert("authentication".to_string(), json!("[REDACTED]"));
@@ -367,10 +376,7 @@ pub fn export_diagnostics_zip(
             }
         }
     }
-    if let Some(sp) = redacted_settings
-        .get_mut("sysProxy")
-        .and_then(|v| v.as_object_mut())
-    {
+    if let Some(sp) = redacted.get_mut("sysProxy").and_then(|v| v.as_object_mut()) {
         if sp
             .get("pacScript")
             .and_then(|v| v.as_str())
@@ -379,13 +385,139 @@ pub fn export_diagnostics_zip(
             sp.insert("pacScript".to_string(), json!("[REDACTED]"));
         }
     }
-    zip.start_file("settings-redacted.json", options)?;
-    zip.write_all(serde_json::to_string_pretty(&redacted_settings)?.as_bytes())?;
+    redacted
+}
 
-    // 3. mihomo-logs.txt & 4. app-logs.txt
-    write_redacted_log_entry(&mut zip, "mihomo-logs.txt", options, mihomo_logs)?;
-    write_redacted_log_entry(&mut zip, "app-logs.txt", options, app_logs)?;
+pub fn export_diagnostics_zip(
+    dest_path: &Path,
+    settings: &Value,
+    app_version: &str,
+    core_version: &str,
+    is_elevated: bool,
+    mihomo_logs: &[LogMessage],
+    app_logs: &[LogMessage],
+) -> Result<()> {
+    let parent = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("Failed to stage diagnostics archive in {:?}", parent))?;
+    {
+        let mut zip = ZipWriter::new(staged.as_file_mut());
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
-    zip.finish()?;
+        // 1. system-info.json
+        let sys_info = json!({
+            "appVersion": app_version,
+            "coreVersion": core_version,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "isElevated": is_elevated,
+            "exportedAt": chrono::Utc::now().to_rfc3339(),
+        });
+        zip.start_file("system-info.json", options)?;
+        zip.write_all(serde_json::to_string_pretty(&sys_info)?.as_bytes())?;
+
+        // 2. settings-redacted.json
+        let redacted_settings = redact_diagnostic_settings(settings);
+        let settings_json = serde_json::to_string_pretty(&redacted_settings)?;
+        zip.start_file("settings-redacted.json", options)?;
+        zip.write_all(settings_json.as_bytes())?;
+
+        // 3. mihomo-logs.txt & 4. app-logs.txt
+        write_redacted_log_entry(&mut zip, "mihomo-logs.txt", options, mihomo_logs)?;
+        write_redacted_log_entry(&mut zip, "app-logs.txt", options, app_logs)?;
+
+        zip.finish()?;
+    }
+    staged.as_file().sync_all()?;
+    staged
+        .persist(dest_path)
+        .map_err(|e| e.error)
+        .with_context(|| format!("Failed to save diagnostics archive {:?}", dest_path))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::*;
+    use crate::models::LogSource;
+    use std::fs::File;
+    use std::io::Read;
+
+    #[test]
+    fn diagnostics_zip_redacts_secrets_urls_paths_and_persists_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("diag.zip");
+        let settings = json!({
+            "general": {
+                "language": "ru",
+                "customBackgroundUrl": "https://private.example/img.png?token=abc",
+                "customBackgroundPath": "C:\\Users\\Alice\\Pictures\\bg.png",
+                "subscriptionUserAgent": "PrivateAgent/1.0"
+            },
+            "kernel": {
+                "controllerSecret": "super-secret-value",
+                "coreDownloadMirror": "https://mirror.private/secret",
+                "customCoreRepo": "private-org/private-core",
+                "options": { "authentication": ["user:pass123"] },
+                "resources": { "proxy-providers": { "p1": { "url": "https://sub.example/x" } } }
+            },
+            "sysProxy": { "pacScript": "function FindProxyForURL() { return 'PROXY 1.2.3.4:80'; }" },
+            "selectedGroupProxies": { "Proxy": "Private-Node-01" },
+            "serviceCheckTargets": [{ "name": "Internal", "url": "https://corp.internal/ping" }]
+        });
+        let logs = vec![LogMessage {
+            log_type: "info".into(),
+            payload: r"Connecting vless://11111111-2222-3333-4444-555555555555@8.8.8.8:443 from C:\Users\Alice\app".into(),
+            time: "12:00:00".into(),
+            source: LogSource::App,
+            timestamp_ms: 1,
+        }];
+
+        export_diagnostics_zip(&dest, &settings, "0.3.0", "mihomo v1", false, &[], &logs).unwrap();
+        assert!(dest.is_file());
+
+        let file = File::open(&dest).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+
+        let mut settings_txt = String::new();
+        archive
+            .by_name("settings-redacted.json")
+            .unwrap()
+            .read_to_string(&mut settings_txt)
+            .unwrap();
+        for leaked in [
+            "super-secret-value",
+            "pass123",
+            "private.example",
+            "Alice",
+            "PrivateAgent",
+            "mirror.private",
+            "private-org",
+            "Private-Node-01",
+            "corp.internal",
+            "1.2.3.4",
+        ] {
+            assert!(
+                !settings_txt.contains(leaked),
+                "settings-redacted.json leaked {leaked}: {settings_txt}"
+            );
+        }
+
+        let mut app_log_txt = String::new();
+        archive
+            .by_name("app-logs.txt")
+            .unwrap()
+            .read_to_string(&mut app_log_txt)
+            .unwrap();
+        assert!(!app_log_txt.contains("Alice"));
+        assert!(!app_log_txt.contains("8.8.8.8"));
+        assert!(!app_log_txt.contains("vless://"));
+        assert!(app_log_txt.contains("[REDACTED_PROXY_URI]"));
+        assert!(app_log_txt.contains("[USER]"));
+    }
 }
