@@ -332,12 +332,22 @@ internal enum class SplitAppFilter {
     SYSTEM,
 }
 
+internal fun findStaleSplitTunnelPackages(
+    installedApps: List<InstalledAppItem>,
+    selectedPackages: Set<String>,
+): List<String> {
+    if (installedApps.isEmpty() || selectedPackages.isEmpty()) return emptyList()
+    val installedSet = installedApps.mapTo(HashSet(installedApps.size)) { it.packageName }
+    return selectedPackages.filter { it !in installedSet }.sorted()
+}
+
 internal fun filterSplitTunnelApps(
     installedApps: List<InstalledAppItem>,
     query: String,
     filter: SplitAppFilter,
     selectedPackages: Set<String>,
     initialSelected: Set<String>,
+    tabSelected: Set<String> = selectedPackages,
 ): List<InstalledAppItem> {
     val q = query.trim().lowercase()
     val filtered = installedApps.filter { app ->
@@ -347,9 +357,13 @@ internal fun filterSplitTunnelApps(
         if (!queryOk) return@filter false
         when (filter) {
             SplitAppFilter.ALL -> true
-            SplitAppFilter.USER -> q.isNotEmpty() || !app.isSystem || app.packageName in initialSelected
+            SplitAppFilter.USER -> q.isNotEmpty() ||
+                !app.isSystem ||
+                app.packageName in initialSelected ||
+                app.packageName in selectedPackages
             SplitAppFilter.SYSTEM -> app.isSystem
-            SplitAppFilter.SELECTED -> app.packageName in selectedPackages
+            SplitAppFilter.SELECTED -> app.packageName in selectedPackages ||
+                app.packageName in tabSelected
         }
     }
     return filtered.sortedWith(
@@ -378,6 +392,9 @@ fun SplitTunnelAppsDialog(
     }
     // Snapshot initial selection order on open so toggling checkboxes never jumps rows mid-interaction.
     val initialSelected = remember { selectedPackages }
+    // Snapshot selection when switching into the SELECTED tab so unchecked rows stay visible
+    // during the current visit and can be re-checked cleanly.
+    var tabSelected by remember { mutableStateOf(selectedPackages) }
 
     // Automatically reload if list was evicted by onTrimMemory while dialog remained open
     LaunchedEffect(installedApps.isEmpty()) {
@@ -386,14 +403,31 @@ fun SplitTunnelAppsDialog(
         }
     }
 
-    val visibleApps = remember(installedApps, appSearch, activeFilter, selectedPackages, initialSelected) {
+    val visibleApps = remember(installedApps, appSearch, activeFilter, selectedPackages, initialSelected, tabSelected) {
         filterSplitTunnelApps(
             installedApps = installedApps,
             query = appSearch,
             filter = activeFilter,
             selectedPackages = selectedPackages,
             initialSelected = initialSelected,
+            tabSelected = tabSelected,
         )
+    }
+
+    val stalePackages = remember(installedApps, selectedPackages) {
+        findStaleSplitTunnelPackages(installedApps, selectedPackages)
+    }
+
+    val visibleStaleInSelected = remember(installedApps, selectedPackages, tabSelected, activeFilter, appSearch) {
+        if (activeFilter != SplitAppFilter.SELECTED || installedApps.isEmpty()) {
+            emptyList()
+        } else {
+            val installedSet = installedApps.mapTo(HashSet(installedApps.size)) { it.packageName }
+            val q = appSearch.trim().lowercase()
+            (selectedPackages + tabSelected)
+                .filter { pkg -> pkg !in installedSet && (q.isEmpty() || pkg.lowercase().contains(q)) }
+                .sorted()
+        }
     }
 
     QzyriumModalDialog(
@@ -427,9 +461,28 @@ fun SplitTunnelAppsDialog(
                 QzyriumFocusableChip(
                     label = label,
                     active = activeFilter == chipFilter,
-                    onClick = { activeFilter = chipFilter },
+                    onClick = {
+                        if (chipFilter == SplitAppFilter.SELECTED) {
+                            tabSelected = selectedPackages
+                        }
+                        activeFilter = chipFilter
+                    },
                 )
             }
+        }
+
+        if (stalePackages.isNotEmpty()) {
+            QzyriumFocusableChip(
+                label = tr(
+                    "Очистить удалённые (${stalePackages.size})",
+                    "Clear ${stalePackages.size} uninstalled",
+                ),
+                active = false,
+                accentColor = c.destructive,
+                onClick = {
+                    stalePackages.forEach(onTogglePackage)
+                },
+            )
         }
 
         if (loadingInstalledApps && installedApps.isEmpty()) {
@@ -438,7 +491,7 @@ fun SplitTunnelAppsDialog(
                 fontSize = 14.sp,
                 color = c.mutedForeground,
             )
-        } else if (visibleApps.isEmpty()) {
+        } else if (visibleApps.isEmpty() && visibleStaleInSelected.isEmpty()) {
             Text(
                 text = tr("Приложения не найдены", "No matching apps found"),
                 fontSize = 14.sp,
@@ -479,6 +532,49 @@ fun SplitTunnelAppsDialog(
                                 text = app.packageName,
                                 fontSize = 13.sp,
                                 fontFamily = FontFamily.Monospace,
+                                color = c.mutedForeground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (checked) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = c.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                items(visibleStaleInSelected, key = { "stale:$it" }) { pkg ->
+                    val checked = pkg in selectedPackages
+                    Row(
+                        modifier = Modifier
+                            .tvFocusableListRow(
+                                onClick = { onTogglePackage(pkg) },
+                                cornerRadius = 8.dp,
+                                baseColor = if (checked) c.primarySoft.copy(alpha = 0.4f) else Color.Transparent,
+                                surfaceColor = c.popover,
+                                focusedMixWeight = 0.16f,
+                            )
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = pkg,
+                                fontSize = 14.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (checked) c.primary else c.mutedForeground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = tr("Удалено с устройства", "Uninstalled"),
+                                fontSize = 12.sp,
                                 color = c.mutedForeground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

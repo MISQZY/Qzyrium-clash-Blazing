@@ -8,6 +8,8 @@ final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
     private let tunnelAddress = "198.18.0.1"
     private let tunnelSubnetMask = "255.254.0.0"
     private let dnsAddress = "198.18.0.2"
+    private let appGroupId = "group.com.qzyrium.vpn"
+    private let configFilename = "config.yaml"
 
     override func startTunnel(
         options: [String: NSObject]?,
@@ -48,19 +50,41 @@ final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
         dns.matchDomains = [""]
         settings.dnsSettings = dns
 
+        let groupId = appGroupId
+        let filename = configFilename
         setTunnelNetworkSettings(settings) { error in
             if let error {
                 completionHandler(error)
                 return
             }
-            // Write rendered config into App Group container for embedded Mihomo/tun2socks engine.
-            if let container = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: "group.com.qzyrium.vpn"
-            ) {
-                let cfgUrl = container.appendingPathComponent("config.yaml")
-                try? renderedConfig.write(to: cfgUrl, atomically: true, encoding: .utf8)
+            // Write rendered config into App Group container with file protection & 0600 permissions.
+            guard let container = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: groupId
+            ) else {
+                completionHandler(NSError(domain: "com.qzyrium.vpn", code: 1002, userInfo: [
+                    NSLocalizedDescriptionKey: "Failed to locate App Group container \(groupId)."
+                ]))
+                return
             }
-            completionHandler(nil)
+            let cfgUrl = container.appendingPathComponent(filename)
+            do {
+                guard let configData = renderedConfig.data(using: .utf8) else {
+                    throw NSError(domain: "com.qzyrium.vpn", code: 1003, userInfo: [
+                        NSLocalizedDescriptionKey: "Failed to encode rendered config as UTF-8."
+                    ])
+                }
+                try configData.write(
+                    to: cfgUrl,
+                    options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+                )
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: NSNumber(value: 0o600)],
+                    ofItemAtPath: cfgUrl.path
+                )
+                completionHandler(nil)
+            } catch {
+                completionHandler(error)
+            }
         }
     }
 
@@ -68,6 +92,14 @@ final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
         with reason: NEProviderStopReason,
         completionHandler: @escaping () -> Void
     ) {
+        if let container = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroupId
+        ) {
+            let cfgUrl = container.appendingPathComponent(configFilename)
+            if FileManager.default.fileExists(atPath: cfgUrl.path) {
+                try? FileManager.default.removeItem(at: cfgUrl)
+            }
+        }
         completionHandler()
     }
 }

@@ -333,4 +333,41 @@ public enum QzyriumNativeBridge {
             }
         } ?? #"{"ok":false}"#
     }
+
+    public static func encryptBackupJson(
+        plaintextJson: String,
+        password: String
+    ) -> Result<String, NSError> {
+        guard !containsInteriorNul(plaintextJson, password) else {
+            return .failure(makeError(1002, nulByteErrorMessage))
+        }
+        let rawJson = callC(plaintextJson, password) {
+            qzyrium_encrypt_backup_json($0, $1)
+        }
+        return decodeCheckedResult(
+            rawJson,
+            field: "payload",
+            code: 1004,
+            defaultError: "Failed to encrypt backup payload.",
+            isValid: { !$0.isEmpty }
+        )
+    }
+
+    public static func decryptBackupJson(
+        rawJson: String,
+        password: String
+    ) -> Result<String, NSError> {
+        guard !containsInteriorNul(rawJson, password) else {
+            return .failure(makeError(1002, nulByteErrorMessage))
+        }
+        let responseJson = callC(rawJson, password) {
+            qzyrium_decrypt_backup_json($0, $1)
+        }
+        return decodeCheckedResult(
+            responseJson,
+            field: "payload",
+            code: 1005,
+            defaultError: "Incorrect backup password or corrupted encrypted backup."
+        )
+    }
 }
