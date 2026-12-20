@@ -10,8 +10,7 @@
 use crate::components::form::{SelectConfig, mode_card, plain_select};
 use crate::components::toolbar::{icon_btn, search_toolbar, segmented_tabs, toolbar_checkbox_pill};
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, card_frame, copy_with_toast, empty_state, page_heading,
-    page_spacing,
+    app_tooltip, card_frame, copy_with_toast, empty_state, lucide_icon, page_heading, page_spacing,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -367,6 +366,7 @@ impl Render for LogsPageView {
                                         let copied_lbl = copied_msg.clone();
                                         div()
                                             .id(("log-row", idx))
+                                            .group("log-row")
                                             .w_full()
                                             .py(px(4.0))
                                             .line_height(px(19.5))
@@ -376,7 +376,7 @@ impl Render for LogsPageView {
                                             .font_family(crate::theme::mono_font(cx))
                                             .text_size(px(12.0))
                                             .flex()
-                                            .items_start()
+                                            .items_center()
                                             .gap(px(12.0))
                                             .cursor_pointer()
                                             .hover(move |st| {
@@ -397,10 +397,8 @@ impl Render for LogsPageView {
                                             .child(
                                                 div()
                                                     .w(px(62.0))
-                                                    .h(px(19.5))
                                                     .flex_shrink_0()
-                                                    .flex()
-                                                    .items_center()
+                                                    .whitespace_nowrap()
                                                     .text_size(px(11.0))
                                                     .text_color(p_c.muted_foreground.opacity(0.78))
                                                     .child(time_short.to_string()),
@@ -408,35 +406,32 @@ impl Render for LogsPageView {
                                             .child(
                                                 div()
                                                     .w(px(116.0))
-                                                    .h(px(19.5))
                                                     .flex_shrink_0()
                                                     .flex()
                                                     .items_center()
-                                                    .justify_center()
-                                                    .child(
-                                                        badge_pill(
-                                                            &p_c,
-                                                            lvl_text,
-                                                            BadgeTone::Custom(
-                                                                lvl_color.opacity(0.14),
-                                                                lvl_color,
-                                                            ),
-                                                            true,
-                                                        )
-                                                        .line_height(px(14.0))
-                                                        .px(px(6.0))
-                                                        .py(px(1.0))
-                                                        .rounded(px(5.0))
-                                                        .border_1()
-                                                        .border_color(lvl_color.opacity(0.28))
-                                                        .font_semibold(),
-                                                    ),
+                                                    .justify_start()
+                                                    .text_size(px(10.5))
+                                                    .font_semibold()
+                                                    .whitespace_nowrap()
+                                                    .text_color(lvl_color)
+                                                    .child(lvl_text),
                                             )
                                             .child(render_highlighted_payload(
                                                 &p_c,
                                                 &entry.payload,
                                                 is_mihomo,
                                             ))
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .opacity(0.0)
+                                                    .group_hover("log-row", |st| st.opacity(0.75))
+                                                    .child(lucide_icon(
+                                                        "copy",
+                                                        px(12.0),
+                                                        p_c.muted_foreground,
+                                                    )),
+                                            )
                                             .into_any_element()
                                     })
                                     .size_full()
