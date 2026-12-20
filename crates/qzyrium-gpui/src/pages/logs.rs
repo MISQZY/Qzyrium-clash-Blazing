@@ -10,7 +10,8 @@
 use crate::components::form::{SelectConfig, mode_card, plain_select};
 use crate::components::toolbar::{icon_btn, search_toolbar, segmented_tabs, toolbar_checkbox_pill};
 use crate::components::{
-    app_tooltip, card_frame, copy_with_toast, empty_state, page_heading, page_spacing,
+    BadgeTone, app_tooltip, badge_pill, card_frame, copy_with_toast, empty_state, page_heading,
+    page_spacing,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -139,6 +140,8 @@ impl Render for LogsPageView {
         let st_src_mihomo = self.state.clone();
         let st_src_app = self.state.clone();
         let st_copy = self.state.clone();
+        let st_row_copy = self.state.clone();
+        let copied_msg = cx.t("logs", "copied");
         let st_clear = self.state.clone();
         let st_lvl = self.state.clone();
         let st_autoscroll = self.state.clone();
@@ -359,6 +362,9 @@ impl Render for LogsPageView {
                                             .rsplit_once(' ')
                                             .map_or(entry.time.as_str(), |(_, time)| time);
                                         let is_mihomo = entry.source == LogSource::Mihomo;
+                                        let st_cp = st_row_copy.clone();
+                                        let raw_copy = entry.payload.clone();
+                                        let copied_lbl = copied_msg.clone();
                                         div()
                                             .id(("log-row", idx))
                                             .w_full()
@@ -372,6 +378,7 @@ impl Render for LogsPageView {
                                             .flex()
                                             .items_start()
                                             .gap(px(12.0))
+                                            .cursor_pointer()
                                             .hover(move |st| {
                                                 st.bg(crate::theme::mix_hsla(
                                                     p_h.muted,
@@ -379,29 +386,51 @@ impl Render for LogsPageView {
                                                     p_h.card,
                                                 ))
                                             })
+                                            .on_click(move |_, _, cx| {
+                                                copy_with_toast(
+                                                    &st_cp,
+                                                    raw_copy.clone(),
+                                                    copied_lbl.clone(),
+                                                    cx,
+                                                );
+                                            })
                                             .child(
                                                 div()
+                                                    .w(px(62.0))
+                                                    .h(px(19.5))
                                                     .flex_shrink_0()
                                                     .flex()
                                                     .items_center()
-                                                    .text_color(p_c.foreground.opacity(0.9))
-                                                    .child("[")
-                                                    .child(
-                                                        div()
-                                                            .text_color(p_c.muted_foreground)
-                                                            .child(time_short.to_string()),
-                                                    )
-                                                    .child("]"),
+                                                    .text_size(px(11.0))
+                                                    .text_color(p_c.muted_foreground.opacity(0.78))
+                                                    .child(time_short.to_string()),
                                             )
                                             .child(
                                                 div()
-                                                    .w(px(96.0))
-                                                    .text_size(px(10.0))
+                                                    .w(px(116.0))
+                                                    .h(px(19.5))
                                                     .flex_shrink_0()
-                                                    .text_center()
-                                                    .when(norm != "debug", |el| el.font_semibold())
-                                                    .text_color(lvl_color)
-                                                    .child(lvl_text),
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(
+                                                        badge_pill(
+                                                            &p_c,
+                                                            lvl_text,
+                                                            BadgeTone::Custom(
+                                                                lvl_color.opacity(0.14),
+                                                                lvl_color,
+                                                            ),
+                                                            true,
+                                                        )
+                                                        .line_height(px(14.0))
+                                                        .px(px(6.0))
+                                                        .py(px(1.0))
+                                                        .rounded(px(5.0))
+                                                        .border_1()
+                                                        .border_color(lvl_color.opacity(0.28))
+                                                        .font_semibold(),
+                                                    ),
                                             )
                                             .child(render_highlighted_payload(
                                                 &p_c,
