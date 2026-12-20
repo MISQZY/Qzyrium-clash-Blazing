@@ -325,6 +325,40 @@ internal fun BaseRuleOverrideDialog(
     }
 }
 
+internal enum class SplitAppFilter {
+    USER,
+    ALL,
+    SELECTED,
+    SYSTEM,
+}
+
+internal fun filterSplitTunnelApps(
+    installedApps: List<InstalledAppItem>,
+    query: String,
+    filter: SplitAppFilter,
+    selectedPackages: Set<String>,
+    initialSelected: Set<String>,
+): List<InstalledAppItem> {
+    val q = query.trim().lowercase()
+    val filtered = installedApps.filter { app ->
+        val queryOk = q.isEmpty() ||
+            app.label.lowercase().contains(q) ||
+            app.packageName.lowercase().contains(q)
+        if (!queryOk) return@filter false
+        when (filter) {
+            SplitAppFilter.ALL -> true
+            SplitAppFilter.USER -> q.isNotEmpty() || !app.isSystem || app.packageName in initialSelected
+            SplitAppFilter.SYSTEM -> app.isSystem
+            SplitAppFilter.SELECTED -> app.packageName in selectedPackages
+        }
+    }
+    return filtered.sortedWith(
+        compareByDescending<InstalledAppItem> {
+            it.packageName in initialSelected
+        }.thenBy { it.label.lowercase() },
+    )
+}
+
 @Composable
 fun SplitTunnelAppsDialog(
     splitMode: SplitTunnelMode,
@@ -338,8 +372,10 @@ fun SplitTunnelAppsDialog(
     val c = LocalQzyriumColors.current
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     var appSearch by remember { mutableStateOf("") }
-    // Default to showing system apps on Android TV so preinstalled streaming apps (YouTube, Netflix, etc.) are selectable!
-    var showSystemApps by remember(isTv) { mutableStateOf(isTv) }
+    // Default to ALL on Android TV so preinstalled streaming apps (YouTube, Netflix, etc.) are selectable immediately.
+    var activeFilter by remember(isTv) {
+        mutableStateOf(if (isTv) SplitAppFilter.ALL else SplitAppFilter.USER)
+    }
     // Snapshot initial selection order on open so toggling checkboxes never jumps rows mid-interaction.
     val initialSelected = remember { selectedPackages }
 
@@ -350,19 +386,13 @@ fun SplitTunnelAppsDialog(
         }
     }
 
-    val visibleApps = remember(installedApps, appSearch, showSystemApps, initialSelected) {
-        val q = appSearch.trim().lowercase()
-        val filtered = installedApps.filter { app ->
-            val sysOk = showSystemApps || !app.isSystem || app.packageName in initialSelected
-            val queryOk = q.isEmpty() ||
-                app.label.lowercase().contains(q) ||
-                app.packageName.lowercase().contains(q)
-            (q.isNotEmpty() || sysOk) && queryOk
-        }
-        filtered.sortedWith(
-            compareByDescending<InstalledAppItem> {
-                it.packageName in initialSelected
-            }.thenBy { it.label.lowercase() },
+    val visibleApps = remember(installedApps, appSearch, activeFilter, selectedPackages, initialSelected) {
+        filterSplitTunnelApps(
+            installedApps = installedApps,
+            query = appSearch,
+            filter = activeFilter,
+            selectedPackages = selectedPackages,
+            initialSelected = initialSelected,
         )
     }
 
@@ -383,17 +413,24 @@ fun SplitTunnelAppsDialog(
                 placeholder = tr("Поиск приложений…", "Search apps…"),
             )
         }
-        QzyriumToggleRow(
-            title = tr("Системные приложения", "Show system apps"),
-            checked = showSystemApps,
-            onToggle = { showSystemApps = !showSystemApps },
-            titleColor = c.mutedForeground,
-            titleFontSize = 14.sp,
-            titleFontWeight = FontWeight.Normal,
-            horizontalPadding = 8.dp,
-            verticalPadding = 6.dp,
-            cornerRadius = 10.dp,
+        val filterChips = listOf(
+            SplitAppFilter.USER to tr("Пользовательские", "User"),
+            SplitAppFilter.ALL to tr("Все", "All"),
+            SplitAppFilter.SELECTED to "${tr("Выбранные", "Selected")} (${selectedPackages.size})",
+            SplitAppFilter.SYSTEM to tr("Системные", "System"),
         )
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(filterChips, key = { it.first.name }) { (chipFilter, label) ->
+                QzyriumFocusableChip(
+                    label = label,
+                    active = activeFilter == chipFilter,
+                    onClick = { activeFilter = chipFilter },
+                )
+            }
+        }
 
         if (loadingInstalledApps && installedApps.isEmpty()) {
             Text(
