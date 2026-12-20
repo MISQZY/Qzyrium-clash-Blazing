@@ -36,6 +36,7 @@ class QzyriumTileService : TileService() {
                     ComponentName(context, QzyriumTileService::class.java),
                 )
             }
+            QzyriumAppWidgetProvider.requestWidgetSync(context)
         }
     }
 
