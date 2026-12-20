@@ -158,7 +158,7 @@ impl QzyriumRootView {
     }
     fn switch_tab_if_clear(&self, tab: NavTab, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            if !s.has_page_modal_open() && !s.whats_new_open {
+            if !s.tour_open && !s.has_page_modal_open() && !s.whats_new_open {
                 s.set_tab(tab, cx);
             }
         });
@@ -477,7 +477,8 @@ impl Render for QzyriumRootView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.state.update(cx, |s, cx| {
-                    if !s.has_page_modal_open()
+                    if !s.tour_open
+                        && !s.has_page_modal_open()
                         && !s.whats_new_open
                         && !s.sidebar_position.is_horizontal()
                     {
@@ -498,7 +499,7 @@ impl Render for QzyriumRootView {
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 let s = this.state.read(cx);
-                if s.has_page_modal_open() || s.whats_new_open {
+                if s.tour_open || s.has_page_modal_open() || s.whats_new_open {
                     return;
                 }
                 match &this.active_page {
@@ -574,6 +575,13 @@ pub fn init_gpui_headless(
         KeyBinding::new("ctrl-5", SwitchTab5, Some("!Input")),
         KeyBinding::new("ctrl-6", SwitchTab6, Some("!Input")),
         KeyBinding::new("ctrl-7", SwitchTab7, Some("!Input")),
+        KeyBinding::new("cmd-1", SwitchTab1, Some("!Input")),
+        KeyBinding::new("cmd-2", SwitchTab2, Some("!Input")),
+        KeyBinding::new("cmd-3", SwitchTab3, Some("!Input")),
+        KeyBinding::new("cmd-4", SwitchTab4, Some("!Input")),
+        KeyBinding::new("cmd-5", SwitchTab5, Some("!Input")),
+        KeyBinding::new("cmd-6", SwitchTab6, Some("!Input")),
+        KeyBinding::new("cmd-7", SwitchTab7, Some("!Input")),
         KeyBinding::new("escape", CloseModal, Some("!ShortcutRecorder")),
     ]);
 }

@@ -290,7 +290,7 @@ impl ProfilesPageView {
         if rule_open {
             if self.editing_rule_id.is_some() {
                 self.cancel_inline_rule_edit(0, window, cx);
-            } else if self.is_rule_editor_dirty(cx) {
+            } else if self.is_rule_editor_dirty(cx) && !self.rule_discard_confirm {
                 self.rule_discard_confirm = true;
                 cx.notify();
             } else {
@@ -300,7 +300,7 @@ impl ProfilesPageView {
             return true;
         }
         if file_open {
-            if self.is_file_editor_dirty(cx) {
+            if self.is_file_editor_dirty(cx) && !self.file_editor_discard_confirm {
                 self.file_editor_discard_confirm = true;
                 cx.notify();
             } else {

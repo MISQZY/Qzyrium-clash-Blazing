@@ -44,7 +44,7 @@ fn catalog(lang: &str) -> Catalog {
 pub fn localization_example(lang: &str) -> String {
     serde_json::to_string_pretty(&serde_json::json!({
         "id": "custom-localization", "name": "Custom localization",
-        "locale": lang, "baseLanguage": lang, "messages": catalog(lang)
+        "locale": lang, "baseLanguage": lang, "messages": catalog_with_shared(lang)
     }))
     .expect("serializable translation catalog")
 }

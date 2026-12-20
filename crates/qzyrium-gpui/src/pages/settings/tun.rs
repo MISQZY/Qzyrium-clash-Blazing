@@ -155,13 +155,24 @@ impl SettingsPageView {
                         )
                     });
                     this.state.update(cx, |s, cx| {
+                        let prev_tun = s.settings["kernel"]["tun"].clone();
                         s.settings["kernel"]["tun"]["mtu"] = json!(mtu);
                         s.settings["kernel"]["tun"]["dnsHijack"] = json!(hijack);
                         s.settings["kernel"]["tun"]["options"] =
                             serde_json::Value::Object(opts.clone());
-                        s.save_and_reload(
+                        cx.notify();
+                        s.save_settings_patch_then(
                             json!({ "kernel": { "tun": { "mtu": mtu, "dnsHijack": hijack, "options": opts } } }),
                             cx,
+                            move |saved, s, cx| {
+                                if saved {
+                                    s.reload_after_save(true, cx);
+                                } else {
+                                    s.settings["kernel"]["tun"] = prev_tun;
+                                    s.settings_snapshot_gen =
+                                        s.settings_snapshot_gen.wrapping_add(1);
+                                }
+                            },
                         );
                     });
                 }),
@@ -243,7 +254,8 @@ impl SettingsPageView {
                             box_body
                                 .child(setting_row(&p, cx.t("networksettings", "tunAutoDetectInterface"), String::new(), toggle_pill(&p, "tun-opt-ad", tun_auto_detect, move |cx| {
                                     st_ad.update(cx, |s, cx| {
-                                        let mut opts = s.settings["kernel"]["tun"]["options"]
+                                        let prev_opts = s.settings["kernel"]["tun"]["options"].clone();
+                                        let mut opts = prev_opts
                                             .as_object()
                                             .cloned()
                                             .unwrap_or_default();
@@ -255,12 +267,25 @@ impl SettingsPageView {
                                         s.settings["kernel"]["tun"]["options"] =
                                             serde_json::Value::Object(opts.clone());
                                         cx.notify();
-                                        persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx);
+                                        s.save_settings_patch_then(
+                                            json!({ "kernel": { "tun": { "options": opts } } }),
+                                            cx,
+                                            move |saved, s, cx| {
+                                                if saved {
+                                                    s.reload_core_if_running(cx);
+                                                } else {
+                                                    s.settings["kernel"]["tun"]["options"] = prev_opts;
+                                                    s.settings_snapshot_gen =
+                                                        s.settings_snapshot_gen.wrapping_add(1);
+                                                }
+                                            },
+                                        );
                                     });
                                 })))
                                 .child(setting_row(&p, cx.t("networksettings", "tunEndpointIndependentNat"), String::new(), toggle_pill(&p, "tun-opt-eim", tun_eim, move |cx| {
                                     st_eim.update(cx, |s, cx| {
-                                        let mut opts = s.settings["kernel"]["tun"]["options"]
+                                        let prev_opts = s.settings["kernel"]["tun"]["options"].clone();
+                                        let mut opts = prev_opts
                                             .as_object()
                                             .cloned()
                                             .unwrap_or_default();
@@ -272,12 +297,25 @@ impl SettingsPageView {
                                         s.settings["kernel"]["tun"]["options"] =
                                             serde_json::Value::Object(opts.clone());
                                         cx.notify();
-                                        persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx);
+                                        s.save_settings_patch_then(
+                                            json!({ "kernel": { "tun": { "options": opts } } }),
+                                            cx,
+                                            move |saved, s, cx| {
+                                                if saved {
+                                                    s.reload_core_if_running(cx);
+                                                } else {
+                                                    s.settings["kernel"]["tun"]["options"] = prev_opts;
+                                                    s.settings_snapshot_gen =
+                                                        s.settings_snapshot_gen.wrapping_add(1);
+                                                }
+                                            },
+                                        );
                                     });
                                 })))
                                 .child(setting_row(&p, cx.t("networksettings", "tunDisableIcmpForwarding"), String::new(), toggle_pill(&p, "tun-opt-icmp", tun_no_icmp, move |cx| {
                                     st_icmp.update(cx, |s, cx| {
-                                        let mut opts = s.settings["kernel"]["tun"]["options"]
+                                        let prev_opts = s.settings["kernel"]["tun"]["options"].clone();
+                                        let mut opts = prev_opts
                                             .as_object()
                                             .cloned()
                                             .unwrap_or_default();
@@ -289,7 +327,19 @@ impl SettingsPageView {
                                         s.settings["kernel"]["tun"]["options"] =
                                             serde_json::Value::Object(opts.clone());
                                         cx.notify();
-                                        persist_capture_settings(s, json!({ "kernel": { "tun": { "options": opts } } }), cx);
+                                        s.save_settings_patch_then(
+                                            json!({ "kernel": { "tun": { "options": opts } } }),
+                                            cx,
+                                            move |saved, s, cx| {
+                                                if saved {
+                                                    s.reload_core_if_running(cx);
+                                                } else {
+                                                    s.settings["kernel"]["tun"]["options"] = prev_opts;
+                                                    s.settings_snapshot_gen =
+                                                        s.settings_snapshot_gen.wrapping_add(1);
+                                                }
+                                            },
+                                        );
                                     });
                                 })))
                                 .child(setting_input_row(&p, cx.t("networksettings", "tunDevice"), String::new(), &self.tun_device_input, 220.0))

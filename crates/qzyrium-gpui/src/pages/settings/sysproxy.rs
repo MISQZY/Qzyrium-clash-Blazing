@@ -72,15 +72,30 @@ impl SettingsPageView {
                     this.sp_host_input
                         .update(cx, |i, cx| i.set_value(host.clone(), window, cx));
                     this.state.update(cx, |s, cx| {
+                        let prev_sp = s.settings["sysProxy"].clone();
                         s.settings["sysProxy"]["host"] = json!(host);
                         s.settings["sysProxy"]["bypass"] = json!(bypass);
                         s.settings["sysProxy"]["pacScript"] = json!(pac);
-                        persist_proxy_settings(
-                            s,
+                        cx.notify();
+                        s.save_settings_patch_then(
                             json!({
                                 "sysProxy": { "host": host, "bypass": bypass, "pacScript": pac }
                             }),
                             cx,
+                            move |saved, s, cx| {
+                                if saved {
+                                    s.reapply_sys_proxy_if_active(cx);
+                                    s.push_toast(
+                                        cx.t("networksettings", "changesSaved"),
+                                        ToastKind::Success,
+                                        cx,
+                                    );
+                                } else {
+                                    s.settings["sysProxy"] = prev_sp;
+                                    s.settings_snapshot_gen =
+                                        s.settings_snapshot_gen.wrapping_add(1);
+                                }
+                            },
                         );
                     });
                 }),

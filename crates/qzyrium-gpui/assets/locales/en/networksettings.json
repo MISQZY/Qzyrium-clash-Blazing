@@ -454,5 +454,12 @@
   "errControllerSecretLen": "Controller secret must be between 1 and 256 characters.",
   "errControllerSecretChars": "Controller secret contains invalid control characters.",
   "errSysProxyHostInvalid": "System proxy host contains invalid characters.",
-  "proxyHostRequired": "Proxy host cannot be empty."
+  "proxyHostRequired": "Proxy host cannot be empty.",
+  "tunRequiresPrivilegesUnix": "TUN mode requires elevated network privileges (run with sudo or grant CAP_NET_ADMIN).",
+  "errBackupUnsupportedEncryptedFormat": "Unsupported encrypted backup format or version.",
+  "errBackupUnsupportedCipher": "Unsupported encrypted backup cipher or key derivation function.",
+  "errBackupInvalidIterations": "Invalid PBKDF2 iteration count in encrypted backup.",
+  "errBackupInvalidSalt": "Invalid salt length in encrypted backup.",
+  "errBackupInvalidNonce": "Invalid nonce length in encrypted backup.",
+  "errThemeDuplicateId": "Backup contains a duplicate theme ID."
 }

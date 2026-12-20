@@ -39,7 +39,6 @@ pub fn render_toasts(
             };
             let entity_close = state_entity.clone();
             let entity_details = state_entity.clone();
-            let entity_admin = state_entity.clone();
             let entity_copy = state_entity.clone();
             let tid = toast.id;
             let details_label = if toast.details_expanded {
@@ -48,8 +47,30 @@ pub fn render_toasts(
                 cx.t("common", "details")
             };
             let copy_label = cx.t("connections", "copy");
-            let admin_label = cx.t("common", "restartAsAdministrator");
             let show_copy = matches!(toast.kind, ToastKind::Error | ToastKind::Warning);
+            #[cfg(windows)]
+            let admin_btn = toast.show_admin_restart.then(|| {
+                let entity_admin = state_entity.clone();
+                let admin_label = cx.t("common", "restartAsAdministrator");
+                div()
+                    .id(("toast-admin-restart", tid as usize))
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(p.warning.opacity(0.18))
+                    .border_1()
+                    .border_color(p.warning.opacity(0.45))
+                    .text_size(px(11.0))
+                    .font_medium()
+                    .text_color(p.warning)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        entity_admin.update(cx, |s, cx| s.restart_as_admin(cx));
+                    })
+                    .child(admin_label)
+            });
+            #[cfg(not(windows))]
+            let admin_btn: Option<gpui::Stateful<gpui::Div>> = None;
 
             let title = toast
                 .title
@@ -163,7 +184,7 @@ pub fn render_toasts(
                         card
                     }
                 })
-                .when(details.is_some() || toast.show_admin_restart || show_copy, |card| {
+                .when(details.is_some() || admin_btn.is_some() || show_copy, |card| {
                     let copy_payload = match &details {
                         Some(det) if det != &message => format!("{}\n\n{}", message, det),
                         _ => message.clone(),
@@ -236,26 +257,7 @@ pub fn render_toasts(
                                         .child(copy_label),
                                 )
                             })
-                            .when(toast.show_admin_restart, |row| {
-                                row.child(
-                                    div()
-                                        .id(("toast-admin-restart", tid as usize))
-                                        .px(px(10.0))
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .bg(p.warning.opacity(0.18))
-                                        .border_1()
-                                        .border_color(p.warning.opacity(0.45))
-                                        .text_size(px(11.0))
-                                        .font_medium()
-                                        .text_color(p.warning)
-                                        .cursor_pointer()
-                                        .on_click(move |_, _, cx| {
-                                            entity_admin.update(cx, |s, cx| s.restart_as_admin(cx));
-                                        })
-                                        .child(admin_label),
-                                )
-                            }),
+                            .when_some(admin_btn, |row, btn| row.child(btn)),
                     )
                 });
             if super::reduced_motion() {

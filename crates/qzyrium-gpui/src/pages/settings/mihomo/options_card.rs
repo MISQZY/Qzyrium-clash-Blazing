@@ -271,7 +271,8 @@ impl SettingsPageView {
                         String::new(),
                         toggle_pill(&p, "kopt-ud", k_unified_delay, move |cx| {
                             st_ud.update(cx, |s, cx| {
-                                let mut opts = s.settings["kernel"]["options"]
+                                let prev_opts = s.settings["kernel"]["options"].clone();
+                                let mut opts = prev_opts
                                     .as_object()
                                     .cloned()
                                     .unwrap_or_default();
@@ -282,10 +283,18 @@ impl SettingsPageView {
                                 opts.insert("unified-delay".into(), json!(next));
                                 s.settings["kernel"]["options"] = Value::Object(opts.clone());
                                 cx.notify();
-                                persist_capture_settings(
-                                    s,
+                                s.save_settings_patch_then(
                                     json!({ "kernel": { "options": opts } }),
                                     cx,
+                                    move |saved, s, cx| {
+                                        if saved {
+                                            s.reload_core_if_running(cx);
+                                        } else {
+                                            s.settings["kernel"]["options"] = prev_opts;
+                                            s.settings_snapshot_gen =
+                                                s.settings_snapshot_gen.wrapping_add(1);
+                                        }
+                                    },
                                 );
                             });
                         }),
@@ -296,7 +305,8 @@ impl SettingsPageView {
                         String::new(),
                         toggle_pill(&p, "kopt-tc", k_tcp_conc, move |cx| {
                             st_tc.update(cx, |s, cx| {
-                                let mut opts = s.settings["kernel"]["options"]
+                                let prev_opts = s.settings["kernel"]["options"].clone();
+                                let mut opts = prev_opts
                                     .as_object()
                                     .cloned()
                                     .unwrap_or_default();
@@ -307,10 +317,18 @@ impl SettingsPageView {
                                 opts.insert("tcp-concurrent".into(), json!(next));
                                 s.settings["kernel"]["options"] = Value::Object(opts.clone());
                                 cx.notify();
-                                persist_capture_settings(
-                                    s,
+                                s.save_settings_patch_then(
                                     json!({ "kernel": { "options": opts } }),
                                     cx,
+                                    move |saved, s, cx| {
+                                        if saved {
+                                            s.reload_core_if_running(cx);
+                                        } else {
+                                            s.settings["kernel"]["options"] = prev_opts;
+                                            s.settings_snapshot_gen =
+                                                s.settings_snapshot_gen.wrapping_add(1);
+                                        }
+                                    },
                                 );
                             });
                         }),
@@ -329,17 +347,26 @@ impl SettingsPageView {
                             ],
                             move |val, cx| {
                                 st_fp.update(cx, |s, cx| {
-                                    let mut opts = s.settings["kernel"]["options"]
+                                    let prev_opts = s.settings["kernel"]["options"].clone();
+                                    let mut opts = prev_opts
                                         .as_object()
                                         .cloned()
                                         .unwrap_or_default();
                                     opts.insert("find-process-mode".into(), json!(val));
                                     s.settings["kernel"]["options"] = Value::Object(opts.clone());
                                     cx.notify();
-                                    persist_capture_settings(
-                                        s,
+                                    s.save_settings_patch_then(
                                         json!({ "kernel": { "options": opts } }),
                                         cx,
+                                        move |saved, s, cx| {
+                                            if saved {
+                                                s.reload_core_if_running(cx);
+                                            } else {
+                                                s.settings["kernel"]["options"] = prev_opts;
+                                                s.settings_snapshot_gen =
+                                                    s.settings_snapshot_gen.wrapping_add(1);
+                                            }
+                                        },
                                     );
                                 });
                             },

@@ -478,9 +478,10 @@ impl SettingsPageView {
                         .justify_center()
                         .font_medium()
                         .text_color(p.foreground)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             let pw = pw_exp.read(cx).value().to_string();
                             let pw_opt = (!pw.is_empty()).then_some(pw);
+                            pw_exp.update(cx, |i, cx| i.set_value("", window, cx));
                             st_exp_bak.update(cx, |s, cx| s.export_backup_with_password(pw_opt, cx));
                         }),
                     )
@@ -495,9 +496,10 @@ impl SettingsPageView {
                         .min_w(px(185.0))
                         .justify_center()
                         .text_color(p.foreground)
-                        .on_click(move |_, _, cx| {
+                        .on_click(move |_, window, cx| {
                             let pw = pw_imp.read(cx).value().to_string();
                             let pw_opt = (!pw.is_empty()).then_some(pw);
+                            pw_imp.update(cx, |i, cx| i.set_value("", window, cx));
                             st_imp_bak.update(cx, |s, cx| {
                                 s.import_backup_with_password(pw_opt, appearance, cx)
                             });

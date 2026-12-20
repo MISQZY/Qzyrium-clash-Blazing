@@ -228,10 +228,15 @@ impl SettingsPageView {
             )
         }) {
             self.state.update(cx, |s, cx| {
+                let label = match field {
+                    "keep-alive-idle" => cx.t("networksettings", "coreKeepAliveIdle"),
+                    "keep-alive-interval" => cx.t("networksettings", "coreKeepAliveInterval"),
+                    other => other.to_string(),
+                };
                 let msg = cx.t_args(
                     "networksettings",
                     "invalidNumericOption",
-                    &[("field", field)],
+                    &[("field", &label)],
                 );
                 s.push_toast(msg, ToastKind::Error, cx);
             });
@@ -285,12 +290,12 @@ impl SettingsPageView {
         });
         self.state.update(cx, |s, cx| {
             let active_ch = normalized_core_channel(&s.settings);
-            let cur_k = &s.settings["kernel"];
+            let prev_kernel = s.settings["kernel"].clone();
+            let cur_k = &prev_kernel;
             let runtime_changed = cur_k["mixedPort"].as_u64() != Some(mp as u64)
                 || cur_k["controllerPort"].as_u64() != Some(cp as u64)
                 || cur_k["controllerSecret"].as_str().unwrap_or("") != sec
                 || cur_k["coreDownloadMirror"].as_str().unwrap_or("") != mir
-                || cur_k["subscriptionTimeoutSeconds"].as_u64() != Some(to)
                 || cur_k["options"] != json!(opts);
             let mut kernel_patch = serde_json::Map::new();
             kernel_patch.insert("mixedPort".into(), json!(mp));
@@ -322,6 +327,8 @@ impl SettingsPageView {
             let patch = json!({ "kernel": Value::Object(kernel_patch) });
             s.save_settings_patch_then(patch, cx, move |saved, s, cx| {
                 if !saved {
+                    s.settings["kernel"] = prev_kernel;
+                    s.settings_snapshot_gen = s.settings_snapshot_gen.wrapping_add(1);
                     return;
                 }
                 if source_changed {

@@ -235,8 +235,15 @@ impl SettingsPageView {
                                                         })
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.reset_confirm = false;
+                                                            let was_auto_start = this.state.read(cx).settings["general"]["autoStart"]
+                                                                .as_bool()
+                                                                .unwrap_or(false);
                                                             let gen_def = qzyrium_core::settings::default_app_config_json()["general"].clone();
-                                                            this.reset_settings_section(json!({ "general": gen_def }), appearance, cx, |_, _| {});
+                                                            this.reset_settings_section(json!({ "general": gen_def }), appearance, cx, move |s, cx| {
+                                                                if was_auto_start {
+                                                                    s.sync_auto_start(false, false, false, cx);
+                                                                }
+                                                            });
                                                         }))
                                                         .child(lucide_icon("triangle-alert", px(13.0), p.destructive))
                                                         .child(cx.t("networksettings", "resetSection")),

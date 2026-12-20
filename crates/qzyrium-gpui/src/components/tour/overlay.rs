@@ -623,7 +623,7 @@ pub fn render_tour_overlay(
                             .partial_cmp(&overlap_area(*b))
                             .unwrap_or(std::cmp::Ordering::Equal)
                     })
-                    .unwrap()
+                    .unwrap_or(candidates[0])
             })
     } else {
         TourBox {

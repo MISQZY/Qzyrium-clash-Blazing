@@ -61,6 +61,7 @@ impl SettingsPageView {
             .as_str()
             .unwrap_or("dark")
             .to_string();
+        #[cfg(windows)]
         let tray_hover = settings["general"]["trayHoverMode"]
             .as_str()
             .unwrap_or("window")
@@ -79,7 +80,36 @@ impl SettingsPageView {
                 let st_theme = this.state.clone();
                 let st_pos = this.state.clone();
                 let st_lite = this.state.clone();
-                let st_thover = this.state.clone();
+                #[cfg(windows)]
+                let tray_hover_row = {
+                    let st_thover = this.state.clone();
+                    Some(
+                        setting_row(
+                            &p,
+                            cx.t("networksettings", "trayHoverMode"),
+                            cx.t("networksettings", "trayHoverModeDescription"),
+                            settings_select(
+                                "set-tray-hover",
+                                tray_hover.clone(),
+                                vec![
+                                    ("window", cx.t("networksettings", "trayHoverWindow")),
+                                    ("tooltip", cx.t("networksettings", "trayHoverTooltip")),
+                                ],
+                                move |val, cx| {
+                                    st_thover.update(cx, |s, cx| {
+                                        s.save_settings_patch(
+                                            json!({ "general": { "trayHoverMode": val } }),
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ),
+                        )
+                        .into_any_element(),
+                    )
+                };
+                #[cfg(not(windows))]
+                let tray_hover_row: Option<gpui::AnyElement> = None;
                 let mut languages = vec![
                     ("ru".to_owned(), "Русский".to_owned()),
                     ("en".to_owned(), "English".to_owned()),
@@ -355,7 +385,7 @@ impl SettingsPageView {
                             },
                         ),
                     ))
-                    // Lite Dashboard + Tray Hover Mode
+                    // Lite Dashboard + Tray Hover Mode (Windows only)
                     .child(setting_row(
                         &p,
                         cx.t("networksettings", "liteDashboard"),
@@ -372,27 +402,7 @@ impl SettingsPageView {
                             });
                         }),
                     ))
-                    .child(setting_row(
-                        &p,
-                        cx.t("networksettings", "trayHoverMode"),
-                        cx.t("networksettings", "trayHoverModeDescription"),
-                        settings_select(
-                            "set-tray-hover",
-                            tray_hover.clone(),
-                            vec![
-                                ("window", cx.t("networksettings", "trayHoverWindow")),
-                                ("tooltip", cx.t("networksettings", "trayHoverTooltip")),
-                            ],
-                            move |val, cx| {
-                                st_thover.update(cx, |s, cx| {
-                                    s.save_settings_patch(
-                                        json!({ "general": { "trayHoverMode": val } }),
-                                        cx,
-                                    );
-                                });
-                            },
-                        ),
-                    ))
+                    .when_some(tray_hover_row, |col, row| col.child(row))
             },
         )
     }
@@ -421,9 +431,32 @@ impl SettingsPageView {
             cx,
             |this, cx| {
                 let st_as = this.state.clone();
-                let st_asa = this.state.clone();
                 let st_ac = this.state.clone();
                 let st_sil = this.state.clone();
+                #[cfg(windows)]
+                let auto_start_admin_row = {
+                    let st_asa = this.state.clone();
+                    Some(
+                        setting_row(
+                            &p,
+                            cx.t("networksettings", "autoStartAsAdmin"),
+                            cx.t("networksettings", "autoStartAsAdminDescription"),
+                            toggle_pill(&p, "set-autostart-adm", auto_start_admin, move |cx| {
+                                st_asa.update(cx, |s, cx| {
+                                    s.persist_startup_settings(
+                                        auto_start,
+                                        !auto_start_admin,
+                                        silent_start,
+                                        cx,
+                                    );
+                                });
+                            }),
+                        )
+                        .into_any_element(),
+                    )
+                };
+                #[cfg(not(windows))]
+                let auto_start_admin_row: Option<gpui::AnyElement> = None;
 
                 div()
                     .flex()
@@ -439,16 +472,7 @@ impl SettingsPageView {
                             });
                         }),
                     ))
-                    .child(setting_row(
-                        &p,
-                        cx.t("networksettings", "autoStartAsAdmin"),
-                        cx.t("networksettings", "autoStartAsAdminDescription"),
-                        toggle_pill(&p, "set-autostart-adm", auto_start_admin, move |cx| {
-                            st_asa.update(cx, |s, cx| {
-                                s.persist_startup_settings(auto_start, !auto_start_admin, silent_start, cx);
-                            });
-                        }),
-                    ))
+                    .when_some(auto_start_admin_row, |col, row| col.child(row))
                     .child(setting_row(
                         &p,
                         cx.t("networksettings", "startCoreOnLaunch"),
@@ -595,7 +619,7 @@ impl SettingsPageView {
                                 let Some(ml) = parse_u64_field(
                                     &this.max_logs_input,
                                     100,
-                                    10000,
+                                    5000,
                                     &ml_lbl,
                                     &this.state,
                                     cx,

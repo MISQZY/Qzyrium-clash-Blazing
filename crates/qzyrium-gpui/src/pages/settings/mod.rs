@@ -432,6 +432,8 @@ impl SettingsPageView {
         for (key, inp) in &self.shortcut_inputs {
             set_input_str(inp, &g["shortcuts"][*key], "", window, cx);
         }
+        self.backup_password_input
+            .update(cx, |i, cx| i.set_value("", window, cx));
     }
 
     fn render_group_card<E: IntoElement>(
@@ -715,7 +717,34 @@ pub(super) fn admin_elevation_banner(
     id: &'static str,
     cx: &App,
 ) -> Div {
-    let warn_hover = p.warning.opacity(0.86);
+    #[cfg(windows)]
+    let (banner_text, restart_btn) = {
+        let warn_hover = p.warning.opacity(0.86);
+        let btn = div()
+            .id(id)
+            .flex_shrink_0()
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(p.warning)
+            .text_xs()
+            .font_medium()
+            .whitespace_nowrap()
+            .text_color(p.warning_foreground)
+            .cursor_pointer()
+            .hover(move |st| st.bg(warn_hover))
+            .on_click(move |_, _, cx| {
+                state.update(cx, |s, cx| s.restart_as_admin(cx));
+            })
+            .child(cx.t("common", "restartAsAdministrator"));
+        (cx.t("networksettings", "tunRequiresAdmin"), Some(btn))
+    };
+    #[cfg(not(windows))]
+    let (banner_text, restart_btn): (String, Option<Stateful<Div>>) = {
+        let _ = (state, id);
+        (cx.t("networksettings", "tunRequiresPrivilegesUnix"), None)
+    };
+
     div()
         .flex_shrink_0()
         .w_full()
@@ -748,28 +777,10 @@ pub(super) fn admin_elevation_banner(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .child(cx.t("networksettings", "tunRequiresAdmin")),
+                        .child(banner_text),
                 ),
         )
-        .child(
-            div()
-                .id(id)
-                .flex_shrink_0()
-                .px(px(10.0))
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .bg(p.warning)
-                .text_xs()
-                .font_medium()
-                .whitespace_nowrap()
-                .text_color(p.warning_foreground)
-                .cursor_pointer()
-                .hover(move |st| st.bg(warn_hover))
-                .on_click(move |_, _, cx| {
-                    state.update(cx, |s, cx| s.restart_as_admin(cx));
-                })
-                .child(cx.t("common", "restartAsAdministrator")),
-        )
+        .when_some(restart_btn, |el, btn| el.child(btn))
 }
 
 fn subpage_header_inner(

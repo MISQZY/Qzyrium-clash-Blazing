@@ -370,7 +370,8 @@ pub fn localize_error_message(raw: &str, i18n: &I18n) -> String {
     // --- Settings / Backup / Themes / Localizations / Background ---
     match trimmed {
         "Backup file exceeds maximum allowed size (100 MiB)"
-        | "Backup JSON exceeds 100 MiB size limit" => {
+        | "Backup JSON exceeds 100 MiB size limit"
+        | "Encrypted backup payload exceeds 100 MiB size limit" => {
             return i18n.t("networksettings", "errBackupTooLarge");
         }
         "Cannot export a backup with a missing active profile" => {
@@ -387,6 +388,24 @@ pub fn localize_error_message(raw: &str, i18n: &I18n) -> String {
         }
         "Incorrect backup password or corrupted encrypted backup" => {
             return i18n.t("networksettings", "errBackupWrongPassword");
+        }
+        "Unsupported encrypted backup format or version" => {
+            return i18n.t("networksettings", "errBackupUnsupportedEncryptedFormat");
+        }
+        "Unsupported encrypted backup cipher or KDF" => {
+            return i18n.t("networksettings", "errBackupUnsupportedCipher");
+        }
+        "Invalid PBKDF2 iteration count in encrypted backup" => {
+            return i18n.t("networksettings", "errBackupInvalidIterations");
+        }
+        "Invalid salt length in encrypted backup" => {
+            return i18n.t("networksettings", "errBackupInvalidSalt");
+        }
+        "Invalid nonce length in encrypted backup" => {
+            return i18n.t("networksettings", "errBackupInvalidNonce");
+        }
+        "Duplicate theme ID" => {
+            return i18n.t("networksettings", "errThemeDuplicateId");
         }
         "Theme file exceeds maximum allowed size (256 KiB)"
         | "Theme JSON exceeds 256 KiB size limit" => {

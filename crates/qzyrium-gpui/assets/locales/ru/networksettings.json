@@ -379,11 +379,11 @@
   "tunAutoDetectInterface": "Автоопределение интерфейса",
   "tunDevice": "Имя интерфейса",
   "tunUdpTimeout": "Таймаут UDP (с)",
-  "tunEndpointIndependentNat": "Endpoint-independent NAT",
+  "tunEndpointIndependentNat": "Независимый от конечной точки NAT",
   "tunDisableIcmpForwarding": "Отключить пересылку ICMP",
   "tunRouteAddress": "Маршрутизируемые подсети",
   "tunRouteExcludeAddress": "Исключённые подсети",
-  "coreUnifiedDelay": "Unified delay",
+  "coreUnifiedDelay": "Единая задержка",
   "coreTcpConcurrent": "Параллельный TCP",
   "coreFindProcessMode": "Режим определения процесса",
   "coreInterfaceName": "Исходящий интерфейс",
@@ -454,5 +454,12 @@
   "errControllerSecretLen": "Секрет контроллера должен содержать от 1 до 256 символов.",
   "errControllerSecretChars": "Секрет контроллера содержит недопустимые управляющие символы.",
   "errSysProxyHostInvalid": "Адрес системного прокси содержит недопустимые символы.",
-  "proxyHostRequired": "Укажите адрес хоста прокси."
+  "proxyHostRequired": "Укажите адрес хоста прокси.",
+  "tunRequiresPrivilegesUnix": "Для режима TUN требуются повышенные сетевые привилегии (запустите с sudo или выдайте CAP_NET_ADMIN).",
+  "errBackupUnsupportedEncryptedFormat": "Неподдерживаемый формат или версия зашифрованной резервной копии.",
+  "errBackupUnsupportedCipher": "Неподдерживаемый алгоритм шифрования или KDF в резервной копии.",
+  "errBackupInvalidIterations": "Некорректное число итераций PBKDF2 в зашифрованной резервной копии.",
+  "errBackupInvalidSalt": "Некорректная длина соли в зашифрованной резервной копии.",
+  "errBackupInvalidNonce": "Некорректная длина nonce в зашифрованной резервной копии.",
+  "errThemeDuplicateId": "Резервная копия содержит дублирующийся идентификатор темы."
 }

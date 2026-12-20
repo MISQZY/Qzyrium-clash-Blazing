@@ -111,7 +111,7 @@ impl SettingsPageView {
                                 let Some(ma) = parse_u64_field(
                                     &this.restart_max_input,
                                     1,
-                                    20,
+                                    10,
                                     &ma_lbl,
                                     &this.state,
                                     cx,
