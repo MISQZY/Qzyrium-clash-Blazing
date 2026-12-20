@@ -47,67 +47,79 @@ pub fn render_sysproxy_tun_warning_dialog(
     let st_toggle = state_entity.clone();
     let st_continue = state_entity.clone();
 
-    let footer_buttons: Vec<AnyElement> = if needs_windows_admin {
+    let (footer_left, footer_right): (Option<AnyElement>, Vec<AnyElement>) = if needs_windows_admin
+    {
         let st_admin = state_entity.clone();
-        vec![
-            dialog_action_btn(
-                &p,
-                "sysproxy-tun-continue",
-                cx.t("app", "continueWithSysProxy"),
-                DialogBtnTone::Secondary,
-                move |_, _, cx| {
-                    st_continue.update(cx, |s, cx| s.continue_sysproxy_start(cx));
-                },
-            )
-            .into_any_element(),
-            dialog_action_btn(
-                &p,
-                "sysproxy-tun-admin-restart",
-                cx.t("common", "restartAsAdministrator"),
-                DialogBtnTone::Primary,
-                move |_, _, cx| {
-                    st_admin.update(cx, |s, cx| s.restart_as_admin_from_sysproxy_warning(cx));
-                },
-            )
-            .into_any_element(),
-        ]
+        (
+            Some(
+                dialog_action_btn(
+                    &p,
+                    "sysproxy-tun-continue",
+                    cx.t("app", "continueWithSysProxy"),
+                    DialogBtnTone::Secondary,
+                    move |_, _, cx| {
+                        st_continue.update(cx, |s, cx| s.continue_sysproxy_start(cx));
+                    },
+                )
+                .into_any_element(),
+            ),
+            vec![
+                dialog_action_btn(
+                    &p,
+                    "sysproxy-tun-admin-restart",
+                    cx.t("common", "restartAsAdministrator"),
+                    DialogBtnTone::Primary,
+                    move |_, _, cx| {
+                        st_admin.update(cx, |s, cx| s.restart_as_admin_from_sysproxy_warning(cx));
+                    },
+                )
+                .into_any_element(),
+            ],
+        )
     } else if is_elevated || can_use_tun {
         let st_switch = state_entity.clone();
-        vec![
-            dialog_action_btn(
-                &p,
-                "sysproxy-tun-continue",
-                cx.t("app", "continueWithSysProxy"),
-                DialogBtnTone::Secondary,
-                move |_, _, cx| {
-                    st_continue.update(cx, |s, cx| s.continue_sysproxy_start(cx));
-                },
-            )
-            .into_any_element(),
-            dialog_action_btn(
-                &p,
-                "sysproxy-tun-switch",
-                cx.t("app", "switchToTunAndConnect"),
-                DialogBtnTone::Primary,
-                move |_, _, cx| {
-                    st_switch.update(cx, |s, cx| s.switch_to_tun_and_start(cx));
-                },
-            )
-            .into_any_element(),
-        ]
+        (
+            Some(
+                dialog_action_btn(
+                    &p,
+                    "sysproxy-tun-continue",
+                    cx.t("app", "continueWithSysProxy"),
+                    DialogBtnTone::Secondary,
+                    move |_, _, cx| {
+                        st_continue.update(cx, |s, cx| s.continue_sysproxy_start(cx));
+                    },
+                )
+                .into_any_element(),
+            ),
+            vec![
+                dialog_action_btn(
+                    &p,
+                    "sysproxy-tun-switch",
+                    cx.t("app", "switchToTunAndConnect"),
+                    DialogBtnTone::Primary,
+                    move |_, _, cx| {
+                        st_switch.update(cx, |s, cx| s.switch_to_tun_and_start(cx));
+                    },
+                )
+                .into_any_element(),
+            ],
+        )
     } else {
-        vec![
-            dialog_action_btn(
-                &p,
-                "sysproxy-tun-continue",
-                cx.t("app", "continueWithSysProxy"),
-                DialogBtnTone::Primary,
-                move |_, _, cx| {
-                    st_continue.update(cx, |s, cx| s.continue_sysproxy_start(cx));
-                },
-            )
-            .into_any_element(),
-        ]
+        (
+            None,
+            vec![
+                dialog_action_btn(
+                    &p,
+                    "sysproxy-tun-continue",
+                    cx.t("app", "continueWithSysProxy"),
+                    DialogBtnTone::Primary,
+                    move |_, _, cx| {
+                        st_continue.update(cx, |s, cx| s.continue_sysproxy_start(cx));
+                    },
+                )
+                .into_any_element(),
+            ],
+        )
     };
 
     modal_backdrop(
@@ -153,7 +165,12 @@ pub fn render_sysproxy_tun_warning_dialog(
                     },
                 )),
             )
-            .child(dialog_footer(None, footer_buttons).pt(px(4.0))),
+            .child(
+                dialog_footer(footer_left, footer_right)
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(p.border.opacity(0.45)),
+            ),
     )
     .into_any_element()
 }
