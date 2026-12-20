@@ -5,7 +5,6 @@ mod ipc;
 mod logging;
 mod monitors;
 mod paths;
-#[cfg(windows)]
 mod shortcuts;
 mod tray_bridge;
 mod tray_popup;
@@ -407,7 +406,6 @@ fn run_app() -> Result<()> {
         }
 
         let (ui_cmd_tx, ui_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<UiWindowCmd>();
-        #[cfg(windows)]
         shortcuts::install(state_entity.clone(), ui_cmd_tx.clone(), cx);
         let main_window_alive = Arc::new(std::sync::atomic::AtomicBool::new(!hidden));
         let shutdown_flag_main = monitor.shutting_down.clone();

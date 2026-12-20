@@ -1,23 +1,9 @@
-//! One Windows message queue owns the hotkeys for the lifetime of the app.
-//! No keyboard hook is installed. Only explicitly registered actions reach GPUI.
+//! Cross-platform global keyboard shortcuts.
+//! - Windows: dedicated Win32 `RegisterHotKey` message queue (no keyboard hook).
+//! - macOS & Linux (X11): `global-hotkey` manager kept on the GPUI main thread.
 use gpui::{App, Entity};
 use qzyrium_gpui::{ActiveI18n, AppState, ToastKind, TunnelMode};
 use serde_json::{json, Value};
-use std::sync::mpsc;
-use windows::Win32::{
-    Foundation::{LPARAM, WPARAM},
-    System::Threading::GetCurrentThreadId,
-    UI::{
-        Input::KeyboardAndMouse::{
-            RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
-            MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
-        },
-        WindowsAndMessaging::{
-            GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY,
-            WM_QUIT,
-        },
-    },
-};
 
 const ACTIONS: [&str; 6] = [
     "showWindow",
@@ -28,135 +14,9 @@ const ACTIONS: [&str; 6] = [
     "directMode",
 ];
 
-fn parse(input: &str) -> Option<(u32, u32)> {
-    let mut mods = 0;
-    let mut key = None;
-    for word in input.split('+') {
-        let w = word.trim().to_ascii_lowercase();
-        let flag = match w.as_str() {
-            "ctrl" | "control" | "cmdorctrl" | "commandorcontrol" => MOD_CONTROL.0,
-            "alt" | "option" => MOD_ALT.0,
-            "shift" => MOD_SHIFT.0,
-            "win" | "super" | "meta" | "cmd" | "command" => MOD_WIN.0,
-            _ => {
-                if key.is_some() {
-                    return None;
-                }
-                key = Some(match w.as_str() {
-                    "space" => 32,
-                    "enter" | "return" => 13,
-                    "tab" => 9,
-                    "backspace" => 8,
-                    "delete" => 46,
-                    "esc" | "escape" => 27,
-                    "home" => 36,
-                    "end" => 35,
-                    "pageup" => 33,
-                    "pagedown" => 34,
-                    "insert" => 45,
-                    "left" => 37,
-                    "up" => 38,
-                    "right" => 39,
-                    "down" => 40,
-                    "-" | "minus" => 0xBD,
-                    "=" | "equal" | "plus" => 0xBB,
-                    "[" | "bracketleft" => 0xDB,
-                    "]" | "bracketright" => 0xDD,
-                    "\\" | "backslash" => 0xDC,
-                    ";" | "semicolon" => 0xBA,
-                    "'" | "quote" => 0xDE,
-                    "," | "comma" => 0xBC,
-                    "." | "period" => 0xBE,
-                    "/" | "slash" => 0xBF,
-                    "`" | "backquote" => 0xC0,
-                    x if x.len() == 1 && x.as_bytes()[0].is_ascii_alphanumeric() => {
-                        x.as_bytes()[0].to_ascii_uppercase() as u32
-                    }
-                    x => {
-                        111 + x
-                            .strip_prefix('f')?
-                            .parse::<u32>()
-                            .ok()
-                            .filter(|n| (1..=24).contains(n))?
-                    }
-                });
-                continue;
-            }
-        };
-        if mods & flag != 0 {
-            return None;
-        }
-        mods |= flag;
-    }
-    let key = key?;
-    if mods & (MOD_ALT.0 | MOD_CONTROL.0 | MOD_WIN.0) == 0 && !(112..=135).contains(&key) {
-        return None;
-    }
-    Some((mods, key))
-}
-
-type Bindings = Vec<(i32, u32, u32)>;
-
-fn bindings(value: &Value) -> Result<Bindings, String> {
-    let mut result = Vec::new();
-    for (index, action) in ACTIONS.iter().enumerate() {
-        let input = value[*action].as_str().unwrap_or("").trim();
-        if input.is_empty() {
-            continue;
-        }
-        let (mods, key) = parse(input).ok_or_else(|| input.to_owned())?;
-        if result.iter().any(|&(_, m, k)| (m, k) == (mods, key)) {
-            return Err(input.to_owned());
-        }
-        result.push((index as i32 + 1, mods, key));
-    }
-    Ok(result)
-}
-
-fn release(keys: &Bindings) {
-    for &(id, _, _) in keys {
-        // Registered on this worker's own message queue.
-        unsafe {
-            let _ = UnregisterHotKey(None, id);
-        }
-    }
-}
-
-fn register(keys: &Bindings) -> Result<(), i32> {
-    for (i, &(id, mods, key)) in keys.iter().enumerate() {
-        if unsafe { RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0), key) }
-            .is_err()
-        {
-            release(&keys[..i].to_vec());
-            return Err(id);
-        }
-    }
-    Ok(())
-}
-
 enum Event {
     Trigger(i32),
     Applied(Value, Result<(), String>),
-}
-struct Worker {
-    thread: u32,
-    commands: mpsc::Sender<Value>,
-}
-impl Drop for Worker {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
-        }
-    }
-}
-impl Worker {
-    fn send(&self, value: Value) {
-        if self.commands.send(value).is_ok() {
-            unsafe {
-                let _ = PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0));
-            }
-        }
-    }
 }
 
 fn toggle_routing_shortcut(
@@ -171,71 +31,12 @@ fn toggle_routing_shortcut(
     enable && was_stopped
 }
 
-pub fn install(
+fn spawn_event_dispatcher(
     state: Entity<AppState>,
     ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<crate::UiWindowCmd>,
+    mut incoming: tokio::sync::mpsc::UnboundedReceiver<Event>,
     cx: &mut App,
 ) {
-    let (commands, rx) = mpsc::channel::<Value>();
-    let (events, mut incoming) = tokio::sync::mpsc::unbounded_channel();
-    let (ready, id) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut msg = MSG::default();
-        // Peek once before publishing the thread ID so PostThreadMessage can find the queue.
-        unsafe {
-            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-            if ready.send(GetCurrentThreadId()).is_err() {
-                return;
-            }
-        }
-        let mut current = Vec::new();
-        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
-            match msg.message {
-                WM_APP => {
-                    let Ok(value) = rx.try_recv() else { continue };
-                    let result = bindings(&value).and_then(|next| {
-                        release(&current);
-                        if let Err(failed) = register(&next) {
-                            if register(&current).is_err() {
-                                current.clear();
-                            }
-                            let label = value[ACTIONS[(failed - 1) as usize]]
-                                .as_str()
-                                .unwrap_or("")
-                                .to_string();
-                            return Err(label);
-                        }
-                        current = next;
-                        Ok(())
-                    });
-                    if events.send(Event::Applied(value, result)).is_err() {
-                        break;
-                    }
-                }
-                WM_HOTKEY if events.send(Event::Trigger(msg.wParam.0 as i32)).is_err() => break,
-                _ => {}
-            }
-        }
-        release(&current);
-    });
-    let Ok(thread) = id.recv() else { return };
-    let worker = Worker { thread, commands };
-    // Apply initial shortcut bindings immediately (including in --silent headless startups)
-    let initial = state.read(cx).settings["general"]["shortcuts"].clone();
-    let mut last = if initial.is_object() {
-        worker.send(initial.clone());
-        initial
-    } else {
-        Value::Null
-    };
-    cx.observe(&state, move |entity, cx| {
-        let shortcuts = &entity.read(cx).settings["general"]["shortcuts"];
-        if shortcuts.is_object() && shortcuts != &last {
-            last = shortcuts.clone();
-            worker.send(last.clone());
-        }
-    })
-    .detach();
     cx.spawn(async move |cx| {
         let mut applied = None;
         let mut rollback = false;
@@ -311,16 +112,480 @@ pub fn install(
     .detach();
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn shortcut_aliases_and_limits() {
-        assert_eq!(parse("Ctrl + Alt + Q"), parse("option+CmdOrCtrl+q"));
-        assert!(parse("F24").is_some());
-        for v in ["F25", "X", "Shift+X", "Alt+", "Win+Ctrl+Ctrl+Q", "Ctrl+Q+W"] {
-            assert!(parse(v).is_none());
+#[cfg(windows)]
+mod win_backend {
+    use super::{spawn_event_dispatcher, Event, ACTIONS};
+    use gpui::{App, Entity};
+    use qzyrium_gpui::AppState;
+    use serde_json::Value;
+    use std::sync::mpsc;
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        System::Threading::GetCurrentThreadId,
+        UI::{
+            Input::KeyboardAndMouse::{
+                RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
+                MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+            },
+            WindowsAndMessaging::{
+                GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY,
+                WM_QUIT,
+            },
+        },
+    };
+
+    fn parse(input: &str) -> Option<(u32, u32)> {
+        let mut mods = 0;
+        let mut key = None;
+        for word in input.split('+') {
+            let w = word.trim().to_ascii_lowercase();
+            let flag = match w.as_str() {
+                "ctrl" | "control" | "cmdorctrl" | "commandorcontrol" => MOD_CONTROL.0,
+                "alt" | "option" => MOD_ALT.0,
+                "shift" => MOD_SHIFT.0,
+                "win" | "super" | "meta" | "cmd" | "command" => MOD_WIN.0,
+                _ => {
+                    if key.is_some() {
+                        return None;
+                    }
+                    key = Some(match w.as_str() {
+                        "space" => 32,
+                        "enter" | "return" => 13,
+                        "tab" => 9,
+                        "backspace" => 8,
+                        "delete" => 46,
+                        "esc" | "escape" => 27,
+                        "home" => 36,
+                        "end" => 35,
+                        "pageup" => 33,
+                        "pagedown" => 34,
+                        "insert" => 45,
+                        "left" => 37,
+                        "up" => 38,
+                        "right" => 39,
+                        "down" => 40,
+                        "-" | "minus" => 0xBD,
+                        "=" | "equal" | "plus" => 0xBB,
+                        "[" | "bracketleft" => 0xDB,
+                        "]" | "bracketright" => 0xDD,
+                        "\\" | "backslash" => 0xDC,
+                        ";" | "semicolon" => 0xBA,
+                        "'" | "quote" => 0xDE,
+                        "," | "comma" => 0xBC,
+                        "." | "period" => 0xBE,
+                        "/" | "slash" => 0xBF,
+                        "`" | "backquote" => 0xC0,
+                        x if x.len() == 1 && x.as_bytes()[0].is_ascii_alphanumeric() => {
+                            x.as_bytes()[0].to_ascii_uppercase() as u32
+                        }
+                        x => {
+                            111 + x
+                                .strip_prefix('f')?
+                                .parse::<u32>()
+                                .ok()
+                                .filter(|n| (1..=24).contains(n))?
+                        }
+                    });
+                    continue;
+                }
+            };
+            if mods & flag != 0 {
+                return None;
+            }
+            mods |= flag;
         }
-        assert!(bindings(&json!({"tun":"ctrl+Q","sysProxy":"Control+q"})).is_err());
+        let key = key?;
+        if mods & (MOD_ALT.0 | MOD_CONTROL.0 | MOD_WIN.0) == 0 && !(112..=135).contains(&key) {
+            return None;
+        }
+        Some((mods, key))
     }
+
+    type Bindings = Vec<(i32, u32, u32)>;
+
+    fn bindings(value: &Value) -> Result<Bindings, String> {
+        let mut result = Vec::new();
+        for (index, action) in ACTIONS.iter().enumerate() {
+            let input = value[*action].as_str().unwrap_or("").trim();
+            if input.is_empty() {
+                continue;
+            }
+            let (mods, key) = parse(input).ok_or_else(|| input.to_owned())?;
+            if result.iter().any(|&(_, m, k)| (m, k) == (mods, key)) {
+                return Err(input.to_owned());
+            }
+            result.push((index as i32 + 1, mods, key));
+        }
+        Ok(result)
+    }
+
+    fn release(keys: &Bindings) {
+        for &(id, _, _) in keys {
+            // Registered on this worker's own message queue.
+            unsafe {
+                let _ = UnregisterHotKey(None, id);
+            }
+        }
+    }
+
+    fn register(keys: &Bindings) -> Result<(), i32> {
+        for (i, &(id, mods, key)) in keys.iter().enumerate() {
+            if unsafe { RegisterHotKey(None, id, HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0), key) }
+                .is_err()
+            {
+                release(&keys[..i].to_vec());
+                return Err(id);
+            }
+        }
+        Ok(())
+    }
+
+    struct Worker {
+        thread: u32,
+        commands: mpsc::Sender<Value>,
+    }
+
+    impl Drop for Worker {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    impl Worker {
+        fn send(&self, value: Value) {
+            if self.commands.send(value).is_ok() {
+                unsafe {
+                    let _ = PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+
+    pub fn install(
+        state: Entity<AppState>,
+        ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<crate::UiWindowCmd>,
+        cx: &mut App,
+    ) {
+        let (commands, rx) = mpsc::channel::<Value>();
+        let (events, incoming) = tokio::sync::mpsc::unbounded_channel();
+        let (ready, id) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut msg = MSG::default();
+            // Peek once before publishing the thread ID so PostThreadMessage can find the queue.
+            unsafe {
+                let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                if ready.send(GetCurrentThreadId()).is_err() {
+                    return;
+                }
+            }
+            let mut current = Vec::new();
+            while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+                match msg.message {
+                    WM_APP => {
+                        let Ok(value) = rx.try_recv() else { continue };
+                        let result = bindings(&value).and_then(|next| {
+                            release(&current);
+                            if let Err(failed) = register(&next) {
+                                if register(&current).is_err() {
+                                    current.clear();
+                                }
+                                let label = value[ACTIONS[(failed - 1) as usize]]
+                                    .as_str()
+                                    .unwrap_or("")
+                                    .to_string();
+                                return Err(label);
+                            }
+                            current = next;
+                            Ok(())
+                        });
+                        if events.send(Event::Applied(value, result)).is_err() {
+                            break;
+                        }
+                    }
+                    WM_HOTKEY if events.send(Event::Trigger(msg.wParam.0 as i32)).is_err() => break,
+                    _ => {}
+                }
+            }
+            release(&current);
+        });
+        let Ok(thread) = id.recv() else { return };
+        let worker = Worker { thread, commands };
+        // Apply initial shortcut bindings immediately (including in --silent headless startups)
+        let initial = state.read(cx).settings["general"]["shortcuts"].clone();
+        let mut last = if initial.is_object() {
+            worker.send(initial.clone());
+            initial
+        } else {
+            Value::Null
+        };
+        cx.observe(&state, move |entity, cx| {
+            let shortcuts = &entity.read(cx).settings["general"]["shortcuts"];
+            if shortcuts.is_object() && shortcuts != &last {
+                last = shortcuts.clone();
+                worker.send(last.clone());
+            }
+        })
+        .detach();
+        spawn_event_dispatcher(state, ui_cmd_tx, incoming, cx);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::json;
+
+        #[test]
+        fn shortcut_aliases_and_limits() {
+            assert_eq!(parse("Ctrl + Alt + Q"), parse("option+CmdOrCtrl+q"));
+            assert!(parse("F24").is_some());
+            for v in ["F25", "X", "Shift+X", "Alt+", "Win+Ctrl+Ctrl+Q", "Ctrl+Q+W"] {
+                assert!(parse(v).is_none());
+            }
+            assert!(bindings(&json!({"tun":"ctrl+Q","sysProxy":"Control+q"})).is_err());
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod unix_backend {
+    use super::{spawn_event_dispatcher, Event, ACTIONS};
+    use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+    use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+    use gpui::{App, Entity};
+    use qzyrium_gpui::AppState;
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use std::sync::{Arc, RwLock};
+    use tracing::warn;
+
+    fn is_function_key(code: Code) -> bool {
+        matches!(
+            code,
+            Code::F1
+                | Code::F2
+                | Code::F3
+                | Code::F4
+                | Code::F5
+                | Code::F6
+                | Code::F7
+                | Code::F8
+                | Code::F9
+                | Code::F10
+                | Code::F11
+                | Code::F12
+                | Code::F13
+                | Code::F14
+                | Code::F15
+                | Code::F16
+                | Code::F17
+                | Code::F18
+                | Code::F19
+                | Code::F20
+                | Code::F21
+                | Code::F22
+                | Code::F23
+                | Code::F24
+        )
+    }
+
+    fn parse_unix_hotkey(input: &str) -> Option<HotKey> {
+        let mut seen_mods = Modifiers::empty();
+        let mut normalized = Vec::new();
+        for raw in input.split('+') {
+            let token = raw.trim();
+            if token.is_empty() {
+                return None;
+            }
+            let lower = token.to_ascii_lowercase();
+            let maybe_mod = match lower.as_str() {
+                "ctrl" | "control" => Some((Modifiers::CONTROL, "Control")),
+                "alt" | "option" => Some((Modifiers::ALT, "Alt")),
+                "shift" => Some((Modifiers::SHIFT, "Shift")),
+                "win" | "super" | "meta" | "cmd" | "command" => Some((Modifiers::META, "Super")),
+                "cmdorctrl" | "commandorcontrol" | "cmdorcontrol" | "commandorctrl" => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        Some((Modifiers::META, "Super"))
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        Some((Modifiers::CONTROL, "Control"))
+                    }
+                }
+                _ => None,
+            };
+            if let Some((flag, canon)) = maybe_mod {
+                if seen_mods.contains(flag) {
+                    return None;
+                }
+                seen_mods |= flag;
+                normalized.push(canon.to_string());
+            } else {
+                let canon_key = match lower.as_str() {
+                    "return" => "Enter",
+                    "plus" => "Equal",
+                    _ => token,
+                };
+                normalized.push(canon_key.to_string());
+            }
+        }
+        let hk: HotKey = normalized.join("+").parse().ok()?;
+        let has_primary_mod = hk
+            .mods
+            .intersects(Modifiers::ALT | Modifiers::CONTROL | Modifiers::META);
+        if !has_primary_mod && !is_function_key(hk.key) {
+            return None;
+        }
+        Some(hk)
+    }
+
+    fn unix_bindings(value: &Value) -> Result<Vec<(i32, HotKey)>, String> {
+        let mut result = Vec::new();
+        for (index, action) in ACTIONS.iter().enumerate() {
+            let input = value[*action].as_str().unwrap_or("").trim();
+            if input.is_empty() {
+                continue;
+            }
+            let hk = parse_unix_hotkey(input).ok_or_else(|| input.to_owned())?;
+            if result.iter().any(|&(_, existing)| existing == hk) {
+                return Err(input.to_owned());
+            }
+            result.push((index as i32 + 1, hk));
+        }
+        Ok(result)
+    }
+
+    fn unregister_all(manager: &GlobalHotKeyManager, keys: &[(i32, HotKey)]) {
+        for &(_, hk) in keys {
+            let _ = manager.unregister(hk);
+        }
+    }
+
+    fn register_all(manager: &GlobalHotKeyManager, keys: &[(i32, HotKey)]) -> Result<(), i32> {
+        for (i, &(action_id, hk)) in keys.iter().enumerate() {
+            if manager.register(hk).is_err() {
+                unregister_all(manager, &keys[..i]);
+                return Err(action_id);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_bindings(
+        manager: &GlobalHotKeyManager,
+        current: &mut Vec<(i32, HotKey)>,
+        id_map: &RwLock<HashMap<u32, i32>>,
+        value: &Value,
+    ) -> Result<(), String> {
+        let next = unix_bindings(value)?;
+        unregister_all(manager, current);
+        if let Err(failed) = register_all(manager, &next) {
+            if register_all(manager, current).is_err() {
+                current.clear();
+            }
+            let label = value[ACTIONS[(failed - 1) as usize]]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
+            return Err(label);
+        }
+        *current = next;
+        if let Ok(mut map) = id_map.write() {
+            map.clear();
+            for &(action_id, hk) in current.iter() {
+                map.insert(hk.id(), action_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn install(
+        state: Entity<AppState>,
+        ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<crate::UiWindowCmd>,
+        cx: &mut App,
+    ) {
+        let manager = match GlobalHotKeyManager::new() {
+            Ok(m) => m,
+            Err(e) => {
+                warn!("Global shortcuts unavailable on this session: {e}");
+                return;
+            }
+        };
+        let id_map: Arc<RwLock<HashMap<u32, i32>>> = Arc::new(RwLock::new(HashMap::new()));
+        let (events, incoming) = tokio::sync::mpsc::unbounded_channel();
+
+        let tx_ev = events.clone();
+        let map_ev = id_map.clone();
+        std::thread::spawn(move || {
+            let receiver = GlobalHotKeyEvent::receiver();
+            while let Ok(ev) = receiver.recv() {
+                if ev.state != HotKeyState::Pressed {
+                    continue;
+                }
+                let action_id = map_ev.read().ok().and_then(|m| m.get(&ev.id).copied());
+                if let Some(id) = action_id {
+                    if tx_ev.send(Event::Trigger(id)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let mut current = Vec::new();
+        let initial = state.read(cx).settings["general"]["shortcuts"].clone();
+        let mut last = if initial.is_object() {
+            let res = apply_bindings(&manager, &mut current, &id_map, &initial);
+            let _ = events.send(Event::Applied(initial.clone(), res));
+            initial
+        } else {
+            Value::Null
+        };
+
+        cx.observe(&state, move |entity, cx| {
+            let shortcuts = &entity.read(cx).settings["general"]["shortcuts"];
+            if shortcuts.is_object() && shortcuts != &last {
+                last = shortcuts.clone();
+                let res = apply_bindings(&manager, &mut current, &id_map, &last);
+                let _ = events.send(Event::Applied(last.clone(), res));
+            }
+        })
+        .detach();
+
+        spawn_event_dispatcher(state, ui_cmd_tx, incoming, cx);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::json;
+
+        #[test]
+        fn unix_shortcut_parsing_and_limits() {
+            assert_eq!(
+                parse_unix_hotkey("Ctrl + Alt + Q"),
+                parse_unix_hotkey("option+Control+q")
+            );
+            assert!(parse_unix_hotkey("Win + Shift + T").is_some());
+            assert!(parse_unix_hotkey("F12").is_some());
+            for bad in ["X", "Shift+X", "Alt+", "Win+Ctrl+Ctrl+Q", "Ctrl+Q+W"] {
+                assert!(parse_unix_hotkey(bad).is_none(), "should reject {bad}");
+            }
+            assert!(unix_bindings(&json!({"tun":"ctrl+Q","sysProxy":"Control+q"})).is_err());
+        }
+    }
+}
+
+pub fn install(
+    state: Entity<AppState>,
+    ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<crate::UiWindowCmd>,
+    cx: &mut App,
+) {
+    #[cfg(windows)]
+    win_backend::install(state, ui_cmd_tx, cx);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    unix_backend::install(state, ui_cmd_tx, cx);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let _ = (state, ui_cmd_tx, cx);
 }

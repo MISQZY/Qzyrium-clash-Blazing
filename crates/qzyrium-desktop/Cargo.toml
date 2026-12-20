@@ -60,6 +60,9 @@ winreg = "0.52"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+global-hotkey = "0.11"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-platform = { workspace = true, features = ["x11", "wayland"] }
 
