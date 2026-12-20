@@ -7,8 +7,8 @@ mod split_dialog;
 use crate::components::form::{SelectConfig, plain_select};
 use crate::components::toolbar::{search_toolbar, toolbar_btn};
 use crate::components::{
-    BadgeTone, badge_pill, card_frame, copy_with_toast, empty_state, lucide_icon, page_heading,
-    page_spacing, proxy_target_colors, render_emoji_text,
+    BadgeTone, badge_pill, badge_pill_el, card_frame, copy_with_toast, empty_state, lucide_icon,
+    page_heading, page_spacing, proxy_target_colors, render_emoji_text,
 };
 use crate::i18n::ActiveI18n;
 use crate::pages::proxies::render_providers_dialog;
@@ -266,7 +266,7 @@ impl Render for RulesPageView {
                             .text_size(px(11.0))
                             .font_medium()
                             .text_color(p.muted_foreground)
-                            .child(div().w(px(88.0)).flex_shrink_0().px(px(16.0)).child("№"))
+                            .child(div().w(px(64.0)).flex_shrink_0().px(px(16.0)).child("№"))
                             .child(
                                 div()
                                     .w(gpui::relative(0.22))
@@ -376,11 +376,14 @@ impl Render for RulesPageView {
                                                     })
                                                     .child(
                                                         div()
-                                                            .w(px(88.0))
+                                                            .w(px(64.0))
                                                             .flex_shrink_0()
                                                             .px(px(16.0))
                                                             .text_xs()
-                                                            .text_color(p_c.muted_foreground)
+                                                            .font_family(crate::theme::default_mono_font_family())
+                                                            .text_color(
+                                                                p_c.muted_foreground.opacity(0.75),
+                                                            )
                                                             .child(format!("{}", idx + 1)),
                                                     )
                                                     .child(
@@ -405,9 +408,13 @@ impl Render for RulesPageView {
                                                     .child(
                                                         div()
                                                             .id(("rule-copy", idx))
+                                                            .group("rule-payload")
                                                             .px(px(16.0))
                                                             .flex_1()
                                                             .min_w(px(0.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(6.0))
                                                             .text_xs()
                                                             .text_color(p_c.foreground)
                                                             .overflow_hidden()
@@ -429,10 +436,32 @@ impl Render for RulesPageView {
                                                                     );
                                                                 }
                                                             })
-                                                            .child(if r.payload.is_empty() {
-                                                                "—".to_string()
-                                                            } else {
-                                                                r.payload.clone()
+                                                            .child(
+                                                                div()
+                                                                    .min_w(px(0.0))
+                                                                    .truncate()
+                                                                    .font_family(crate::theme::default_mono_font_family())
+                                                                    .child(if r.payload.is_empty() {
+                                                                        "—".to_string()
+                                                                    } else {
+                                                                        r.payload.clone()
+                                                                    }),
+                                                            )
+                                                            .when(!r.payload.is_empty(), |el| {
+                                                                el.child(
+                                                                    div()
+                                                                        .flex_shrink_0()
+                                                                        .opacity(0.0)
+                                                                        .group_hover(
+                                                                            "rule-payload",
+                                                                            |st| st.opacity(0.85),
+                                                                        )
+                                                                        .child(lucide_icon(
+                                                                            "copy",
+                                                                            px(11.0),
+                                                                            p_c.muted_foreground,
+                                                                        )),
+                                                                )
                                                             }),
                                                     )
                                                     .child(
@@ -440,20 +469,31 @@ impl Render for RulesPageView {
                                                             .w(gpui::relative(0.24))
                                                             .flex_shrink_0()
                                                             .px(px(16.0))
-                                                            .text_xs()
-                                                            .font_medium()
-                                                            .text_color(
-                                                                proxy_target_colors(
-                                                                    &p_c, &r.proxy,
-                                                                )
-                                                                .1,
-                                                            )
+                                                            .flex()
+                                                            .items_center()
                                                             .overflow_hidden()
-                                                            .child(render_emoji_text(
-                                                                &r.proxy,
-                                                                &emoji_paths,
-                                                                12.0,
-                                                            )),
+                                                            .child(
+                                                                badge_pill_el(
+                                                                    &p_c,
+                                                                    render_emoji_text(
+                                                                        &r.proxy,
+                                                                        &emoji_paths,
+                                                                        12.0,
+                                                                    ),
+                                                                    proxy_target_colors(
+                                                                        &p_c, &r.proxy,
+                                                                    )
+                                                                    .into(),
+                                                                    false,
+                                                                )
+                                                                .px(px(7.0))
+                                                                .py(px(2.0))
+                                                                .rounded(px(6.0))
+                                                                .text_size(px(11.0))
+                                                                .font_medium()
+                                                                .max_w_full()
+                                                                .overflow_hidden(),
+                                                            ),
                                                     )
                                                     .into_any_element()
                                             })
