@@ -382,6 +382,12 @@ pub fn localize_error_message(raw: &str, i18n: &I18n) -> String {
         "Active profile is missing from backup" => {
             return i18n.t("networksettings", "errBackupMissingActiveProfile");
         }
+        "Encrypted backup requires a password" => {
+            return i18n.t("networksettings", "errBackupPasswordRequired");
+        }
+        "Incorrect backup password or corrupted encrypted backup" => {
+            return i18n.t("networksettings", "errBackupWrongPassword");
+        }
         "Theme file exceeds maximum allowed size (256 KiB)"
         | "Theme JSON exceeds 256 KiB size limit" => {
             return i18n.t("networksettings", "errThemeTooLarge");

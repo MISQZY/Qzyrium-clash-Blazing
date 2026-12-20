@@ -5,7 +5,9 @@ use crate::i18n::{ActiveI18n, I18n};
 use crate::theme::{CustomThemePack, QzyriumPalette};
 use gpui::{BorrowAppContext, Context, Window};
 use qzyrium_core::background::MAX_BACKGROUND_BLUR;
-use qzyrium_core::backup::{export_backup_json, export_diagnostics_zip, import_backup_json};
+use qzyrium_core::backup::{
+    export_backup_json_with_password, export_diagnostics_zip, import_backup_json_with_password,
+};
 use qzyrium_core::{
     ActiveConfigBuilder, CustomLocalizationPack, CustomLocalizationStore, LogMessage, LogSource,
     ProfileItem, ThemeStore,
@@ -266,19 +268,35 @@ impl AppState {
     }
 
     pub fn export_backup(&mut self, cx: &mut Context<Self>) {
+        self.export_backup_with_password(None, cx);
+    }
+
+    pub fn export_backup_with_password(
+        &mut self,
+        password: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let pw_opt = password.filter(|p| !p.is_empty());
+        let is_encrypted = pw_opt.is_some();
         self.spawn_file_dialog_async(
             cx,
-            |services| async move {
-                let json = export_backup_json(
+            move |services| async move {
+                let json = export_backup_json_with_password(
                     &services.settings,
                     &services.profiles,
                     &services.data_dir,
                     &services.app_version,
+                    pw_opt.as_deref(),
                 )
                 .await?;
+                let default_name = if is_encrypted {
+                    "qzyrium-backup-encrypted.json"
+                } else {
+                    "qzyrium-backup.json"
+                };
                 tokio::task::spawn_blocking(move || {
                     let chosen = rfd::FileDialog::new()
-                        .set_file_name("qzyrium-backup.json")
+                        .set_file_name(default_name)
                         .add_filter("Qzyrium Backup", &["json"])
                         .save_file();
                     if let Some(path) = chosen {
@@ -290,9 +308,16 @@ impl AppState {
                 })
                 .await?
             },
-            |res, s, cx| {
+            move |res, s, cx| {
                 if res.flatten().is_some() {
-                    let msg = cx.t("networksettings", "backupSaved");
+                    let msg = cx.t(
+                        "networksettings",
+                        if is_encrypted {
+                            "encryptedBackupSaved"
+                        } else {
+                            "backupSaved"
+                        },
+                    );
                     s.push_toast(msg, ToastKind::Success, cx);
                 }
             },
@@ -300,9 +325,19 @@ impl AppState {
     }
 
     pub fn import_backup(&mut self, appearance: gpui::WindowAppearance, cx: &mut Context<Self>) {
+        self.import_backup_with_password(None, appearance, cx);
+    }
+
+    pub fn import_backup_with_password(
+        &mut self,
+        password: Option<String>,
+        appearance: gpui::WindowAppearance,
+        cx: &mut Context<Self>,
+    ) {
+        let pw_opt = password.filter(|p| !p.is_empty());
         self.spawn_file_dialog_async(
             cx,
-            |services| async move {
+            move |services| async move {
                 let picked = tokio::task::spawn_blocking(|| {
                     const MAX_BACKUP_BYTES: u64 = 100 * 1024 * 1024;
                     let Some(path) = rfd::FileDialog::new()
@@ -321,8 +356,9 @@ impl AppState {
                 let Some(raw) = picked else {
                     return Ok(None);
                 };
-                let archive = import_backup_json(
+                let archive = import_backup_json_with_password(
                     &raw,
+                    pw_opt.as_deref(),
                     &services.settings,
                     &services.profiles,
                     &services.data_dir,

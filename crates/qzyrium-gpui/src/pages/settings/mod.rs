@@ -123,6 +123,8 @@ pub struct SettingsPageView {
     svc_name_input: Entity<InputState>,
     svc_url_input: Entity<InputState>,
     svc_codes_input: Entity<InputState>,
+    // Optional password input for AES-256-GCM encrypted backup export/import
+    backup_password_input: Entity<InputState>,
     // Shortcut inputs (6 global shortcuts) + click-to-record state
     shortcut_inputs: HashMap<&'static str, Entity<InputState>>,
     recording_shortcut: Option<&'static str>,
@@ -155,6 +157,7 @@ impl SettingsPageView {
         let shortcut_ph = cx.t("networksettings", "shortcutPlaceholder");
         let pac_ph = cx.t("networksettings", "pacScriptPlaceholder");
         let svc_name_ph = cx.t("networksettings", "serviceName");
+        let backup_pw_ph = cx.t("networksettings", "backupPasswordPlaceholder");
 
         let mut shortcut_inputs = HashMap::new();
         for (key, _) in SHORTCUT_ACTIONS {
@@ -310,6 +313,11 @@ impl SettingsPageView {
             svc_name_input: cx.new(|cx| InputState::new(window, cx).placeholder(svc_name_ph)),
             svc_url_input: cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/")),
             svc_codes_input: cx.new(|cx| InputState::new(window, cx).placeholder("200-399")),
+            backup_password_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(backup_pw_ph)
+            }),
             shortcut_inputs,
             recording_shortcut: None,
             shortcut_focus: cx.focus_handle(),

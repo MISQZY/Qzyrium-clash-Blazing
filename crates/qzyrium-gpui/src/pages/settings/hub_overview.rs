@@ -1,4 +1,5 @@
 use super::{SettingsPageView, format_core_channel_label};
+use crate::components::form::settings_input;
 use crate::components::toolbar::toolbar_btn;
 use crate::components::tour::{MascotPose, render_tour_mascot};
 use crate::components::{
@@ -390,6 +391,8 @@ impl SettingsPageView {
         let st_exp_bak = self.state.clone();
         let st_imp_bak = self.state.clone();
         let st_diag = self.state.clone();
+        let pw_exp = self.backup_password_input.clone();
+        let pw_imp = self.backup_password_input.clone();
 
         surface_card(&p, 16.0, 12.0)
             .child(
@@ -446,6 +449,21 @@ impl SettingsPageView {
                     .pt(px(2.0))
                     .w_full()
                     .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(lucide_icon("lock", px(14.0), p.muted_foreground))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(settings_input(&self.backup_password_input).mask_toggle()),
+                    ),
+            )
+            .child(
+                div()
+                    .pt(px(2.0))
+                    .w_full()
+                    .flex()
                     .flex_wrap()
                     .gap(px(8.0))
                     .child(
@@ -461,7 +479,9 @@ impl SettingsPageView {
                         .font_medium()
                         .text_color(p.foreground)
                         .on_click(move |_, _, cx| {
-                            st_exp_bak.update(cx, |s, cx| s.export_backup(cx));
+                            let pw = pw_exp.read(cx).value().to_string();
+                            let pw_opt = (!pw.is_empty()).then_some(pw);
+                            st_exp_bak.update(cx, |s, cx| s.export_backup_with_password(pw_opt, cx));
                         }),
                     )
                     .child(
@@ -476,7 +496,11 @@ impl SettingsPageView {
                         .justify_center()
                         .text_color(p.foreground)
                         .on_click(move |_, _, cx| {
-                            st_imp_bak.update(cx, |s, cx| s.import_backup(appearance, cx));
+                            let pw = pw_imp.read(cx).value().to_string();
+                            let pw_opt = (!pw.is_empty()).then_some(pw);
+                            st_imp_bak.update(cx, |s, cx| {
+                                s.import_backup_with_password(pw_opt, appearance, cx)
+                            });
                         }),
                     )
                     .child(
