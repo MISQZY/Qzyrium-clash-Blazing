@@ -1,0 +1,201 @@
+use gpui::{Hsla, PathBuilder, Window, point, px};
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub(super) struct Endpoint<'a> {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) depth: f32,
+    pub(super) active: bool,
+    pub(super) color: Hsla,
+    pub(super) name: &'a str,
+    pub(super) count: usize,
+}
+
+pub(super) fn paint_labels(
+    endpoints: &mut [Endpoint],
+    [left, top, right, bottom]: [f32; 4],
+    foreground: Hsla,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    endpoints.sort_by(|a, b| b.active.cmp(&a.active).then(b.depth.total_cmp(&a.depth)));
+    let mut placed: Vec<(f32, f32, f32)> = Vec::new();
+    for e in endpoints.iter() {
+        let text = if e.count > 1 {
+            format!("{} · {}", e.name, e.count)
+        } else {
+            e.name.to_owned()
+        };
+        let mut style = window.text_style();
+        style.color = if e.active { e.color } else { foreground };
+        style.font_weight = gpui::FontWeight::MEDIUM;
+        let run = style.to_run(text.len());
+        let line = window
+            .text_system()
+            .shape_line(text.into(), px(11.), &[run], None);
+        let width = f32::from(line.width).ceil() + 6.;
+        'position: for dy in [0., -20., 20., -40., 40., -60., 60., -80., 80.] {
+            let y = e.y + dy;
+            if y - 8. < top || y + 8. > bottom {
+                continue;
+            }
+            for x in [e.x + 10., e.x - width - 10.] {
+                if x < left
+                    || x + width > right
+                    || placed
+                        .iter()
+                        .any(|&(a, b, w)| (y - b).abs() < 20. && x < a + w + 5. && x + width + 5. > a)
+                    || endpoints
+                        .iter()
+                        .any(|m| (y - m.y).abs() < 15. && x < m.x + 7. && x + width > m.x - 7.)
+                {
+                    continue;
+                }
+                placed.push((x, y, width));
+                let mut leader = PathBuilder::stroke(px(1.));
+                leader.move_to(point(px(e.x), px(e.y)));
+                leader.line_to(point(px(if x < e.x { x + width } else { x }), px(y)));
+                if let Ok(path) = leader.build() {
+                    window.paint_path(path, e.color.opacity(0.75));
+                }
+                let _ = line.paint(
+                    point(px(x + 3.), px(y - 8.)),
+                    px(16.),
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+                break 'position;
+            }
+        }
+    }
+}
+
+pub(super) fn country(point: &qzyrium_core::GlobePoint, locale: &str) -> String {
+    // Intl.DisplayNames for the region codes in country-centers.json, in en/ru order.
+    static COUNTRIES: OnceLock<HashMap<String, [String; 2]>> = OnceLock::new();
+    let countries = COUNTRIES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../assets/country-names.json"))
+            .expect("country names")
+    });
+    let label = point.label.rsplit(", ").next().unwrap_or("").trim();
+    let code = point
+        .country_code
+        .as_deref()
+        .unwrap_or(label)
+        .trim()
+        .to_ascii_uppercase();
+    countries
+        .get(&code)
+        .map(|names| names[usize::from(locale.starts_with("ru"))].clone())
+        .unwrap_or_else(|| {
+            if label.is_empty() {
+                code
+            } else {
+                label.to_owned()
+            }
+        })
+}
+
+pub(crate) fn route_path(route: &qzyrium_core::GlobeRoute, locale: &str) -> String {
+    let mut labels = std::iter::once(&route.from)
+        .chain(&route.hops)
+        .chain(std::iter::once(&route.to))
+        .map(|point| {
+            let name = country(point, locale);
+            let city = point
+                .city
+                .as_deref()
+                .or_else(|| point.label.split_once(", ").map(|(city, _)| city));
+            match city.map(str::trim) {
+                Some(city)
+                    if !city.is_empty()
+                        && !name.is_empty()
+                        && !city.eq_ignore_ascii_case(&name)
+                        && !point
+                            .country_code
+                            .as_deref()
+                            .is_some_and(|code| city.eq_ignore_ascii_case(code)) =>
+                {
+                    format!("{city}, {name}")
+                }
+                Some(city) if name.is_empty() => city.to_owned(),
+                _ => name,
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    labels.dedup();
+    labels.join(" → ")
+}
+
+#[test]
+fn route_tooltip_localizes_and_collapses_duplicate_endpoints() {
+    use qzyrium_core::{GlobePoint, GlobeRoute};
+    let to = GlobePoint {
+        label: "DE".into(),
+        ..Default::default()
+    };
+    let route = GlobeRoute {
+        from: GlobePoint {
+            label: "Vidnoye, Russian Federation".into(),
+            country_code: Some("RU".into()),
+            ..Default::default()
+        },
+        hops: vec![to.clone()],
+        to,
+        ..Default::default()
+    };
+    assert_eq!(route_path(&route, "en"), "Vidnoye, Russia → Germany");
+    assert_eq!(route_path(&route, "ru"), "Vidnoye, Россия → Германия");
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::super::{REVEAL_SECONDS, Reveal};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn shutdown_retraces_startup() {
+        let start = Instant::now();
+        let stop = start + Duration::from_secs(5);
+        let mut reveal = Reveal::new(start);
+        for ms in [0, 100, 350, 1100, 1700, 1950, 2500] {
+            let at = reveal.sample(start + Duration::from_millis(ms), true);
+            let mut reverse = Reveal::new(start);
+            reverse.reverse(stop, true);
+            let back = reverse.sample(stop + Duration::from_millis(2500 - ms), false);
+            assert!((at - back).abs() < 0.00001);
+        }
+        reveal.reverse(stop, true);
+        assert_eq!(reveal.sample(stop + Duration::from_secs(3), false), 0.);
+    }
+
+    #[test]
+    fn quick_toggles_reverse_from_current_frame() {
+        let start = Instant::now();
+        let mut reveal = Reveal::new(start);
+        let stop = start + Duration::from_secs(1);
+        reveal.reverse(stop, true);
+        assert_eq!(reveal.sample(stop, false), 1.);
+        let restart = stop + Duration::from_millis(250);
+        reveal.reverse(restart, false);
+        assert_eq!(reveal.sample(restart, true), 0.75);
+        assert_eq!(
+            reveal.sample(restart + Duration::from_millis(250), true),
+            1.
+        );
+    }
+
+    #[test]
+    fn skipped_frames_snap_to_target_without_replay() {
+        let now = Instant::now();
+        let mut reveal = Reveal::new(now);
+        assert_eq!(reveal.frame(now, true, false), REVEAL_SECONDS);
+        reveal.reverse(now, true);
+        assert_eq!(reveal.frame(now, false, false), 0.);
+        assert_eq!(reveal.frame(now, false, true), 0.);
+    }
+}

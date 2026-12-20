@@ -1,0 +1,288 @@
+use super::tooltip::country;
+use crate::assets::EmbeddedAssets;
+use gpui::{Pixels, px};
+use qzyrium_core::GlobeLocations;
+use std::f32::consts::PI;
+use std::sync::OnceLock;
+
+static LAND_POINTS: OnceLock<Vec<[f32; 3]>> = OnceLock::new();
+
+pub fn land_points() -> &'static [[f32; 3]] {
+    LAND_POINTS.get_or_init(|| {
+        let Some(asset) = EmbeddedAssets::get("globe-land.png") else {
+            return Vec::new();
+        };
+        let Ok(img) = image::load_from_memory(&asset.data) else {
+            return Vec::new();
+        };
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        // Exact Electron `canvas-globe.ts` Fibonacci sphere sampling (count = 8000)
+        let mut samples = Vec::with_capacity(2800);
+        let count = 8000usize;
+        let golden_angle = PI * (3.0 - 5.0_f32.sqrt());
+        for i in 0..count {
+            let y = 1.0 - 2.0 * (i as f32 + 0.5) / count as f32;
+            let latitude = y.asin();
+            let longitude = (i as f32 * golden_angle) % (PI * 2.0);
+            let u = ((longitude / (PI * 2.0)) * w as f32).floor() as u32;
+            let v = (((0.5 - latitude / PI) * h as f32).floor() as u32).min(h - 1);
+            let px_val = rgba.get_pixel(u.min(w - 1), v)[0];
+            if px_val < 128 {
+                continue;
+            }
+            let ring = (1.0 - y * y).sqrt();
+            samples.push([-longitude.cos() * ring, y, longitude.sin() * ring]);
+        }
+        samples
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct GlobeCamera {
+    pub phi: f32,
+    pub theta: f32,
+    pub scale: f32,
+}
+
+impl Default for GlobeCamera {
+    fn default() -> Self {
+        // Exact Electron `defaultCamera()` in `cobe-globe.ts`
+        Self {
+            phi: -1.95,
+            theta: 0.55,
+            scale: 1.38,
+        }
+    }
+}
+
+#[inline(always)]
+fn lonlat_to_vec(lon: f32, lat: f32) -> [f32; 3] {
+    let rad = PI / 180.0;
+    let lon_r = lon * rad;
+    let lat_r = lat * rad;
+    let cl = lat_r.cos();
+    [cl * lon_r.cos(), lat_r.sin(), -cl * lon_r.sin()]
+}
+
+#[inline(always)]
+fn valid_lonlat(lon: f32, lat: f32) -> bool {
+    lon.is_finite() && lat.is_finite()
+}
+
+/// Precomputed orthographic rotation matrix matching `canvas-globe.ts`.
+#[derive(Clone, Copy)]
+pub(super) struct GlobeProjection {
+    sp: f32,
+    cp: f32,
+    st: f32,
+    ct: f32,
+    spst: f32,
+    cpst: f32,
+    spct: f32,
+    cpct: f32,
+}
+
+impl GlobeProjection {
+    pub(super) fn from_camera(camera: GlobeCamera) -> Self {
+        let sp = camera.phi.sin();
+        let cp = camera.phi.cos();
+        let st = camera.theta.sin();
+        let ct = camera.theta.cos();
+        Self {
+            sp,
+            cp,
+            st,
+            ct,
+            spst: sp * st,
+            cpst: cp * st,
+            spct: sp * ct,
+            cpct: cp * ct,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn project_unit(&self, [x, y, z]: [f32; 3]) -> (f32, f32, f32) {
+        let rx = self.cp * x + self.sp * z;
+        let ry = self.spst * x + self.ct * y - self.cpst * z;
+        let depth = -self.spct * x + self.st * y + self.cpct * z;
+        (rx, ry, depth)
+    }
+
+    #[inline(always)]
+    pub(super) fn project_front(
+        &self,
+        [x, y, z]: [f32; 3],
+        cx_pt: f32,
+        cy_pt: f32,
+        radius: f32,
+    ) -> Option<(f32, f32, f32)> {
+        let depth = -self.spct * x + self.st * y + self.cpct * z;
+        if depth < 0.0 {
+            return None;
+        }
+        let sx = cx_pt + (self.cp * x + self.sp * z) * radius;
+        let sy = cy_pt - (self.spst * x + self.ct * y - self.cpst * z) * radius;
+        Some((sx, sy, depth))
+    }
+}
+
+/// Exact Electron `globeLayout(camera, viewport)` geometry.
+#[derive(Clone, Copy)]
+pub(super) struct GlobeLayout {
+    pub(super) available: f32,
+    pub(super) radius: f32,
+    pub(super) cx_pt: f32,
+    pub(super) cy_pt: f32,
+}
+
+impl GlobeLayout {
+    pub(super) fn compute(
+        w: f32,
+        h: f32,
+        ox: f32,
+        oy: f32,
+        viewport_width: Pixels,
+        camera: GlobeCamera,
+    ) -> Self {
+        let reserved = reserved_width(viewport_width);
+        let available = (w - reserved).max(120.0);
+        let top = 50.0;
+        let bottom = 110.0;
+        let usable_h = (h - top - bottom).max(100.0);
+        let margin_x = 52.0;
+        let fit_radius = ((available - margin_x * 2.0) * 0.5)
+            .min(usable_h * 0.5)
+            .max(40.0);
+        let eff_scale = camera.scale.min(fit_radius / (h * 0.4).max(1.0));
+        let radius = (h * 0.4 * eff_scale).max(40.0);
+        let cx_pt = ox + available * 0.5;
+        let cy_pt = oy + top + usable_h * 0.5;
+        Self {
+            available,
+            radius,
+            cx_pt,
+            cy_pt,
+        }
+    }
+}
+
+// CSS media queries use the full viewport, including the sidebar.
+pub(crate) fn reserved_width(viewport_width: Pixels) -> f32 {
+    if viewport_width >= px(1800.0) {
+        396.0
+    } else if viewport_width >= px(1440.0) {
+        368.0
+    } else if viewport_width >= px(1200.0) {
+        336.0
+    } else if viewport_width > px(1000.0) {
+        312.0
+    } else if viewport_width > px(760.0) {
+        264.0
+    } else {
+        0.0
+    }
+}
+
+/// Precomputed 3D quadratic Bezier route arcs matching Electron `prepareRouteProjection`.
+#[derive(Clone)]
+pub(super) struct CachedRouteGeom {
+    pub(super) id: String,
+    pub(super) color_index: usize,
+    pub(super) arc_segments: Vec<Vec<[f32; 3]>>,
+    pub(super) hop_vecs: Vec<[f32; 3]>,
+    pub(super) dest_vec: [f32; 3],
+    pub(super) destination: String,
+}
+
+#[derive(Default)]
+pub(super) struct CachedGlobeGeometry {
+    pub(super) origin_vec: Option<[f32; 3]>,
+    pub(super) routes: Vec<CachedRouteGeom>,
+}
+
+impl CachedGlobeGeometry {
+    pub(super) fn from_locations(loc: &GlobeLocations, locale: &str) -> Self {
+        let origin_vec = loc
+            .origin
+            .as_ref()
+            .filter(|o| valid_lonlat(o.lon, o.lat))
+            .map(|o| lonlat_to_vec(o.lon, o.lat));
+        let mut routes = Vec::with_capacity(loc.routes.len());
+        const ARC_SEGS: usize = 24;
+
+        for route in &loc.routes {
+            if !valid_lonlat(route.from.lon, route.from.lat)
+                || !valid_lonlat(route.to.lon, route.to.lat)
+            {
+                continue;
+            }
+            let mut waypoints = Vec::with_capacity(2 + route.hops.len());
+            waypoints.push(lonlat_to_vec(route.from.lon, route.from.lat));
+            let mut hop_vecs = Vec::with_capacity(route.hops.len());
+            for hop in &route.hops {
+                if !valid_lonlat(hop.lon, hop.lat) {
+                    continue;
+                }
+                let hv = lonlat_to_vec(hop.lon, hop.lat);
+                hop_vecs.push(hv);
+                waypoints.push(hv);
+            }
+            let dest_vec = lonlat_to_vec(route.to.lon, route.to.lat);
+            waypoints.push(dest_vec);
+
+            let mut arc_segments = Vec::with_capacity(waypoints.len().saturating_sub(1));
+            for pair in waypoints.windows(2) {
+                let a = pair[0];
+                let b = pair[1];
+                let sx = a[0] + b[0];
+                let sy = a[1] + b[1];
+                let sz = a[2] + b[2];
+                let len = (sx * sx + sy * sy + sz * sz).sqrt();
+                let (mx, my, mz) = if len.is_finite() && len > 0.001 {
+                    let r_mid = (2.0725 - 0.5 * len).max(1.03);
+                    let m = r_mid / len;
+                    (sx * m, sy * m, sz * m)
+                } else {
+                    (0.0, 0.825, 0.0)
+                };
+
+                let mut pts = Vec::with_capacity(ARC_SEGS + 1);
+                for i in 0..=ARC_SEGS {
+                    let t = i as f32 / ARC_SEGS as f32;
+                    let u = 1.0 - t;
+                    let uu = u * u;
+                    let ut2 = 2.0 * u * t;
+                    let tt = t * t;
+                    pts.push([
+                        uu * a[0] + ut2 * mx + tt * b[0],
+                        uu * a[1] + ut2 * my + tt * b[1],
+                        uu * a[2] + ut2 * mz + tt * b[2],
+                    ]);
+                }
+                arc_segments.push(pts);
+            }
+
+            routes.push(CachedRouteGeom {
+                id: route.id.clone(),
+                destination: {
+                    let name = country(&route.to, locale);
+                    if name.is_empty() {
+                        route.name.clone()
+                    } else {
+                        name
+                    }
+                },
+                color_index: route.color_index,
+                arc_segments,
+                hop_vecs,
+                dest_vec,
+            });
+        }
+
+        Self { origin_vec, routes }
+    }
+}

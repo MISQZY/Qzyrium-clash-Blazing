@@ -11,83 +11,26 @@
 //! - Exact Electron `globeLayout(camera, viewport)` math, sphere mix color, uniform front-hemisphere
 //!   dot opacity, and precomputed quadratic Bezier route arcs.
 
-use crate::assets::EmbeddedAssets;
+mod geometry;
+mod tooltip;
+
+pub use geometry::{GlobeCamera, land_points};
+pub(crate) use geometry::reserved_width;
+pub(crate) use tooltip::route_path;
+
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState};
 use crate::theme::{ActiveQzyriumPalette, ThemeModeKind, globe_route_color, mix_hsla};
+use geometry::{CachedGlobeGeometry, GlobeLayout, GlobeProjection};
 use gpui::{
     BorderStyle, Bounds, BoxShadow, Context, Corners, Edges, Entity, Hsla, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     PathBuilder, Pixels, Point, Render, ScrollEvent, Styled, Window, canvas, div, point, px, quad,
     size,
 };
-use qzyrium_core::GlobeLocations;
-use std::f32::consts::PI;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Instant;
-
-static LAND_POINTS: OnceLock<Vec<[f32; 3]>> = OnceLock::new();
-
-pub fn land_points() -> &'static [[f32; 3]] {
-    LAND_POINTS.get_or_init(|| {
-        let Some(asset) = EmbeddedAssets::get("globe-land.png") else {
-            return Vec::new();
-        };
-        let Ok(img) = image::load_from_memory(&asset.data) else {
-            return Vec::new();
-        };
-        let rgba = img.to_rgba8();
-        let (w, h) = rgba.dimensions();
-        if w == 0 || h == 0 {
-            return Vec::new();
-        }
-        // Exact Electron `canvas-globe.ts` Fibonacci sphere sampling (count = 8000)
-        let mut samples = Vec::with_capacity(2800);
-        let count = 8000usize;
-        let golden_angle = PI * (3.0 - 5.0_f32.sqrt());
-        for i in 0..count {
-            let y = 1.0 - 2.0 * (i as f32 + 0.5) / count as f32;
-            let latitude = y.asin();
-            let longitude = (i as f32 * golden_angle) % (PI * 2.0);
-            let u = ((longitude / (PI * 2.0)) * w as f32).floor() as u32;
-            let v = (((0.5 - latitude / PI) * h as f32).floor() as u32).min(h - 1);
-            let px_val = rgba.get_pixel(u.min(w - 1), v)[0];
-            if px_val < 128 {
-                continue;
-            }
-            let ring = (1.0 - y * y).sqrt();
-            samples.push([-longitude.cos() * ring, y, longitude.sin() * ring]);
-        }
-        samples
-    })
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct GlobeCamera {
-    pub phi: f32,
-    pub theta: f32,
-    pub scale: f32,
-}
-
-impl Default for GlobeCamera {
-    fn default() -> Self {
-        // Exact Electron `defaultCamera()` in `cobe-globe.ts`
-        Self {
-            phi: -1.95,
-            theta: 0.55,
-            scale: 1.38,
-        }
-    }
-}
-
-#[inline(always)]
-fn lonlat_to_vec(lon: f32, lat: f32) -> [f32; 3] {
-    let rad = PI / 180.0;
-    let lon_r = lon * rad;
-    let lat_r = lat * rad;
-    let cl = lat_r.cos();
-    [cl * lon_r.cos(), lat_r.sin(), -cl * lon_r.sin()]
-}
+use tooltip::{Endpoint, paint_labels};
 
 #[inline(always)]
 fn paint_circle_quad(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla) {
@@ -102,219 +45,6 @@ fn paint_circle_quad(window: &mut Window, cx: f32, cy: f32, r: f32, color: Hsla)
     ));
 }
 
-struct Endpoint<'a> {
-    x: f32,
-    y: f32,
-    depth: f32,
-    active: bool,
-    color: Hsla,
-    name: &'a str,
-    count: usize,
-}
-
-fn paint_labels(
-    endpoints: &mut [Endpoint],
-    [left, top, right, bottom]: [f32; 4],
-    foreground: Hsla,
-    window: &mut Window,
-    cx: &mut gpui::App,
-) {
-    endpoints.sort_by(|a, b| b.active.cmp(&a.active).then(b.depth.total_cmp(&a.depth)));
-    let mut placed: Vec<(f32, f32, f32)> = Vec::new();
-    for e in endpoints.iter() {
-        let text = if e.count > 1 {
-            format!("{} · {}", e.name, e.count)
-        } else {
-            e.name.to_owned()
-        };
-        let mut style = window.text_style();
-        style.color = if e.active { e.color } else { foreground };
-        style.font_weight = gpui::FontWeight::MEDIUM;
-        let run = style.to_run(text.len());
-        let line = window
-            .text_system()
-            .shape_line(text.into(), px(11.), &[run], None);
-        let width = f32::from(line.width).ceil() + 6.;
-        'position: for dy in [0., -20., 20., -40., 40., -60., 60., -80., 80.] {
-            let y = e.y + dy;
-            if y - 8. < top || y + 8. > bottom {
-                continue;
-            }
-            for x in [e.x + 10., e.x - width - 10.] {
-                if x < left
-                    || x + width > right
-                    || placed
-                        .iter()
-                        .any(|&(a, b, w)| (y - b).abs() < 20. && x < a + w + 5. && x + width + 5. > a)
-                    || endpoints
-                        .iter()
-                        .any(|m| (y - m.y).abs() < 15. && x < m.x + 7. && x + width > m.x - 7.)
-                {
-                    continue;
-                }
-                placed.push((x, y, width));
-                let mut leader = PathBuilder::stroke(px(1.));
-                leader.move_to(point(px(e.x), px(e.y)));
-                leader.line_to(point(px(if x < e.x { x + width } else { x }), px(y)));
-                if let Ok(path) = leader.build() {
-                    window.paint_path(path, e.color.opacity(0.75));
-                }
-                let _ = line.paint(
-                    point(px(x + 3.), px(y - 8.)),
-                    px(16.),
-                    gpui::TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
-                break 'position;
-            }
-        }
-    }
-}
-
-/// Precomputed 3D quadratic Bezier route arcs matching Electron `prepareRouteProjection`.
-#[derive(Clone)]
-struct CachedRouteGeom {
-    id: String,
-    color_index: usize,
-    arc_segments: Vec<Vec<[f32; 3]>>,
-    hop_vecs: Vec<[f32; 3]>,
-    dest_vec: [f32; 3],
-    destination: String,
-}
-
-#[derive(Default)]
-struct CachedGlobeGeometry {
-    origin_vec: Option<[f32; 3]>,
-    routes: Vec<CachedRouteGeom>,
-}
-
-fn country(point: &qzyrium_core::GlobePoint, locale: &str) -> String {
-        // Intl.DisplayNames for the region codes in country-centers.json, in en/ru order.
-        static COUNTRIES: OnceLock<std::collections::HashMap<String, [String; 2]>> = OnceLock::new();
-        let countries = COUNTRIES.get_or_init(|| {
-            serde_json::from_str(include_str!("../../assets/country-names.json")).expect("country names")
-        });
-    let label = point.label.rsplit(", ").next().unwrap_or("").trim();
-    let code = point.country_code.as_deref().unwrap_or(label).trim().to_ascii_uppercase();
-    countries.get(&code).map(|names| names[usize::from(locale.starts_with("ru"))].clone())
-        .unwrap_or_else(|| if label.is_empty() { code } else { label.to_owned() })
-}
-
-pub(crate) fn route_path(route: &qzyrium_core::GlobeRoute, locale: &str) -> String {
-    let mut labels = std::iter::once(&route.from).chain(&route.hops).chain(std::iter::once(&route.to))
-        .map(|point| {
-            let name = country(point, locale);
-            let city = point.city.as_deref().or_else(|| point.label.split_once(", ").map(|(city, _)| city));
-            match city.map(str::trim) {
-                Some(city) if !city.is_empty() && !name.is_empty() && !city.eq_ignore_ascii_case(&name)
-                    && !point.country_code.as_deref().is_some_and(|code| city.eq_ignore_ascii_case(code)) =>
-                    format!("{city}, {name}"),
-                Some(city) if name.is_empty() => city.to_owned(),
-                _ => name,
-            }
-        }).filter(|s| !s.is_empty()).collect::<Vec<_>>();
-    labels.dedup();
-    labels.join(" → ")
-}
-
-#[test]
-fn route_tooltip_localizes_and_collapses_duplicate_endpoints() {
-    use qzyrium_core::{GlobeRoute, GlobePoint};
-    let to = GlobePoint { label: "DE".into(), ..Default::default() };
-    let route = GlobeRoute {
-        from: GlobePoint { label: "Vidnoye, Russian Federation".into(), country_code: Some("RU".into()), ..Default::default() },
-        hops: vec![to.clone()], to, ..Default::default()
-    };
-    assert_eq!(route_path(&route, "en"), "Vidnoye, Russia → Germany");
-    assert_eq!(route_path(&route, "ru"), "Vidnoye, Россия → Германия");
-}
-
-#[inline(always)]
-fn valid_lonlat(lon: f32, lat: f32) -> bool {
-    lon.is_finite() && lat.is_finite()
-}
-
-impl CachedGlobeGeometry {
-    fn from_locations(loc: &GlobeLocations, locale: &str) -> Self {
-        let origin_vec = loc
-            .origin
-            .as_ref()
-            .filter(|o| valid_lonlat(o.lon, o.lat))
-            .map(|o| lonlat_to_vec(o.lon, o.lat));
-        let mut routes = Vec::with_capacity(loc.routes.len());
-        const ARC_SEGS: usize = 24;
-
-        for route in &loc.routes {
-            if !valid_lonlat(route.from.lon, route.from.lat)
-                || !valid_lonlat(route.to.lon, route.to.lat)
-            {
-                continue;
-            }
-            let mut waypoints = Vec::with_capacity(2 + route.hops.len());
-            waypoints.push(lonlat_to_vec(route.from.lon, route.from.lat));
-            let mut hop_vecs = Vec::with_capacity(route.hops.len());
-            for hop in &route.hops {
-                if !valid_lonlat(hop.lon, hop.lat) {
-                    continue;
-                }
-                let hv = lonlat_to_vec(hop.lon, hop.lat);
-                hop_vecs.push(hv);
-                waypoints.push(hv);
-            }
-            let dest_vec = lonlat_to_vec(route.to.lon, route.to.lat);
-            waypoints.push(dest_vec);
-
-            let mut arc_segments = Vec::with_capacity(waypoints.len().saturating_sub(1));
-            for pair in waypoints.windows(2) {
-                let a = pair[0];
-                let b = pair[1];
-                let sx = a[0] + b[0];
-                let sy = a[1] + b[1];
-                let sz = a[2] + b[2];
-                let len = (sx * sx + sy * sy + sz * sz).sqrt();
-                let (mx, my, mz) = if len.is_finite() && len > 0.001 {
-                    let r_mid = (2.0725 - 0.5 * len).max(1.03);
-                    let m = r_mid / len;
-                    (sx * m, sy * m, sz * m)
-                } else {
-                    (0.0, 0.825, 0.0)
-                };
-
-                let mut pts = Vec::with_capacity(ARC_SEGS + 1);
-                for i in 0..=ARC_SEGS {
-                    let t = i as f32 / ARC_SEGS as f32;
-                    let u = 1.0 - t;
-                    let uu = u * u;
-                    let ut2 = 2.0 * u * t;
-                    let tt = t * t;
-                    pts.push([
-                        uu * a[0] + ut2 * mx + tt * b[0],
-                        uu * a[1] + ut2 * my + tt * b[1],
-                        uu * a[2] + ut2 * mz + tt * b[2],
-                    ]);
-                }
-                arc_segments.push(pts);
-            }
-
-            routes.push(CachedRouteGeom {
-                id: route.id.clone(),
-                destination: {
-                    let name = country(&route.to, locale);
-                    if name.is_empty() { route.name.clone() } else { name }
-                },
-                color_index: route.color_index,
-                arc_segments,
-                hop_vecs,
-                dest_vec,
-            });
-        }
-
-        Self { origin_vec, routes }
-    }
-}
-
 const REVEAL_SECONDS: f32 = 2.5;
 
 // Both directions sample the same timeline, including interrupted transitions.
@@ -325,7 +55,10 @@ struct Reveal {
 
 impl Reveal {
     fn new(now: Instant) -> Self {
-        Self { since: now, position: 0. }
+        Self {
+            since: now,
+            position: 0.,
+        }
     }
 
     fn sample(&self, now: Instant, running: bool) -> f32 {
@@ -411,13 +144,20 @@ impl GlobeView {
             }
 
             if version_changed || running_changed {
-                if this.geom.routes.iter().map(|r| &r.id).ne(
-                    s.globe_locations.routes.iter().map(|r| &r.id),
-                ) {
+                if this
+                    .geom
+                    .routes
+                    .iter()
+                    .map(|r| &r.id)
+                    .ne(s.globe_locations.routes.iter().map(|r| &r.id))
+                {
                     this.route_reveal = Reveal::new(now);
                 }
                 this.last_globe_version = next_ver;
-                this.geom = Arc::new(CachedGlobeGeometry::from_locations(&s.globe_locations, cx.locale()));
+                this.geom = Arc::new(CachedGlobeGeometry::from_locations(
+                    &s.globe_locations,
+                    cx.locale(),
+                ));
             }
             if highlight_changed {
                 this.highlight_since = now;
@@ -507,23 +247,6 @@ impl GlobeView {
     }
 }
 
-// CSS media queries use the full viewport, including the sidebar.
-pub(crate) fn reserved_width(viewport_width: gpui::Pixels) -> f32 {
-    if viewport_width >= px(1800.0) {
-        396.0
-    } else if viewport_width >= px(1440.0) {
-        368.0
-    } else if viewport_width >= px(1200.0) {
-        336.0
-    } else if viewport_width > px(1000.0) {
-        312.0
-    } else if viewport_width > px(760.0) {
-        264.0
-    } else {
-        0.0
-    }
-}
-
 impl Render for GlobeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if super::reduced_motion() {
@@ -542,7 +265,10 @@ impl Render for GlobeView {
         let now = Instant::now();
         let power = self.globe_reveal.frame(now, running, animate) / REVEAL_SECONDS;
         let age = self.route_reveal.frame(now, running, animate);
-        if !running && age == 0. && (self.geom.origin_vec.is_some() || !self.geom.routes.is_empty()) {
+        if !running
+            && age == 0.
+            && (self.geom.origin_vec.is_some() || !self.geom.routes.is_empty())
+        {
             self.geom = Arc::default();
             self.highlight_route_id = None;
         }
@@ -554,8 +280,9 @@ impl Render for GlobeView {
             5.
         };
         let playing = if running {
-            power < 1. || (!geom.routes.is_empty()
-                && (age < REVEAL_SECONDS || (highlight_id.is_some() && active_age < 4.8)))
+            power < 1.
+                || (!geom.routes.is_empty()
+                    && (age < REVEAL_SECONDS || (highlight_id.is_some() && active_age < 4.8)))
         } else {
             power > 0. || age > 0.
         };
@@ -588,20 +315,20 @@ impl Render for GlobeView {
                 let ox: f32 = bounds.origin.x.into();
                 let oy: f32 = bounds.origin.y.into();
 
-                // Exact Electron `globeLayout(camera, viewport)` from `cobe-globe.ts`!
-                let reserved = reserved_width(window.viewport_size().width);
-                let available = (w - reserved).max(120.0);
-                let top = 50.0;
-                let bottom = 110.0;
-                let usable_h = (h - top - bottom).max(100.0);
-                let margin_x = 52.0;
-                let fit_radius = ((available - margin_x * 2.0) * 0.5)
-                    .min(usable_h * 0.5)
-                    .max(40.0);
-                let eff_scale = camera.scale.min(fit_radius / (h * 0.4).max(1.0));
-                let radius = (h * 0.4 * eff_scale).max(40.0);
-                let cx_pt = ox + available * 0.5;
-                let cy_pt = oy + top + usable_h * 0.5;
+                let layout = GlobeLayout::compute(
+                    w,
+                    h,
+                    ox,
+                    oy,
+                    window.viewport_size().width,
+                    camera,
+                );
+                let GlobeLayout {
+                    available,
+                    radius,
+                    cx_pt,
+                    cy_pt,
+                } = layout;
 
                 let sphere_bounds = Bounds::new(
                     point(px(cx_pt - radius), px(cy_pt - radius)),
@@ -647,14 +374,7 @@ impl Render for GlobeView {
                 ));
 
                 // Precompute rotation matrix elements once per frame (matches `canvas-globe.ts`)
-                let sp = camera.phi.sin();
-                let cp = camera.phi.cos();
-                let st = camera.theta.sin();
-                let ct = camera.theta.cos();
-                let spst = sp * st;
-                let cpst = cp * st;
-                let spct = sp * ct;
-                let cpct = cp * ct;
+                let proj = GlobeProjection::from_camera(camera);
 
                 // 2. ALL front-hemisphere land dots inside ONE `paint_layer`!
                 //    This collapses ~1,200 GPUI bounds-tree insertions into ONE single layer,
@@ -666,13 +386,10 @@ impl Render for GlobeView {
                 let transparent = Hsla::transparent_black();
 
                 window.paint_layer(|window| {
-                    for &[x, y, z] in points {
-                        let depth = -spct * x + st * y + cpct * z;
-                        if depth < 0.0 {
+                    for &pt in points {
+                        let Some((sx, sy, _)) = proj.project_front(pt, cx_pt, cy_pt, radius) else {
                             continue;
-                        }
-                        let sx = cx_pt + (cp * x + sp * z) * radius;
-                        let sy = cy_pt - (spst * x + ct * y - cpst * z) * radius;
+                        };
                         window.paint_quad(quad(
                             Bounds::new(point(px(sx - dot_r), px(sy - dot_r)), dot_size),
                             dot_corners,
@@ -687,11 +404,10 @@ impl Render for GlobeView {
                 // 3. Origin and routes
                 if age > 0. {
                     window.paint_layer(|window| {
-                        if let Some([x, y, z]) = geom.origin_vec {
-                            let depth = -spct * x + st * y + cpct * z;
-                            if depth >= 0.0 {
-                                let sx = cx_pt + (cp * x + sp * z) * radius;
-                                let sy = cy_pt - (spst * x + ct * y - cpst * z) * radius;
+                        if let Some(origin) = geom.origin_vec {
+                            if let Some((sx, sy, _)) =
+                                proj.project_front(origin, cx_pt, cy_pt, radius)
+                            {
                                 paint_circle_quad(window, sx, sy, 2.5, origin_color);
                             }
                         }
@@ -703,7 +419,8 @@ impl Render for GlobeView {
                                 .map(|id| id == route.id)
                                 .unwrap_or(false);
                             let has_highlight = highlight_id.is_some();
-                            let base_col = globe_route_color(route.color_index, is_dark).opacity(markers);
+                            let base_col =
+                                globe_route_color(route.color_index, is_dark).opacity(markers);
                             let t = (age - 0.35) / 1.6;
                             let draw = super::ease_ui(if is_active { active_age.min(t) } else { t });
                             let alpha = if is_active {
@@ -732,13 +449,11 @@ impl Render for GlobeView {
                                 let mut previous = None;
                                 let mut distance = 0.0f32;
                                 let limit = draw * seg_pts.len().saturating_sub(1) as f32;
-                                for (i, &[x, y, z]) in seg_pts.iter().enumerate() {
+                                for (i, &pt) in seg_pts.iter().enumerate() {
                                     if i as f32 > limit.ceil() {
                                         break;
                                     }
-                                    let rx = cp * x + sp * z;
-                                    let ry = spst * x + ct * y - cpst * z;
-                                    let depth = -spct * x + st * y + cpct * z;
+                                    let (rx, ry, depth) = proj.project_unit(pt);
                                     if depth < 0. && rx * rx + ry * ry < 1. {
                                         previous = None;
                                         continue;
@@ -746,7 +461,7 @@ impl Render for GlobeView {
                                     let end =
                                         point(px(cx_pt + rx * radius), px(cy_pt - ry * radius));
                                     if let Some(start) = previous {
-                                        let delta: Point<gpui::Pixels> = end - start;
+                                        let delta: Point<Pixels> = end - start;
                                         let delta = delta * (limit + 1. - i as f32).min(1.);
                                         arc.line_to(start + delta);
                                         // Dash lengths in projected pixels stay constant while the globe rotates.
@@ -756,14 +471,15 @@ impl Render for GlobeView {
                                             let mut iters = 0usize;
                                             while fade > 0. && offset < len && iters < 2000 {
                                                 iters += 1;
-                                                let phase = (distance + offset - shift).rem_euclid(20.);
+                                                let phase =
+                                                    (distance + offset - shift).rem_euclid(20.);
                                                 if !phase.is_finite() {
                                                     break;
                                                 }
                                                 let on = if is_active { 12. } else { 10. };
                                                 let boundary = if phase < on { on } else { 20. };
-                                                let next =
-                                                    (offset + (boundary - phase).max(0.001)).min(len);
+                                                let next = (offset + (boundary - phase).max(0.001))
+                                                    .min(len);
                                                 if phase < on {
                                                     dash.move_to(start + delta * (offset / len));
                                                     dash.line_to(start + delta * (next / len));
@@ -788,21 +504,18 @@ impl Render for GlobeView {
                             }
 
                             // Intermediate hops
-                            for &[x, y, z] in &route.hop_vecs {
-                                let depth = -spct * x + st * y + cpct * z;
-                                if depth >= 0.0 {
-                                    let sx = cx_pt + (cp * x + sp * z) * radius;
-                                    let sy = cy_pt - (spst * x + ct * y - cpst * z) * radius;
+                            for &hop in &route.hop_vecs {
+                                if let Some((sx, sy, _)) =
+                                    proj.project_front(hop, cx_pt, cy_pt, radius)
+                                {
                                     paint_circle_quad(window, sx, sy, 2.8, base_col.opacity(0.88));
                                 }
                             }
 
                             // Destination endpoint marker
-                            let [x, y, z] = route.dest_vec;
-                            let depth = -spct * x + st * y + cpct * z;
-                            if depth >= 0.0 {
-                                let ex = cx_pt + (cp * x + sp * z) * radius;
-                                let ey = cy_pt - (spst * x + ct * y - cpst * z) * radius;
+                            if let Some((ex, ey, depth)) =
+                                proj.project_front(route.dest_vec, cx_pt, cy_pt, radius)
+                            {
                                 let r_core = if is_active { 5.0 } else { 3.5 };
                                 paint_circle_quad(
                                     window,
@@ -812,20 +525,34 @@ impl Render for GlobeView {
                                     base_col.opacity(0.24),
                                 );
                                 paint_circle_quad(window, ex, ey, r_core, base_col);
-                                if let Some(group) = endpoints.iter_mut().find(|e| e.x == ex && e.y == ey) {
+                                if let Some(group) =
+                                    endpoints.iter_mut().find(|e| e.x == ex && e.y == ey)
+                                {
                                     group.count += 1;
                                     if is_active {
                                         group.active = true;
                                         group.color = base_col;
                                     }
                                 } else {
-                                    endpoints.push(Endpoint { x: ex, y: ey, depth, active: is_active,
-                                        color: base_col, name: &route.destination, count: 1 });
+                                    endpoints.push(Endpoint {
+                                        x: ex,
+                                        y: ey,
+                                        depth,
+                                        active: is_active,
+                                        color: base_col,
+                                        name: &route.destination,
+                                        count: 1,
+                                    });
                                 }
                             }
                         }
-                        paint_labels(&mut endpoints, [ox + 8., oy + 8., ox + available - 8., oy + h - 140.],
-                            p.foreground.opacity(markers), window, cx);
+                        paint_labels(
+                            &mut endpoints,
+                            [ox + 8., oy + 8., ox + available - 8., oy + h - 140.],
+                            p.foreground.opacity(markers),
+                            window,
+                            cx,
+                        );
                     });
                 }
             },
@@ -899,50 +626,5 @@ impl Render for GlobeView {
                 cx.notify();
             }))
             .child(globe_canvas)
-    }
-}
-
-#[cfg(test)]
-mod reveal_tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn shutdown_retraces_startup() {
-        let start = Instant::now();
-        let stop = start + Duration::from_secs(5);
-        let mut reveal = Reveal::new(start);
-        for ms in [0, 100, 350, 1100, 1700, 1950, 2500] {
-            let at = reveal.sample(start + Duration::from_millis(ms), true);
-            let mut reverse = Reveal::new(start);
-            reverse.reverse(stop, true);
-            let back = reverse.sample(stop + Duration::from_millis(2500 - ms), false);
-            assert!((at - back).abs() < 0.00001);
-        }
-        reveal.reverse(stop, true);
-        assert_eq!(reveal.sample(stop + Duration::from_secs(3), false), 0.);
-    }
-
-    #[test]
-    fn quick_toggles_reverse_from_current_frame() {
-        let start = Instant::now();
-        let mut reveal = Reveal::new(start);
-        let stop = start + Duration::from_secs(1);
-        reveal.reverse(stop, true);
-        assert_eq!(reveal.sample(stop, false), 1.);
-        let restart = stop + Duration::from_millis(250);
-        reveal.reverse(restart, false);
-        assert_eq!(reveal.sample(restart, true), 0.75);
-        assert_eq!(reveal.sample(restart + Duration::from_millis(250), true), 1.);
-    }
-
-    #[test]
-    fn skipped_frames_snap_to_target_without_replay() {
-        let now = Instant::now();
-        let mut reveal = Reveal::new(now);
-        assert_eq!(reveal.frame(now, true, false), REVEAL_SECONDS);
-        reveal.reverse(now, true);
-        assert_eq!(reveal.frame(now, false, false), 0.);
-        assert_eq!(reveal.frame(now, false, true), 0.);
     }
 }
