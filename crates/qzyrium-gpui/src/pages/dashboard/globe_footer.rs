@@ -26,6 +26,13 @@ fn render_globe_routes_footer(
     let hovered_route = s.globe_hovered_route.clone();
     let emoji_paths = s.emoji_paths.clone();
 
+    let base_width = if layout.viewport_width >= px(1600.0) {
+        420.0
+    } else {
+        340.0
+    };
+    const SCROLL_GUTTER: f32 = 20.0;
+
     // Bottom-center `.globe-footer` route list in left globe region
     div()
         .absolute()
@@ -39,14 +46,14 @@ fn render_globe_routes_footer(
         .child(
             div()
                 .id("overview-routes")
-                .w(px(if layout.viewport_width >= px(1600.0) {
-                    420.0
+                .w(px(if route_count > 3 {
+                    base_width + SCROLL_GUTTER
                 } else {
-                    340.0
+                    base_width
                 }))
                 .max_w_full()
                 .max_h(px(114.0))
-                .when(route_count > 3, |el| el.pr(px(8.0)))
+                .when(route_count > 3, |el| el.pr(px(SCROLL_GUTTER)))
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
