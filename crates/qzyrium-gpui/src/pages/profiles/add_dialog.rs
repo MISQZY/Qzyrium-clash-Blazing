@@ -4,7 +4,7 @@ use crate::components::dialog::{
     dialog_footer, dialog_header, dialog_title_block,
 };
 use crate::components::form::{checkbox_chip, disclosure_toggle, field_block, mode_card};
-use crate::components::{modal_backdrop, stable_label};
+use crate::components::{info_tooltip_icon, modal_backdrop, stable_label};
 use crate::components::toolbar::segmented_tabs;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
@@ -13,7 +13,6 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{Editor, Input};
-use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::AddProfileDto;
 
 impl ProfilesPageView {
@@ -70,9 +69,8 @@ impl ProfilesPageView {
         modal_backdrop(
             "add-prof-backdrop",
             self.state.read(cx).closing_dialog,
-            dialog_card(&p, px(448.0), 12.0, px(24.0), px(16.0))
-                .max_h_full()
-                .id("add-profile-scroll")
+            dialog_card(&p, px(480.0), 14.0, px(22.0), px(14.0))
+                .id("add-profile-modal")
                 .child(dialog_header(
                     dialog_title_block(&p, cx.t("profiles", "addSubscription"), None),
                     dialog_close_btn(&p, "add-prof-x", move |cx| {
@@ -97,6 +95,9 @@ impl ProfilesPageView {
                                 cx.notify();
                             }),
                         )
+                        .flex_1()
+                        .justify_center()
+                        .py(px(6.0))
                         .into_any_element(),
                         mode_card(
                             &p,
@@ -110,6 +111,9 @@ impl ProfilesPageView {
                                 cx.notify();
                             }),
                         )
+                        .flex_1()
+                        .justify_center()
+                        .py(px(6.0))
                         .into_any_element(),
                     ],
                 ))
@@ -126,17 +130,22 @@ impl ProfilesPageView {
                             .gap(px(4.0))
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(p.muted_foreground)
-                                    .child(cx.t("profiles", "subscriptionURL")),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(p.muted_foreground)
+                                            .child(cx.t("profiles", "subscriptionURL")),
+                                    )
+                                    .child(info_tooltip_icon(
+                                        &p,
+                                        "add-prof-url-hint",
+                                        cx.t("profiles", "clashUrlSupportHint"),
+                                    )),
                             )
-                            .child(Input::new(&self.add_url_input))
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(p.muted_foreground)
-                                    .child(cx.t("profiles", "clashUrlSupportHint")),
-                            ),
+                            .child(Input::new(&self.add_url_input)),
                     )
                     // Collapsible Advanced
                     .child(
@@ -217,17 +226,18 @@ impl ProfilesPageView {
                             .child(msg),
                     )
                 })
-                .child(dialog_footer(
-                    None,
-                    [
-                        dialog_cancel_btn(
-                            &p,
-                            "add-prof-cancel",
-                            cx.t("profiles", "cancel"),
-                            st_cancel,
-                        )
-                        .into_any_element(),
-                        dialog_action_btn_el(
+                .child(
+                    dialog_footer(
+                        Some(
+                            dialog_cancel_btn(
+                                &p,
+                                "add-prof-cancel",
+                                cx.t("profiles", "cancel"),
+                                st_cancel,
+                            )
+                            .into_any_element(),
+                        ),
+                        [dialog_action_btn_el(
                             &p,
                             "add-prof-submit",
                             stable_label(
@@ -247,10 +257,12 @@ impl ProfilesPageView {
                             }),
                         )
                         .when(submitting, |b| b.opacity(0.6))
-                        .into_any_element(),
-                    ],
-                ))
-                .overflow_y_scrollbar(),
+                        .into_any_element()],
+                    )
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(p.border.opacity(0.45)),
+                ),
         )
     }
 }

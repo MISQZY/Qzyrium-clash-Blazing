@@ -305,7 +305,7 @@ pub fn mode_card(
     active: bool,
     accent_when_active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> Stateful<Div> {
     let fg = if active {
         if accent_when_active {
             p.primary
