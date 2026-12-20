@@ -365,6 +365,7 @@ impl AppState {
         };
         cx.notify();
         let dest_dir = self.services.data_dir.join("updates");
+        let no_installer_tpl = cx.t("networksettings", "noInstallerForPlatform");
 
         // Live progress listener for sidebar & settings update buttons
         let progress_cb = spawn_app_update_progress(cx);
@@ -407,8 +408,8 @@ impl AppState {
                             .await?;
                             let url = fresh.installer_url.ok_or_else(|| {
                                 anyhow::anyhow!(
-                                    "No downloadable installer asset found for this platform in v{}",
-                                    fresh.latest_version
+                                    "{}",
+                                    no_installer_tpl.replace("{version}", &fresh.latest_version)
                                 )
                             })?;
                             (url, fresh.installer_sha256)

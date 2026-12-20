@@ -601,7 +601,9 @@ pub fn badge_pill_el(
         .bg(bg)
         .text_size(px(10.0))
         .text_color(fg)
-        .when(monospace, |el| el.font_family("Consolas"))
+        .when(monospace, |el| {
+            el.font_family(crate::theme::default_mono_font_family())
+        })
         .child(child)
 }
 

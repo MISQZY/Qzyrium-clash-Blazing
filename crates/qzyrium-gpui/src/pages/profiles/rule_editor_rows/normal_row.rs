@@ -284,7 +284,7 @@ pub(super) fn render_normal_rule_row(
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .text_xs()
-                                .font_family("Consolas")
+                                .font_family(crate::theme::default_mono_font_family())
                                 .text_color(if is_del {
                                     p_c.muted_foreground.opacity(0.5)
                                 } else {

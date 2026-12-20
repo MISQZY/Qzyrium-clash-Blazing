@@ -171,7 +171,27 @@ pub fn localize_error_message(raw: &str, i18n: &I18n) -> String {
     if let Some(ver) =
         trimmed.strip_prefix("No downloadable installer asset found for this platform in v")
     {
-        return i18n.t_args("app", "errNoUpdateInstaller", &[("version", ver.trim())]);
+        return i18n.t_args(
+            "networksettings",
+            "noInstallerForPlatform",
+            &[("version", ver.trim())],
+        );
+    }
+    for (marker, key) in [
+        (". Settings rollback: ", "settingsRollbackError"),
+        (". Routing rollback: ", "routingRollbackError"),
+        (". Profile rollback: ", "profileRollbackError"),
+        (". Core rollback: ", "coreRollbackError"),
+    ] {
+        if let Some((err_part, rb_part)) = trimmed.split_once(marker) {
+            let err_loc = localize_error_message(err_part, i18n);
+            let rb_loc = localize_error_message(rb_part, i18n);
+            return i18n.t_args(
+                "networksettings",
+                key,
+                &[("error", &err_loc), ("rollback", &rb_loc)],
+            );
+        }
     }
     if trimmed == "App installer download must use HTTPS" {
         return i18n.t("app", "errUpdaterHttpsOnly");

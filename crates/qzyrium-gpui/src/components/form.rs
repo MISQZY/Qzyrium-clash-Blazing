@@ -268,7 +268,10 @@ pub fn multiline_field(
             el.child(div().text_color(p.muted_foreground).child(hint))
         })
         .child(
-            div().font_family("Consolas").text_xs().child(
+            div()
+                .font_family(crate::theme::default_mono_font_family())
+                .text_xs()
+                .child(
                 Textarea::new(input)
                     .text_xs()
                     .line_height(px(18.))

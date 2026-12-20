@@ -69,5 +69,20 @@
   "errPathNotFound": "Путь не существует: {path}",
   "errNoUpdateInstaller": "Для вашей платформы не найден установщик версии v{version}.",
   "errUpdaterHttpsOnly": "Загрузка установщика приложения разрешена только по HTTPS.",
-  "errUpdaterUntrustedHost": "Недоверенный источник установщика приложения: {host}"
+  "errUpdaterUntrustedHost": "Недоверенный источник установщика приложения: {host}",
+  "trayOpen": "Открыть Qzyrium",
+  "trayConnect": "Подключить VPN",
+  "trayDisconnect": "Отключить VPN",
+  "trayRestart": "Перезапустить ядро",
+  "trayCoreOnly": "Только ядро (скрыть окно)",
+  "trayRoutingType": "Тип маршрутизации",
+  "trayRouteOff": "Выкл",
+  "trayRouteProxy": "Системный прокси",
+  "trayRoutingMode": "Режим маршрутизации",
+  "trayModeRule": "Правила",
+  "trayModeGlobal": "Глобальный",
+  "trayModeDirect": "Напрямую",
+  "trayProfiles": "Профили",
+  "trayProxies": "Прокси",
+  "trayQuit": "Выход"
 }

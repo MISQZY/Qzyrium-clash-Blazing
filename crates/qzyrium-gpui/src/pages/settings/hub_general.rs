@@ -320,7 +320,7 @@ impl SettingsPageView {
                                                     .min_w(px(28.0))
                                                     .flex_shrink_0()
                                                     .text_right()
-                                                    .font_family("Consolas")
+                                                    .font_family(crate::theme::mono_font(cx))
                                                     .text_size(px(11.0))
                                                     .text_color(p.muted_foreground)
                                                     .child(format!("{bg_blur}px")),

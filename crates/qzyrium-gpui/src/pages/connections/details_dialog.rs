@@ -31,6 +31,7 @@ pub(super) fn render_connection_details_dialog(
 
     let qt = QuickRuleTarget::from_connection(&conn);
 
+    let mono = crate::theme::mono_font(cx);
     let render_kv = |label: String, value: String, key_id: String| {
         let copy_val = value.clone();
         let st_cp = state_entity.clone();
@@ -61,7 +62,7 @@ pub(super) fn render_connection_details_dialog(
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_size(px(11.0))
-                    .font_family("Consolas")
+                    .font_family(mono.clone())
                     .text_color(p.foreground)
                     .cursor_pointer()
                     .hover(move |st| st.text_color(p.primary))
@@ -130,7 +131,7 @@ pub(super) fn render_connection_details_dialog(
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_family("Consolas")
+                                    .font_family(mono.clone())
                                     .text_color(p.muted_foreground)
                                     .overflow_hidden()
                                     .whitespace_nowrap()
@@ -165,7 +166,7 @@ pub(super) fn render_connection_details_dialog(
                             .child(
                                 div()
                                     .text_sm()
-                                    .font_family("Consolas")
+                                    .font_family(mono.clone())
                                     .font_semibold()
                                     .text_color(p.primary)
                                     .child(format_bytes_locale(conn.download, cx.locale())),
@@ -190,7 +191,7 @@ pub(super) fn render_connection_details_dialog(
                             .child(
                                 div()
                                     .text_sm()
-                                    .font_family("Consolas")
+                                    .font_family(mono.clone())
                                     .font_semibold()
                                     .text_color(p.info)
                                     .child(format_bytes_locale(conn.upload, cx.locale())),

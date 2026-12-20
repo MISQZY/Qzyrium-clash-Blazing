@@ -105,7 +105,7 @@ fn traffic_value_font_size(text: &str, width: f32, window: &Window) -> f32 {
         _ => 11.0,
     };
     let mut style = window.text_style();
-    style.font_family = "Science Gothic".into();
+    style.font_family = crate::theme::DISPLAY_FONT_FAMILY.into();
     style.font_weight = gpui::FontWeight::MEDIUM;
     let run = style.to_run(text.len());
     let line = window
@@ -160,6 +160,7 @@ pub(super) fn render_traffic_grid(
             let lines = lines.clone();
             gpui_component::tooltip::Tooltip::element(move |_, cx| {
                 let p = cx.palette();
+                let mono = crate::theme::mono_font(cx);
                 div()
                     .flex()
                     .flex_col()
@@ -183,7 +184,7 @@ pub(super) fn render_traffic_grid(
                             .justify_between()
                             .gap(px(12.))
                             .child(div().text_color(p.muted_foreground).child(label.clone()))
-                            .child(div().font_family("Consolas").child(value.clone()))
+                            .child(div().font_family(mono.clone()).child(value.clone()))
                     }))
             })
             .build(window, cx)
@@ -321,7 +322,7 @@ pub(super) fn render_subscription_usage(
                     div()
                         .flex()
                         .items_center()
-                        .font_family("Consolas")
+                        .font_family(crate::theme::mono_font(cx))
                         .when(health.total > 0, |r| {
                             r.child(div().text_color(p.muted_foreground).child(format!(
                                 "{} / {}",

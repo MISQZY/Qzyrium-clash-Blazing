@@ -518,7 +518,13 @@ impl AppState {
 
         let running = self.core_status == CoreState::Running;
         let write_tx = self.settings_write_tx.clone();
-        self.spawn_tokio_ok(
+        enum RoutingUpdateOutcome {
+            Applied(u64, Value),
+            Failed(anyhow::Error),
+            SettingsRollbackFailed(anyhow::Error, anyhow::Error),
+            RoutingRollbackFailed(anyhow::Error, anyhow::Error),
+        }
+        self.spawn_tokio(
             cx,
             move |services| async move {
                 let patch = |tun: bool, proxy: bool| {
@@ -538,29 +544,55 @@ impl AppState {
                         }
                     };
                     if let Err(err) = apply(proxy).await {
-                        super::settings::write_settings_via_queue(&write_tx, patch(old.0, old.1))
-                            .await
-                            .map_err(|rollback| {
-                                anyhow::anyhow!("{err}. Settings rollback: {rollback}")
-                            })?;
-                        apply(old.1).await.map_err(|rollback| {
-                            anyhow::anyhow!("{err}. Routing rollback: {rollback}")
-                        })?;
-                        return Err(err);
+                        if let Err(rollback) =
+                            super::settings::write_settings_via_queue(&write_tx, patch(old.0, old.1))
+                                .await
+                        {
+                            return Ok(RoutingUpdateOutcome::SettingsRollbackFailed(err, rollback));
+                        }
+                        if let Err(rollback) = apply(old.1).await {
+                            return Ok(RoutingUpdateOutcome::RoutingRollbackFailed(err, rollback));
+                        }
+                        return Ok(RoutingUpdateOutcome::Failed(err));
                     }
                 }
-                Ok((seq, updated))
+                Ok(RoutingUpdateOutcome::Applied(seq, updated))
             },
             move |res, s, cx| {
                 s.busy = false;
-                if let Some((seq, v)) = res {
-                    s.apply_persisted_settings(seq, v);
-                    s.tun_enabled = tun;
-                    s.sys_proxy_enabled = proxy;
-                    if running && old.0 != tun {
-                        s.traffic = TrafficSample::default();
-                        s.traffic_accounting.reset();
-                        s.refresh_running_core_state(cx);
+                match res {
+                    Ok(RoutingUpdateOutcome::Applied(seq, v)) => {
+                        s.apply_persisted_settings(seq, v);
+                        s.tun_enabled = tun;
+                        s.sys_proxy_enabled = proxy;
+                        if running && old.0 != tun {
+                            s.traffic = TrafficSample::default();
+                            s.traffic_accounting.reset();
+                            s.refresh_running_core_state(cx);
+                        }
+                    }
+                    Ok(RoutingUpdateOutcome::SettingsRollbackFailed(err, rollback)) => {
+                        let err_s = Self::localize_error(&err, cx);
+                        let rb_s = Self::localize_error(&rollback, cx);
+                        let msg = cx.t_args(
+                            "networksettings",
+                            "settingsRollbackError",
+                            &[("error", &err_s), ("rollback", &rb_s)],
+                        );
+                        s.push_toast(msg, ToastKind::Error, cx);
+                    }
+                    Ok(RoutingUpdateOutcome::RoutingRollbackFailed(err, rollback)) => {
+                        let err_s = Self::localize_error(&err, cx);
+                        let rb_s = Self::localize_error(&rollback, cx);
+                        let msg = cx.t_args(
+                            "networksettings",
+                            "routingRollbackError",
+                            &[("error", &err_s), ("rollback", &rb_s)],
+                        );
+                        s.push_toast(msg, ToastKind::Error, cx);
+                    }
+                    Ok(RoutingUpdateOutcome::Failed(err)) | Err(err) => {
+                        s.push_toast(err.to_string(), ToastKind::Error, cx);
                     }
                 }
                 s.drain_pending_reload(cx);

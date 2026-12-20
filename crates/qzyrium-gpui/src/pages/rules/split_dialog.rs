@@ -252,7 +252,8 @@ impl RulesPageView {
                     .text_color(p.muted_foreground)
                     .child(cx.t("rules", "activeProcesses")),
             )
-            .child(
+            .child({
+                let mono = crate::theme::mono_font(cx);
                 div()
                     .flex()
                     .flex_wrap()
@@ -267,7 +268,7 @@ impl RulesPageView {
                             .rounded(px(6.0))
                             .bg(p.muted)
                             .text_size(px(11.0))
-                            .font_family("Consolas")
+                            .font_family(mono.clone())
                             .text_color(p.foreground)
                             .cursor_pointer()
                             .hover(move |st| st.bg(p.primary.opacity(0.16)).text_color(p.primary))
@@ -290,8 +291,8 @@ impl RulesPageView {
                                 }
                             }))
                             .child(format!("+ {}", proc_name))
-                    })),
-            )
+                    }))
+            })
     }
 
     fn render_split_entries_list(
@@ -301,6 +302,7 @@ impl RulesPageView {
     ) -> impl IntoElement {
         let entries = self.split_entries.clone();
         let many = entries.len() > 4;
+        let mono = crate::theme::mono_font(cx);
 
         // Configured Apps list
         let list = div()
@@ -343,7 +345,7 @@ impl RulesPageView {
                                 div()
                                     .flex_shrink_0()
                                     .text_size(px(10.0))
-                                    .font_family("Consolas")
+                                    .font_family(mono.clone())
                                     .text_color(p.muted_foreground)
                                     .child(rt),
                             )
@@ -354,7 +356,7 @@ impl RulesPageView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_xs()
-                                    .font_family("Consolas")
+                                    .font_family(mono.clone())
                                     .text_color(p.foreground)
                                     .child(app.clone()),
                             ),

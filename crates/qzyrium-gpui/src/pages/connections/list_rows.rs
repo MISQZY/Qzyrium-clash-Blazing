@@ -151,7 +151,7 @@ fn row_traffic_tail(
                 .flex_col()
                 .items_end()
                 .text_size(px(11.0))
-                .font_family("Consolas")
+                .font_family(crate::theme::default_mono_font_family())
                 .child(
                     div()
                         .text_color(p.foreground)
@@ -313,7 +313,7 @@ pub(super) fn render_process_group_row(
                                         div()
                                             .truncate()
                                             .text_size(px(10.5))
-                                            .font_family("Consolas")
+                                            .font_family(crate::theme::default_mono_font_family())
                                             .text_color(p_c.muted_foreground)
                                             .child(proc_path.to_string()),
                                     )
@@ -470,7 +470,7 @@ pub(super) fn render_flat_connection_row(
                                         .min_w(px(0.0))
                                         .truncate()
                                         .text_xs()
-                                        .font_family("Consolas")
+                                        .font_family(crate::theme::default_mono_font_family())
                                         .font_medium()
                                         .text_color(p_c.foreground)
                                         .on_click(move |_, _, cx| {
@@ -511,7 +511,7 @@ pub(super) fn render_flat_connection_row(
                                 .when(!elapsed.is_empty(), |r| {
                                     r.child(
                                         div()
-                                            .font_family("Consolas")
+                                            .font_family(crate::theme::default_mono_font_family())
                                             .child(format!("· {}", elapsed)),
                                     )
                                 }),

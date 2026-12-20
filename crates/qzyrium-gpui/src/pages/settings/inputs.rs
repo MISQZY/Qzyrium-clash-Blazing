@@ -7,6 +7,11 @@ use gpui::{App, AppContext, Context, Entity, ScrollHandle, Subscription, Window}
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::slider::{SliderEvent, SliderState};
 use qzyrium_core::background::MAX_BACKGROUND_BLUR;
+use qzyrium_core::settings::{
+    DEFAULT_CONTROLLER_PORT, DEFAULT_DELAY_TEST_URL, DEFAULT_MIXED_PORT,
+    DEFAULT_SUBSCRIPTION_USER_AGENT,
+};
+use qzyrium_core::updater::PRIZRAK_CORE_REPO;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -70,13 +75,15 @@ impl SettingsPageView {
         let tun_mtu_input = cx.new(|cx| InputState::new(window, cx).placeholder("9000"));
         let tun_hijack_input =
             cx.new(|cx| TextareaState::new(window, cx).placeholder("any:53\ntcp://any:53"));
-        let mixed_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("7895"));
-        let ctrl_port_input = cx.new(|cx| InputState::new(window, cx).placeholder("9095"));
+        let mixed_port_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_MIXED_PORT.to_string()));
+        let ctrl_port_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(DEFAULT_CONTROLLER_PORT.to_string()));
         let ctrl_secret_input = cx.new(|cx| InputState::new(window, cx).masked(true));
         let mirror_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://gh-proxy.com"));
         let core_custom_repo_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("legiz-ru/Prizrak-Core"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(PRIZRAK_CORE_REPO));
         let core_custom_prefix_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("prizrak-core"));
         let core_custom_tag_input = cx.new(|cx| InputState::new(window, cx).placeholder("latest"));
@@ -170,10 +177,10 @@ impl SettingsPageView {
             core_custom_prefix_input,
             core_custom_tag_input,
             sub_timeout_input,
-            ua_input: cx.new(|cx| InputState::new(window, cx).placeholder("clash.meta/qzyrium")),
-            delay_url_input: cx.new(|cx| {
-                InputState::new(window, cx).placeholder("https://www.gstatic.com/generate_204")
-            }),
+            ua_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder(DEFAULT_SUBSCRIPTION_USER_AGENT)),
+            delay_url_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder(DEFAULT_DELAY_TEST_URL)),
             delay_timeout_input: cx.new(|cx| InputState::new(window, cx).placeholder("5000")),
             delay_conc_input: cx.new(|cx| InputState::new(window, cx).placeholder("6")),
             conn_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("2000")),
@@ -297,11 +304,14 @@ impl SettingsPageView {
         let opt_u64_s = |k: &str| kopts[k].as_u64().map(|v| v.to_string()).unwrap_or_default();
 
         self.mixed_port_input.read(cx).value().trim()
-            != saved_k["mixedPort"].as_u64().unwrap_or(7895).to_string()
+            != saved_k["mixedPort"]
+                .as_u64()
+                .unwrap_or(u64::from(DEFAULT_MIXED_PORT))
+                .to_string()
             || self.ctrl_port_input.read(cx).value().trim()
                 != saved_k["controllerPort"]
                     .as_u64()
-                    .unwrap_or(9095)
+                    .unwrap_or(u64::from(DEFAULT_CONTROLLER_PORT))
                     .to_string()
             || self.ctrl_secret_input.read(cx).value().as_str()
                 != saved_k["controllerSecret"].as_str().unwrap_or("")
@@ -354,8 +364,20 @@ impl SettingsPageView {
             .update(cx, |i, cx| i.set_value(hijack_str, window, cx));
 
         let k = &s["kernel"];
-        set_input_u64(&self.mixed_port_input, &k["mixedPort"], 7895, window, cx);
-        set_input_u64(&self.ctrl_port_input, &k["controllerPort"], 9095, window, cx);
+        set_input_u64(
+            &self.mixed_port_input,
+            &k["mixedPort"],
+            u64::from(DEFAULT_MIXED_PORT),
+            window,
+            cx,
+        );
+        set_input_u64(
+            &self.ctrl_port_input,
+            &k["controllerPort"],
+            u64::from(DEFAULT_CONTROLLER_PORT),
+            window,
+            cx,
+        );
         set_input_str(&self.ctrl_secret_input, &k["controllerSecret"], "", window, cx);
         set_input_str(&self.mirror_input, &k["coreDownloadMirror"], "", window, cx);
         set_input_str(&self.core_custom_repo_input, &k["coreCustomRepo"], "", window, cx);
@@ -376,11 +398,17 @@ impl SettingsPageView {
         );
 
         let g = &s["general"];
-        set_input_str(&self.ua_input, &g["userAgent"], "clash.meta/qzyrium", window, cx);
+        set_input_str(
+            &self.ua_input,
+            &g["userAgent"],
+            DEFAULT_SUBSCRIPTION_USER_AGENT,
+            window,
+            cx,
+        );
         set_input_str(
             &self.delay_url_input,
             &g["delayTestUrl"],
-            "https://www.gstatic.com/generate_204",
+            DEFAULT_DELAY_TEST_URL,
             window,
             cx,
         );

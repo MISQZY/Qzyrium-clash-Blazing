@@ -279,14 +279,15 @@ impl AppState {
     pub fn open_config_preview(&mut self, cx: &mut Context<Self>) {
         self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
         let gen = self.modal_open_gen;
+        let synthesis_err_tpl = cx.t("networksettings", "yamlSynthesisError");
         self.spawn_tokio(
             cx,
-            |services| async move {
+            move |services| async move {
                 let s = services.settings.get_value().await;
                 let (profile, raw) = services.profiles.get_active_profile_with_content().await?;
                 let rendered = ActiveConfigBuilder::from_settings(s)
                     .render_with_rules(&raw, &profile.custom_rules)
-                    .unwrap_or_else(|e| format!("# Config synthesis error: {}", e));
+                    .unwrap_or_else(|e| synthesis_err_tpl.replace("{error}", &e.to_string()));
                 Ok((raw, rendered))
             },
             move |res, s, cx| {
@@ -321,6 +322,7 @@ impl AppState {
     ) {
         let pw_opt = password.filter(|p| !p.is_empty());
         let is_encrypted = pw_opt.is_some();
+        let filter_backup = cx.t("networksettings", "fileFilterBackup");
         self.spawn_dialog_task(
             cx,
             move |services| async move {
@@ -332,7 +334,7 @@ impl AppState {
                 // Open the save dialog first so cancelling never wastes CPU encrypting up to 100 MiB.
                 let Some(handle) = rfd::AsyncFileDialog::new()
                     .set_file_name(default_name)
-                    .add_filter("Qzyrium Backup", &["json"])
+                    .add_filter(&filter_backup, &["json"])
                     .save_file()
                     .await
                 else {
@@ -388,12 +390,13 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let pw_opt = password.filter(|p| !p.is_empty());
+        let filter_backup = cx.t("networksettings", "fileFilterBackup");
         self.spawn_dialog_task(
             cx,
             move |services| async move {
                 const MAX_BACKUP_BYTES: u64 = 100 * 1024 * 1024;
                 let Some(handle) = rfd::AsyncFileDialog::new()
-                    .add_filter("Qzyrium Backup", &["json"])
+                    .add_filter(&filter_backup, &["json"])
                     .pick_file()
                     .await
                 else {
@@ -493,13 +496,14 @@ impl AppState {
         let elevated = self.is_elevated;
         let mihomo_logs: Vec<LogMessage> = self.logs.iter().map(|msg| (**msg).clone()).collect();
         let app_logs: Vec<LogMessage> = self.app_logs.iter().map(|msg| (**msg).clone()).collect();
+        let filter_zip = cx.t("networksettings", "fileFilterZip");
 
         self.spawn_dialog_task(
             cx,
             move |services| async move {
                 let Some(handle) = rfd::AsyncFileDialog::new()
                     .set_file_name("qzyrium-diagnostics.zip")
-                    .add_filter("ZIP Archive", &["zip"])
+                    .add_filter(&filter_zip, &["zip"])
                     .save_file()
                     .await
                 else {
@@ -545,12 +549,13 @@ impl AppState {
         let copy = cx.t("networksettings", "themeImportCopy");
         let copy_name = cx.t("networksettings", "themeCopyName");
         let cancel = cx.t("networksettings", "cancel");
+        let filter_theme = cx.t("networksettings", "fileFilterThemeJson");
         self.spawn_dialog_task(
             cx,
             move |services| async move {
                 const MAX_THEME_BYTES: u64 = 256 * 1024;
                 let Some(handle) = rfd::AsyncFileDialog::new()
-                    .add_filter("Theme JSON", &["json"])
+                    .add_filter(&filter_theme, &["json"])
                     .pick_file()
                     .await
                 else {
@@ -660,7 +665,7 @@ impl AppState {
     fn save_example_json(
         &mut self,
         file_name: &'static str,
-        filter_name: &'static str,
+        filter_name: String,
         build_sample: impl FnOnce() -> String + Send + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -669,7 +674,7 @@ impl AppState {
             move |services| async move {
                 let Some(handle) = rfd::AsyncFileDialog::new()
                     .set_file_name(file_name)
-                    .add_filter(filter_name, &["json"])
+                    .add_filter(&filter_name, &["json"])
                     .save_file()
                     .await
                 else {
@@ -697,9 +702,10 @@ impl AppState {
     }
 
     pub fn download_theme_example(&mut self, cx: &mut Context<Self>) {
+        let filter_theme = cx.t("networksettings", "fileFilterThemeJson");
         self.save_example_json(
             "qzyrium-theme-example.json",
-            "Theme JSON",
+            filter_theme,
             ThemeStore::sample_template_json,
             cx,
         );
@@ -711,12 +717,13 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let data_dir = self.services.data_dir.clone();
+        let filter_loc = cx.t("networksettings", "fileFilterLocalizationJson");
         self.spawn_dialog_task(
             cx,
             move |services| async move {
                 const MAX_LOCALIZATION_BYTES: u64 = 2 * 1024 * 1024;
                 let Some(handle) = rfd::AsyncFileDialog::new()
-                    .add_filter("Localization JSON", &["json"])
+                    .add_filter(&filter_loc, &["json"])
                     .pick_file()
                     .await
                 else {
@@ -789,9 +796,10 @@ impl AppState {
             .as_str()
             .unwrap_or("en")
             .to_owned();
+        let filter_loc = cx.t("networksettings", "fileFilterLocalizationJson");
         self.save_example_json(
             "qzyrium-localization-example.json",
-            "Localization JSON",
+            filter_loc,
             move || crate::i18n::localization_example(&language),
             cx,
         );

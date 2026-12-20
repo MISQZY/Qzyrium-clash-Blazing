@@ -153,7 +153,7 @@ pub(super) fn render_proxy_node_card(
                             col.child(
                                 div()
                                     .text_size(px(11.0))
-                                    .font_family("Consolas")
+                                    .font_family(crate::theme::default_mono_font_family())
                                     .text_color(p_c.muted_foreground)
                                     .child(node_type.to_uppercase()),
                             )
@@ -259,7 +259,7 @@ fn render_delay_badge(
             .items_center()
             .justify_center()
             .text_size(px(11.0))
-            .font_family("Consolas")
+            .font_family(crate::theme::default_mono_font_family())
             .font_semibold()
             .text_color(p.muted_foreground.opacity(0.5))
             .cursor_pointer()
@@ -297,7 +297,7 @@ fn render_delay_badge(
         .items_center()
         .justify_center()
         .text_size(px(11.0))
-        .font_family("Consolas")
+        .font_family(crate::theme::default_mono_font_family())
         .font_semibold()
         .whitespace_nowrap()
         .opacity(opacity)

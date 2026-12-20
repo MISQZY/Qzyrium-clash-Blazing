@@ -176,7 +176,7 @@ pub(super) fn render_proxy_list_row(
                                                 .child(
                                                     div()
                                                         .text_size(px(11.0))
-                                                        .font_family("Consolas")
+                                                        .font_family(crate::theme::mono_font(cx))
                                                         .text_color(p_c.muted_foreground)
                                                         .child(group_type.clone()),
                                                 ),

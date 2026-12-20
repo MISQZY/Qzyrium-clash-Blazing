@@ -170,7 +170,7 @@ pub fn render_toasts(
                             .border_color(p.border.opacity(0.5))
                             .text_size(px(11.0))
                             .line_height(px(17.875))
-                            .font_family("Consolas")
+                            .font_family(crate::theme::mono_font(cx))
                             .text_color(p.foreground)
                             .child(crate::components::flag_text(det));
                         card.child(maybe_scroll_box(

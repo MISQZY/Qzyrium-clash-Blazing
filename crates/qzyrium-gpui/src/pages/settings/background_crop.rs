@@ -316,7 +316,7 @@ impl SettingsPageView {
                             .py(px(3.0))
                             .rounded(px(6.0))
                             .bg(p.muted.opacity(0.5))
-                            .font_family("Consolas")
+                            .font_family(crate::theme::mono_font(cx))
                             .text_size(px(11.0))
                             .text_color(p.muted_foreground)
                             .child(format!("{px_w} × {px_h}")),

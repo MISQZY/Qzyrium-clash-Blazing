@@ -61,7 +61,7 @@ fn sample_connections() -> Vec<ConnectionItem> {
         make_conn(
             "c1",
             "agy.exe",
-            r"C:\Users\MISQZY\AppData\Local\agy\bin\agy.exe",
+            r"C:\Users\Test\AppData\Local\agy\bin\agy.exe",
             "generativelanguage.googleapis.com",
             "tcp",
             162_918,
@@ -72,7 +72,7 @@ fn sample_connections() -> Vec<ConnectionItem> {
         make_conn(
             "c2",
             "agy.exe",
-            r"C:\Users\MISQZY\AppData\Local\agy\bin\agy.exe",
+            r"C:\Users\Test\AppData\Local\agy\bin\agy.exe",
             "very-long-subdomain-name.cloudcode-pa.googleapis.com",
             "tcp",
             52_400,
@@ -105,7 +105,7 @@ fn sample_connections() -> Vec<ConnectionItem> {
         make_conn(
             "c5",
             "Discord.exe",
-            r"C:\Users\MISQZY\AppData\Local\Discord\app-1.0.9168\Discord.exe",
+            r"C:\Users\Test\AppData\Local\Discord\app-1.0.9168\Discord.exe",
             "gateway.discord.gg",
             "udp",
             215_449,
@@ -116,7 +116,7 @@ fn sample_connections() -> Vec<ConnectionItem> {
         make_conn(
             "c6",
             "Telegram.exe",
-            r"C:\Users\MISQZY\AppData\Roaming\Telegram Desktop\Telegram.exe",
+            r"C:\Users\Test\AppData\Roaming\Telegram Desktop\Telegram.exe",
             "149.154.167.91",
             "tcp",
             980_000,
@@ -490,7 +490,7 @@ fn connections_full_sandbox_interaction_no_crash(cx: &mut TestAppContext) {
             s.connections_ui.quick_rule_target = Some(QuickRuleTarget {
                 host: "generativelanguage.googleapis.com".to_string(),
                 process: "agy.exe".to_string(),
-                process_path: r"C:\Users\MISQZY\AppData\Local\agy\bin\agy.exe".to_string(),
+                process_path: r"C:\Users\Test\AppData\Local\agy\bin\agy.exe".to_string(),
                 dest_ip: "142.250.74.78".to_string(),
             });
             cx.notify();

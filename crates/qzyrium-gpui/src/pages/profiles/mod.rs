@@ -24,7 +24,7 @@ use crate::components::{
 };
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
-use crate::theme::ActiveQzyriumPalette;
+use crate::theme::{ActiveQzyriumPalette, mono_font};
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
     MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
@@ -33,6 +33,7 @@ use gpui::{
 use gpui_component::StyledExt;
 use gpui_component::input::{EditorState, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement as _;
+use qzyrium_core::settings::DEFAULT_SUBSCRIPTION_USER_AGENT;
 use serde_json::json;
 
 #[derive(Clone)]
@@ -54,7 +55,7 @@ impl Render for DraggedRulePreview {
             .border_1()
             .border_color(p.primary)
             .shadow_md()
-            .font_family("Consolas")
+            .font_family(mono_font(cx))
             .text_xs()
             .text_color(p.foreground)
             .child(self.0.clone())
@@ -141,7 +142,8 @@ impl ProfilesPageView {
         let info_name_input = cx.new(|cx| InputState::new(window, cx));
         let info_url_input = cx.new(|cx| InputState::new(window, cx));
         let info_interval_input = cx.new(|cx| InputState::new(window, cx).placeholder("1440"));
-        let info_ua_input = cx.new(|cx| InputState::new(window, cx).placeholder("clash.meta/qzyrium"));
+        let info_ua_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_SUBSCRIPTION_USER_AGENT));
         let rule_yaml_input = cx.new(|cx| EditorState::new(window, cx).language("yaml"));
         let rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph.clone()));
         let edit_rule_payload_input = cx.new(|cx| InputState::new(window, cx).placeholder(payload_ph));

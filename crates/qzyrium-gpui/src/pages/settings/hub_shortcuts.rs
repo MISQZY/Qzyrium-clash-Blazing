@@ -108,6 +108,7 @@ impl SettingsPageView {
                         let current_val = inp.read(cx).value().trim().to_string();
                         let action_lbl = cx.t("networksettings", i18n_k);
                         let clear_tip = cx.t_args("networksettings", "shortcutClear", &[("action", &action_lbl)]);
+                        let mono = crate::theme::mono_font(cx);
                         Some(
                             div()
                                 .flex()
@@ -134,7 +135,7 @@ impl SettingsPageView {
                                                 .items_center()
                                                 .justify_center()
                                                 .text_xs()
-                                                .font_family("Consolas")
+                                                .font_family(mono)
                                                 .text_color(if is_rec {
                                                     p.primary
                                                 } else if current_val.is_empty() {

@@ -163,7 +163,7 @@ impl SettingsPageView {
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_family("Consolas")
+                                    .font_family(crate::theme::mono_font(cx))
                                     .text_color(p.muted_foreground)
                                     .child(format!("v{app_ver}")),
                             )
@@ -334,7 +334,7 @@ impl SettingsPageView {
                             };
                             div()
                                 .text_size(px(11.5))
-                                .font_family("Consolas")
+                                .font_family(crate::theme::mono_font(cx))
                                 .text_color(p.muted_foreground)
                                 .truncate()
                                 .child(display_ver)

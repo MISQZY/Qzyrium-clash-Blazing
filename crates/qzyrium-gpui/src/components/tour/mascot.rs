@@ -1,7 +1,10 @@
 //! Exact vector Cyber-Glitch Cat Mascot (`TourMascot.tsx` 8 poses + theme-adaptive SVG colors).
 
-use crate::theme::{QzyriumPalette, ThemeModeKind};
-use gpui::{Image, ImageFormat, IntoElement, ObjectFit, ParentElement, Rgba, Styled, StyledImage, div, img, px};
+use crate::theme::{DISPLAY_FONT_FAMILY, QzyriumPalette, default_mono_font_family};
+use gpui::{
+    Hsla, Image, ImageFormat, IntoElement, ObjectFit, ParentElement, Rgba, Styled, StyledImage,
+    div, img, px,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -17,12 +20,48 @@ pub enum MascotPose {
     Peace,
 }
 
-fn mix_rgb(base: (u8, u8, u8), primary: (u8, u8, u8), primary_weight: f32) -> String {
-    let w = primary_weight.clamp(0.0, 1.0);
-    let r = (base.0 as f32 * (1.0 - w) + primary.0 as f32 * w).round() as u8;
-    let g = (base.1 as f32 * (1.0 - w) + primary.1 as f32 * w).round() as u8;
-    let b = (base.2 as f32 * (1.0 - w) + primary.2 as f32 * w).round() as u8;
-    format!("#{:02x}{:02x}{:02x}", r, g, b)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct MascotColors {
+    primary: (u8, u8, u8),
+    fur_top: (u8, u8, u8),
+    fur_bottom: (u8, u8, u8),
+    paws: (u8, u8, u8),
+    tag: (u8, u8, u8),
+    ink: (u8, u8, u8),
+    edge: (u8, u8, u8),
+    visor: (u8, u8, u8),
+    eye_white: (u8, u8, u8),
+    glitch: (u8, u8, u8),
+}
+
+impl MascotColors {
+    fn from_palette(p: &QzyriumPalette) -> Self {
+        Self {
+            primary: hsla_to_rgb8(p.primary),
+            fur_top: hsla_to_rgb8(p.mascot_fur_top),
+            fur_bottom: hsla_to_rgb8(p.mascot_fur_bottom),
+            paws: hsla_to_rgb8(p.mascot_paws),
+            tag: hsla_to_rgb8(p.mascot_tag),
+            ink: hsla_to_rgb8(p.mascot_ink),
+            edge: hsla_to_rgb8(p.mascot_edge),
+            visor: hsla_to_rgb8(p.mascot_visor),
+            eye_white: hsla_to_rgb8(p.mascot_eye_white),
+            glitch: hsla_to_rgb8(p.mascot_glitch),
+        }
+    }
+}
+
+fn hsla_to_rgb8(color: Hsla) -> (u8, u8, u8) {
+    let rgba: Rgba = color.into();
+    (
+        (rgba.r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgba.g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgba.b * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn rgb8_hex((r, g, b): (u8, u8, u8)) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 fn escape_xml(s: &str) -> String {
@@ -33,41 +72,24 @@ fn escape_xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn build_mascot_svg(
-    primary_rgb: (u8, u8, u8),
-    is_dark: bool,
-    pose: MascotPose,
-    mascot_name: &str,
-) -> String {
-    let cur = format!(
-        "#{:02x}{:02x}{:02x}",
-        primary_rgb.0, primary_rgb.1, primary_rgb.2
-    );
-    let (fur_top, fur_bottom, paws, tag, ink, edge, visor, eye_white, glitch) = if is_dark {
-        (
-            mix_rgb((0x16, 0x10, 0x2a), primary_rgb, 0.06),
-            "#08060e".to_string(),
-            "#0e0a18".to_string(),
-            "#12101e".to_string(),
-            "#040208".to_string(),
-            mix_rgb((0xd3, 0xd9, 0xf2), primary_rgb, 0.65),
-            "#0c0816".to_string(),
-            mix_rgb((0xf0, 0xe6, 0xff), primary_rgb, 0.20),
-            mix_rgb((0x8c, 0xdd, 0xf8), primary_rgb, 0.45),
-        )
+fn build_mascot_svg(colors: MascotColors, pose: MascotPose, mascot_name: &str) -> String {
+    let cur = rgb8_hex(colors.primary);
+    let fur_top = rgb8_hex(colors.fur_top);
+    let fur_bottom = rgb8_hex(colors.fur_bottom);
+    let paws = rgb8_hex(colors.paws);
+    let tag = rgb8_hex(colors.tag);
+    let ink = rgb8_hex(colors.ink);
+    let edge = rgb8_hex(colors.edge);
+    let visor = rgb8_hex(colors.visor);
+    let eye_white = rgb8_hex(colors.eye_white);
+    let glitch = rgb8_hex(colors.glitch);
+    let mono_family = default_mono_font_family();
+    let svg_mono_font = if mono_family == "monospace" {
+        "monospace".to_string()
     } else {
-        (
-            mix_rgb((0xff, 0xff, 0xff), primary_rgb, 0.07),
-            mix_rgb((0xd7, 0xdf, 0xeb), primary_rgb, 0.13),
-            mix_rgb((0xee, 0xf1, 0xf8), primary_rgb, 0.09),
-            "#f9fafc".to_string(),
-            "#222532".to_string(),
-            mix_rgb((0x35, 0x39, 0x4a), primary_rgb, 0.50),
-            mix_rgb((0xc5, 0xce, 0xdc), primary_rgb, 0.15),
-            mix_rgb((0xff, 0xff, 0xff), primary_rgb, 0.07),
-            mix_rgb((0x54, 0x7b, 0xb8), primary_rgb, 0.45),
-        )
+        format!("{mono_family}, monospace")
     };
+    let svg_label_font = format!("{DISPLAY_FONT_FAMILY}, sans-serif");
 
     const HEAD: &str = "M31 88 21 80 32 75 25 19 67 43 79 35 78 42 100 35 111 40 126 33 124 43 180 23 169 75 182 81 172 89 186 94 169 101 178 108 161 114 165 125 144 127 Q99 150 55 129 L37 131 41 118 24 116 32 105 17 101Z";
     const BODY: &str = "M65 128 58 144 65 145 53 162 60 161 48 187 58 184 52 205 Q97 219 152 205 L146 190 155 192 146 167 151 170 140 145 145 146 133 127Z";
@@ -228,7 +250,7 @@ fn build_mascot_svg(
 <pattern id="noise" width="43" height="37" patternUnits="userSpaceOnUse">
 <path d="M0 4h18m9 2h12M8 19h27m-6 3h14M0 33h11" stroke="{cur}" stroke-width="0.6" opacity="0.22"/>
 <path d="M4 6h7v2H4zm22 20h10v2H26z" fill="{glitch}" opacity="0.22"/>
-<text x="8" y="15" font-size="5" font-family="Consolas, monospace" fill="{cur}" opacity="0.18">0101</text>
+<text x="8" y="15" font-size="5" font-family="{svg_mono_font}" fill="{cur}" opacity="0.18">0101</text>
 </pattern>
 <pattern id="scan" width="4" height="3" patternUnits="userSpaceOnUse"><path d="M0 0h4" stroke="{ink}" opacity="0.13" stroke-width="0.5"/></pattern>
 <clipPath id="head-c"><path d="{HEAD}"/></clipPath>
@@ -289,7 +311,7 @@ fn build_mascot_svg(
 <path d="m57 131 88-3-7 12-74 6z" fill="{visor}" stroke="{edge}" stroke-width="1.5"/>
 <path d="m68 132 9-1 1 11-9 1zm61-3 8-1-1 11-9 1z" fill="{paws}" stroke="{edge}"/>
 <path d="m80 140 44-2 2 15-45 2z" fill="{tag}" stroke="{cur}" stroke-width="1.3"/>
-<text x="103" y="150" transform="rotate(-3 103 150)" text-anchor="middle" font-size="8" font-weight="700" font-family="Segoe UI, sans-serif" fill="{cur}">{safe_name}</text>
+<text x="103" y="150" transform="rotate(-3 103 150)" text-anchor="middle" font-size="8" font-weight="700" font-family="{svg_label_font}" fill="{cur}">{safe_name}</text>
 </g>
 {pose_prop}
 {crown}
@@ -301,8 +323,7 @@ fn build_mascot_svg(
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct MascotCacheKey {
-    rgb: (u8, u8, u8),
-    is_dark: bool,
+    colors: MascotColors,
     pose: MascotPose,
     name: String,
 }
@@ -313,16 +334,9 @@ fn cached_mascot_image(
     mascot_name: &str,
 ) -> Arc<Image> {
     static CACHE: OnceLock<Mutex<HashMap<MascotCacheKey, Arc<Image>>>> = OnceLock::new();
-    let rgba: Rgba = p.primary.into();
-    let rgb = (
-        (rgba.r * 255.0).round().clamp(0.0, 255.0) as u8,
-        (rgba.g * 255.0).round().clamp(0.0, 255.0) as u8,
-        (rgba.b * 255.0).round().clamp(0.0, 255.0) as u8,
-    );
-    let is_dark = p.mode == ThemeModeKind::Dark;
+    let colors = MascotColors::from_palette(p);
     let key = MascotCacheKey {
-        rgb,
-        is_dark,
+        colors,
         pose,
         name: mascot_name.to_string(),
     };
@@ -334,7 +348,7 @@ fn cached_mascot_image(
     if guard.len() > 64 {
         guard.clear();
     }
-    let svg = build_mascot_svg(rgb, is_dark, pose, mascot_name);
+    let svg = build_mascot_svg(colors, pose, mascot_name);
     let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
     guard.insert(key, image.clone());
     image

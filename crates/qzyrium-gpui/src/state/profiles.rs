@@ -377,7 +377,13 @@ impl AppState {
 
         let running = self.core_status == CoreState::Running;
         let write_tx = self.settings_write_tx.clone();
-        self.spawn_tokio_ok(
+        enum ActivateProfileOutcome {
+            Activated(String, String, u64, serde_json::Value),
+            Failed(anyhow::Error),
+            ProfileRollbackFailed(anyhow::Error, anyhow::Error),
+            CoreRollbackFailed(anyhow::Error, anyhow::Error),
+        }
+        self.spawn_tokio(
             cx,
             move |services| async move {
                 let yaml = services.profiles.get_profile_content(&id).await?;
@@ -392,41 +398,62 @@ impl AppState {
                 if running {
                     if let Err(err) = services.hooks.reload_core().await {
                         services.profiles.set_active_profile_id(previous).await;
-                        super::settings::write_settings_via_queue(
+                        if let Err(rollback) = super::settings::write_settings_via_queue(
                             &write_tx,
                             json!({ "activeProfileId": old_setting }),
                         )
                         .await
-                        .map_err(|rollback| {
-                            anyhow::anyhow!("{err}. Profile rollback: {rollback}")
-                        })?;
-                        services
-                            .hooks
-                            .reload_core()
-                            .await
-                            .map_err(|rollback| {
-                                anyhow::anyhow!("{err}. Core rollback: {rollback}")
-                            })?;
-                        return Err(err);
+                        {
+                            return Ok(ActivateProfileOutcome::ProfileRollbackFailed(err, rollback));
+                        }
+                        if let Err(rollback) = services.hooks.reload_core().await {
+                            return Ok(ActivateProfileOutcome::CoreRollbackFailed(err, rollback));
+                        }
+                        return Ok(ActivateProfileOutcome::Failed(err));
                     }
                 }
-                Ok((id, yaml, seq, updated))
+                Ok(ActivateProfileOutcome::Activated(id, yaml, seq, updated))
             },
             |res, s, cx| {
                 s.busy = false;
                 s.profiles_ui.activating_id = None;
-                if let Some((aid, yaml, seq, updated)) = res {
-                    s.apply_persisted_settings(seq, updated);
-                    s.profiles_ui.active_id = Some(aid);
-                    s.set_active_profile_yaml(&yaml);
-                    s.proxies_ui.expanded_groups.clear();
-                    s.load_offline_proxies_from_yaml(&yaml);
-                    s.ensure_backgrounds_cached(cx);
-                    s.ensure_proxy_icons_and_emojis_cached(cx);
-                    if s.core_status == CoreState::Running {
-                        s.fetch_proxies(cx);
-                        s.fetch_rules(cx);
-                        s.recompute_globe_locations();
+                match res {
+                    Ok(ActivateProfileOutcome::Activated(aid, yaml, seq, updated)) => {
+                        s.apply_persisted_settings(seq, updated);
+                        s.profiles_ui.active_id = Some(aid);
+                        s.set_active_profile_yaml(&yaml);
+                        s.proxies_ui.expanded_groups.clear();
+                        s.load_offline_proxies_from_yaml(&yaml);
+                        s.ensure_backgrounds_cached(cx);
+                        s.ensure_proxy_icons_and_emojis_cached(cx);
+                        if s.core_status == CoreState::Running {
+                            s.fetch_proxies(cx);
+                            s.fetch_rules(cx);
+                            s.recompute_globe_locations();
+                        }
+                    }
+                    Ok(ActivateProfileOutcome::ProfileRollbackFailed(err, rollback)) => {
+                        let err_s = Self::localize_error(&err, cx);
+                        let rb_s = Self::localize_error(&rollback, cx);
+                        let msg = cx.t_args(
+                            "networksettings",
+                            "profileRollbackError",
+                            &[("error", &err_s), ("rollback", &rb_s)],
+                        );
+                        s.push_toast(msg, ToastKind::Error, cx);
+                    }
+                    Ok(ActivateProfileOutcome::CoreRollbackFailed(err, rollback)) => {
+                        let err_s = Self::localize_error(&err, cx);
+                        let rb_s = Self::localize_error(&rollback, cx);
+                        let msg = cx.t_args(
+                            "networksettings",
+                            "coreRollbackError",
+                            &[("error", &err_s), ("rollback", &rb_s)],
+                        );
+                        s.push_toast(msg, ToastKind::Error, cx);
+                    }
+                    Ok(ActivateProfileOutcome::Failed(err)) | Err(err) => {
+                        s.push_toast(err.to_string(), ToastKind::Error, cx);
                     }
                 }
                 s.drain_pending_reload(cx);
@@ -619,6 +646,7 @@ impl AppState {
         self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
         let gen = self.modal_open_gen;
         let id_c = id.clone();
+        let render_err_tpl = cx.t("networksettings", "yamlRenderError");
         self.spawn_tokio(
             cx,
             move |services| async move {
@@ -633,7 +661,7 @@ impl AppState {
                 let builder = ActiveConfigBuilder::from_settings(settings);
                 let rendered = builder
                     .render_with_rules(&raw, &custom_rules)
-                    .unwrap_or_else(|e| format!("# Render error: {}", e));
+                    .unwrap_or_else(|e| render_err_tpl.replace("{error}", &e.to_string()));
                 Ok((raw, rendered))
             },
             move |res, s, cx| {

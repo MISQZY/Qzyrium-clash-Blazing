@@ -370,5 +370,19 @@
   "errBackupInvalidIterations": "Invalid PBKDF2 iteration count in encrypted backup.",
   "errBackupInvalidSalt": "Invalid salt length in encrypted backup.",
   "errBackupInvalidNonce": "Invalid nonce length in encrypted backup.",
-  "errThemeDuplicateId": "Backup contains a duplicate theme ID."
+  "errThemeDuplicateId": "Backup contains a duplicate theme ID.",
+  "fileFilterImages": "Images (PNG, JPEG, WebP)",
+  "fileFilterBackup": "Qzyrium Backup",
+  "fileFilterZip": "ZIP Archive",
+  "fileFilterThemeJson": "Theme JSON",
+  "fileFilterLocalizationJson": "Localization JSON",
+  "fileFilterExecutable": "Executable",
+  "noInstallerForPlatform": "No downloadable installer asset found for this platform in v{version}.",
+  "yamlRenderError": "# Render error: {error}",
+  "yamlSynthesisError": "# Config synthesis error: {error}",
+  "settingsRollbackError": "{error}. Settings rollback failed: {rollback}",
+  "routingRollbackError": "{error}. Routing rollback failed: {rollback}",
+  "profileRollbackError": "{error}. Profile rollback failed: {rollback}",
+  "coreRollbackError": "{error}. Core rollback failed: {rollback}",
+  "coreControllerLabel": "controller"
 }

@@ -7,7 +7,7 @@ use crate::components::{
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{CoreState, ToastKind, normalized_core_channel};
-use crate::theme::{QzyriumPalette, mix_hsla};
+use crate::theme::{QzyriumPalette, mix_hsla, mono_font};
 use gpui::{
     App, Context, Div, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div, prelude::FluentBuilder as _, px,
@@ -424,7 +424,7 @@ impl SettingsPageView {
                     .flex_1()
                     .min_w(px(0.0))
                     .text_xs()
-                    .font_family("Consolas")
+                    .font_family(mono_font(cx))
                     .font_medium()
                     .text_color(p.foreground)
                     .truncate()
@@ -478,7 +478,7 @@ impl SettingsPageView {
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_family("Consolas")
+                                    .font_family(mono_font(cx))
                                     .text_color(p.muted_foreground)
                                     .child(latest_version),
                             ),
@@ -561,7 +561,7 @@ impl SettingsPageView {
                             .gap_x(px(8.0))
                             .gap_y(px(2.0))
                             .text_xs()
-                            .font_family("Consolas")
+                            .font_family(mono_font(cx))
                             .text_color(p.muted_foreground)
                             .child(div().whitespace_nowrap().child(format!(
                                 "mixed-port: {} ({})",
@@ -570,7 +570,11 @@ impl SettingsPageView {
                             .child(
                                 div()
                                     .whitespace_nowrap()
-                                    .child(format!("· controller: {}", eff.controller_port)),
+                                    .child(format!(
+                                        "· {}: {}",
+                                        cx.t("networksettings", "coreControllerLabel"),
+                                        eff.controller_port
+                                    )),
                             )
                             .child(div().whitespace_nowrap().child(format!(
                                 "· log-level: {} ({})",

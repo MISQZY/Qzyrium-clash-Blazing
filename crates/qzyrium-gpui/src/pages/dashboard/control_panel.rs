@@ -178,7 +178,7 @@ pub(super) fn render_control_panel(
                     div()
                         .text_size(px(layout.duration_size))
                         .line_height(px(layout.duration_size * 1.2))
-                        .font_family("Consolas")
+                        .font_family(crate::theme::mono_font(cx))
                         .font_normal()
                         .text_color(p.foreground)
                         .opacity(if running { 1.0 } else { 0.0 })

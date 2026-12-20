@@ -216,7 +216,8 @@ pub fn render_diff_pane(
             let scroll_u = scroll.clone();
             box_el
                 .child(
-                    uniform_list(list_id, count, move |range, _, _| {
+                    uniform_list(list_id, count, move |range, _, cx| {
+                        let mono = crate::theme::mono_font(cx);
                         range
                             .filter_map(|i| c_u.get(i).map(|row| (i, row)))
                             .map(|(i, row)| {
@@ -241,7 +242,7 @@ pub fn render_diff_pane(
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
-                                    .font_family("Consolas")
+                                    .font_family(mono.clone())
                                     .text_size(px(11.5))
                                     .on_click(move |_, _, cx| {
                                         copy_with_toast(&st_row, line_cp.as_ref(), msg_row.clone(), cx);
@@ -296,7 +297,8 @@ pub fn render_diff_pane(
             let scroll_s = scroll.clone();
             box_el
                 .child(
-                    uniform_list(list_id, p_cnt, move |range, _, _| {
+                    uniform_list(list_id, p_cnt, move |range, _, cx| {
+                        let mono = crate::theme::mono_font(cx);
                         range
                             .filter_map(|i| paired.get(i).map(|row| (i, row)))
                             .map(|(i, (left, right))| {
@@ -340,7 +342,7 @@ pub fn render_diff_pane(
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .font_family("Consolas")
+                                        .font_family(mono.clone())
                                         .text_size(px(11.0))
                                         .when_some(copy_txt, |el, raw_t| {
                                             el.cursor_pointer()
@@ -426,7 +428,8 @@ pub fn render_yaml_lines_pane(
         .size_full()
         .overflow_hidden()
         .child(
-            uniform_list(list_id, line_count, move |range, _, _| {
+            uniform_list(list_id, line_count, move |range, _, cx| {
+                let mono = crate::theme::mono_font(cx);
                 range
                     .filter_map(|i| yaml_lines.get(i).map(|l| (i, l)))
                     .map(|(i, line)| {
@@ -444,7 +447,7 @@ pub fn render_yaml_lines_pane(
                             .px(px(6.0))
                             .hover(move |st| st.bg(hover_bg))
                             .cursor_pointer()
-                            .font_family("Consolas")
+                            .font_family(mono.clone())
                             .text_size(px(11.5))
                             .on_click(move |_, _, cx| {
                                 copy_with_toast(&st_row, line_cp.as_ref(), msg_row.clone(), cx);

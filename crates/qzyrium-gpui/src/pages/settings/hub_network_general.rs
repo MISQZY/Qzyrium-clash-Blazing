@@ -289,6 +289,7 @@ impl SettingsPageView {
             |this, cx| {
                 let targets_clone = svc_targets.clone();
                 let st_reset = this.state.clone();
+                let mono = crate::theme::mono_font(cx);
                 div()
                     .flex()
                     .flex_col()
@@ -313,8 +314,8 @@ impl SettingsPageView {
                                     .items_center()
                                     .gap(px(8.0))
                                     .child(div().text_xs().font_medium().text_color(p.foreground).child(crate::components::flag_text(&t.name)))
-                                    .child(div().text_size(px(10.5)).font_family("Consolas").text_color(p.muted_foreground).child(t.url.clone()))
-                                    .child(div().px(px(5.0)).py(px(1.0)).rounded(px(4.0)).bg(p.muted).text_size(px(10.0)).font_family("Consolas").text_color(p.primary).child(t.expected.clone())),
+                                    .child(div().text_size(px(10.5)).font_family(mono.clone()).text_color(p.muted_foreground).child(t.url.clone()))
+                                    .child(div().px(px(5.0)).py(px(1.0)).rounded(px(4.0)).bg(p.muted).text_size(px(10.0)).font_family(mono.clone()).text_color(p.primary).child(t.expected.clone())),
                             )
                             .child(
                                 div()

@@ -380,7 +380,7 @@ impl ProfileConfigPageView {
                         )
                         .child(
                             div()
-                                .font_family("Consolas")
+                                .font_family(crate::theme::mono_font(cx))
                                 .text_xs()
                                 .child(Textarea::new(&self.fallback_dns_input).h(px(48.))),
                         ),

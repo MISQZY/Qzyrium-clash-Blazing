@@ -7,6 +7,7 @@ use crate::i18n::ActiveI18n;
 use gpui::Context;
 use qzyrium_core::geo::LocalGeoIp;
 use qzyrium_core::updater::{
+    DEFAULT_GEO_COUNTRY_URL, DEFAULT_GEO_GEOIP_URL, DEFAULT_GEO_GEOSITE_URL,
     check_core_release_for_source_with_proxy, download_geo_file_with_proxy,
     resolve_core_source_from_settings,
 };
@@ -62,18 +63,9 @@ impl AppState {
             return;
         }
         let (url, filename) = match kind {
-            "geoip" => (
-                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
-                "Country.mmdb",
-            ),
-            "geoip-dat" => (
-                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat",
-                "geoip.dat",
-            ),
-            _ => (
-                "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
-                "geosite.dat",
-            ),
+            "geoip" => (DEFAULT_GEO_COUNTRY_URL, "Country.mmdb"),
+            "geoip-dat" => (DEFAULT_GEO_GEOIP_URL, "geoip.dat"),
+            _ => (DEFAULT_GEO_GEOSITE_URL, "geosite.dat"),
         };
         let mirror = self.settings["kernel"]["coreDownloadMirror"]
             .as_str()
@@ -179,14 +171,16 @@ impl AppState {
         if self.busy || self.core_installing {
             return;
         }
+        #[cfg(windows)]
+        let filter_exe = cx.t("networksettings", "fileFilterExecutable");
         if !self.spawn_dialog_task(
             cx,
-            |_| async move {
+            move |_| async move {
                 #[allow(unused_mut)]
                 let mut dlg = rfd::AsyncFileDialog::new();
                 #[cfg(windows)]
                 {
-                    dlg = dlg.add_filter("Executable", &["exe"]);
+                    dlg = dlg.add_filter(&filter_exe, &["exe"]);
                 }
                 let picked = dlg.pick_file().await.map(|h| h.path().to_path_buf());
                 Ok::<Option<PathBuf>, anyhow::Error>(picked)

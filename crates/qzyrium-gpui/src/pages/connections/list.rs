@@ -353,7 +353,7 @@ impl ConnectionsPageView {
                                         .id("hero-proc-path")
                                         .truncate()
                                         .text_size(px(10.5))
-                                        .font_family("Consolas")
+                                        .font_family(crate::theme::mono_font(cx))
                                         .text_color(p.muted_foreground)
                                         .tooltip(app_tooltip(path_tip))
                                         .child(path_str),
@@ -373,7 +373,7 @@ impl ConnectionsPageView {
                             .flex_shrink_0()
                             .whitespace_nowrap()
                             .text_xs()
-                            .font_family("Consolas")
+                            .font_family(crate::theme::mono_font(cx))
                             .text_color(p.muted_foreground)
                             .child(format!(
                                 "↓ {}  ↑ {}",

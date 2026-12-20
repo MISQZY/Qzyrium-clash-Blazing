@@ -254,11 +254,12 @@ impl AppState {
         }
         let open_gen = self.modal_open_gen;
         let bg_dir = self.services.data_dir.join("backgrounds");
+        let filter_images = cx.t("networksettings", "fileFilterImages");
         if !self.spawn_dialog_task(
             cx,
             move |services| async move {
                 let Some(handle) = rfd::AsyncFileDialog::new()
-                    .add_filter("Images (PNG, JPEG, WebP)", &["png", "jpg", "jpeg", "webp"])
+                    .add_filter(&filter_images, &["png", "jpg", "jpeg", "webp"])
                     .pick_file()
                     .await
                 else {

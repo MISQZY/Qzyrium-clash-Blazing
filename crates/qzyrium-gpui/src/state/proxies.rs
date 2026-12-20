@@ -11,6 +11,7 @@ use qzyrium_core::geo::{LocalGeoIp, fetch_direct_origin, resolve_globe_chains};
 use qzyrium_core::service_check::{
     default_service_check_targets, remnawave_geocheck_targets, run_service_checks_for_node,
 };
+use qzyrium_core::settings::DEFAULT_DELAY_TEST_URL;
 use qzyrium_core::{ProxyGroup, ServiceCheckTarget};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -411,7 +412,7 @@ impl AppState {
         let general = &self.settings["general"];
         let test_url = general["delayTestUrl"]
             .as_str()
-            .unwrap_or("https://www.gstatic.com/generate_204")
+            .unwrap_or(DEFAULT_DELAY_TEST_URL)
             .to_string();
         let timeout = general["delayTestTimeout"].as_u64().unwrap_or(5000);
         let concurrency = general["delayTestConcurrency"].as_u64().unwrap_or(6) as usize;

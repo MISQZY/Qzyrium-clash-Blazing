@@ -69,5 +69,20 @@
   "errPathNotFound": "Path does not exist: {path}",
   "errNoUpdateInstaller": "No downloadable installer found for this platform in v{version}.",
   "errUpdaterHttpsOnly": "App installer download must use HTTPS.",
-  "errUpdaterUntrustedHost": "Untrusted app installer host: {host}"
+  "errUpdaterUntrustedHost": "Untrusted app installer host: {host}",
+  "trayOpen": "Open Qzyrium",
+  "trayConnect": "Connect VPN",
+  "trayDisconnect": "Disconnect VPN",
+  "trayRestart": "Restart Core",
+  "trayCoreOnly": "Core-only mode",
+  "trayRoutingType": "Routing Type",
+  "trayRouteOff": "Off",
+  "trayRouteProxy": "System Proxy",
+  "trayRoutingMode": "Routing Mode",
+  "trayModeRule": "Rule",
+  "trayModeGlobal": "Global",
+  "trayModeDirect": "Direct",
+  "trayProfiles": "Profiles",
+  "trayProxies": "Proxies",
+  "trayQuit": "Quit"
 }

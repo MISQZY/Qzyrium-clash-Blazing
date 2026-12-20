@@ -22,6 +22,9 @@ use gpui::{
 use gpui_component::StyledExt;
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement as _;
+use qzyrium_core::updater::{
+    DEFAULT_GEO_COUNTRY_URL, DEFAULT_GEO_GEOIP_URL, DEFAULT_GEO_GEOSITE_URL,
+};
 
 pub(super) fn insert_non_empty_list(
     obj: &mut serde_json::Value,
@@ -168,21 +171,12 @@ impl ProfileConfigPageView {
             res_geo_interval_input: cx.new(|cx| InputState::new(window, cx).placeholder("24")),
             res_store_selected: true,
             res_store_fake_ip: true,
-            res_geox_mmdb_input: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(
-                    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
-                )
-            }),
-            res_geox_geoip_input: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(
-                    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat",
-                )
-            }),
-            res_geox_geosite_input: cx.new(|cx| {
-                InputState::new(window, cx).placeholder(
-                    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
-                )
-            }),
+            res_geox_mmdb_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder(DEFAULT_GEO_COUNTRY_URL)),
+            res_geox_geoip_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder(DEFAULT_GEO_GEOIP_URL)),
+            res_geox_geosite_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder(DEFAULT_GEO_GEOSITE_URL)),
             cached_geo_sizes: [None; 3],
             last_geodata_version: initial_geo_ver,
             _subs: vec![sub],

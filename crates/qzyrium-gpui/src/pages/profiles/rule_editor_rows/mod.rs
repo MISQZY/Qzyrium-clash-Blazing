@@ -141,7 +141,7 @@ fn render_closing_rule_row(
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .text_xs()
-                                .font_family("Consolas")
+                                .font_family(crate::theme::default_mono_font_family())
                                 .text_color(p_c.foreground)
                                 .overflow_hidden()
                                 .whitespace_nowrap()

@@ -212,7 +212,7 @@ pub fn render_smart_clipboard_banner(
                         .child(
                             div()
                                 .text_size(px(10.5))
-                                .font_family("Consolas")
+                                .font_family(crate::theme::mono_font(cx))
                                 .text_color(p.muted_foreground)
                                 .overflow_hidden()
                                 .whitespace_nowrap()

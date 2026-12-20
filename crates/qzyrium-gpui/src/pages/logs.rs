@@ -317,7 +317,7 @@ impl Render for LogsPageView {
                 card_frame(&p)
                     .flex_1()
                     .min_h(px(0.0))
-                    .font_family("Consolas")
+                    .font_family(crate::theme::mono_font(cx))
                     .overflow_hidden()
                     .when(visible_count == 0, |col| {
                         col.child(empty_state(
@@ -342,7 +342,7 @@ impl Render for LogsPageView {
                                 .w_full()
                                 .overflow_hidden()
                                 .child(
-                                    list(self.rows.clone(), move |idx, _, _| {
+                                    list(self.rows.clone(), move |idx, _, cx| {
                                         let entry = &entries_rc[idx];
                                         let p_c = p_list.clone();
                                         let p_h = p_list.clone();
@@ -366,7 +366,7 @@ impl Render for LogsPageView {
                                             .px(px(16.0))
                                             .border_b_1()
                                             .border_color(p_c.border.opacity(0.4))
-                                            .font_family("Consolas")
+                                            .font_family(crate::theme::mono_font(cx))
                                             .text_size(px(12.0))
                                             .flex()
                                             .items_start()

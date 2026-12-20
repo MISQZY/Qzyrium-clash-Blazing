@@ -303,7 +303,7 @@ impl ProfileConfigPageView {
                                 div()
                                     .text_size(px(10.5))
                                     .font_normal()
-                                    .font_family("Consolas")
+                                    .font_family(crate::theme::mono_font(cx))
                                     .text_color(p.muted_foreground)
                                     .child(size_txt),
                             )

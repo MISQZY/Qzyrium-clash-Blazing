@@ -154,7 +154,7 @@ pub(super) fn render_service_check_dialog(
                                 .child(
                                     div()
                                         .text_xs()
-                                        .font_family("Consolas")
+                                        .font_family(crate::theme::mono_font(cx))
                                         .font_semibold()
                                         .text_color(p.foreground)
                                         .child(info.ip),
@@ -274,7 +274,7 @@ pub(super) fn render_service_check_dialog(
                                         r.child(
                                             div()
                                                 .text_size(px(10.5))
-                                                .font_family("Consolas")
+                                                .font_family(crate::theme::mono_font(cx))
                                                 .text_color(p.muted_foreground)
                                                 .child(render_emoji_text(
                                                     &detail_str,

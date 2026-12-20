@@ -1,9 +1,27 @@
 //! OKLCH / OKLab theme engine ported 1-to-1 from `QzyriumVPN/src/shared/theme.ts` and `lib/contrast.ts`.
 
-use gpui::{App, Global, Hsla, Rgba, WindowAppearance};
+use gpui::{App, Global, Hsla, Rgba, SharedString, WindowAppearance};
 use gpui_component::{Theme, ThemeMode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+pub const DISPLAY_FONT_FAMILY: &str = "Science Gothic";
+
+pub fn default_mono_font_family() -> &'static str {
+    if cfg!(windows) {
+        "Consolas"
+    } else if cfg!(target_os = "macos") {
+        "Menlo"
+    } else {
+        "monospace"
+    }
+}
+
+pub fn mono_font(cx: &App) -> SharedString {
+    cx.try_global::<Theme>()
+        .map(|t| t.mono_font_family.clone())
+        .unwrap_or_else(|| default_mono_font_family().into())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -775,6 +793,7 @@ impl QzyriumPalette {
             base.mascot_paws = mix_hsla(base.primary, 0.09, hex_color("#eef1f8"));
             base.mascot_edge = mix_hsla(base.primary, 0.50, hex_color("#35394a"));
             base.mascot_visor = mix_hsla(base.primary, 0.15, hex_color("#c5cedc"));
+            base.mascot_eye_white = base.mascot_fur_top;
             base.mascot_glitch = mix_hsla(base.primary, 0.45, hex_color("#547bb8"));
         }
         base
@@ -811,8 +830,8 @@ impl QzyriumPalette {
 
         let p = self.clone();
         Theme::update(cx, |theme| {
-            theme.font_family = "Science Gothic".into();
-            theme.mono_font_family = "Consolas".into();
+            theme.font_family = DISPLAY_FONT_FAMILY.into();
+            theme.mono_font_family = default_mono_font_family().into();
             theme.background = p.background;
             theme.foreground = p.foreground;
             theme.border = p.border;

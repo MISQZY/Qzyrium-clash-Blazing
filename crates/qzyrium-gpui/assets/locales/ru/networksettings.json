@@ -370,5 +370,19 @@
   "errBackupInvalidIterations": "Некорректное число итераций PBKDF2 в зашифрованной резервной копии.",
   "errBackupInvalidSalt": "Некорректная длина соли в зашифрованной резервной копии.",
   "errBackupInvalidNonce": "Некорректная длина nonce в зашифрованной резервной копии.",
-  "errThemeDuplicateId": "Резервная копия содержит дублирующийся идентификатор темы."
+  "errThemeDuplicateId": "Резервная копия содержит дублирующийся идентификатор темы.",
+  "fileFilterImages": "Изображения (PNG, JPEG, WebP)",
+  "fileFilterBackup": "Резервная копия Qzyrium",
+  "fileFilterZip": "ZIP-архив",
+  "fileFilterThemeJson": "JSON темы",
+  "fileFilterLocalizationJson": "JSON локализации",
+  "fileFilterExecutable": "Исполняемый файл",
+  "noInstallerForPlatform": "Для этой платформы не найден установочный файл версии v{version}.",
+  "yamlRenderError": "# Ошибка рендеринга: {error}",
+  "yamlSynthesisError": "# Ошибка сборки конфигурации: {error}",
+  "settingsRollbackError": "{error}. Ошибка отката настроек: {rollback}",
+  "routingRollbackError": "{error}. Ошибка отката маршрутизации: {rollback}",
+  "profileRollbackError": "{error}. Ошибка отката профиля: {rollback}",
+  "coreRollbackError": "{error}. Ошибка отката ядра: {rollback}",
+  "coreControllerLabel": "контроллер"
 }
