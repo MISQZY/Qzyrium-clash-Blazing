@@ -76,6 +76,7 @@ pub(super) fn render_proxy_node_card(
     let p_h = p.clone();
 
     let id = SharedString::from(format!("proxy-node-{}:{}", group_name, node_name));
+    let mono = crate::theme::mono_font(cx);
     let show_services = running && node_meta.is_some() && !is_builtin && !is_nested_group;
     div()
         .id(id)
@@ -151,17 +152,11 @@ pub(super) fn render_proxy_node_card(
                         )
                         .when(!protocols_hidden && !node_type.is_empty(), |col| {
                             col.child(
-                                div().flex().items_center().child(
-                                    div()
-                                        .px(px(5.0))
-                                        .py(px(0.5))
-                                        .rounded(px(4.0))
-                                        .bg(p_c.muted.opacity(0.65))
-                                        .text_size(px(9.5))
-                                        .font_family(crate::theme::default_mono_font_family())
-                                        .text_color(p_c.muted_foreground)
-                                        .child(node_type.to_uppercase()),
-                                ),
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_family(mono.clone())
+                                    .text_color(p_c.muted_foreground.opacity(0.85))
+                                    .child(node_type.to_uppercase()),
                             )
                         }),
                 ),
@@ -195,14 +190,12 @@ pub(super) fn render_proxy_node_card(
                                 "svc-check-{}:{}",
                                 group_name, nname_svc
                             )))
-                            .w(px(0.0))
-                            .h(px(26.0))
-                            .ml(px(0.0))
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .ml(px(4.0))
+                            .flex_shrink_0()
                             .opacity(0.0)
-                            .overflow_hidden()
-                            .group_hover("proxy-node", |st| {
-                                st.w(px(26.0)).ml(px(4.0)).opacity(1.0)
-                            })
+                            .group_hover("proxy-node", |st| st.opacity(1.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -244,6 +237,7 @@ fn render_delay_badge(
     opacity: f32,
     on_click: impl Fn(&mut App) + 'static,
 ) -> gpui::AnyElement {
+    let mono = crate::theme::mono_font(cx);
     if testing {
         return div()
             .id(SharedString::from(format!("delay-badge-{}", id)))
@@ -274,7 +268,7 @@ fn render_delay_badge(
             .items_center()
             .justify_center()
             .text_size(px(11.0))
-            .font_family(crate::theme::default_mono_font_family())
+            .font_family(mono)
             .font_semibold()
             .text_color(p.muted_foreground.opacity(0.5))
             .cursor_pointer()
@@ -324,7 +318,7 @@ fn render_delay_badge(
         .items_center()
         .justify_center()
         .text_size(px(11.0))
-        .font_family(crate::theme::default_mono_font_family())
+        .font_family(mono)
         .font_semibold()
         .whitespace_nowrap()
         .opacity(opacity)
