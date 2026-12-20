@@ -299,6 +299,7 @@ pub fn acquire_single_instance_lock() -> Option<SingleInstanceGuard> {
         let lock_path = lock_dir.join(format!("instance-test-{}.lock", std::process::id()));
         let file = std::fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(lock_path)
