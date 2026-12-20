@@ -1,13 +1,15 @@
 #[cfg(windows)]
 use super::service_sync::ServiceSyncMode;
 use super::DesktopBridgeHooks;
+#[cfg(target_os = "linux")]
+use crate::paths::channel_binary_path;
 use crate::paths::locate_sidecar_for_channel;
 #[cfg(windows)]
 use crate::win_sys;
 use anyhow::Result;
 use qzyrium_core::process::ConfigStager;
 use qzyrium_core::ActiveConfigBuilder;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use qzyrium_desktop::is_elevated;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -252,6 +254,40 @@ impl DesktopBridgeHooks {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    async fn ensure_linux_tun_binary_ready(
+        &self,
+        current_bin: PathBuf,
+        selected_channel: &str,
+    ) -> Result<(PathBuf, bool)> {
+        if is_elevated() || qzyrium_desktop::elevation::binary_has_tun_caps(&current_bin) {
+            return Ok((current_bin, false));
+        }
+        // Bundled AppImage/read-only sidecars cannot accept xattr capabilities in place;
+        // copy into the writable per-user channel directory before running `pkexec setcap`.
+        let writable_dest = channel_binary_path(&self.data_dir, selected_channel);
+        let target_bin = if current_bin != writable_dest && !writable_dest.exists() {
+            let src = current_bin.clone();
+            let dst = writable_dest.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let bytes = std::fs::read(&src)?;
+                qzyrium_core::atomic::write_atomic_executable(&dst, &bytes, false)
+            })
+            .await??;
+            self.set_active_binary(writable_dest.clone()).await;
+            writable_dest
+        } else {
+            current_bin
+        };
+        let bin_for_cap = target_bin.clone();
+        tokio::task::spawn_blocking(move || {
+            qzyrium_desktop::elevation::grant_linux_tun_caps(&bin_for_cap)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("Linux TUN capability task panicked: {e}"))??;
+        Ok((target_bin, true))
+    }
+
     pub(super) async fn start_core_impl(&self) -> Result<()> {
         self.start_core_with_binary(None).await
     }
@@ -284,6 +320,13 @@ impl DesktopBridgeHooks {
             return self
                 .activate_service_core(false, profile_yaml, &s, custom_rules)
                 .await;
+        }
+        #[cfg(target_os = "linux")]
+        if tun_enable && !is_elevated() {
+            let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
+            let _ = self
+                .ensure_linux_tun_binary_ready(expected_bin, selected_channel)
+                .await?;
         }
 
         // Switching to local unprivileged core: make sure any prior/orphaned service core is stopped
@@ -354,6 +397,18 @@ impl DesktopBridgeHooks {
             return self
                 .activate_service_core(true, profile_yaml, &s, custom_rules)
                 .await;
+        }
+        #[cfg(target_os = "linux")]
+        if tun_enable && !is_elevated() {
+            let cur_bin = self.supervisor.binary_path().await;
+            let selected_channel = s["kernel"]["channel"].as_str().unwrap_or("stable");
+            let (ready_bin, needs_restart) = self
+                .ensure_linux_tun_binary_ready(cur_bin, selected_channel)
+                .await?;
+            if needs_restart {
+                self.stop_core_impl().await?;
+                return self.start_core_with_binary(Some(ready_bin)).await;
+            }
         }
 
         #[cfg(windows)]

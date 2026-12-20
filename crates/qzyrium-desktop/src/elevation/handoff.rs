@@ -172,3 +172,104 @@ pub fn ensure_elevation_task() {}
 pub fn restart_as_admin() -> anyhow::Result<()> {
     anyhow::bail!("Restart as administrator is only supported on Windows")
 }
+
+/// Returns `true` when `getcap` output shows both `cap_net_admin` and `cap_net_bind_service`
+/// effective/permitted (`+ep` or `=ep`).
+pub fn output_has_tun_caps(getcap_stdout: &str) -> bool {
+    let lower = getcap_stdout.to_ascii_lowercase();
+    lower.contains("cap_net_admin")
+        && lower.contains("cap_net_bind_service")
+        && (lower.contains("=ep") || lower.contains("+ep"))
+}
+
+#[cfg(target_os = "linux")]
+fn find_linux_tool(candidates: &[&str]) -> Option<std::path::PathBuf> {
+    for candidate in candidates {
+        let p = std::path::Path::new(candidate);
+        if p.is_absolute() {
+            if p.is_file() {
+                return Some(p.to_path_buf());
+            }
+        } else if std::process::Command::new("which")
+            .arg(candidate)
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(p.to_path_buf());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn has_linux_cap_tools() -> bool {
+    find_linux_tool(&["/usr/bin/pkexec", "pkexec"]).is_some()
+        && find_linux_tool(&["/usr/sbin/setcap", "/sbin/setcap", "setcap"]).is_some()
+}
+
+#[cfg(target_os = "linux")]
+pub fn binary_has_tun_caps(binary: &std::path::Path) -> bool {
+    if !binary.is_file() {
+        return false;
+    }
+    let Some(getcap) = find_linux_tool(&["/usr/sbin/getcap", "/sbin/getcap", "getcap"]) else {
+        return false;
+    };
+    std::process::Command::new(getcap)
+        .arg(binary)
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && output_has_tun_caps(&String::from_utf8_lossy(&out.stdout))
+        })
+}
+
+/// Grant `cap_net_admin,cap_net_bind_service=+ep` to `binary` via polkit (`pkexec setcap`)
+/// so unprivileged Linux desktop sessions can run Mihomo TUN without running the GUI as root.
+#[cfg(target_os = "linux")]
+pub fn grant_linux_tun_caps(binary: &std::path::Path) -> anyhow::Result<()> {
+    use anyhow::{bail, Context};
+
+    if !binary.is_file() {
+        bail!("Core binary not found at {}", binary.display());
+    }
+    if binary_has_tun_caps(binary) {
+        return Ok(());
+    }
+    let pkexec = find_linux_tool(&["/usr/bin/pkexec", "pkexec"])
+        .ok_or_else(|| anyhow::anyhow!("pkexec is required to grant TUN capabilities on Linux"))?;
+    let setcap = find_linux_tool(&["/usr/sbin/setcap", "/sbin/setcap", "setcap"])
+        .ok_or_else(|| anyhow::anyhow!("setcap is required to grant TUN capabilities on Linux"))?;
+    let canonical = std::fs::canonicalize(binary).unwrap_or_else(|_| binary.to_path_buf());
+    let status = std::process::Command::new(pkexec)
+        .arg(setcap)
+        .arg("cap_net_admin,cap_net_bind_service=+ep")
+        .arg(&canonical)
+        .status()
+        .context("Failed to launch pkexec setcap for TUN mode")?;
+    if !status.success() {
+        bail!("Authorization cancelled or setcap failed (status {status})");
+    }
+    if !binary_has_tun_caps(&canonical) {
+        bail!("TUN capabilities were not applied to {}", canonical.display());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod caps_tests {
+    use super::output_has_tun_caps;
+
+    #[test]
+    fn parses_modern_and_legacy_getcap_formats() {
+        assert!(output_has_tun_caps(
+            "/home/u/.local/share/qzyrium/cores/release/mihomo cap_net_bind_service,cap_net_admin=ep\n"
+        ));
+        assert!(output_has_tun_caps(
+            "/usr/local/bin/mihomo = cap_net_admin,cap_net_bind_service+ep\n"
+        ));
+        assert!(!output_has_tun_caps(
+            "/home/u/mihomo cap_net_bind_service=ep\n"
+        ));
+        assert!(!output_has_tun_caps(""));
+    }
+}
