@@ -151,11 +151,17 @@ pub(super) fn render_proxy_node_card(
                         )
                         .when(!protocols_hidden && !node_type.is_empty(), |col| {
                             col.child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_family(crate::theme::default_mono_font_family())
-                                    .text_color(p_c.muted_foreground)
-                                    .child(node_type.to_uppercase()),
+                                div().flex().items_center().child(
+                                    div()
+                                        .px(px(5.0))
+                                        .py(px(0.5))
+                                        .rounded(px(4.0))
+                                        .bg(p_c.muted.opacity(0.65))
+                                        .text_size(px(9.5))
+                                        .font_family(crate::theme::default_mono_font_family())
+                                        .text_color(p_c.muted_foreground)
+                                        .child(node_type.to_uppercase()),
+                                ),
                             )
                         }),
                 ),
@@ -164,7 +170,6 @@ pub(super) fn render_proxy_node_card(
             div()
                 .flex()
                 .items_center()
-                .gap(px(2.0))
                 .child(render_delay_badge(
                     &p_c,
                     format!("{}:{}", group_name, node_name),
@@ -190,11 +195,14 @@ pub(super) fn render_proxy_node_card(
                                 "svc-check-{}:{}",
                                 group_name, nname_svc
                             )))
-                            .w(px(28.0))
-                            .h(px(28.0))
+                            .w(px(0.0))
+                            .h(px(26.0))
+                            .ml(px(0.0))
                             .opacity(0.0)
                             .overflow_hidden()
-                            .group_hover("proxy-node", |st| st.opacity(1.0))
+                            .group_hover("proxy-node", |st| {
+                                st.w(px(26.0)).ml(px(4.0)).opacity(1.0)
+                            })
                             .flex()
                             .items_center()
                             .justify_center()
@@ -239,6 +247,11 @@ fn render_delay_badge(
     if testing {
         return div()
             .id(SharedString::from(format!("delay-badge-{}", id)))
+            .min_w(px(46.0))
+            .h(px(22.0))
+            .px(px(6.0))
+            .rounded(px(5.0))
+            .bg(p.primary.opacity(0.10))
             .flex()
             .items_center()
             .justify_center()
@@ -253,8 +266,10 @@ fn render_delay_badge(
         let hover_fg = p.foreground;
         return div()
             .id(SharedString::from(format!("delay-badge-{}", id)))
-            .px(px(4.0))
-            .py(px(2.0))
+            .min_w(px(46.0))
+            .h(px(22.0))
+            .px(px(6.0))
+            .rounded(px(5.0))
             .flex()
             .items_center()
             .justify_center()
@@ -272,27 +287,39 @@ fn render_delay_badge(
             .into_any_element();
     };
 
-    let (text, color) = if d <= 0 {
-        (timeout_label.to_string(), p.muted_foreground)
+    let (text, color, bg) = if d <= 0 {
+        (
+            timeout_label.to_string(),
+            p.muted_foreground,
+            p.muted.opacity(0.55),
+        )
     } else if d < 200 {
         (
             cx.t_args("proxies", "latency", &[("delay", &d.to_string())]),
             p.success,
+            p.success.opacity(0.12),
         )
     } else if d < 500 {
         (
             cx.t_args("proxies", "latency", &[("delay", &d.to_string())]),
             p.warning,
+            p.warning.opacity(0.12),
         )
     } else {
         (
             cx.t_args("proxies", "latency", &[("delay", &d.to_string())]),
             p.destructive,
+            p.destructive.opacity(0.12),
         )
     };
 
     div()
         .id(SharedString::from(format!("delay-badge-{}", id)))
+        .min_w(px(46.0))
+        .h(px(22.0))
+        .px(px(6.0))
+        .rounded(px(5.0))
+        .bg(bg)
         .flex()
         .items_center()
         .justify_center()
