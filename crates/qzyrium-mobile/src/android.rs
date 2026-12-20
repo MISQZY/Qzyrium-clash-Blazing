@@ -193,6 +193,15 @@ mod jni_exports {
             req raw_json,
             opt password,
         ) => String bridge_decrypt_backup_json;
+        Java_com_qzyrium_vpn_NativeCore_downloadGeoFile(
+            opt file_name,
+            opt dest_dir,
+            opt mirror_prefix,
+            opt fallback_proxy,
+        ) => String bridge_download_geo_file_result;
+        Java_com_qzyrium_vpn_NativeCore_normalizeMobileBackupJson(
+            opt raw_json,
+        ) => String bridge_normalize_mobile_backup_json_result;
     }
 
     /// # Safety
@@ -286,6 +295,60 @@ mod jni_exports {
                 &mode_str,
                 core_running != 0,
             ))
+        })
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_validateExternalUrl(
+        mut env: JNIEnv,
+        _: JClass,
+        url: JString,
+        allow_http: jboolean,
+    ) -> jstring {
+        jni_catch_string!(env, {
+            let raw_url = jni_str_arg!(env, url);
+            Some(bridge_validate_external_url_result(
+                &raw_url,
+                allow_http != 0,
+            ))
+        })
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_isBlockedIp(
+        mut env: JNIEnv,
+        _: JClass,
+        ip: JString,
+    ) -> jboolean {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let blocked = match jstr_checked(&mut env, &ip) {
+                Ok(Some(s)) => bridge_is_blocked_ip(&s),
+                _ => true,
+            };
+            jboolean::from(blocked)
+        }))
+        .unwrap_or(1)
+    }
+
+    /// # Safety
+    /// The JVM must supply a valid JNI environment and local references for this call.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_com_qzyrium_vpn_NativeCore_runServiceChecks(
+        mut env: JNIEnv,
+        _: JClass,
+        mixed_port: jint,
+        node_name: JString,
+        targets_json: JString,
+    ) -> jstring {
+        jni_catch_string!(env, {
+            let node = jni_str_arg!(env, node_name);
+            let targets = jni_str_arg!(env, targets_json);
+            let port = u16::try_from(mixed_port).unwrap_or(0);
+            Some(bridge_run_service_checks_result(port, &node, &targets))
         })
     }
 }

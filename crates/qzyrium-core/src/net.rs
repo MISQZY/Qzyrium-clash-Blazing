@@ -254,7 +254,9 @@ pub fn validate_external_url(url: &Url, allow_http: bool) -> Result<()> {
         || h.ends_with(".localhost")
         || h.ends_with(".local")
         || h == "ip6-localhost"
+        || h.ends_with(".ip6-localhost")
         || h == "ip6-loopback"
+        || h.ends_with(".ip6-loopback")
     {
         return Err(SecurityPolicyError::new("Localhost URLs are blocked").into());
     }

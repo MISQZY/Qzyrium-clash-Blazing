@@ -5,12 +5,14 @@ use qzyrium_core::converter::{
 use qzyrium_core::models::ServiceCheckTarget;
 use qzyrium_core::service_check::{
     classify_service_check_response, default_service_check_targets, remnawave_geocheck_targets,
+    run_checks_via_proxy, validate_service_check_targets,
 };
 use qzyrium_core::{convert_subscription, ActiveConfigBuilder, CustomRuleItem};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 pub fn checked_ports(mixed: i32, controller: i32) -> Option<(u16, u16)> {
     let ports = (u16::try_from(mixed).ok()?, u16::try_from(controller).ok()?);
@@ -171,4 +173,70 @@ pub fn bridge_classify_service_check(
     let hint = (!region_hint.trim().is_empty()).then(|| region_hint.trim().to_ascii_uppercase());
     let result = classify_service_check_response(&target, status_code, body, final_url, hint);
     serde_json::to_string(&result).unwrap_or_else(|_| "{}".to_string())
+}
+
+pub fn bridge_run_service_checks(
+    mixed_port: u16,
+    node_name: &str,
+    targets_json: &str,
+) -> Result<String, String> {
+    let _ = node_name;
+    if mixed_port == 0 {
+        return Err("Invalid mixed port: 0".to_string());
+    }
+    let trimmed = targets_json.trim();
+    let targets: Vec<ServiceCheckTarget> =
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("geocheck") {
+            remnawave_geocheck_targets()
+        } else if trimmed.eq_ignore_ascii_case("default") {
+            default_service_check_targets()
+        } else {
+            serde_json::from_str(trimmed).map_err(|e| format!("Invalid targets JSON: {e}"))?
+        };
+
+    validate_service_check_targets(&targets).map_err(|e| e.to_string())?;
+
+    let run = move || -> Result<String, String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        rt.block_on(async move {
+            let (ip_info, results) = match tokio::time::timeout(
+                Duration::from_secs(45),
+                run_checks_via_proxy(mixed_port, &targets),
+            )
+            .await
+            {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(e)) => return Err(e.to_string()),
+                Err(_) => return Err("Service checks timed out after 45s".to_string()),
+            };
+            serde_json::to_string(&json!({
+                "ok": true,
+                "ipInfo": ip_info,
+                "results": results,
+            }))
+            .map_err(|e| e.to_string())
+        })
+    };
+
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(run)
+            .join()
+            .map_err(|_| "Service checks thread panicked".to_string())?
+    } else {
+        run()
+    }
+}
+
+pub fn bridge_run_service_checks_result(
+    mixed_port: u16,
+    node_name: &str,
+    targets_json: &str,
+) -> String {
+    match bridge_run_service_checks(mixed_port, node_name, targets_json) {
+        Ok(payload) => payload,
+        Err(e) => err_json(e),
+    }
 }

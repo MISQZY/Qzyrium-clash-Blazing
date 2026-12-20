@@ -1,8 +1,10 @@
 mod crypto;
 mod diagnostics;
+mod mobile;
 
 pub use crypto::{decrypt_backup_json, encrypt_backup_json, is_encrypted_backup_json};
 pub use diagnostics::{export_diagnostics_zip, redact_diagnostic_text};
+pub use mobile::normalize_mobile_backup_json;
 
 use crate::atomic::WriteBatch;
 use crate::models::ProfileItem;

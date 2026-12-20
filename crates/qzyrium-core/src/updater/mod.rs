@@ -15,8 +15,11 @@ pub use core_binary::{
     resolve_core_source, resolve_core_source_from_settings, CoreSourceSpec, DEFAULT_MIHOMO_REPO,
     PRIZRAK_CORE_REPO,
 };
-pub use geo::{download_geo_file, download_geo_file_with_proxy};
-pub use http::apply_mirror;
+pub use geo::{
+    download_geo_file, download_geo_file_with_proxy, download_geo_file_with_proxy_detailed,
+    GeoDownloadOutcome,
+};
+pub use http::{apply_mirror, try_apply_mirror};
 pub use types::{AppReleaseTarget, AppUpdateStatus};
 pub use whats_new::{fetch_whats_new_releases, fetch_whats_new_releases_since};
 

@@ -190,9 +190,52 @@ object ServiceCheckRunner {
         presetGroup: String = "geocheck",
     ): Pair<ExitIpInfo?, List<ServiceCheckResultItem>> =
         withContext(Dispatchers.IO) {
+            val targets = loadTargets(presetGroup)
+            if (NativeCore.isLoaded) {
+                val nativeRun = NativeCore.safeRunServiceChecks(
+                    mixedPort = mixedPort,
+                    nodeName = "",
+                    targets = targets.map { it.toDto() },
+                )
+                if (nativeRun != null && nativeRun.ok) {
+                    val ipInfo = nativeRun.ipInfo
+                        ?.takeIf { it.ip.isNotBlank() }
+                        ?.let { info ->
+                            ExitIpInfo(
+                                ip = info.ip,
+                                country = info.country.orEmpty(),
+                                countryCode = info.countryCode?.trim()?.uppercase(Locale.US).orEmpty(),
+                                city = info.city.orEmpty(),
+                                isp = info.isp.orEmpty(),
+                                asn = info.asn.orEmpty(),
+                                ipType = info.ipType.orEmpty(),
+                            )
+                        }
+                    val fallbackRegion = ipInfo?.countryCode.orEmpty()
+                    val mappedResults = nativeRun.results.map { item ->
+                        val statusKind = item.status.ifBlank { "unreachable" }
+                        val resolvedRegion = item.region?.trim()?.uppercase(Locale.US).orEmpty().ifBlank {
+                            if (fallbackRegion.length == 2 && statusKind != "unreachable") fallbackRegion else ""
+                        }
+                        val statusText = item.details?.takeIf { it.isNotBlank() }
+                            ?: item.httpStatus?.let { "HTTP $it" }
+                            ?: statusKind
+                        ServiceCheckResultItem(
+                            id = item.id,
+                            name = item.name,
+                            available = statusKind == "available",
+                            statusKind = statusKind,
+                            statusText = statusText,
+                            region = resolvedRegion,
+                            latencyMs = (item.delay ?: 0L).coerceAtLeast(0L),
+                        )
+                    }
+                    return@withContext ipInfo to mappedResults
+                }
+            }
+
             val followClient = NetworkClients.withLocalProxy(checkBaseClient, mixedPort)
             val noRedirectClient = NetworkClients.withLocalProxy(checkNoRedirectClient, mixedPort)
-            val targets = loadTargets(presetGroup)
 
             coroutineScope {
                 val ipDeferred = async { fetchExitIp(followClient) }

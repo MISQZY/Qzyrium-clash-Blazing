@@ -1,5 +1,6 @@
 package com.qzyrium.vpn.core
 
+import com.qzyrium.vpn.NativeCore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -138,13 +139,43 @@ object GeoDatabaseUpdater {
         runDir: File,
         mirror: String = "",
         proxyPort: Int? = null,
-    ): GeoUpdateResult = updateWithFetcher(
-        kind = kind,
-        runDir = runDir,
-        mirror = mirror,
-        proxyPort = proxyPort,
-        fetcher = ::defaultFetchToFile,
-    )
+    ): GeoUpdateResult {
+        if (NativeCore.isLoaded) {
+            val validProxy = proxyPort?.takeIf { it in 1024..65535 }?.let { "http://127.0.0.1:$it" }.orEmpty()
+            val nativeOutcome = withContext(Dispatchers.IO) {
+                NativeCore.safeDownloadGeoFile(
+                    fileName = kind.primaryFileName,
+                    destDir = runDir.absolutePath,
+                    mirrorPrefix = mirror,
+                    fallbackProxy = validProxy,
+                )
+            }
+            if (nativeOutcome != null) {
+                return when {
+                    nativeOutcome.ok -> GeoUpdateResult.Success(
+                        kind = kind,
+                        bytesWritten = nativeOutcome.bytes,
+                        usedProxyFallback = nativeOutcome.usedProxy,
+                    )
+                    nativeOutcome.blocked -> GeoUpdateResult.BlockedByPolicy(
+                        kind = kind,
+                        reason = nativeOutcome.error?.takeIf { it.isNotBlank() } ?: "Blocked by security policy",
+                    )
+                    else -> GeoUpdateResult.Error(
+                        kind = kind,
+                        reason = nativeOutcome.error?.takeIf { it.isNotBlank() } ?: "Failed to update ${kind.displayName}",
+                    )
+                }
+            }
+        }
+        return updateWithFetcher(
+            kind = kind,
+            runDir = runDir,
+            mirror = mirror,
+            proxyPort = proxyPort,
+            fetcher = ::defaultFetchToFile,
+        )
+    }
 
     private suspend fun defaultFetchToFile(
         url: String,

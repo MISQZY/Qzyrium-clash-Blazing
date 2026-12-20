@@ -83,6 +83,20 @@ char *qzyrium_check_app_update_ex(
 );
 char *qzyrium_encrypt_backup_json(const char *plaintext_json, const char *password);
 char *qzyrium_decrypt_backup_json(const char *raw_json, const char *password);
+char *qzyrium_validate_external_url(const char *url, bool allow_http);
+bool qzyrium_is_blocked_ip(const char *ip);
+char *qzyrium_download_geo_file(
+    const char *file_name,
+    const char *dest_dir,
+    const char *mirror_prefix,
+    const char *fallback_proxy
+);
+char *qzyrium_normalize_mobile_backup_json(const char *raw_json);
+char *qzyrium_run_service_checks(
+    uint16_t mixed_port,
+    const char *node_name,
+    const char *targets_json
+);
 void qzyrium_free_string(char *s);
 
 #ifdef __cplusplus

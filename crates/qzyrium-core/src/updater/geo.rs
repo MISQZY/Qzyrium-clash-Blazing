@@ -1,4 +1,4 @@
-use super::http::apply_mirror;
+use super::http::try_apply_mirror;
 use crate::atomic::write_atomic;
 use crate::net::{
     fetch_external_safe, read_response_capped, validate_external_url, with_proxy_fallback,
@@ -7,10 +7,18 @@ use crate::net::{
 use anyhow::{bail, Context, Result};
 use reqwest::header::HeaderMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const MAX_GEO_FILE_BYTES: usize = 80 * 1024 * 1024;
 const MIN_GEO_FILE_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GeoDownloadOutcome {
+    pub bytes: usize,
+    pub used_mirror: bool,
+    pub used_proxy: bool,
+}
 
 /// Download a GeoIP/GeoSite resource file atomically without a fallback proxy.
 pub async fn download_geo_file(url: &str, mirror: &str, dest_path: &Path) -> Result<usize> {
@@ -25,9 +33,24 @@ pub async fn download_geo_file_with_proxy(
     dest_path: &Path,
     fallback_proxy: Option<&str>,
 ) -> Result<usize> {
-    let final_url = apply_mirror(url, mirror);
+    download_geo_file_with_proxy_detailed(url, mirror, dest_path, fallback_proxy)
+        .await
+        .map(|outcome| outcome.bytes)
+}
+
+/// Download a GeoIP/GeoSite resource file atomically and report mirror/proxy metadata.
+pub async fn download_geo_file_with_proxy_detailed(
+    url: &str,
+    mirror: &str,
+    dest_path: &Path,
+    fallback_proxy: Option<&str>,
+) -> Result<GeoDownloadOutcome> {
+    let final_url = try_apply_mirror(url, mirror)?;
+    let used_mirror = !mirror.trim().is_empty() && final_url != url;
     let parsed = reqwest::Url::parse(&final_url).context("Invalid geodata URL")?;
+    let used_proxy = AtomicBool::new(false);
     let bytes = with_proxy_fallback(fallback_proxy, |proxy| {
+        used_proxy.store(proxy.is_some(), Ordering::Relaxed);
         let parsed = parsed.clone();
         async move {
             let resp = fetch_external_safe(
@@ -69,5 +92,9 @@ pub async fn download_geo_file_with_proxy(
     if is_country_mmdb {
         crate::geo::LocalGeoIp::clear_cache();
     }
-    Ok(len)
+    Ok(GeoDownloadOutcome {
+        bytes: len,
+        used_mirror,
+        used_proxy: used_proxy.load(Ordering::Relaxed),
+    })
 }

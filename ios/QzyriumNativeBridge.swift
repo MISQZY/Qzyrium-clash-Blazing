@@ -370,4 +370,77 @@ public enum QzyriumNativeBridge {
             defaultError: "Incorrect backup password or corrupted encrypted backup."
         )
     }
+
+    public static func validateExternalUrl(
+        _ url: String,
+        allowHttp: Bool = false
+    ) -> Result<String, NSError> {
+        guard !containsInteriorNul(url) else {
+            return .failure(makeError(1002, nulByteErrorMessage))
+        }
+        let rawJson = url.withCString { cUrl in
+            takeCString(qzyrium_validate_external_url(cUrl, allowHttp))
+        }
+        return decodeCheckedResult(
+            rawJson,
+            field: "url",
+            code: 1006,
+            defaultError: "URL failed external security policy validation.",
+            isValid: { !$0.isEmpty }
+        )
+    }
+
+    public static func isBlockedIp(_ ip: String) -> Bool {
+        guard !containsInteriorNul(ip) else { return true }
+        return ip.withCString { qzyrium_is_blocked_ip($0) }
+    }
+
+    public static func downloadGeoFile(
+        fileName: String,
+        destDir: String,
+        mirrorPrefix: String = "",
+        fallbackProxy: String = ""
+    ) -> String {
+        guard !containsInteriorNul(fileName, destDir, mirrorPrefix, fallbackProxy) else {
+            return invalidInputJson
+        }
+        return fileName.withCString { cFile in
+            destDir.withCString { cDir in
+                mirrorPrefix.withCString { cMirror in
+                    fallbackProxy.withCString { cProxy in
+                        takeCString(qzyrium_download_geo_file(cFile, cDir, cMirror, cProxy))
+                    }
+                }
+            }
+        } ?? #"{"ok":false,"blocked":false,"error":"Geodata download failed"}"#
+    }
+
+    public static func normalizeMobileBackupJson(_ rawJson: String) -> Result<String, NSError> {
+        guard !containsInteriorNul(rawJson) else {
+            return .failure(makeError(1002, nulByteErrorMessage))
+        }
+        let responseJson = callC(rawJson) { qzyrium_normalize_mobile_backup_json($0) }
+        return decodeCheckedResult(
+            responseJson,
+            field: "payload",
+            code: 1007,
+            defaultError: "Invalid Qzyrium backup format",
+            isValid: { !$0.isEmpty }
+        )
+    }
+
+    public static func runServiceChecks(
+        mixedPort: UInt16,
+        nodeName: String = "",
+        targetsJson: String = "geocheck"
+    ) -> String {
+        guard !containsInteriorNul(nodeName, targetsJson) else {
+            return invalidInputJson
+        }
+        return nodeName.withCString { cNode in
+            targetsJson.withCString { cTargets in
+                takeCString(qzyrium_run_service_checks(mixedPort, cNode, cTargets))
+            }
+        } ?? #"{"ok":false,"error":"Service checks failed"}"#
+    }
 }

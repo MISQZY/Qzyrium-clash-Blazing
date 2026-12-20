@@ -177,7 +177,7 @@ class EncryptedBackupTest {
                   "url": "https://sub.example.com/clash",
                   "updatedAt": 1750000000000,
                   "userInfo": { "upload": 10, "download": 20, "total": 1000, "expire": 1900000000 },
-                  "interval": 12,
+                  "interval": 720,
                   "sendHwid": true,
                   "announce": "Desktop announcement",
                   "supportUrl": "https://support.example.com/chat",
@@ -232,6 +232,34 @@ class EncryptedBackupTest {
         assertEquals("ocean-light", parsedDesktop.customThemes.first().id)
         assertEquals("#0284c7", parsedDesktop.customThemes.first().colors["--primary"])
         assertTrue(parsedDesktop.profileContents["desk-1"]?.contains("MATCH,DIRECT") == true)
+    }
+
+    @Test
+    fun parseDesktopBackupConvertsUpdateIntervalMinutesToClampedHours() {
+        val desktopJson = """
+            {
+              "format": "qzyrium-backup",
+              "version": 1,
+              "settings": {},
+              "profiles": [
+                { "id": "p-720", "name": "Twelve Hours", "updateInterval": 720 },
+                { "id": "p-90", "name": "Round Up Two Hours", "interval": 90 },
+                { "id": "p-1", "name": "Min Clamp One Hour", "updateInterval": 1 },
+                { "id": "p-huge", "name": "Max Clamp 168h", "updateInterval": 99999 },
+                { "id": "p-zero", "name": "Zero Disabled", "updateInterval": 0 },
+                { "id": "p-explicit", "name": "Explicit Hours", "updateIntervalHours": 24, "updateInterval": 720 }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = AppRepository.parseBackupBundle(desktopJson)
+        val byId = parsed.profiles.associateBy { it.id }
+        assertEquals(12, byId["p-720"]?.updateIntervalHours)
+        assertEquals(2, byId["p-90"]?.updateIntervalHours)
+        assertEquals(1, byId["p-1"]?.updateIntervalHours)
+        assertEquals(168, byId["p-huge"]?.updateIntervalHours)
+        assertEquals(null, byId["p-zero"]?.updateIntervalHours)
+        assertEquals(24, byId["p-explicit"]?.updateIntervalHours)
     }
 
     @Test

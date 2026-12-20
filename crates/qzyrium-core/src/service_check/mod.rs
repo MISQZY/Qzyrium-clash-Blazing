@@ -10,5 +10,6 @@ pub use presets::{
     validate_service_check_targets, MAX_SERVICE_CHECK_TARGETS,
 };
 pub use runner::{
-    fetch_proxy_ip_info, run_service_checks_for_node, run_service_checks_isolated,
+    fetch_proxy_ip_info, run_checks_via_proxy, run_service_checks_for_node,
+    run_service_checks_isolated,
 };

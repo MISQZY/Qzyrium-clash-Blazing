@@ -5,13 +5,15 @@ use crate::bridge::{
     bridge_build_config_with_settings_result, bridge_check_app_update, bridge_check_app_update_ex,
     bridge_classify_service_check, bridge_collect_proxy_groups_from_yaml,
     bridge_convert_subscription, bridge_core_version, bridge_decrypt_backup_json,
-    bridge_encrypt_backup_json, bridge_merge_rule_overrides, bridge_parse_base_rules_from_yaml,
-    bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
+    bridge_download_geo_file_result, bridge_encrypt_backup_json, bridge_is_blocked_ip,
+    bridge_merge_rule_overrides, bridge_normalize_mobile_backup_json_result,
+    bridge_parse_base_rules_from_yaml, bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
     bridge_parse_subscription_metadata, bridge_parse_yaml_to_visual_rules,
     bridge_resolve_effective_rules, bridge_resolve_effective_rules_checked,
-    bridge_resolve_globe_locations, bridge_sample_theme_template, bridge_serialize_rules_to_yaml,
-    bridge_service_check_presets, bridge_to_custom_rules, bridge_validate_custom_theme_result,
-    bridge_validate_rule,
+    bridge_resolve_globe_locations, bridge_run_service_checks_result,
+    bridge_sample_theme_template, bridge_serialize_rules_to_yaml, bridge_service_check_presets,
+    bridge_to_custom_rules, bridge_validate_custom_theme_result,
+    bridge_validate_external_url_result, bridge_validate_rule,
 };
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
@@ -180,6 +182,15 @@ define_c_str_fns! {
         req raw_json,
         opt password,
     ) => String bridge_decrypt_backup_json;
+    qzyrium_download_geo_file(
+        opt file_name,
+        opt dest_dir,
+        opt mirror_prefix,
+        opt fallback_proxy,
+    ) => String bridge_download_geo_file_result;
+    qzyrium_normalize_mobile_backup_json(
+        opt raw_json,
+    ) => String bridge_normalize_mobile_backup_json_result;
 }
 
 /// # Safety
@@ -292,5 +303,46 @@ pub unsafe extern "C" fn qzyrium_parse_mihomo_log_line(raw: *const c_char) -> *m
     c_catch_ptr!({
         let text = c_opt_str!(raw);
         Some(crate::bridge::bridge_parse_mihomo_log_line(text))
+    })
+}
+
+/// # Safety
+/// `url` must be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn qzyrium_validate_external_url(
+    url: *const c_char,
+    allow_http: bool,
+) -> *mut c_char {
+    c_catch_ptr!({
+        let raw_url = c_opt_str!(url);
+        Some(bridge_validate_external_url_result(raw_url, allow_http))
+    })
+}
+
+/// # Safety
+/// `ip` must be null or a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn qzyrium_is_blocked_ip(ip: *const c_char) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match unsafe {
+        ptr_to_str(ip)
+    } {
+        Ok(Some(s)) => bridge_is_blocked_ip(s),
+        _ => true,
+    }))
+    .unwrap_or(true)
+}
+
+/// # Safety
+/// All non-null pointers must point to valid NUL-terminated UTF-8 strings.
+#[no_mangle]
+pub unsafe extern "C" fn qzyrium_run_service_checks(
+    mixed_port: u16,
+    node_name: *const c_char,
+    targets_json: *const c_char,
+) -> *mut c_char {
+    c_catch_ptr!({
+        let node = c_opt_str!(node_name);
+        let targets = c_opt_str!(targets_json);
+        Some(bridge_run_service_checks_result(mixed_port, node, targets))
     })
 }

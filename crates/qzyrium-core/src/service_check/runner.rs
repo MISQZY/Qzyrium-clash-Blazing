@@ -132,7 +132,7 @@ impl Drop for RoutingRestoreGuard {
     }
 }
 
-async fn run_checks_via_proxy(
+pub async fn run_checks_via_proxy(
     port: u16,
     targets: &[ServiceCheckTarget],
 ) -> Result<(Option<ProxyIpInfo>, Vec<ServiceCheckResult>)> {

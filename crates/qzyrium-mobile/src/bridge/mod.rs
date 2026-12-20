@@ -14,7 +14,8 @@ pub use config::{
     bridge_build_config, bridge_build_config_with_settings,
     bridge_build_config_with_settings_result, bridge_classify_service_check,
     bridge_convert_subscription, bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
-    bridge_parse_subscription_metadata, bridge_service_check_presets, checked_ports,
+    bridge_parse_subscription_metadata, bridge_run_service_checks,
+    bridge_run_service_checks_result, bridge_service_check_presets, checked_ports,
 };
 pub use globe::bridge_resolve_globe_locations;
 pub use rules::{
@@ -27,7 +28,10 @@ pub use themes::{
     bridge_sample_theme_template, bridge_validate_custom_theme,
     bridge_validate_custom_theme_result,
 };
-pub use updater::{bridge_check_app_update, bridge_check_app_update_ex};
+pub use updater::{
+    bridge_check_app_update, bridge_check_app_update_ex, bridge_download_geo_file,
+    bridge_download_geo_file_result,
+};
 
 use qzyrium_core::log_format::{
     parse_connection_log_parts, parse_mihomo_log_line, ConnectionLogPartKind,
@@ -91,6 +95,42 @@ pub fn bridge_decrypt_backup_json(raw_json: &str, password: &str) -> String {
     match qzyrium_core::backup::decrypt_backup_json(raw_json, password) {
         Ok(payload) => ok_json("payload", Value::String(payload)),
         Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn bridge_validate_external_url(url: &str, allow_http: bool) -> Result<String, String> {
+    let trimmed = url.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL must not contain embedded credentials".to_string());
+    }
+    qzyrium_core::net::validate_external_url(&parsed, allow_http).map_err(|e| e.to_string())?;
+    Ok(parsed.to_string())
+}
+
+pub fn bridge_validate_external_url_result(url: &str, allow_http: bool) -> String {
+    match bridge_validate_external_url(url, allow_http) {
+        Ok(normalized) => ok_json("url", Value::String(normalized)),
+        Err(e) => err_json(e),
+    }
+}
+
+pub fn bridge_is_blocked_ip(ip: &str) -> bool {
+    let cleaned = ip.trim().trim_matches(['[', ']']);
+    cleaned
+        .parse::<std::net::IpAddr>()
+        .map(qzyrium_core::net::is_blocked_ip)
+        .unwrap_or(true)
+}
+
+pub fn bridge_normalize_mobile_backup_json(raw_json: &str) -> Result<String, String> {
+    qzyrium_core::backup::normalize_mobile_backup_json(raw_json).map_err(|e| e.to_string())
+}
+
+pub fn bridge_normalize_mobile_backup_json_result(raw_json: &str) -> String {
+    match bridge_normalize_mobile_backup_json(raw_json) {
+        Ok(payload) => ok_json("payload", Value::String(payload)),
+        Err(e) => err_json(e),
     }
 }
 
@@ -455,5 +495,85 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Incorrect backup password"));
+    }
+
+    #[test]
+    fn ssrf_url_and_ip_bridge_enforces_core_policy() {
+        assert!(bridge_validate_external_url("https://example.com/sub", false).is_ok());
+        assert!(bridge_validate_external_url("http://example.com/sub", false).is_err());
+        assert!(bridge_validate_external_url("http://example.com/sub", true).is_ok());
+        assert!(bridge_validate_external_url("https://127.0.0.1/secret", false).is_err());
+        assert!(bridge_validate_external_url("https://localhost./secret", false).is_err());
+        assert!(bridge_validate_external_url("https://user:pass@example.com/sub", false).is_err());
+
+        let url_ok: Value =
+            serde_json::from_str(&bridge_validate_external_url_result("https://example.com/", false))
+                .unwrap();
+        assert_eq!(url_ok["ok"], true);
+        assert_eq!(url_ok["url"], "https://example.com/");
+
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "198.18.0.1",
+            "::1",
+            "[::1]",
+            "::ffff:0:127.0.0.1",
+            "2002:7f00:1::1",
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+            "64:ff9b:1::1",
+            "not-an-ip",
+            "",
+        ] {
+            assert!(
+                bridge_is_blocked_ip(blocked),
+                "expected blocked IP: {blocked}"
+            );
+        }
+        assert!(!bridge_is_blocked_ip("1.1.1.1"));
+        assert!(!bridge_is_blocked_ip("2606:4700:4700::1111"));
+    }
+
+    #[test]
+    fn geo_backup_and_service_check_bridges_validate_inputs_synchronously() {
+        // Geo download bridge rejects unsupported file and SSRF mirrors before touching network
+        assert!(bridge_download_geo_file("../etc/passwd", "/tmp", "", "").is_err());
+        assert!(bridge_download_geo_file("country.mmdb", "", "", "").is_err());
+        let blocked_geo: Value = serde_json::from_str(&bridge_download_geo_file_result(
+            "country.mmdb",
+            "/tmp/qzyrium-test-unused",
+            "https://127.0.0.1/?url={url}",
+            "",
+        ))
+        .unwrap();
+        assert_eq!(blocked_geo["ok"], false);
+        assert_eq!(blocked_geo["blocked"], true);
+
+        // Mobile backup normalization bridge converts Desktop minutes to hours
+        let desktop_json = serde_json::to_string(&json!({
+            "format": "qzyrium-backup",
+            "version": 1,
+            "settings": {},
+            "profiles": [{
+                "id": "p1",
+                "name": "Desk",
+                "updateInterval": 720
+            }]
+        }))
+        .unwrap();
+        let norm_raw = bridge_normalize_mobile_backup_json(&desktop_json).unwrap();
+        let norm: Value = serde_json::from_str(&norm_raw).unwrap();
+        assert_eq!(norm["format"], "qzyrium-android-backup");
+        assert_eq!(norm["profiles"][0]["updateIntervalHours"], 12);
+        assert!(bridge_normalize_mobile_backup_json("{}").is_err());
+
+        // Service check bridge rejects port 0, malformed JSON, and SSRF targets synchronously
+        assert!(bridge_run_service_checks(0, "", "[]").is_err());
+        assert!(bridge_run_service_checks(7895, "", "not-json").is_err());
+        let ssrf_targets = r#"[{"id":"bad","name":"Bad","url":"https://127.0.0.1/admin","expected":"200"}]"#;
+        let ssrf_res: Value =
+            serde_json::from_str(&bridge_run_service_checks_result(7895, "", ssrf_targets))
+                .unwrap();
+        assert_eq!(ssrf_res["ok"], false);
     }
 }

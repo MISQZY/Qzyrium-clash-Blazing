@@ -3,6 +3,7 @@ package com.qzyrium.vpn.core
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import com.qzyrium.vpn.NativeCore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -129,6 +130,7 @@ object SafeImageLoader {
         // IPv6 literal (reject zone IDs and check address ranges)
         if (cleaned.contains(':')) {
             if (cleaned.contains('%')) return true
+            NativeCore.safeIsBlockedIp(cleaned)?.let { return it }
             val addr = runCatching { InetAddress.getByName(cleaned) }.getOrNull() ?: return true
             return isBlockedAddress(addr)
         }
@@ -138,9 +140,28 @@ object SafeImageLoader {
         val parts = cleaned.split('.')
         if (parts.size in 1..4 && parts.all { isNumericIpv4Label(it) }) {
             val canonical = parseCanonicalIpv4(parts) ?: return true
+            NativeCore.safeIsBlockedIp(cleaned)?.let { return it }
             return isBlockedIpv4Bytes(canonical, 0)
         }
         return false
+    }
+
+    /**
+     * Checks whether an IP literal string (IPv4 or IPv6) falls into a blocked SSRF range.
+     * Delegates to Rust `qzyrium_core::net::is_blocked_ip` via [NativeCore] when loaded,
+     * falling back to the aligned JVM implementation for host unit tests.
+     */
+    fun isBlockedIp(ip: String): Boolean {
+        val cleaned = ip.trim().removePrefix("[").removeSuffix("]")
+        if (cleaned.isEmpty() || cleaned.contains('%')) return true
+        NativeCore.safeIsBlockedIp(cleaned)?.let { return it }
+        if (cleaned.contains(':')) {
+            val addr = runCatching { InetAddress.getByName(cleaned) }.getOrNull() ?: return true
+            return isBlockedAddress(addr)
+        }
+        val parts = cleaned.split('.')
+        val canonical = parseCanonicalIpv4(parts) ?: return true
+        return isBlockedIpv4Bytes(canonical, 0)
     }
 
     fun isBlockedHost(
@@ -163,10 +184,17 @@ object SafeImageLoader {
         val httpUrl = trimmed.toHttpUrlOrNull() ?: return false
         if (!httpUrl.scheme.equals("https", ignoreCase = true)) return false
         if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) return false
+        NativeCore.safeValidateExternalUrl(trimmed, allowHttp = false)?.let { res ->
+            return res.isSuccess
+        }
         return !isBlockedHostSyntax(httpUrl.host)
     }
 
     fun isBlockedAddress(addr: InetAddress): Boolean {
+        addr.hostAddress
+            ?.substringBefore('%')
+            ?.let { NativeCore.safeIsBlockedIp(it) }
+            ?.let { return it }
         if (addr.isLoopbackAddress ||
             addr.isAnyLocalAddress ||
             addr.isSiteLocalAddress ||
@@ -186,6 +214,20 @@ object SafeImageLoader {
             if ((b0 and 0xFE) == 0xFC) return true
             // IPv6 link-local: fe80::/10
             if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+            // IPv6 site-local: fec0::/10
+            if (b0 == 0xFE && (b1 and 0xC0) == 0xC0) return true
+            // IPv6 6to4 transition: 2002::/16
+            if (b0 == 0x20 && b1 == 0x02) return true
+            // IPv6 Teredo tunneling: 2001::/32
+            if (b0 == 0x20 && b1 == 0x01 && raw[2].toInt() == 0 && raw[3].toInt() == 0) return true
+            // NAT64 local-use prefix: 64:ff9b:1::/48 (RFC 8215)
+            val isNat64Local = raw[0] == 0x00.toByte() &&
+                raw[1] == 0x64.toByte() &&
+                raw[2] == 0xFF.toByte() &&
+                raw[3] == 0x9B.toByte() &&
+                raw[4] == 0x00.toByte() &&
+                raw[5] == 0x01.toByte()
+            if (isNat64Local) return true
             // NAT64 well-known prefix: 64:ff9b::/96 (RFC 6052)
             val isNat64 = raw[0] == 0x00.toByte() &&
                 raw[1] == 0x64.toByte() &&
@@ -193,6 +235,15 @@ object SafeImageLoader {
                 raw[3] == 0x9B.toByte() &&
                 (4 until 12).all { raw[it].toInt() == 0 }
             if (isNat64) {
+                return isBlockedIpv4Bytes(raw, 12)
+            }
+            // IPv4-translated IPv6: ::ffff:0:0/96 (RFC 2765)
+            val isV4Translated = (0 until 8).all { raw[it].toInt() == 0 } &&
+                (raw[8].toInt() and 0xFF) == 0xFF &&
+                (raw[9].toInt() and 0xFF) == 0xFF &&
+                raw[10].toInt() == 0 &&
+                raw[11].toInt() == 0
+            if (isV4Translated) {
                 return isBlockedIpv4Bytes(raw, 12)
             }
             // IPv4-mapped IPv6 (::ffff:0:0/96) or IPv4-compatible IPv6 (::/96)

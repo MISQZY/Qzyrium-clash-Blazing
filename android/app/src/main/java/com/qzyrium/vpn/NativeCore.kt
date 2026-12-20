@@ -197,6 +197,133 @@ class NativeCore {
             coreRunning: Boolean,
         ): String?
 
+        @JvmStatic
+        external fun validateExternalUrl(url: String, allowHttp: Boolean): String?
+
+        @JvmStatic
+        external fun isBlockedIp(ip: String): Boolean
+
+        @JvmStatic
+        external fun downloadGeoFile(
+            fileName: String,
+            destDir: String,
+            mirrorPrefix: String,
+            fallbackProxy: String,
+        ): String?
+
+        @JvmStatic
+        external fun normalizeMobileBackupJson(rawJson: String): String?
+
+        @JvmStatic
+        external fun runServiceChecks(
+            mixedPort: Int,
+            nodeName: String,
+            targetsJson: String,
+        ): String?
+
+        fun safeValidateExternalUrl(url: String, allowHttp: Boolean = false): Result<String>? {
+            if (!isLoaded) return null
+            val raw = try {
+                validateExternalUrl(url, allowHttp)
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "validateExternalUrl failed: ${t.message}")
+                return null
+            }
+            if (raw.isNullOrBlank()) return null
+            val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+            return if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+                val normalized = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: return null
+                Result.success(normalized)
+            } else {
+                val err = obj["error"]?.jsonPrimitive?.contentOrNull
+                    ?: "URL failed external security policy validation"
+                Result.failure(IllegalArgumentException(err))
+            }
+        }
+
+        fun safeIsBlockedIp(ip: String): Boolean? {
+            if (!isLoaded) return null
+            return try {
+                isBlockedIp(ip)
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            } catch (t: Throwable) {
+                Log.w(TAG, "isBlockedIp failed: ${t.message}")
+                null
+            }
+        }
+
+        fun safeDownloadGeoFile(
+            fileName: String,
+            destDir: String,
+            mirrorPrefix: String = "",
+            fallbackProxy: String = "",
+        ): GeoDownloadResultDto? {
+            if (!isLoaded) return null
+            val raw = try {
+                downloadGeoFile(fileName, destDir, mirrorPrefix, fallbackProxy)
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "downloadGeoFile failed: ${t.message}")
+                return null
+            }
+            if (raw.isNullOrBlank()) return null
+            return runCatching {
+                json.decodeFromString<GeoDownloadResultDto>(raw)
+            }.onFailure { err ->
+                Log.w(TAG, "downloadGeoFile decode failed: ${err.message}")
+            }.getOrNull()
+        }
+
+        fun safeNormalizeMobileBackupJson(rawJson: String): Result<String>? {
+            if (!isLoaded) return null
+            val raw = try {
+                normalizeMobileBackupJson(rawJson)
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "normalizeMobileBackupJson failed: ${t.message}")
+                return null
+            }
+            if (raw.isNullOrBlank()) return null
+            val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return null
+            return if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
+                val payload = obj["payload"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: return null
+                Result.success(payload)
+            } else {
+                val err = obj["error"]?.jsonPrimitive?.contentOrNull ?: "Invalid Qzyrium backup format"
+                Result.failure(IllegalArgumentException(err))
+            }
+        }
+
+        fun safeRunServiceChecks(
+            mixedPort: Int,
+            nodeName: String = "",
+            targets: List<ServiceCheckTargetDto>,
+        ): ServiceChecksRunDto? {
+            if (!isLoaded) return null
+            val raw = try {
+                val targetsJson = json.encodeToString(targets)
+                runServiceChecks(mixedPort, nodeName, targetsJson)
+            } catch (_: UnsatisfiedLinkError) {
+                return null
+            } catch (t: Throwable) {
+                Log.w(TAG, "runServiceChecks failed: ${t.message}")
+                return null
+            }
+            if (raw.isNullOrBlank()) return null
+            return runCatching {
+                json.decodeFromString<ServiceChecksRunDto>(raw)
+            }.onFailure { err ->
+                Log.w(TAG, "runServiceChecks decode failed: ${err.message}")
+            }.getOrNull()
+        }
+
         fun isEncryptedBackupJson(rawJson: String): Boolean {
             val trimmed = rawJson.trimStart()
             if (!trimmed.startsWith("{")) return false
@@ -973,4 +1100,46 @@ private data class ThemeValidationResultDto(
 @Serializable
 private data class GlobeConnectionChainDto(
     val chains: List<String>,
+)
+
+@Serializable
+data class GeoDownloadResultDto(
+    val ok: Boolean = false,
+    val bytes: Long = 0L,
+    val usedMirror: Boolean = false,
+    val usedProxy: Boolean = false,
+    val blocked: Boolean = false,
+    val error: String? = null,
+)
+
+@Serializable
+data class ProxyIpInfoDto(
+    val ip: String = "",
+    val country: String? = null,
+    val countryCode: String? = null,
+    val city: String? = null,
+    val region: String? = null,
+    val asn: String? = null,
+    val isp: String? = null,
+    val org: String? = null,
+    val ipType: String? = null,
+)
+
+@Serializable
+data class ServiceCheckResultDto(
+    val id: String = "",
+    val name: String = "",
+    val status: String = "unreachable",
+    val delay: Long? = null,
+    val region: String? = null,
+    val httpStatus: Int? = null,
+    val details: String? = null,
+)
+
+@Serializable
+data class ServiceChecksRunDto(
+    val ok: Boolean = false,
+    val ipInfo: ProxyIpInfoDto? = null,
+    val results: List<ServiceCheckResultDto> = emptyList(),
+    val error: String? = null,
 )

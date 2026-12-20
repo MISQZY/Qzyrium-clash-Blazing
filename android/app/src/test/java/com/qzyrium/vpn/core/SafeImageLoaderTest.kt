@@ -321,4 +321,26 @@ class SafeImageLoaderTest {
         assertFalse(SafeImageLoader.isBlockedAddress(nat64Public))
         assertEquals(32, SafeImageLoader.sha256CacheKey("https://example.com/a.png").length)
     }
+
+    @Test
+    fun isBlockedIpCoversIpv6TransitionAndNat64LocalRanges() {
+        val blockedTransitionIps = listOf(
+            "2002:7f00:0001::1", // 6to4
+            "2002:0101:0101::1", // 6to4
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2", // Teredo
+            "::ffff:0:127.0.0.1", // IPv4-translated loopback
+            "::ffff:0:10.0.0.1", // IPv4-translated RFC1918
+            "64:ff9b:1::1", // NAT64 local
+            "[64:ff9b:1::10.0.0.1]", // NAT64 local bracketed
+            "fec0::1", // site-local
+            "not-an-ip",
+            "",
+        )
+        for (ip in blockedTransitionIps) {
+            assertTrue("Expected blocked IP: $ip", SafeImageLoader.isBlockedIp(ip))
+        }
+        assertFalse(SafeImageLoader.isBlockedIp("1.1.1.1"))
+        assertFalse(SafeImageLoader.isBlockedIp("2606:4700:4700::1111"))
+        assertFalse(SafeImageLoader.isBlockedIp("[2606:4700:4700::1111]"))
+    }
 }

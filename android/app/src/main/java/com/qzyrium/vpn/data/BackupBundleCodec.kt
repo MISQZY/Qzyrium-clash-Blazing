@@ -1,5 +1,6 @@
 package com.qzyrium.vpn.data
 
+import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.SafeImageLoader
 import kotlinx.serialization.Serializable
@@ -197,9 +198,11 @@ internal object BackupBundleCodec {
             val customRules = rulesArr?.mapNotNull { ruleEl ->
                 runCatching { JsonFormats.Pretty.decodeFromJsonElement<CustomRuleItem>(ruleEl) }.getOrNull()
             } ?: emptyList()
-            val interval = profileObj.intOrNull("updateIntervalHours")
-                ?: profileObj.intOrNull("interval")
+            val explicitHours = profileObj.intOrNull("updateIntervalHours")
+            val desktopMinutes = profileObj.intOrNull("interval")
                 ?: profileObj.intOrNull("updateInterval")
+            val intervalHours = explicitHours
+                ?: desktopMinutes?.takeIf { it > 0 }?.let { ((it + 59) / 60).coerceIn(1, 168) }
             val supportUrl = profileObj.strOrNull("supportUrl")
                 ?.trim()
                 ?.takeIf { SafeImageLoader.isValidHttpsExternalUrl(it) }
@@ -223,7 +226,7 @@ internal object BackupBundleCodec {
                         ?.trim()?.takeIf { it.isNotEmpty() },
                     logo = logo,
                     background = background,
-                    updateIntervalHours = AppRepository.sanitizeUpdateIntervalHours(interval),
+                    updateIntervalHours = AppRepository.sanitizeUpdateIntervalHours(intervalHours),
                     supportUrl = supportUrl,
                     deviceStatus = profileObj.strOrNull("deviceStatus")?.trim()?.takeIf { it.isNotEmpty() },
                     protocolsHidden = profileObj.boolOrNull("protocolsHidden") ?: false,
@@ -240,6 +243,20 @@ internal object BackupBundleCodec {
      * with `settings` or `profiles`), and Desktop backups (`qzyrium-backup`, `version == 1`).
      */
     internal fun parseBackupBundle(plainJson: String): AndroidBackupBundle {
+        NativeCore.safeNormalizeMobileBackupJson(plainJson)?.let { nativeResult ->
+            val normalizedJson = nativeResult.getOrElse { err ->
+                throw IllegalArgumentException(
+                    err.message?.takeIf { it.isNotBlank() } ?: "Invalid Qzyrium backup format",
+                    err,
+                )
+            }
+            return runCatching {
+                JsonFormats.Pretty.decodeFromString<AndroidBackupBundle>(normalizedJson)
+            }.getOrElse { err ->
+                throw IllegalArgumentException("Invalid Qzyrium backup format", err)
+            }
+        }
+
         val root = runCatching { JsonFormats.Pretty.parseToJsonElement(plainJson) as? JsonObject }
             .getOrNull()
             ?: throw IllegalArgumentException("Invalid Qzyrium backup format")
