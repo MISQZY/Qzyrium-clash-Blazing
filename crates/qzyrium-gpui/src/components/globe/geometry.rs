@@ -68,6 +68,27 @@ fn lonlat_to_vec(lon: f32, lat: f32) -> [f32; 3] {
     [cl * lon_r.cos(), lat_r.sin(), -cl * lon_r.sin()]
 }
 
+fn snap_to_land_point(target: [f32; 3], samples: &[[f32; 3]]) -> [f32; 3] {
+    let Some(&first) = samples.first() else {
+        return target;
+    };
+    let mut best = target[0] * first[0] + target[1] * first[1] + target[2] * first[2];
+    let mut closest = first;
+    for &pt in &samples[1..] {
+        let alignment = target[0] * pt[0] + target[1] * pt[1] + target[2] * pt[2];
+        if alignment > best {
+            best = alignment;
+            closest = pt;
+        }
+    }
+    closest
+}
+
+#[inline(always)]
+fn surface_point(lon: f32, lat: f32) -> [f32; 3] {
+    snap_to_land_point(lonlat_to_vec(lon, lat), land_points())
+}
+
 #[inline(always)]
 fn valid_lonlat(lon: f32, lat: f32) -> bool {
     lon.is_finite() && lat.is_finite()
@@ -210,7 +231,7 @@ impl CachedGlobeGeometry {
             .origin
             .as_ref()
             .filter(|o| valid_lonlat(o.lon, o.lat))
-            .map(|o| lonlat_to_vec(o.lon, o.lat));
+            .map(|o| surface_point(o.lon, o.lat));
         let mut routes = Vec::with_capacity(loc.routes.len());
         const ARC_SEGS: usize = 24;
 
@@ -221,17 +242,17 @@ impl CachedGlobeGeometry {
                 continue;
             }
             let mut waypoints = Vec::with_capacity(2 + route.hops.len());
-            waypoints.push(lonlat_to_vec(route.from.lon, route.from.lat));
+            waypoints.push(surface_point(route.from.lon, route.from.lat));
             let mut hop_vecs = Vec::with_capacity(route.hops.len());
             for hop in &route.hops {
                 if !valid_lonlat(hop.lon, hop.lat) {
                     continue;
                 }
-                let hv = lonlat_to_vec(hop.lon, hop.lat);
+                let hv = surface_point(hop.lon, hop.lat);
                 hop_vecs.push(hv);
                 waypoints.push(hv);
             }
-            let dest_vec = lonlat_to_vec(route.to.lon, route.to.lat);
+            let dest_vec = surface_point(route.to.lon, route.to.lat);
             waypoints.push(dest_vec);
 
             let mut arc_segments = Vec::with_capacity(waypoints.len().saturating_sub(1));
@@ -284,5 +305,86 @@ impl CachedGlobeGeometry {
         }
 
         Self { origin_vec, routes }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qzyrium_core::{GlobeLocations, GlobePoint, GlobeRoute};
+
+    #[test]
+    fn snap_to_land_point_picks_closest_dot_and_handles_empty() {
+        let target = [0.6_f32, 0.8, 0.0];
+        assert_eq!(snap_to_land_point(target, &[]), target);
+
+        let samples = [
+            [-1.0_f32, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.7, 0.71, 0.0],
+        ];
+        assert_eq!(snap_to_land_point(target, &samples), samples[2]);
+    }
+
+    #[test]
+    fn from_locations_snaps_origin_hops_and_destination_to_land_points() {
+        let samples = land_points();
+        assert!(!samples.is_empty(), "globe-land.png samples must be loaded");
+
+        let origin = GlobePoint {
+            lat: 55.7558,
+            lon: 37.6173,
+            label: "Moscow, RU".into(),
+            country_code: Some("RU".into()),
+            city: Some("Moscow".into()),
+        };
+        let hop = GlobePoint {
+            lat: 50.1109,
+            lon: 8.6821,
+            label: "Frankfurt, DE".into(),
+            country_code: Some("DE".into()),
+            city: Some("Frankfurt".into()),
+        };
+        let dest = GlobePoint {
+            lat: 35.0,
+            lon: -40.0,
+            label: "Offshore".into(),
+            country_code: None,
+            city: None,
+        };
+        let loc = GlobeLocations {
+            origin: Some(origin.clone()),
+            routes: vec![GlobeRoute {
+                id: "r1".into(),
+                name: "Test route".into(),
+                color_index: 0,
+                from: origin,
+                to: dest,
+                hops: vec![hop],
+                delay: None,
+                active_connections: 1,
+                is_chain_segment: false,
+            }],
+            pending_nodes: Vec::new(),
+            status_note: None,
+        };
+
+        let geom = CachedGlobeGeometry::from_locations(&loc, "en");
+        let origin_vec = geom.origin_vec.expect("origin_vec should be present");
+        assert!(samples.contains(&origin_vec));
+
+        let route = &geom.routes[0];
+        assert_eq!(route.hop_vecs.len(), 1);
+        assert!(samples.contains(&route.hop_vecs[0]));
+        assert!(samples.contains(&route.dest_vec));
+        assert_eq!(route.arc_segments.len(), 2);
+        for seg in &route.arc_segments {
+            assert!(samples.contains(seg.first().expect("segment start")));
+            assert!(samples.contains(seg.last().expect("segment end")));
+        }
+        assert_eq!(route.arc_segments[0].first(), Some(&origin_vec));
+        assert_eq!(route.arc_segments[0].last(), Some(&route.hop_vecs[0]));
+        assert_eq!(route.arc_segments[1].first(), Some(&route.hop_vecs[0]));
+        assert_eq!(route.arc_segments[1].last(), Some(&route.dest_vec));
     }
 }
