@@ -5,8 +5,8 @@ mod imp {
     };
     use crate::security::{
         current_user_sid_string, is_elevated, is_valid_sid_string, lock_admin_only_dir,
-        service_exe_path, service_manifest_path, service_mihomo_path, service_root_dir,
-        service_run_dir, spawn_elevated_process,
+        reject_reparse_point, service_exe_path, service_manifest_path, service_mihomo_path,
+        service_root_dir, service_run_dir, spawn_elevated_process,
     };
     use anyhow::{bail, Context, Result};
     use qzyrium_core::atomic::{is_transient_windows_lock, sha256_file, write_atomic};
@@ -159,11 +159,57 @@ mod imp {
         Ok(())
     }
 
-    fn install_binary(src: &Path, dst: &Path) -> Result<()> {
-        let data = std::fs::read(src)
+    const MAX_INSTALL_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+
+    pub(crate) fn install_binary_with_limit(src: &Path, dst: &Path, max_bytes: u64) -> Result<()> {
+        use std::io::Read;
+
+        reject_reparse_point(src)?;
+        reject_reparse_point(dst)?;
+        let meta = std::fs::symlink_metadata(src)
+            .with_context(|| format!("Failed to stat source binary {}", src.display()))?;
+        if !meta.is_file() {
+            bail!("Source binary {} is not a regular file", src.display());
+        }
+        if meta.len() > max_bytes {
+            bail!(
+                "Source binary {} exceeds maximum size limit ({} bytes)",
+                src.display(),
+                max_bytes
+            );
+        }
+        let file = std::fs::File::open(src)
+            .with_context(|| format!("Failed to open source binary {}", src.display()))?;
+        let cap = usize::try_from(meta.len()).unwrap_or(0).min(16 * 1024 * 1024);
+        let mut data = Vec::with_capacity(cap);
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut data)
             .with_context(|| format!("Failed to read source binary {}", src.display()))?;
+        if data.len() as u64 > max_bytes {
+            bail!(
+                "Source binary {} exceeds maximum size limit ({} bytes)",
+                src.display(),
+                max_bytes
+            );
+        }
         write_atomic(dst, &data, false)
             .with_context(|| format!("Failed to install binary to {}", dst.display()))
+    }
+
+    fn install_binary(src: &Path, dst: &Path) -> Result<()> {
+        install_binary_with_limit(src, dst, MAX_INSTALL_BINARY_BYTES)
+    }
+
+    pub(crate) fn resolve_owner_sid_for_update(root: &Path) -> Result<Option<String>> {
+        let manifest_path = root.join("service-manifest.json");
+        if manifest_path.try_exists()? {
+            let existing = crate::security::load_manifest(root)
+                .context("Existing service-manifest.json is unreadable or corrupt")?;
+            return Ok(existing.owner_sid.or_else(|| current_user_sid_string().ok()));
+        }
+        Ok(Some(current_user_sid_string().context(
+            "Service manifest missing and unable to determine current user SID",
+        )?))
     }
 
     fn sync_geo_files(geo_dir: Option<&Path>, run_dir: &Path) {
@@ -315,14 +361,14 @@ mod imp {
             bail!("Source mihomo.exe not found at {}", source_mihomo.display());
         }
         let root = service_root_dir();
-        let existing_manifest = crate::security::load_manifest(&root).ok();
+        let owner_sid = resolve_owner_sid_for_update(&root)?;
         let scm = ScHandle::open_manager(SC_MANAGER_ALL_ACCESS)?;
 
         stop_existing_service(&scm)?;
         lock_service_dirs()?;
         let dst_mihomo = service_mihomo_path();
         install_binary(source_mihomo, &dst_mihomo)?;
-        write_service_manifest(&dst_mihomo, existing_manifest.and_then(|m| m.owner_sid))?;
+        write_service_manifest(&dst_mihomo, owner_sid)?;
 
         let svc = scm
             .open_service(SERVICE_NAME, SERVICE_START | SERVICE_QUERY_STATUS)
@@ -486,7 +532,8 @@ pub use stub::*;
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::quote_arg;
+    use super::{install_binary_with_limit, quote_arg, resolve_owner_sid_for_update};
+    use crate::protocol::{ServiceManifest, PROTOCOL_VERSION};
 
     #[test]
     fn quote_arg_escapes_trailing_backslashes_and_quotes() {
@@ -497,5 +544,60 @@ mod tests {
         assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
         assert_eq!(quote_arg(r#"a\"b"#), r#""a\\\"b""#);
         assert_eq!(quote_arg(r"C:\plain\path.exe"), r#""C:\plain\path.exe""#);
+    }
+
+    #[test]
+    fn resolve_owner_sid_for_update_fails_closed_on_corrupt_manifest_and_preserves_valid_sid() {
+        let dir = std::env::temp_dir().join(format!(
+            "qzyrium-installer-manifest-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1. Corrupt existing manifest must fail closed instead of dropping owner_sid to None
+        std::fs::write(dir.join("service-manifest.json"), b"{corrupt json").unwrap();
+        assert!(resolve_owner_sid_for_update(&dir).is_err());
+
+        // 2. Valid manifest preserves owner_sid
+        let expected_sid = "S-1-5-21-3623811015-3361044348-30300820-1013".to_string();
+        let manifest = ServiceManifest {
+            protocol_version: PROTOCOL_VERSION,
+            service_version: env!("CARGO_PKG_VERSION").to_string(),
+            mihomo_sha256: "a".repeat(64),
+            owner_sid: Some(expected_sid.clone()),
+        };
+        std::fs::write(
+            dir.join("service-manifest.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_owner_sid_for_update(&dir).unwrap(),
+            Some(expected_sid)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_binary_rejects_oversized_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "qzyrium-installer-bin-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let src = dir.join("src.exe");
+        let dst = dir.join("dst.exe");
+        std::fs::write(&src, b"0123456789abcdef0").unwrap();
+        assert!(install_binary_with_limit(&src, &dst, 16).is_err());
+        assert!(!dst.exists());
+
+        install_binary_with_limit(&src, &dst, 32).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"0123456789abcdef0");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

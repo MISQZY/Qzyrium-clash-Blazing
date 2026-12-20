@@ -15,17 +15,49 @@ fn default_sniffer_config() -> Json {
     })
 }
 
+fn is_unsafe_dns_listen(raw: &str, strip_port_53: bool) -> bool {
+    let mut t = raw.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if let Some(rest) = t.strip_prefix("udp://").or_else(|| t.strip_prefix("tcp://")) {
+        t = rest.trim();
+    }
+    if t.starts_with("0.0.0.0:")
+        || t.starts_with("[::]:")
+        || t.starts_with(':')
+        || (strip_port_53 && t.ends_with(":53"))
+    {
+        return true;
+    }
+    let host = if let Some(rest) = t.strip_prefix('[') {
+        rest.split_once(']').map(|(h, _)| h)
+    } else if let Some((h, _)) = t.rsplit_once(':') {
+        Some(h)
+    } else {
+        Some(t)
+    };
+    if let Some(h) = host {
+        if h.is_empty() {
+            return true;
+        }
+        if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+            if ip.is_unspecified() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn strip_unsafe_dns_listen(dns_map: &mut serde_json::Map<String, Json>, strip_port_53: bool) {
-    let unsafe_listen = dns_map
-        .get("listen")
-        .and_then(|v| v.as_str())
-        .is_some_and(|l| {
-            let t = l.trim();
-            t.starts_with("0.0.0.0:")
-                || t.starts_with("[::]:")
-                || t.starts_with(':')
-                || (strip_port_53 && t.ends_with(":53"))
-        });
+    let Some(listen_val) = dns_map.get("listen") else {
+        return;
+    };
+    let unsafe_listen = match listen_val.as_str() {
+        Some(l) => is_unsafe_dns_listen(l, strip_port_53),
+        None => true,
+    };
     if unsafe_listen {
         dns_map.remove("listen");
     }
@@ -229,6 +261,12 @@ pub(super) fn apply_tun_and_fakeip(
             }
         }
     }
+
+    // Always strip wildcard / unsafe DNS listen directives regardless of tun.enable,
+    // mobilePowerSave, or settings.kernel.dns overrides.
+    if let Some(dns_map) = doc.get_mut("dns").and_then(|v| v.as_object_mut()) {
+        strip_unsafe_dns_listen(dns_map, mobile_power_save);
+    }
 }
 
 fn apply_resilient_dns(doc: &mut Json, tun: &Json) {
@@ -257,5 +295,73 @@ fn apply_resilient_dns(doc: &mut Json, tun: &Json) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ActiveConfigBuilder;
+    use serde_json::json;
+
+    #[test]
+    fn dns_wildcard_listen_is_always_stripped_regardless_of_tun_or_dns_override() {
+        // Case 1: tun.enable = false, mobilePowerSave = false, profile has wildcard dns.listen
+        let settings_no_tun = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "tun": { "enable": false }
+            }
+        });
+        let profile = "proxies: []\ndns:\n  enable: true\n  listen: 0.0.0.0:53\nrules:\n  - MATCH,DIRECT\n";
+        let rendered = ActiveConfigBuilder::from_settings(settings_no_tun)
+            .render(profile)
+            .unwrap();
+        let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
+        assert!(
+            doc["dns"].get("listen").is_none(),
+            "wildcard 0.0.0.0:53 must be stripped even with tun.enable=false"
+        );
+
+        // Case 2: settings.kernel.dns override explicitly sets wildcard listen
+        for wildcard in ["0.0.0.0:53", "[::]:53", ":1053", "[0:0:0:0:0:0:0:0]:5353", "udp://0.0.0.0:53"] {
+            let settings_override = json!({
+                "kernel": {
+                    "mixedPort": 7895,
+                    "controllerPort": 9095,
+                    "tun": { "enable": true },
+                    "dns": {
+                        "enable": true,
+                        "listen": wildcard
+                    }
+                }
+            });
+            let rendered = ActiveConfigBuilder::from_settings(settings_override)
+                .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
+                .unwrap();
+            let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
+            assert!(
+                doc["dns"].get("listen").is_none(),
+                "wildcard listen {wildcard:?} must be stripped even with settings.kernel.dns override"
+            );
+        }
+
+        // Case 3: safe loopback listen is preserved on desktop (mobilePowerSave=false)
+        let settings_loopback = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "tun": { "enable": false },
+                "dns": {
+                    "enable": true,
+                    "listen": "127.0.0.1:1053"
+                }
+            }
+        });
+        let rendered = ActiveConfigBuilder::from_settings(settings_loopback)
+            .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
+            .unwrap();
+        let doc: serde_json::Value = serde_yaml::from_str(&rendered).unwrap();
+        assert_eq!(doc["dns"]["listen"], "127.0.0.1:1053");
     }
 }

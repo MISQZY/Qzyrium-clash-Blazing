@@ -9,8 +9,8 @@ mod imp {
     use crate::protocol::{SERVICE_NAME, SERVICE_PIPE_NAME};
     use crate::security::service_root_dir;
     use anyhow::{Context, Result};
-    use std::sync::OnceLock;
-    use tokio::sync::{watch, Mutex};
+    use std::sync::{Mutex, OnceLock};
+    use tokio::sync::watch;
     use tracing::error;
     use windows::core::{HSTRING, PWSTR};
     use windows::Win32::System::Services::*;
@@ -68,10 +68,9 @@ mod imp {
             SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
                 set_scm_state(SERVICE_STOP_PENDING, 0, 0);
                 if let Some(lock) = SCM_SHUTDOWN.get() {
-                    if let Ok(guard) = lock.try_lock() {
-                        if let Some(ref tx) = *guard {
-                            let _ = tx.send(true);
-                        }
+                    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(ref tx) = *guard {
+                        let _ = tx.send(true);
                     }
                 }
                 0
@@ -92,9 +91,7 @@ mod imp {
 
         let (tx, rx) = watch::channel(false);
         let slot = SCM_SHUTDOWN.get_or_init(|| Mutex::new(None));
-        if let Ok(mut guard) = slot.try_lock() {
-            *guard = Some(tx);
-        }
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
 
         let rt = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)

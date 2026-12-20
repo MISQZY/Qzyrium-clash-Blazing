@@ -93,16 +93,26 @@ pub fn service_manifest_path() -> PathBuf {
     service_root_dir().join("service-manifest.json")
 }
 
-/// Validate a Windows SID string (`S-1-...`) strictly to prevent SDDL injection.
+/// Validate a Windows domain/local user SID string (`S-1-5-21-<d1>-<d2>-<d3>-<rid>`)
+/// strictly to prevent SDDL injection and reject broad well-known group SIDs (`S-1-1-0`, `S-1-5-11`, etc.).
 pub fn is_valid_sid_string(sid: &str) -> bool {
-    let Some(rest) = sid.strip_prefix("S-1-") else {
+    let Some(rest) = sid.strip_prefix("S-1-5-21-") else {
         return false;
     };
-    !rest.is_empty()
-        && rest.len() <= 128
-        && rest
-            .split('-')
-            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    if rest.is_empty() || rest.len() > 128 {
+        return false;
+    }
+    let mut sub_authorities = 0usize;
+    for part in rest.split('-') {
+        if part.is_empty()
+            || !part.bytes().all(|b| b.is_ascii_digit())
+            || part.parse::<u32>().is_err()
+        {
+            return false;
+        }
+        sub_authorities += 1;
+    }
+    sub_authorities >= 4
 }
 
 pub fn load_manifest(root: &Path) -> Result<ServiceManifest> {
@@ -353,9 +363,11 @@ pub fn reject_reparse_point(_path: &Path) -> Result<()> {
 /// Create directory (if missing), verify on the open handle that it is NOT an NTFS reparse point
 /// (eliminating path-based TOCTOU), transfer NTFS ownership to `Administrators` (`O:BA`) so a
 /// pre-creating standard user loses implicit `WRITE_DAC`, and apply a protected admin-only DACL:
-/// `SYSTEM: Full`, `Administrators: Full`, inheritance disabled.
+/// `SYSTEM: Full`, `Administrators: Full`, inheritance disabled. Also recursively locks any
+/// pre-existing non-reparse children so attacker-seeded files cannot keep attacker ACLs.
 #[cfg(windows)]
 pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{BOOL, HANDLE};
@@ -366,21 +378,12 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
     };
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
     };
 
-    if let Some(parent) = path.parent() {
-        reject_reparse_point(parent)?;
-    }
-    reject_reparse_point(path)?;
-    std::fs::create_dir_all(path)
-        .with_context(|| format!("Failed to create directory {}", path.display()))?;
-
-    // Owner: Built-in Administrators (BA); Protected DACL: SYSTEM Full, Built-in Admins Full
-    let sd = OwnedSecurityDescriptor::from_sddl("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
-
-    unsafe {
+    unsafe fn extract_owner_and_dacl(sd: &OwnedSecurityDescriptor) -> Result<(PSID, *mut ACL)> {
         let mut owner_sid = PSID::default();
         let mut owner_defaulted = BOOL(0);
         let owner_res =
@@ -402,10 +405,19 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
         {
             bail!("Failed to extract owner SID or DACL from SDDL");
         }
+        Ok((owner_sid, dacl))
+    }
 
-        // Open directory handle without following reparse points (READ_CONTROL | WRITE_DAC | WRITE_OWNER)
+    unsafe fn apply_admin_only_security(
+        target: &Path,
+        owner_sid: PSID,
+        dir_dacl: *mut ACL,
+        file_dacl: *mut ACL,
+        is_root: bool,
+    ) -> Result<Option<bool>> {
+        // Open handle without following reparse points (READ_CONTROL | WRITE_DAC | WRITE_OWNER)
         const ACCESS_RIGHTS: u32 = 0x0002_0000 | 0x0004_0000 | 0x0008_0000;
-        let path_h = HSTRING::from(path.as_os_str());
+        let path_h = HSTRING::from(target.as_os_str());
         let raw_handle = CreateFileW(
             &path_h,
             ACCESS_RIGHTS,
@@ -415,20 +427,25 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
             None,
         )
-        .with_context(|| format!("CreateFileW failed on {}", path.display()))?;
-        let dir_handle = OwnedHandle::from_raw_handle(raw_handle.0);
-        let handle = HANDLE(dir_handle.as_raw_handle());
+        .with_context(|| format!("CreateFileW failed on {}", target.display()))?;
+        let owned = OwnedHandle::from_raw_handle(raw_handle.0);
+        let handle = HANDLE(owned.as_raw_handle());
 
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         GetFileInformationByHandle(handle, &mut info)
-            .with_context(|| format!("GetFileInformationByHandle failed on {}", path.display()))?;
+            .with_context(|| format!("GetFileInformationByHandle failed on {}", target.display()))?;
         if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
-            bail!(
-                "Refusing to lock reparse point / junction at {}",
-                path.display()
-            );
+            if is_root {
+                bail!(
+                    "Refusing to lock reparse point / junction at {}",
+                    target.display()
+                );
+            }
+            return Ok(None);
         }
 
+        let is_dir = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+        let dacl = if is_dir { dir_dacl } else { file_dacl };
         let err = SetSecurityInfo(
             handle,
             SE_FILE_OBJECT,
@@ -441,7 +458,50 @@ pub fn lock_admin_only_dir(path: &Path) -> Result<()> {
             None,
         );
         if err.is_err() {
-            bail!("SetSecurityInfo failed on {}: {:?}", path.display(), err);
+            bail!("SetSecurityInfo failed on {}: {:?}", target.display(), err);
+        }
+        Ok(Some(is_dir))
+    }
+
+    if let Some(parent) = path.parent() {
+        reject_reparse_point(parent)?;
+    }
+    reject_reparse_point(path)?;
+    std::fs::create_dir_all(path)
+        .with_context(|| format!("Failed to create directory {}", path.display()))?;
+
+    // Owner: Built-in Administrators (BA); Protected DACL: SYSTEM Full, Built-in Admins Full
+    let dir_sd = OwnedSecurityDescriptor::from_sddl("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")?;
+    let file_sd = OwnedSecurityDescriptor::from_sddl("O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)")?;
+
+    unsafe {
+        let (owner_sid, dir_dacl) = extract_owner_and_dacl(&dir_sd)?;
+        let (_, file_dacl) = extract_owner_and_dacl(&file_sd)?;
+
+        apply_admin_only_security(path, owner_sid, dir_dacl, file_dacl, true)?;
+
+        const MAX_DEPTH: usize = 32;
+        let mut stack = vec![(path.to_path_buf(), 0usize)];
+        while let Some((cur_dir, depth)) = stack.pop() {
+            if depth >= MAX_DEPTH {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&cur_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let child = entry.path();
+                if let Ok(meta) = std::fs::symlink_metadata(&child) {
+                    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+                        continue;
+                    }
+                }
+                if let Some(true) =
+                    apply_admin_only_security(&child, owner_sid, dir_dacl, file_dacl, false)?
+                {
+                    stack.push((child, depth + 1));
+                }
+            }
         }
     }
     Ok(())
@@ -560,11 +620,11 @@ impl KillOnCloseJob {
 }
 
 /// Build SDDL string for the TUN Service Named Pipe:
-/// grants Full Access to SYSTEM & Administrators, and Read/Write ONLY to `owner_sid` (or Interactive Users).
+/// protected DACL granting Full Access to SYSTEM & Administrators, and Read/Write ONLY to `owner_sid` (or Interactive Users).
 pub fn pipe_sddl_for_owner(owner_sid: Option<&str>) -> String {
     match owner_sid.filter(|s| is_valid_sid_string(s)) {
-        Some(sid) => format!("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{})", sid),
-        None => "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)".to_string(),
+        Some(sid) => format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{})", sid),
+        None => "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)".to_string(),
     }
 }
 
@@ -573,14 +633,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sid_validation_blocks_sddl_injection() {
+    fn sid_validation_blocks_sddl_injection_and_well_known_groups() {
         assert!(is_valid_sid_string("S-1-5-21-3623811015-3361044348-30300820-1013"));
+        assert!(!is_valid_sid_string("S-1-1-0"));
+        assert!(!is_valid_sid_string("S-1-5-11"));
+        assert!(!is_valid_sid_string("S-1-5-18"));
+        assert!(!is_valid_sid_string("S-1-5-32-545"));
+        assert!(!is_valid_sid_string("S-1-5-21-1-2-3"));
         assert!(!is_valid_sid_string("S-1-5-21-1)(A;;GA;;;WD"));
         assert!(!is_valid_sid_string("WD"));
         assert!(!is_valid_sid_string(""));
         assert_eq!(
             pipe_sddl_for_owner(Some("bad)(inject")),
-            "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+        );
+        assert_eq!(
+            pipe_sddl_for_owner(Some("S-1-1-0")),
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
+        );
+        assert_eq!(
+            pipe_sddl_for_owner(Some("S-1-5-21-3623811015-3361044348-30300820-1013")),
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;S-1-5-21-3623811015-3361044348-30300820-1013)"
         );
     }
 }

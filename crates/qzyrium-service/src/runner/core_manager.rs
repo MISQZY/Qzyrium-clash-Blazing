@@ -162,8 +162,13 @@ impl CoreManager {
             "controllerSecret".to_string(),
             serde_json::Value::String(runtime_secret.to_string()),
         );
+        if let Some(res) = k.get_mut("resources").and_then(|v| v.as_object_mut()) {
+            res.remove("geox-url");
+            res.remove("geo-auto-update");
+            res.remove("geo-update-interval");
+        }
 
-        let builder = ActiveConfigBuilder::from_settings(settings);
+        let builder = ActiveConfigBuilder::from_settings(settings).with_strict_service_mode(true);
         let (rendered, effective) =
             builder.render_with_rules_and_effective(profile_yaml, custom_rules)?;
 
@@ -194,11 +199,23 @@ impl CoreManager {
         low_mem: bool,
         already_promoted: bool,
     ) -> Result<CoreHandleInfo> {
+        let rollback_if_needed = |stager: &ConfigStager, had_backup: bool| {
+            if had_backup {
+                if let Err(rb_err) = stager.rollback() {
+                    tracing::warn!(
+                        "Failed to roll back promoted config after startup failure: {:#}",
+                        rb_err
+                    );
+                }
+            }
+        };
+
         self.stop_core().await;
-        if !already_promoted {
-            prepared.stager.promote()?;
-        }
-        prepared.stager.cleanup_backup();
+        let had_backup = if !already_promoted {
+            prepared.stager.promote()?
+        } else {
+            prepared.stager.backup_path().exists()
+        };
 
         {
             let mut logs = self.logs.lock().await;
@@ -213,11 +230,18 @@ impl CoreManager {
             low_mem,
         );
 
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("Failed to spawn {}", prepared.mihomo_bin.display()))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => {
+                rollback_if_needed(&prepared.stager, had_backup);
+                return Err(err)
+                    .with_context(|| format!("Failed to spawn {}", prepared.mihomo_bin.display()));
+            }
+        };
         if let Err(err) = KillOnCloseJob::assign_global(&child) {
             let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+            rollback_if_needed(&prepared.stager, had_backup);
             return Err(err);
         }
         let pid = child.id().unwrap_or(0);
@@ -257,15 +281,19 @@ impl CoreManager {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(" | ");
+                    rollback_if_needed(&prepared.stager, had_backup);
                     bail!("Mihomo exited during startup ({}): {}", exit, tail);
                 }
                 // Gracefully tear down TUN before killing on timeout
                 api.graceful_teardown_tun().await;
                 let _ = child.kill().await;
                 let _ = tokio::time::timeout(Duration::from_secs(3), child.wait()).await;
+                rollback_if_needed(&prepared.stager, had_backup);
                 return Err(err);
             }
         };
+        // Delete backup only AFTER wait_ready confirms the new config started cleanly.
+        prepared.stager.cleanup_backup();
         self.mihomo_version = Some(ver);
         self.running = Some(RunningCore {
             child,
@@ -342,7 +370,12 @@ impl CoreManager {
                 self.check_alive();
                 if self.running.is_some() {
                     if had_backup {
-                        let _ = stager.rollback();
+                        if let Err(rb_err) = stager.rollback() {
+                            tracing::warn!(
+                                "Failed to roll back promoted config after hot-reload error: {:#}",
+                                rb_err
+                            );
+                        }
                     }
                     return Err(reload_err);
                 }
@@ -605,6 +638,75 @@ mod tests {
         );
 
         mgr.stop_core().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn start_with_prepared_rolls_back_config_when_wait_ready_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "qzyrium-core-mgr-start-rb-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let run_dir = root.join("run");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let active_cfg = run_dir.join("config.yaml");
+        std::fs::write(&active_cfg, b"mode: rule\n# last-known-good\n").unwrap();
+
+        let fake_bin = root.join("fail-immediately.cmd");
+        std::fs::write(&fake_bin, "@echo off\r\necho fatal startup error 1>&2\r\nexit /b 1\r\n")
+            .unwrap();
+
+        let stager = ConfigStager::new(&run_dir, &active_cfg);
+        stager.stage(b"mode: global\n# bad-candidate\n").unwrap();
+
+        let logs = Arc::new(Mutex::new(VecDeque::new()));
+        let snap = Arc::new(RwLock::new(ServiceStatus {
+            protocol_version: PROTOCOL_VERSION,
+            service_revision: SERVICE_REVISION,
+            service_version: env!("CARGO_PKG_VERSION").to_string(),
+            mihomo_sha256: "0".repeat(64),
+            core_running: false,
+            core_pid: None,
+            controller_port: None,
+            mixed_port: None,
+            mihomo_version: None,
+        }));
+        let mut mgr = CoreManager::new(root.clone(), "0".repeat(64), logs, snap);
+
+        let prepared = PreparedConfig {
+            mihomo_bin: fake_bin,
+            stager,
+            effective: EffectiveCoreSummary {
+                mixed_port: 17895,
+                mixed_port_source: "override".into(),
+                controller_port: 19095,
+                log_level: "info".into(),
+                log_level_source: "override".into(),
+                mode: "global".into(),
+                tun_enabled: false,
+                allow_lan: false,
+            },
+        };
+
+        let err = mgr
+            .start_with_prepared(prepared, "secret".into(), false, false)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Mihomo exited during startup"),
+            "unexpected error: {err:#}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&active_cfg).unwrap(),
+            "mode: rule\n# last-known-good\n",
+            "config.yaml must be rolled back from .prev when wait_ready fails"
+        );
+        assert!(
+            !run_dir.join("config.yaml.prev").exists(),
+            "config.yaml.prev must be cleaned up after rollback"
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

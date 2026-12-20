@@ -23,6 +23,9 @@ const BLOCKED_KERNEL_OPTION_KEYS: &[&str] = &[
     "bind-address",
     "listeners",
     "tunnels",
+    "tls",
+    "external-doh-server",
+    "ebpf",
 ];
 
 const EXTRA_UNTRUSTED_PROFILE_STRIP_KEYS: &[&str] = &[
@@ -33,6 +36,18 @@ const EXTRA_UNTRUSTED_PROFILE_STRIP_KEYS: &[&str] = &[
     "tproxy-port",
 ];
 
+const GEO_UPDATE_KEYS: &[&str] = &[
+    "geox-url",
+    "geo-auto-update",
+    "geo-update-interval",
+];
+
+fn is_blocked_kernel_option_key(key: &str) -> bool {
+    BLOCKED_KERNEL_OPTION_KEYS.contains(&key)
+        || EXTRA_UNTRUSTED_PROFILE_STRIP_KEYS.contains(&key)
+        || GEO_UPDATE_KEYS.contains(&key)
+}
+
 pub(crate) fn strip_untrusted_profile_keys(doc_map: &mut serde_json::Map<String, Json>) {
     for key in BLOCKED_KERNEL_OPTION_KEYS
         .iter()
@@ -40,6 +55,122 @@ pub(crate) fn strip_untrusted_profile_keys(doc_map: &mut serde_json::Map<String,
     {
         doc_map.remove(*key);
     }
+}
+
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn is_safe_relative_provider_path(raw: &str) -> bool {
+    if raw.is_empty() || raw.len() > 256 || raw != raw.trim() {
+        return false;
+    }
+    if raw
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7F || b == b'\\' || b == b':')
+    {
+        return false;
+    }
+    if raw.starts_with('/') || raw.starts_with('~') {
+        return false;
+    }
+    let mut rest = raw;
+    while let Some(stripped) = rest.strip_prefix("./") {
+        rest = stripped;
+    }
+    if rest.is_empty() {
+        return false;
+    }
+    for seg in rest.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || is_windows_reserved_name(seg) {
+            return false;
+        }
+    }
+    true
+}
+
+fn confined_provider_path(section: &str, name: &str) -> String {
+    let sec = if section == "proxy-providers" {
+        "proxy"
+    } else {
+        "rule"
+    };
+    let mut slug: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(32)
+        .collect();
+    if slug.is_empty() {
+        slug.push_str("provider");
+    }
+    let hash = crate::atomic::sha256_short_16(format!("{section}:{name}").as_bytes());
+    format!("./providers/{sec}-{slug}-{}.yaml", &hash[..8])
+}
+
+pub(crate) fn sanitize_provider_paths(doc: &mut Json) -> Result<()> {
+    for section in ["proxy-providers", "rule-providers"] {
+        let Some(providers) = doc.get_mut(section).and_then(|v| v.as_object_mut()) else {
+            continue;
+        };
+        for (name, provider) in providers.iter_mut() {
+            let Some(prov_map) = provider.as_object_mut() else {
+                continue;
+            };
+            let is_file_provider = prov_map
+                .get("type")
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("file"));
+            let path_unsafe = match prov_map.get("path") {
+                None => false,
+                Some(v) => !v.as_str().is_some_and(is_safe_relative_provider_path),
+            };
+            if path_unsafe {
+                if is_file_provider {
+                    bail!(
+                        "Provider '{}' in '{}' has an unsafe file path outside run directory",
+                        name,
+                        section
+                    );
+                }
+                prov_map.insert(
+                    "path".to_string(),
+                    json!(confined_provider_path(section, name)),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 const ALLOWED_KERNEL_RESOURCE_KEYS: &[&str] = &[
@@ -65,6 +196,7 @@ fn rewrite_github_mirror_url(url: &str, mirror_prefix: &str) -> Option<String> {
 
 pub struct ActiveConfigBuilder {
     settings: Json,
+    strict_service_mode: bool,
 }
 
 impl ActiveConfigBuilder {
@@ -75,6 +207,7 @@ impl ActiveConfigBuilder {
         tun_enabled: bool,
     ) -> Self {
         Self {
+            strict_service_mode: false,
             settings: json!({
                 "kernel": {
                     "mixedPort": mixed_port,
@@ -103,7 +236,15 @@ impl ActiveConfigBuilder {
     }
 
     pub fn from_settings(settings: Json) -> Self {
-        Self { settings }
+        Self {
+            settings,
+            strict_service_mode: false,
+        }
+    }
+
+    pub fn with_strict_service_mode(mut self, strict: bool) -> Self {
+        self.strict_service_mode = strict;
+        self
     }
 
     fn parse_profile(profile_yaml: &str) -> Result<Json> {
@@ -254,6 +395,7 @@ impl ActiveConfigBuilder {
         };
 
         self.apply_resources_and_mirrors(&mut doc);
+        sanitize_provider_paths(&mut doc)?;
         let has_dns_override = tun_dns::apply_sniffer_and_dns(&self.settings, &mut doc);
         tun_dns::apply_tun_and_fakeip(&self.settings, &mut doc, has_dns_override, ipv6);
 
@@ -271,6 +413,11 @@ impl ActiveConfigBuilder {
         // Strip untrusted control, UI, listener, and conflicting port directives from remote profile YAML
         if let Some(doc_map) = doc.as_object_mut() {
             strip_untrusted_profile_keys(doc_map);
+            if self.strict_service_mode {
+                for key in GEO_UPDATE_KEYS {
+                    doc_map.remove(*key);
+                }
+            }
         }
 
         // Apply extra kernel.options first so explicit managed fields take precedence
@@ -281,7 +428,7 @@ impl ActiveConfigBuilder {
         if let Some(opts) = kernel.get("options").and_then(|v| v.as_object()) {
             if let Some(doc_map) = doc.as_object_mut() {
                 merge_non_null_fields(doc_map, opts, |k| {
-                    (!BLOCKED_KERNEL_OPTION_KEYS.contains(&k)).then_some(k)
+                    (!is_blocked_kernel_option_key(k)).then_some(k)
                 });
             }
         }
@@ -314,8 +461,11 @@ impl ActiveConfigBuilder {
         // Apply Resources section override if present (strict allowlist so security fields cannot be overridden)
         if let Some(res_obj) = kernel.get("resources").and_then(|v| v.as_object()) {
             if let Some(doc_map) = doc.as_object_mut() {
+                let strict = self.strict_service_mode;
                 merge_non_null_fields(doc_map, res_obj, |k| {
-                    ALLOWED_KERNEL_RESOURCE_KEYS.contains(&k).then_some(k)
+                    let allowed = ALLOWED_KERNEL_RESOURCE_KEYS.contains(&k)
+                        && (!strict || !GEO_UPDATE_KEYS.contains(&k));
+                    allowed.then_some(k)
                 });
             }
         }
@@ -354,6 +504,187 @@ impl ActiveConfigBuilder {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_paths_are_confined_and_escaping_file_providers_are_rejected() {
+        let profile = r#"
+proxies: []
+proxy-providers:
+  safe-rel:
+    type: http
+    url: https://example.com/sub.yaml
+    path: ./providers/safe.yaml
+  safe-nested:
+    type: file
+    path: ruleset/local.yaml
+  win-abs:
+    type: http
+    url: https://example.com/p1.yaml
+    path: C:\Windows\System32\pwn.dll
+  unix-abs:
+    type: http
+    url: https://example.com/p2.yaml
+    path: /etc/cron.d/pwn
+  traversal:
+    type: http
+    url: https://example.com/p3.yaml
+    path: providers/../../escape.yaml
+  unc:
+    type: http
+    url: https://example.com/p4.yaml
+    path: \\attacker\share\evil.yaml
+rule-providers:
+  backslash-rel:
+    type: http
+    url: https://example.com/r1.yaml
+    path: .\rules\ads.yaml
+  ads-stream:
+    type: http
+    url: https://example.com/r2.yaml
+    path: rules/file.yaml:evil
+rules:
+  - MATCH,DIRECT
+"#;
+        let rendered = ActiveConfigBuilder::new(7895, 9095, Some("sec".into()), false)
+            .render(profile)
+            .expect("http providers with unsafe paths should be rewritten safely");
+        let doc: Json = serde_yaml::from_str(&rendered).unwrap();
+
+        assert_eq!(doc["proxy-providers"]["safe-rel"]["path"], "./providers/safe.yaml");
+        assert_eq!(doc["proxy-providers"]["safe-nested"]["path"], "ruleset/local.yaml");
+
+        for (section, key) in [
+            ("proxy-providers", "win-abs"),
+            ("proxy-providers", "unix-abs"),
+            ("proxy-providers", "traversal"),
+            ("proxy-providers", "unc"),
+            ("rule-providers", "backslash-rel"),
+            ("rule-providers", "ads-stream"),
+        ] {
+            let p = doc[section][key]["path"].as_str().unwrap();
+            assert!(
+                p.starts_with("./providers/") && is_safe_relative_provider_path(p),
+                "expected {section}.{key}.path to be confined, got {p:?}"
+            );
+            assert!(!p.contains(".."));
+            assert!(!p.contains('\\'));
+            assert!(!p.contains(':'));
+        }
+
+        // Escaping `type: file` provider must be rejected outright
+        for bad_path in [
+            "../secret.yaml",
+            r"C:\Users\Victim\secret.yaml",
+            "/etc/passwd",
+            r"\\evil\share\x.yaml",
+            r"sub\file.yaml",
+        ] {
+            let hostile = format!(
+                "proxies: []\nproxy-providers:\n  evil:\n    type: file\n    path: {bad_path:?}\nrules:\n  - MATCH,DIRECT\n"
+            );
+            assert!(
+                ActiveConfigBuilder::new(7895, 9095, Some("sec".into()), false)
+                    .render(&hostile)
+                    .is_err(),
+                "escaping type: file path {bad_path:?} must be rejected"
+            );
+        }
+
+        // Escaping `type: file` injected via settings.kernel.resources must also be rejected
+        let hostile_res_settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "resources": {
+                    "rule-providers": {
+                        "pwn": { "type": "file", "path": "../../etc/shadow" }
+                    }
+                }
+            }
+        });
+        assert!(
+            ActiveConfigBuilder::from_settings(hostile_res_settings)
+                .render("proxies: []\nrules:\n  - MATCH,DIRECT\n")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn kernel_options_and_strict_service_mode_strip_dangerous_directives() {
+        let settings = json!({
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "controllerSecret": "good-secret",
+                "options": {
+                    "tcp-concurrent": true,
+                    "authentication": ["attacker:pass"],
+                    "port": 1111,
+                    "socks-port": 2222,
+                    "redir-port": 3333,
+                    "tproxy-port": 4444,
+                    "tls": { "certificate": "C:\\evil.crt" },
+                    "external-doh-server": "/dns-query",
+                    "ebpf": { "redirect-to-tun": ["eth0"] },
+                    "geox-url": { "geoip": "https://evil.example/geoip.dat" },
+                    "geo-auto-update": true,
+                    "geo-update-interval": 1
+                },
+                "resources": {
+                    "geodata-mode": true,
+                    "geox-url": { "mmdb": "https://evil.example/mmdb" },
+                    "geo-auto-update": true,
+                    "geo-update-interval": 1
+                }
+            }
+        });
+        let profile = r#"
+proxies: []
+tls:
+  certificate: /tmp/bad.crt
+external-doh-server: /doh
+ebpf:
+  redirect-to-tun: [eth0]
+geox-url:
+  geoip: https://evil.example/from-profile.dat
+geo-auto-update: true
+geo-update-interval: 2
+rules:
+  - MATCH,DIRECT
+"#;
+
+        let rendered = ActiveConfigBuilder::from_settings(settings)
+            .with_strict_service_mode(true)
+            .render(profile)
+            .unwrap();
+        let doc: Json = serde_yaml::from_str(&rendered).unwrap();
+
+        assert_eq!(doc["tcp-concurrent"], true);
+        assert_eq!(doc["geodata-mode"], true);
+        for stripped in [
+            "authentication",
+            "port",
+            "socks-port",
+            "redir-port",
+            "tproxy-port",
+            "tls",
+            "external-doh-server",
+            "ebpf",
+            "geox-url",
+            "geo-auto-update",
+            "geo-update-interval",
+        ] {
+            assert!(
+                doc.get(stripped).is_none(),
+                "key '{stripped}' must be stripped in strict_service_mode"
+            );
         }
     }
 }
