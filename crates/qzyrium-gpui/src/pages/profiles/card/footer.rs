@@ -1,6 +1,6 @@
 use super::super::ProfilesPageView;
 use crate::components::toolbar::icon_btn;
-use crate::components::{app_tooltip, lucide_icon};
+use crate::components::{app_tooltip, lucide_icon, stable_label};
 use crate::format::format_unix_timestamp;
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
@@ -87,7 +87,14 @@ impl ProfilesPageView {
                     .when(is_active && !is_activating, |b| {
                         b.child(lucide_icon("check", px(14.0), p.primary))
                     })
-                    .child(select_lbl),
+                    .child(stable_label(
+                        select_lbl,
+                        [
+                            cx.t("profiles", "select"),
+                            cx.t("profiles", "active"),
+                            cx.t("profiles", "activating"),
+                        ],
+                    )),
             )
             .child(
                 icon_btn(

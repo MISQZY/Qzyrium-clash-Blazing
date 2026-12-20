@@ -70,7 +70,7 @@ impl ProfilesPageView {
                             } else {
                                 lucide_icon(
                                     if is_remote { "globe" } else { "file-code" },
-                                    px(26.0),
+                                    px(32.0),
                                     if is_remote { p.primary } else { p.warning },
                                 )
                                 .into_any_element()
