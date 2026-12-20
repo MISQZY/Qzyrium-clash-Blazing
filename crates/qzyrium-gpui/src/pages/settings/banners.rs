@@ -1,7 +1,7 @@
 use super::{SettingsPageView, persist_capture_settings};
 use crate::components::form::{setting_toggle_row, warning_callout};
 use crate::components::toolbar::toolbar_btn;
-use crate::components::{card_frame, info_tooltip_icon, lucide_icon, page_heading, page_spacing};
+use crate::components::{card_frame, lucide_icon, page_heading, page_spacing};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
@@ -55,7 +55,7 @@ impl SettingsPageView {
         &mut self,
         key: &'static str,
         title: String,
-        desc: String,
+        _desc: String,
         cx: &mut Context<Self>,
         content: impl FnOnce(&mut Self, &mut Context<Self>) -> E,
     ) -> Div {
@@ -97,19 +97,7 @@ impl SettingsPageView {
                                     .font_semibold()
                                     .text_color(p.foreground)
                                     .child(title),
-                            )
-                            .when(!desc.is_empty(), |row| {
-                                row.child(
-                                    info_tooltip_icon(
-                                        &p,
-                                        SharedString::from(format!("group-help-{key}")),
-                                        desc,
-                                    )
-                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                            }),
+                            ),
                     ),
             )
             .when(collapsible, |header| {

@@ -363,12 +363,7 @@ impl SettingsPageView {
                                                             .font_semibold()
                                                             .text_color(p.foreground)
                                                             .child(cx.t("networksettings", "networkSection")),
-                                                    )
-                                                    .child(info_tooltip_icon(
-                                                        &p,
-                                                        "net-section-help",
-                                                        cx.t("networksettings", "networkSectionDescription"),
-                                                    )),
+                                                    ),
                                             ),
                                     )
                                     .children(network_rows.into_iter().enumerate().map(|(idx, (key, label, status_desc, target_tab, icon, override_opt))| {
