@@ -3,7 +3,7 @@ use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
     dialog_footer, dialog_header, dialog_title_block,
 };
-use crate::components::form::{accent_chip, disclosure_toggle, field_block, mode_card};
+use crate::components::form::{checkbox_chip, disclosure_toggle, field_block, mode_card};
 use crate::components::modal_backdrop;
 use crate::components::toolbar::segmented_tabs;
 use crate::i18n::ActiveI18n;
@@ -161,7 +161,7 @@ impl ProfilesPageView {
                                         .flex_wrap()
                                         .items_center()
                                         .gap(px(8.0))
-                                        .child(accent_chip(
+                                        .child(checkbox_chip(
                                             &p,
                                             "add-hwid-toggle",
                                             cx.t("profiles", "sendHwid"),
@@ -171,7 +171,7 @@ impl ProfilesPageView {
                                                 cx.notify();
                                             }),
                                         ))
-                                        .child(accent_chip(
+                                        .child(checkbox_chip(
                                             &p,
                                             "add-proxy-toggle",
                                             cx.t("profiles", "updateViaProxy"),

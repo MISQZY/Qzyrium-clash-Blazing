@@ -3,7 +3,9 @@ use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
     dialog_footer, dialog_header, dialog_title_block,
 };
-use crate::components::form::{accent_chip, disclosure_toggle, field_block, parse_u64_field};
+use crate::components::form::{
+    accent_chip, checkbox_chip, disclosure_toggle, field_block, parse_u64_field,
+};
 use crate::components::modal_backdrop;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
@@ -135,7 +137,7 @@ impl ProfilesPageView {
                                     .items_center()
                                     .justify_between()
                                     .gap(px(8.0))
-                                    .child(accent_chip(
+                                    .child(checkbox_chip(
                                         &p,
                                         "info-auto-upd",
                                         cx.t("profiles", "autoUpdate"),
@@ -206,7 +208,7 @@ impl ProfilesPageView {
                                     .flex_wrap()
                                     .gap(px(8.0))
                                     .when(is_remote, |row| {
-                                        row.child(accent_chip(
+                                        row.child(checkbox_chip(
                                             &p,
                                             "info-hwid",
                                             cx.t("profiles", "sendHwid"),
@@ -216,7 +218,7 @@ impl ProfilesPageView {
                                                 cx.notify();
                                             }),
                                         ))
-                                        .child(accent_chip(
+                                        .child(checkbox_chip(
                                             &p,
                                             "info-via-proxy",
                                             cx.t("profiles", "updateViaProxy"),
@@ -228,7 +230,7 @@ impl ProfilesPageView {
                                             }),
                                         ))
                                     })
-                                    .child(accent_chip(
+                                    .child(checkbox_chip(
                                         &p,
                                         "info-hide-proto",
                                         cx.t("profiles", "protocolsHidden"),

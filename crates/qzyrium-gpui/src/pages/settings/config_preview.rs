@@ -6,7 +6,7 @@ use crate::components::diff_viewer::{
     DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
     render_yaml_lines_pane,
 };
-use crate::components::form::switch_toggle;
+use crate::components::form::checkbox_toggle;
 use crate::components::toolbar::toolbar_btn;
 use crate::components::{copy_with_toast, flag_text, modal_backdrop};
 use crate::i18n::ActiveI18n;
@@ -138,7 +138,7 @@ impl SettingsPageView {
                             .items_center()
                             .gap_x(px(14.0))
                             .gap_y(px(6.0))
-                            .child(switch_toggle(
+                            .child(checkbox_toggle(
                                 &p,
                                 "cp-diff",
                                 show_diff,
@@ -151,7 +151,7 @@ impl SettingsPageView {
                                 },
                             ))
                             .when(show_diff, |bar| {
-                                bar.child(switch_toggle(
+                                bar.child(checkbox_toggle(
                                     &p,
                                     "cp-sbs",
                                     side_by_side,

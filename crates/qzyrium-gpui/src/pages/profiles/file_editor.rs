@@ -6,7 +6,7 @@ use crate::components::dialog::{
 use crate::components::diff_viewer::{
     DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
 };
-use crate::components::form::switch_toggle;
+use crate::components::form::checkbox_toggle;
 use crate::components::{lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
@@ -212,7 +212,7 @@ impl ProfilesPageView {
                             .items_center()
                             .gap_x(px(14.0))
                             .gap_y(px(6.0))
-                            .child(switch_toggle(
+                            .child(checkbox_toggle(
                                 &p,
                                 "file-ed-show-diff",
                                 show_diff,
@@ -226,7 +226,7 @@ impl ProfilesPageView {
                                 },
                             ))
                             .when(show_diff, |bar| {
-                                bar.child(switch_toggle(
+                                bar.child(checkbox_toggle(
                                     &p,
                                     "file-ed-sbs",
                                     side_by_side,

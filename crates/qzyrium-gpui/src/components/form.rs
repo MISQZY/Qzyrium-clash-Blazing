@@ -1,6 +1,9 @@
 //! Shared form and control factories used across GPUI settings and page views.
 
-use crate::components::{info_tooltip_icon, lucide_icon, render_emoji_text, render_switch_visual};
+use crate::components::{
+    info_tooltip_icon, lucide_icon, render_checkbox_visual, render_checkbox_visual_sized,
+    render_emoji_text, render_switch_visual,
+};
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ToastKind};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
@@ -65,8 +68,8 @@ pub fn setting_row<E: IntoElement>(
         .child(div().max_w_full().min_w(px(0.)).child(control))
 }
 
-/// Compact labeled switch toggle matching Electron's `FileEditorComparisonControls` (`Switch + label`).
-pub fn switch_toggle(
+/// Compact labeled checkbox matching dialog and comparison-bar options (`Checkbox + label`).
+pub fn checkbox_toggle(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
     checked: bool,
@@ -80,9 +83,9 @@ pub fn switch_toggle(
         .flex()
         .items_center()
         .gap(px(8.0))
-        .py(px(4.0))
-        .px(px(6.0))
-        .rounded(px(7.0))
+        .py(px(3.0))
+        .pr(px(4.0))
+        .rounded(px(6.0))
         .whitespace_nowrap()
         .cursor_pointer()
         .text_xs()
@@ -94,7 +97,107 @@ pub fn switch_toggle(
         .when(checked, |el| el.font_medium())
         .hover(move |st| st.text_color(fg_hover))
         .on_click(move |_, _, cx| on_click(cx))
-        .child(render_switch_visual(checked, p))
+        .child(render_checkbox_visual(checked, p))
+        .child(label.into())
+}
+
+/// Bordered checkbox chip for independent boolean options and multi-select toggles.
+pub fn checkbox_chip(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    checked: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let hover_checked_bg = p.primary.opacity(0.18);
+    let hover_unchecked_bg = p.muted;
+    let hover_fg = p.foreground;
+    div()
+        .id(id)
+        .px(px(10.0))
+        .py(px(6.0))
+        .rounded(px(7.0))
+        .bg(if checked {
+            p.primary.opacity(0.12)
+        } else {
+            p.background.opacity(0.65)
+        })
+        .border_1()
+        .border_color(if checked {
+            p.primary.opacity(0.55)
+        } else {
+            p.border
+        })
+        .flex()
+        .items_center()
+        .gap(px(7.0))
+        .whitespace_nowrap()
+        .text_xs()
+        .when(checked, |el| el.font_medium())
+        .text_color(if checked {
+            p.foreground
+        } else {
+            p.muted_foreground
+        })
+        .cursor_pointer()
+        .when(checked, |el| {
+            el.hover(move |st| st.bg(hover_checked_bg))
+        })
+        .when(!checked, |el| {
+            el.hover(move |st| st.bg(hover_unchecked_bg).text_color(hover_fg))
+        })
+        .on_click(on_click)
+        .child(render_checkbox_visual(checked, p))
+        .child(label.into())
+}
+
+/// Compact bordered checkbox chip (`14px` box, `11px` label) for dense rule-editor flags.
+pub fn compact_checkbox_chip(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    checked: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let hover_checked_bg = p.primary.opacity(0.18);
+    let hover_unchecked_bg = p.muted;
+    let hover_fg = p.foreground;
+    div()
+        .id(id)
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .bg(if checked {
+            p.primary.opacity(0.12)
+        } else {
+            p.background.opacity(0.65)
+        })
+        .border_1()
+        .border_color(if checked {
+            p.primary.opacity(0.55)
+        } else {
+            p.border
+        })
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .whitespace_nowrap()
+        .text_size(px(11.0))
+        .when(checked, |el| el.font_medium())
+        .text_color(if checked {
+            p.foreground
+        } else {
+            p.muted_foreground
+        })
+        .cursor_pointer()
+        .when(checked, |el| {
+            el.hover(move |st| st.bg(hover_checked_bg))
+        })
+        .when(!checked, |el| {
+            el.hover(move |st| st.bg(hover_unchecked_bg).text_color(hover_fg))
+        })
+        .on_click(on_click)
+        .child(render_checkbox_visual_sized(checked, 14.0, p))
         .child(label.into())
 }
 

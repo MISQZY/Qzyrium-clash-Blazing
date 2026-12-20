@@ -6,7 +6,7 @@ use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value}
 use crate::components::form::{SelectConfig, mode_card, plain_select};
 use crate::components::process_icon::process_icon;
 use crate::components::toolbar::{
-    search_toolbar, segmented_tabs, toolbar_btn, toolbar_switch_pill,
+    search_toolbar, segmented_tabs, toolbar_btn, toolbar_checkbox_pill,
 };
 use crate::components::{
     app_tooltip, card_frame, empty_state, lucide_icon, page_heading, tour_target_probe,
@@ -276,7 +276,7 @@ impl ConnectionsPageView {
                             },
                         )),
                 )
-                .child(toolbar_switch_pill(
+                .child(toolbar_checkbox_pill(
                     &p,
                     "conn-pause-btn",
                     paused,

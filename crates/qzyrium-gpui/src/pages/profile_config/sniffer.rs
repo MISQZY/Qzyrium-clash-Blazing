@@ -2,7 +2,7 @@
 
 use super::{ProfileConfigPageView, insert_non_empty_list};
 use crate::components::form::{
-    accent_chip, join_json_string_list, multiline_field, parse_string_list,
+    checkbox_chip, join_json_string_list, multiline_field, parse_string_list,
 };
 use crate::components::card_frame;
 use crate::i18n::ActiveI18n;
@@ -87,6 +87,7 @@ impl ProfileConfigPageView {
     ) -> Stateful<Div> {
         col.child(
             card_frame(p)
+                .w_full()
                 .p(px(16.0))
                 .gap(px(12.0))
                 .child(
@@ -94,7 +95,7 @@ impl ProfileConfigPageView {
                         .flex()
                         .flex_wrap()
                         .gap(px(8.0))
-                        .child(accent_chip(
+                        .child(checkbox_chip(
                             p,
                             "sn-en",
                             cx.t("profileconfig", "snifferEnable"),
@@ -104,7 +105,7 @@ impl ProfileConfigPageView {
                                 cx.notify();
                             }),
                         ))
-                        .child(accent_chip(
+                        .child(checkbox_chip(
                             p,
                             "sn-pure",
                             cx.t("profileconfig", "snifferParsePureIp"),
@@ -114,7 +115,7 @@ impl ProfileConfigPageView {
                                 cx.notify();
                             }),
                         ))
-                        .child(accent_chip(
+                        .child(checkbox_chip(
                             p,
                             "sn-od",
                             cx.t("profileconfig", "snifferOverrideDestination"),
@@ -124,7 +125,7 @@ impl ProfileConfigPageView {
                                 cx.notify();
                             }),
                         ))
-                        .child(accent_chip(
+                        .child(checkbox_chip(
                             p,
                             "sn-fdm",
                             cx.t("profileconfig", "snifferForceDnsMapping"),

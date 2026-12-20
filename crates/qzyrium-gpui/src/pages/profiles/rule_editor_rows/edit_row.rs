@@ -1,5 +1,5 @@
 use super::RuleRowContext;
-use crate::components::form::{SelectConfig, accent_chip, emoji_select, plain_select};
+use crate::components::form::{SelectConfig, compact_checkbox_chip, emoji_select, plain_select};
 use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, prelude::FluentBuilder as _, px,
@@ -141,7 +141,7 @@ pub(super) fn render_inline_edit_row(
                                 .gap(px(6.0))
                                 .when(show_nr, |bar| {
                                     bar.child(
-                                        accent_chip(
+                                        compact_checkbox_chip(
                                             p_c,
                                             ("re-ed-nr", orig_idx),
                                             ctx.no_resolve_lbl.clone(),
@@ -154,17 +154,12 @@ pub(super) fn render_inline_edit_row(
                                                 });
                                             },
                                         )
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded(px(5.0))
-                                        .text_size(px(10.5))
-                                        .font_normal()
                                         .when(!ctx.edit_no_resolve, |el| el.bg(p_c.card)),
                                     )
                                 })
                                 .when(show_src, |bar| {
                                     bar.child(
-                                        accent_chip(
+                                        compact_checkbox_chip(
                                             p_c,
                                             ("re-ed-src", orig_idx),
                                             ctx.src_lbl.clone(),
@@ -176,11 +171,6 @@ pub(super) fn render_inline_edit_row(
                                                 });
                                             },
                                         )
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded(px(5.0))
-                                        .text_size(px(10.5))
-                                        .font_normal()
                                         .when(!ctx.edit_src, |el| el.bg(p_c.card)),
                                     )
                                 }),

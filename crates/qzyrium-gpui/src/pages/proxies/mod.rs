@@ -9,7 +9,7 @@ mod service_check_dialog;
 
 pub use providers_dialog::render_providers_dialog;
 
-use crate::components::toolbar::{icon_btn, search_toolbar, toolbar_btn, toolbar_switch_pill};
+use crate::components::toolbar::{icon_btn, search_toolbar, toolbar_btn, toolbar_checkbox_pill};
 use crate::components::{
     app_tooltip, card_frame, cubic_bezier, empty_state, lucide_icon, page_heading, page_spacing,
     pulse_alpha, reduced_motion, tour_target_probe,
@@ -498,7 +498,7 @@ impl ProxiesPageView {
                         });
                     }),
                 )
-                .child(toolbar_switch_pill(
+                .child(toolbar_checkbox_pill(
                     p,
                     "proxies-avail-toggle",
                     only_available,

@@ -8,7 +8,7 @@
 //! - Bracketless centered level column + semantic connection log syntax highlighting
 
 use crate::components::form::{SelectConfig, mode_card, plain_select};
-use crate::components::toolbar::{icon_btn, search_toolbar, segmented_tabs, toolbar_switch_pill};
+use crate::components::toolbar::{icon_btn, search_toolbar, segmented_tabs, toolbar_checkbox_pill};
 use crate::components::{
     app_tooltip, card_frame, copy_with_toast, empty_state, page_heading, page_spacing,
 };
@@ -294,7 +294,7 @@ impl Render for LogsPageView {
                             });
                         },
                     ))
-                    .child(toolbar_switch_pill(
+                    .child(toolbar_checkbox_pill(
                         &p,
                         "logs-autoscroll-toggle",
                         auto_scroll,

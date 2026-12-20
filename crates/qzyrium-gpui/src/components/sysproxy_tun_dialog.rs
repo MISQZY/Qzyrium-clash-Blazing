@@ -3,7 +3,7 @@
 use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
 };
-use crate::components::form::switch_toggle;
+use crate::components::form::checkbox_toggle;
 use crate::components::{lucide_icon, modal_backdrop};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -113,7 +113,7 @@ pub fn render_sysproxy_tun_warning_dialog(
     modal_backdrop(
         "sysproxy-tun-warning-backdrop",
         closing_dialog,
-        dialog_card(&p, px(480.0), 14.0, px(22.0), px(14.0))
+        dialog_card(&p, px(560.0), 14.0, px(22.0), px(14.0))
             .id("sysproxy-tun-warning-modal")
             .child(dialog_header(
                 div()
@@ -140,7 +140,7 @@ pub fn render_sysproxy_tun_warning_dialog(
                     .child(body),
             )
             .child(
-                div().flex().items_center().pt(px(2.0)).child(switch_toggle(
+                div().flex().items_center().pt(px(2.0)).child(checkbox_toggle(
                     &p,
                     "sysproxy-tun-dont-show",
                     dont_show,
@@ -153,7 +153,7 @@ pub fn render_sysproxy_tun_warning_dialog(
                     },
                 )),
             )
-            .child(dialog_footer(None, footer_buttons)),
+            .child(dialog_footer(None, footer_buttons).pt(px(4.0))),
     )
     .into_any_element()
 }

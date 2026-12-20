@@ -5,7 +5,7 @@ use crate::components::dialog::{
 use crate::components::diff_viewer::{
     DiffPaneIds, diff_pane_frame, render_diff_pane, render_sbs_column_headers,
 };
-use crate::components::form::switch_toggle;
+use crate::components::form::checkbox_toggle;
 use crate::components::toolbar::toolbar_btn;
 use crate::components::{copy_with_toast, modal_backdrop};
 use crate::i18n::ActiveI18n;
@@ -86,7 +86,7 @@ impl ProfilesPageView {
             .child(
                 dialog_footer(
                     Some(
-                        switch_toggle(
+                        checkbox_toggle(
                             &p,
                             "diff-sbs",
                             side_by_side,

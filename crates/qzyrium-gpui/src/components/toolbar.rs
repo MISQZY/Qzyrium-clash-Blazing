@@ -1,6 +1,6 @@
-//! Shared toolbar button, search bar, switch pill, and segmented tab chrome factories.
+//! Shared toolbar button, search bar, checkbox pill, and segmented tab chrome factories.
 
-use crate::components::{lucide_icon, render_switch_visual};
+use crate::components::{lucide_icon, render_checkbox_visual};
 use crate::theme::QzyriumPalette;
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement,
@@ -93,21 +93,30 @@ pub fn icon_btn(
         .child(lucide_icon(icon, px(14.0), p.muted_foreground))
 }
 
-/// 32px bordered toolbar pill pairing an animated switch with a text label.
-pub fn toolbar_switch_pill(
+/// 32px bordered toolbar pill pairing an animated checkbox with a text label.
+pub fn toolbar_checkbox_pill(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
     checked: bool,
     label: impl Into<String>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let hover_bg = p.muted;
+    let hover_bg = if checked {
+        crate::theme::mix_hsla(p.primary, 0.14, p.card)
+    } else {
+        p.muted
+    };
+    let hover_fg = p.foreground;
     div()
         .id(id)
         .h(px(32.0))
         .px(px(10.0))
         .rounded(px(8.0))
-        .bg(p.card.opacity(0.90))
+        .bg(if checked {
+            crate::theme::mix_hsla(p.primary, 0.08, p.card)
+        } else {
+            p.card.opacity(0.90)
+        })
         .border_1()
         .border_color(if checked {
             p.primary.opacity(0.55)
@@ -116,13 +125,13 @@ pub fn toolbar_switch_pill(
         })
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(7.0))
         .flex_shrink_0()
         .whitespace_nowrap()
         .cursor_pointer()
-        .hover(move |st| st.bg(hover_bg))
+        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
         .on_click(on_click)
-        .child(render_switch_visual(checked, p))
+        .child(render_checkbox_visual(checked, p))
         .child(
             div()
                 .text_size(px(11.0))

@@ -332,6 +332,82 @@ impl RenderOnce for SwitchVisual {
     }
 }
 
+/// Theme-matched animated checkbox (`16×16px` rounded square with Lucide `check` glyph).
+pub fn render_checkbox_visual(checked: bool, p: &QzyriumPalette) -> impl IntoElement {
+    render_checkbox_visual_sized(checked, 16.0, p)
+}
+
+/// Theme-matched animated checkbox with configurable square edge length in pixels.
+pub fn render_checkbox_visual_sized(
+    checked: bool,
+    box_px: f32,
+    p: &QzyriumPalette,
+) -> impl IntoElement {
+    CheckboxVisual {
+        checked,
+        box_px,
+        bg: [crate::theme::mix_hsla(p.muted, 0.50, p.card), p.primary],
+        border: [
+            crate::theme::mix_hsla(p.foreground, 0.26, p.border),
+            p.primary,
+        ],
+        check: p.primary_foreground,
+    }
+}
+
+#[derive(IntoElement)]
+struct CheckboxVisual {
+    checked: bool,
+    box_px: f32,
+    bg: [Hsla; 2],
+    border: [Hsla; 2],
+    check: Hsla,
+}
+
+impl RenderOnce for CheckboxVisual {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let target = if self.checked { 1.0 } else { 0.0 };
+        let now = Instant::now();
+        let state = window.use_keyed_state("checkbox-motion", cx, |_, _| (target, target, now));
+        let (from, to, start) = *state.read(cx);
+        let t = (now.duration_since(start).as_secs_f32() / 0.14).min(1.);
+        let progress = if reduced_motion() {
+            target
+        } else {
+            from + (to - from) * cubic_bezier(t, 0.4, 0., 0.2, 1.)
+        };
+        if to != target {
+            state.update(cx, |v, _| *v = (progress, target, now));
+        }
+        if progress != target {
+            window.request_animation_frame();
+        }
+        let radius = if self.box_px <= 14.5 { 4.0 } else { 4.5 };
+        let icon_px = (self.box_px * 0.72).round();
+        div()
+            .size(px(self.box_px))
+            .rounded(px(radius))
+            .flex_shrink_0()
+            .border_1()
+            .border_color(crate::theme::mix_hsla(
+                self.border[1],
+                progress,
+                self.border[0],
+            ))
+            .bg(crate::theme::mix_hsla(self.bg[1], progress, self.bg[0]))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(progress > 0.05, |el| {
+                el.child(lucide_icon(
+                    "check",
+                    px(icon_px),
+                    self.check.opacity(progress),
+                ))
+            })
+    }
+}
+
 /// Paint subtle top-right & bottom-left emerald ambient radial glows matching
 /// Electron `.app-main::before` / `.app-main::after` (`--glow-secondary`).
 /// Uses GPUI's native hardware Gaussian `paint_shadows` inside `paint_layer`

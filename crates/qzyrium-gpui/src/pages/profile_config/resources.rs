@@ -1,7 +1,7 @@
 //! Resources & GeoData section loading, patch serialization, and rendering for ProfileConfigPageView.
 
 use super::ProfileConfigPageView;
-use crate::components::form::{accent_chip, parse_u64_field, pill_choice_row, setting_input_row};
+use crate::components::form::{checkbox_chip, parse_u64_field, pill_choice_row, setting_input_row};
 use crate::components::{lucide_icon, surface_card};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
@@ -142,12 +142,13 @@ impl ProfileConfigPageView {
         col.when(self.res_override, |c| {
             c.child(
                 surface_card(p, 16.0, 12.0)
+                    .w_full()
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap(px(8.0))
-                            .child(accent_chip(
+                            .child(checkbox_chip(
                                 p,
                                 "res-gmode",
                                 cx.t("profileconfig", "resGeodataMode"),
@@ -157,7 +158,7 @@ impl ProfileConfigPageView {
                                     cx.notify();
                                 }),
                             ))
-                            .child(accent_chip(
+                            .child(checkbox_chip(
                                 p,
                                 "res-auto",
                                 cx.t("profileconfig", "resGeoAutoUpdate"),
@@ -167,7 +168,7 @@ impl ProfileConfigPageView {
                                     cx.notify();
                                 }),
                             ))
-                            .child(accent_chip(
+                            .child(checkbox_chip(
                                 p,
                                 "res-store-sel",
                                 cx.t("profileconfig", "resStoreSelected"),
@@ -177,7 +178,7 @@ impl ProfileConfigPageView {
                                     cx.notify();
                                 }),
                             ))
-                            .child(accent_chip(
+                            .child(checkbox_chip(
                                 p,
                                 "res-store-fip",
                                 cx.t("profileconfig", "resStoreFakeIp"),
@@ -240,6 +241,7 @@ impl ProfileConfigPageView {
         // Manual GeoIP / GeoSite database update card
         .child(
             surface_card(p, 16.0, 12.0)
+                .w_full()
                 .flex_row()
                 .flex_wrap()
                 .items_center()

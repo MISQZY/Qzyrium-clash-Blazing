@@ -2,10 +2,10 @@
 
 use super::{ProfileConfigPageView, insert_non_empty_list};
 use crate::components::form::{
-    accent_chip, join_json_string_list, multiline_field, parse_optional_u64_field,
+    checkbox_chip, join_json_string_list, multiline_field, parse_optional_u64_field,
     parse_string_list, pill_choice_row, setting_input_row,
 };
-use crate::components::{render_switch_visual, surface_card};
+use crate::components::{render_checkbox_visual, render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
 use crate::theme::QzyriumPalette;
 use gpui::{
@@ -242,6 +242,7 @@ impl ProfileConfigPageView {
         ];
 
         surface_card(&p, 16.0, 10.0)
+            .w_full()
             .bg(p.card.opacity(0.88))
             .border_color(p.border.opacity(0.7))
             .child(
@@ -277,13 +278,27 @@ impl ProfileConfigPageView {
                             .px(px(10.0))
                             .py(px(6.0))
                             .rounded(px(8.0))
-                            .bg(p.background.opacity(0.6))
+                            .bg(if selected {
+                                p.primary.opacity(0.12)
+                            } else {
+                                p.background.opacity(0.6)
+                            })
                             .border_1()
-                            .border_color(p.border.opacity(0.7))
+                            .border_color(if selected {
+                                p.primary.opacity(0.55)
+                            } else {
+                                p.border.opacity(0.7)
+                            })
                             .text_xs()
                             .text_color(p.foreground)
                             .cursor_pointer()
-                            .hover(move |st| st.border_color(p_h.border))
+                            .hover(move |st| {
+                                st.border_color(if selected {
+                                    p_h.primary.opacity(0.75)
+                                } else {
+                                    p_h.border
+                                })
+                            })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.dns_override = true;
                                 this.dns_enable = true;
@@ -309,7 +324,7 @@ impl ProfileConfigPageView {
                                 });
                                 cx.notify();
                             }))
-                            .child(render_switch_visual(selected, &p))
+                            .child(render_checkbox_visual(selected, &p))
                             .font_medium()
                             .child(*name)
                     })),
@@ -321,6 +336,7 @@ impl ProfileConfigPageView {
         let res_dns = self.resilient_dns;
 
         surface_card(&p, 16.0, 10.0)
+            .w_full()
             .bg(p.card.opacity(0.88))
             .border_color(p.border.opacity(0.7))
             .child(
@@ -403,12 +419,13 @@ impl ProfileConfigPageView {
         let view_ca = cx.entity().clone();
 
         surface_card(&p, 16.0, 12.0)
+            .w_full()
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(8.0))
-                    .child(accent_chip(
+                    .child(checkbox_chip(
                         &p,
                         "dns-en",
                         cx.t("profileconfig", "dnsEnable"),
@@ -418,7 +435,7 @@ impl ProfileConfigPageView {
                             cx.notify();
                         }),
                     ))
-                    .child(accent_chip(
+                    .child(checkbox_chip(
                         &p,
                         "dns-v6",
                         cx.t("profileconfig", "dnsIpv6"),
@@ -428,7 +445,7 @@ impl ProfileConfigPageView {
                             cx.notify();
                         }),
                     ))
-                    .child(accent_chip(
+                    .child(checkbox_chip(
                         &p,
                         "dns-h3",
                         cx.t("profileconfig", "dnsPreferH3"),
@@ -438,7 +455,7 @@ impl ProfileConfigPageView {
                             cx.notify();
                         }),
                     ))
-                    .child(accent_chip(
+                    .child(checkbox_chip(
                         &p,
                         "dns-hosts",
                         cx.t("profileconfig", "dnsUseHosts"),
@@ -448,7 +465,7 @@ impl ProfileConfigPageView {
                             cx.notify();
                         }),
                     ))
-                    .child(accent_chip(
+                    .child(checkbox_chip(
                         &p,
                         "dns-syshosts",
                         cx.t("profileconfig", "dnsUseSystemHosts"),
@@ -458,7 +475,7 @@ impl ProfileConfigPageView {
                             cx.notify();
                         }),
                     ))
-                    .child(accent_chip(
+                    .child(checkbox_chip(
                         &p,
                         "dns-rules",
                         cx.t("profileconfig", "dnsRespectRules"),
