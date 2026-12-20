@@ -130,7 +130,7 @@ jobs:
             platform: windows
           - os: ubuntu-24.04
             platform: linux
-          - os: macos-14
+          - os: macos-latest
             platform: darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
