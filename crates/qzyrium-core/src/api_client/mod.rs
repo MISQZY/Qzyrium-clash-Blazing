@@ -2,6 +2,7 @@ mod wire;
 
 use crate::models::{ConnectionItem, ConnectionsSnapshot, ProxyGroup, ProxyNode, RuleItem};
 use crate::net::{build_client, HttpClientOpts};
+use crate::settings::{DEFAULT_CONTROLLER_PORT, DEFAULT_DELAY_TEST_URL};
 use anyhow::Result;
 use reqwest::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -74,14 +75,14 @@ impl MihomoApiClient {
         self.endpoint
             .read()
             .map(|e| e.base_url.clone())
-            .unwrap_or_else(|_| "http://127.0.0.1:9095".to_string())
+            .unwrap_or_else(|_| format!("http://127.0.0.1:{}", DEFAULT_CONTROLLER_PORT))
     }
 
     pub fn ws_url(&self) -> String {
         self.endpoint
             .read()
             .map(|e| e.ws_url.clone())
-            .unwrap_or_else(|_| "ws://127.0.0.1:9095".to_string())
+            .unwrap_or_else(|_| format!("ws://127.0.0.1:{}", DEFAULT_CONTROLLER_PORT))
     }
 
     pub fn secret(&self) -> Option<String> {
@@ -248,7 +249,7 @@ impl MihomoApiClient {
         timeout: Option<u64>,
     ) -> Result<u32> {
         let encoded_name = Self::encode_path_segment(name)?;
-        let test_url = url.unwrap_or("https://www.gstatic.com/generate_204");
+        let test_url = url.unwrap_or(DEFAULT_DELAY_TEST_URL);
         let timeout_ms = timeout.unwrap_or(5000);
         let endpoint = format!(
             "{}/proxies/{}/delay?url={}&timeout={}",

@@ -10,6 +10,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+pub const DEFAULT_GEO_COUNTRY_URL: &str =
+    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb";
+pub const DEFAULT_GEO_GEOIP_URL: &str =
+    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat";
+pub const DEFAULT_GEO_GEOSITE_URL: &str =
+    "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat";
+
 const MAX_GEO_FILE_BYTES: usize = 80 * 1024 * 1024;
 const MIN_GEO_FILE_BYTES: usize = 16 * 1024;
 

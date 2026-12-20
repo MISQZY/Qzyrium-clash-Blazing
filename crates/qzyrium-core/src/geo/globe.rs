@@ -1,5 +1,6 @@
 use super::countries::{guess_country_from_name, lookup_country_center};
 use super::mmdb::LocalGeoIp;
+use super::DEFAULT_GEOIP_LOOKUP_URL;
 use crate::models::{
     ConnectionItem, GlobeLocations, GlobePoint, GlobeRoute, ProxyGroup, ProxyNode,
 };
@@ -55,7 +56,7 @@ pub async fn fetch_direct_origin() -> Option<GlobePoint> {
         })
         .as_ref()?;
 
-    if let Some(val) = fetch_json_capped(client, "https://ipwho.is/").await {
+    if let Some(val) = fetch_json_capped(client, DEFAULT_GEOIP_LOOKUP_URL).await {
         if val["success"].as_bool().unwrap_or(false) {
             if let Some(pt) = parse_origin_point(&val, "country") {
                 return Some(pt);

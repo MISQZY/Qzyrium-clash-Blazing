@@ -34,7 +34,10 @@ pub use converter::{
 };
 pub use models::*;
 pub use profile_manager::{ProfileFetchOptions, ProfileManager};
-pub use settings::SettingService;
+pub use settings::{
+    SettingService, DEFAULT_CONTROLLER_PORT, DEFAULT_DELAY_TEST_URL, DEFAULT_MIXED_PORT,
+    DEFAULT_SUBSCRIPTION_USER_AGENT, DEFAULT_SYSPROXY_BYPASS,
+};
 pub use themes::{CustomLocalizationStore, CustomThemePack, ThemeStore};
 pub use traits::{SysProxyDriver, VpnTunnelDriver};
 pub use updater::AppReleaseTarget;

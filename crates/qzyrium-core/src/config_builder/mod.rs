@@ -6,6 +6,7 @@ pub use yaml_json::parse_yaml_to_json;
 
 use crate::models::{CustomRuleItem, EffectiveCoreSummary};
 use crate::rule_editor::resolve_effective_rules_with_ids;
+use crate::settings::{DEFAULT_CONTROLLER_PORT, DEFAULT_MIXED_PORT};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value as Json};
 use yaml_json::merge_non_null_fields;
@@ -275,7 +276,7 @@ impl ActiveConfigBuilder {
             .as_u64()
             .and_then(|p| u16::try_from(p).ok())
             .filter(|&p| p > 0)
-            .unwrap_or(7895);
+            .unwrap_or(DEFAULT_MIXED_PORT);
 
         let (mixed_port, mixed_port_source) = if inherit_mixed {
             if let Some(p) = profile_mixed.filter(|&p| p > 0) {
@@ -307,7 +308,7 @@ impl ActiveConfigBuilder {
                 .as_u64()
                 .and_then(|p| u16::try_from(p).ok())
                 .filter(|&p| p > 0)
-                .unwrap_or(9095),
+                .unwrap_or(DEFAULT_CONTROLLER_PORT),
             log_level,
             log_level_source,
             mode: kernel["mode"].as_str().unwrap_or("rule").to_string(),

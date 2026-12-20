@@ -1,5 +1,6 @@
 use super::{decode_base64, decode_url, json_str, parse_proxy_uri};
 use crate::models::{QuotaHealth, SubscriptionHealth, SubscriptionUserinfo, BUILTIN_OUTBOUNDS};
+use crate::settings::DEFAULT_DELAY_TEST_URL;
 use anyhow::{bail, Result};
 use hmac::{Hmac, Mac};
 use reqwest::header::HeaderMap;
@@ -136,7 +137,7 @@ pub fn convert_subscription(content: &str) -> Result<String> {
         "proxies": nodes,
         "proxy-groups": [
             {"name": select, "type": "select", "proxies": options},
-            {"name": auto, "type": "url-test", "url": "https://www.gstatic.com/generate_204", "interval": 300, "tolerance": 50, "proxies": names}
+            {"name": auto, "type": "url-test", "url": DEFAULT_DELAY_TEST_URL, "interval": 300, "tolerance": 50, "proxies": names}
         ],
         "rules": [format!("MATCH,{}", select)]
     }))?)

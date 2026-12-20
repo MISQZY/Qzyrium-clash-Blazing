@@ -13,6 +13,9 @@ use std::path::Path;
 /// Canonical GeoIP / GeoSite database filenames used by Mihomo.
 pub const GEO_FILES: &[&str] = &["country.mmdb", "geoip.dat", "geosite.dat"];
 
+/// Default public GeoIP lookup endpoint for origin and proxy exit IP checks.
+pub const DEFAULT_GEOIP_LOOKUP_URL: &str = "https://ipwho.is/";
+
 /// Atomically copy a geo database file from `src` to `dst` if `dst` is missing, empty, or older
 /// than `src`. Preserves `src`'s mtime on `dst` so repeated calls are idempotent and user-updated
 /// newer geo databases are never clobbered by older bundled copies. Returns `Ok(true)` if a copy

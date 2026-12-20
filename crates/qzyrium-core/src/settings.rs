@@ -5,8 +5,34 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+pub const DEFAULT_MIXED_PORT: u16 = 7895;
+pub const DEFAULT_CONTROLLER_PORT: u16 = 9095;
+pub const DEFAULT_DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 pub const DEFAULT_SUBSCRIPTION_USER_AGENT: &str = "clash.meta/qzyrium";
 pub const DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS: u64 = 60;
+pub const DEFAULT_SYSPROXY_BYPASS: &[&str] = &[
+    "localhost",
+    "127.*",
+    "10.*",
+    "172.16.*",
+    "172.17.*",
+    "172.18.*",
+    "172.19.*",
+    "172.20.*",
+    "172.21.*",
+    "172.22.*",
+    "172.23.*",
+    "172.24.*",
+    "172.25.*",
+    "172.26.*",
+    "172.27.*",
+    "172.28.*",
+    "172.29.*",
+    "172.30.*",
+    "172.31.*",
+    "192.168.*",
+    "<local>",
+];
 const LEGACY_STATIC_CONTROLLER_SECRET: &str = "qzyrium_secret_token";
 
 pub fn generate_controller_secret() -> String {
@@ -64,11 +90,11 @@ pub fn default_app_config_json() -> Value {
             "connectionLogMaxSizeMb": 10,
             "connectionLogArchives": 20,
             "connectionLogRetentionDays": 30,
-            "delayTestUrl": "https://www.gstatic.com/generate_204",
+            "delayTestUrl": "",
             "delayTestTimeout": 5000,
             "delayTestConcurrency": 6,
             "serviceCheckTargets": [],
-            "userAgent": "clash.meta/qzyrium",
+            "userAgent": "",
             "autoUpdateProfiles": false,
             "subscriptionNotifications": true,
             "updateProfilesOnStart": false,
@@ -82,8 +108,8 @@ pub fn default_app_config_json() -> Value {
             "logLevel": "info",
             "inheritLogLevel": false,
             "inheritMixedPort": false,
-            "mixedPort": 7895,
-            "controllerPort": 9095,
+            "mixedPort": 0,
+            "controllerPort": 0,
             "controllerSecret": "",
             "allowLan": false,
             "ipv6": false,
@@ -93,7 +119,7 @@ pub fn default_app_config_json() -> Value {
             "coreCustomTag": "",
             "mirrorRuleProviders": false,
             "geoAutoUpdate": true,
-            "subscriptionTimeoutSeconds": 60,
+            "subscriptionTimeoutSeconds": 0,
             "options": {},
             "dns": null,
             "sniffer": null,
@@ -116,37 +142,22 @@ pub fn default_app_config_json() -> Value {
             "mode": "manual",
             "host": "127.0.0.1",
             "pacScript": "",
-            "bypass": [
-                "localhost",
-                "127.*",
-                "10.*",
-                "172.16.*",
-                "172.17.*",
-                "172.18.*",
-                "172.19.*",
-                "172.20.*",
-                "172.21.*",
-                "172.22.*",
-                "172.23.*",
-                "172.24.*",
-                "172.25.*",
-                "172.26.*",
-                "172.27.*",
-                "172.28.*",
-                "172.29.*",
-                "172.30.*",
-                "172.31.*",
-                "192.168.*",
-                "<local>"
-            ]
+            "bypass": []
         },
         "activeProfileId": null,
         "selectedGroupProxies": {}
     }"#).expect("invalid default_app_config_json");
+    cfg["general"]["delayTestUrl"] = Value::String(DEFAULT_DELAY_TEST_URL.to_string());
+    cfg["general"]["userAgent"] = Value::String(DEFAULT_SUBSCRIPTION_USER_AGENT.to_string());
     cfg["general"]["serviceCheckTargets"] =
         serde_json::to_value(crate::service_check::default_service_check_targets())
             .expect("valid default_service_check_targets");
+    cfg["kernel"]["mixedPort"] = serde_json::json!(DEFAULT_MIXED_PORT);
+    cfg["kernel"]["controllerPort"] = serde_json::json!(DEFAULT_CONTROLLER_PORT);
     cfg["kernel"]["controllerSecret"] = Value::String(generate_controller_secret());
+    cfg["kernel"]["subscriptionTimeoutSeconds"] =
+        serde_json::json!(DEFAULT_SUBSCRIPTION_TIMEOUT_SECONDS);
+    cfg["sysProxy"]["bypass"] = serde_json::json!(DEFAULT_SYSPROXY_BYPASS);
     cfg
 }
 
@@ -384,7 +395,7 @@ pub fn subscription_user_agent(value: Option<&str>) -> String {
             | "qzyrium"
             | "qzyriumvpn"
             | "qzyrium-clash"
-            | "clash.meta/qzyrium"
+            | DEFAULT_SUBSCRIPTION_USER_AGENT
             | "clash.meta/qzyriumvpn"
             | "clash.meta/qzyrium-clash"
     ) {

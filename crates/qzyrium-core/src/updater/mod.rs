@@ -17,7 +17,7 @@ pub use core_binary::{
 };
 pub use geo::{
     download_geo_file, download_geo_file_with_proxy, download_geo_file_with_proxy_detailed,
-    GeoDownloadOutcome,
+    GeoDownloadOutcome, DEFAULT_GEO_COUNTRY_URL, DEFAULT_GEO_GEOIP_URL, DEFAULT_GEO_GEOSITE_URL,
 };
 pub use http::{apply_mirror, try_apply_mirror};
 pub use types::{AppReleaseTarget, AppUpdateStatus};

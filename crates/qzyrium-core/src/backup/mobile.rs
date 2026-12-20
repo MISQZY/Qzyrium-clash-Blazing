@@ -1,6 +1,10 @@
 use super::MAX_BACKUP_BYTES;
 use crate::models::CustomRuleItem;
 use crate::net::validate_external_url;
+use crate::settings::{
+    DEFAULT_CONTROLLER_PORT, DEFAULT_DELAY_TEST_URL, DEFAULT_MIXED_PORT,
+    DEFAULT_SUBSCRIPTION_USER_AGENT,
+};
 use anyhow::{bail, Result};
 use reqwest::Url;
 use serde_json::{json, Map, Value};
@@ -176,10 +180,12 @@ fn parse_desktop_settings(
         _ => "RULE",
     };
 
-    let mixed_port = kernel.and_then(|k| obj_i64(k, "mixedPort")).unwrap_or(7895);
+    let mixed_port = kernel
+        .and_then(|k| obj_i64(k, "mixedPort"))
+        .unwrap_or(i64::from(DEFAULT_MIXED_PORT));
     let controller_port = kernel
         .and_then(|k| obj_i64(k, "controllerPort"))
-        .unwrap_or(9095);
+        .unwrap_or(i64::from(DEFAULT_CONTROLLER_PORT));
     let allow_lan = kernel.and_then(|k| obj_bool(k, "allowLan")).unwrap_or(false);
     let ipv6 = kernel
         .and_then(|k| obj_bool(k, "ipv6"))
@@ -195,11 +201,11 @@ fn parse_desktop_settings(
         .unwrap_or(true);
     let user_agent = general
         .and_then(|g| obj_str(g, "userAgent"))
-        .unwrap_or("clash.meta/qzyrium")
+        .unwrap_or(DEFAULT_SUBSCRIPTION_USER_AGENT)
         .to_string();
     let delay_test_url = general
         .and_then(|g| obj_str(g, "delayTestUrl"))
-        .unwrap_or("https://www.gstatic.com/generate_204")
+        .unwrap_or(DEFAULT_DELAY_TEST_URL)
         .to_string();
     let delay_test_timeout_ms = general
         .and_then(|g| obj_i64(g, "delayTestTimeout").or_else(|| obj_i64(g, "delayTestTimeoutMs")))

@@ -2,6 +2,7 @@ use super::classifier::{check_single_target, unreachable_results};
 use super::presets::validate_service_check_targets;
 use crate::api_client::MihomoApiClient;
 use crate::config_builder::{parse_yaml_to_json, sanitize_provider_paths, strip_untrusted_profile_keys};
+use crate::geo::DEFAULT_GEOIP_LOOKUP_URL;
 use crate::models::{ProxyIpInfo, ServiceCheckResult, ServiceCheckTarget};
 use crate::net::{build_client, read_response_capped, HttpClientOpts};
 use crate::process::hidden_tokio_command;
@@ -15,7 +16,7 @@ const MAX_IP_INFO_JSON_BYTES: usize = 256 * 1024;
 
 /// Check proxy exit IP info via ipwho.is through the configured proxy client.
 pub async fn fetch_proxy_ip_info(client: &Client) -> Option<ProxyIpInfo> {
-    fetch_proxy_ip_info_from_url(client, "https://ipwho.is/").await
+    fetch_proxy_ip_info_from_url(client, DEFAULT_GEOIP_LOOKUP_URL).await
 }
 
 async fn fetch_proxy_ip_info_from_url(client: &Client, url: &str) -> Option<ProxyIpInfo> {

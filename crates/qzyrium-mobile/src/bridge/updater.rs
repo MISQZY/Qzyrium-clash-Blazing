@@ -5,6 +5,7 @@ use qzyrium_core::net::is_security_policy_error;
 use qzyrium_core::updater::{
     check_app_update_isolated_with_options, download_geo_file_with_proxy_detailed,
     try_apply_mirror, AppReleaseTarget, AppUpdateStatus, GeoDownloadOutcome,
+    DEFAULT_GEO_COUNTRY_URL, DEFAULT_GEO_GEOIP_URL, DEFAULT_GEO_GEOSITE_URL,
 };
 use serde_json::json;
 use std::path::PathBuf;
@@ -100,25 +101,17 @@ fn resolve_geo_file_spec(
 ) -> Result<(&'static str, &'static str, Option<&'static str>), String> {
     match file_name.trim() {
         "Country.mmdb" => Ok((
-            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
+            DEFAULT_GEO_COUNTRY_URL,
             "Country.mmdb",
             Some("country.mmdb"),
         )),
         "country.mmdb" => Ok((
-            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb",
+            DEFAULT_GEO_COUNTRY_URL,
             "country.mmdb",
             Some("Country.mmdb"),
         )),
-        "geoip.dat" => Ok((
-            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat",
-            "geoip.dat",
-            None,
-        )),
-        "geosite.dat" => Ok((
-            "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
-            "geosite.dat",
-            None,
-        )),
+        "geoip.dat" => Ok((DEFAULT_GEO_GEOIP_URL, "geoip.dat", None)),
+        "geosite.dat" => Ok((DEFAULT_GEO_GEOSITE_URL, "geosite.dat", None)),
         other => Err(format!("Unsupported geodata file: {other}")),
     }
 }
