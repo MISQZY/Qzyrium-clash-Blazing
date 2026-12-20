@@ -53,6 +53,7 @@ import com.qzyrium.vpn.data.SubscriptionUsage
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.tv.SimpleQrEncoder
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tr
 
@@ -219,6 +220,7 @@ fun SubscriptionUsageBar(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
     val ratio = usage.ratio
     val barColor = usageRatioColor(ratio)
     Column(modifier = modifier.fillMaxWidth()) {
@@ -235,7 +237,7 @@ fun SubscriptionUsageBar(
             )
             Text(
                 text = if (usage.total > 0) {
-                    "${formatBytes(usage.used)} / ${formatBytes(usage.total)}"
+                    "${formatBytes(usage.used, isRu = isRu)} / ${formatBytes(usage.total, isRu = isRu)}"
                 } else {
                     tr("Безлимит", "Unlimited")
                 },
@@ -299,12 +301,13 @@ fun QrCodeCanvas(
 @Composable
 fun DelayBadge(delayMs: Int?) {
     val c = LocalQzyriumColors.current
+    val msUnit = tr("мс", "ms")
     val (text, color) = when {
         delayMs == null -> "—" to c.mutedForeground.copy(alpha = 0.65f)
         delayMs <= 0 -> tr("Таймаут", "Timeout") to c.destructive
-        delayMs < 180 -> "${delayMs} ms" to c.primary
-        delayMs < 450 -> "${delayMs} ms" to c.warning
-        else -> "${delayMs} ms" to c.destructive
+        delayMs < 180 -> "$delayMs $msUnit" to c.primary
+        delayMs < 450 -> "$delayMs $msUnit" to c.warning
+        else -> "$delayMs $msUnit" to c.destructive
     }
     Text(
         text = text,

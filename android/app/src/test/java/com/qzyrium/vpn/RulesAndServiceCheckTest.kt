@@ -8,9 +8,11 @@ import com.qzyrium.vpn.data.countryCodeToFlag
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatDuration
 import com.qzyrium.vpn.data.formatIsoTimestamp
+import com.qzyrium.vpn.data.formatSpeed
 import com.qzyrium.vpn.tv.SimpleQrEncoder
 import com.qzyrium.vpn.tv.TvWebImportServer
 import com.qzyrium.vpn.ui.screens.classifyHostToRule
+import com.qzyrium.vpn.ui.screens.localizeServiceCheckDetail
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -208,6 +210,29 @@ class RulesAndServiceCheckTest {
         assertEquals("2.00 GB", formatBytes(2L * 1024L * 1024L * 1024L))
         assertEquals("0 Б", formatBytes(0L, isRu = true))
         assertEquals("1.50 МБ", formatBytes(1024L * 1024L + 512L * 1024L, isRu = true))
+
+        assertEquals("0 B/s", formatSpeed(0L))
+        assertEquals("1.50 MB/s", formatSpeed(1024L * 1024L + 512L * 1024L))
+        assertEquals("0 Б/с", formatSpeed(0L, isRu = true))
+        assertEquals("1.50 МБ/с", formatSpeed(1024L * 1024L + 512L * 1024L, isRu = true))
+
+        assertEquals("Originals only", localizeServiceCheckDetail("Originals only", isRu = false))
+        assertEquals("Только оригиналы", localizeServiceCheckDetail("Originals only", isRu = true))
+        assertEquals("Таймаут", localizeServiceCheckDetail("Timeout", isRu = true))
+        assertEquals("Ошибка DNS", localizeServiceCheckDetail("DNS Error", isRu = true))
+        assertEquals("Ошибка TLS", localizeServiceCheckDetail("TLS Error", isRu = true))
+        assertEquals("Соединение отклонено", localizeServiceCheckDetail("Connection Refused", isRu = true))
+        assertEquals("Соединение сброшено", localizeServiceCheckDetail("Connection Reset", isRu = true))
+        assertEquals("Ошибка протокола", localizeServiceCheckDetail("Protocol Error", isRu = true))
+        assertEquals("Прервано", localizeServiceCheckDetail("Interrupted", isRu = true))
+        assertEquals("Ошибка сети", localizeServiceCheckDetail("Network Error", isRu = true))
+        assertEquals("Ошибка", localizeServiceCheckDetail("Error", isRu = true))
+        assertEquals("Недоступно", localizeServiceCheckDetail("unreachable", isRu = true))
+        assertEquals("Заблокировано", localizeServiceCheckDetail("blocked", isRu = true))
+        assertEquals("Ограничено", localizeServiceCheckDetail("restricted", isRu = true))
+        assertEquals("Доступно", localizeServiceCheckDetail("available", isRu = true))
+        assertEquals("Неизвестно", localizeServiceCheckDetail("unknown", isRu = true))
+        assertEquals("HTTP 403", localizeServiceCheckDetail("HTTP 403", isRu = true))
 
         assertEquals("", formatIsoTimestamp(""))
         assertEquals("", formatIsoTimestamp("0001-01-01T00:00:00Z"))

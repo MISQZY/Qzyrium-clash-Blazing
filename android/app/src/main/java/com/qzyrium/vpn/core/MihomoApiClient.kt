@@ -36,7 +36,7 @@ import java.util.concurrent.TimeUnit
  * Mihomo Clash External Controller REST + WebSocket client.
  */
 class MihomoApiClient(
-    @Volatile var port: Int = 9095,
+    @Volatile var port: Int = AppConstants.DEFAULT_CONTROLLER_PORT,
     @Volatile var secret: String = NetworkClients.sessionControllerSecret,
 ) {
     companion object {

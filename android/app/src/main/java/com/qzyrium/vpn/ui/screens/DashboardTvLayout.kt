@@ -52,6 +52,7 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumGlobe
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.components.SubscriptionUsageBar
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.tr
@@ -307,6 +308,7 @@ internal fun TvDashboardLayout(
 @Composable
 private fun TvHeroTrafficStats(connected: Boolean) {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
     val traffic by VpnIpcClient.traffic.collectAsStateWithLifecycle()
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -314,7 +316,7 @@ private fun TvHeroTrafficStats(connected: Boolean) {
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "↓ ${formatBytes(if (connected) traffic.sessionDownload else 0L)}",
+                text = "↓ ${formatBytes(if (connected) traffic.sessionDownload else 0L, isRu = isRu)}",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = c.foreground,
@@ -322,7 +324,7 @@ private fun TvHeroTrafficStats(connected: Boolean) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = formatSpeed(if (connected) traffic.down else 0L),
+                text = formatSpeed(if (connected) traffic.down else 0L, isRu = isRu),
                 fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 1,
@@ -331,7 +333,7 @@ private fun TvHeroTrafficStats(connected: Boolean) {
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "↑ ${formatBytes(if (connected) traffic.sessionUpload else 0L)}",
+                text = "↑ ${formatBytes(if (connected) traffic.sessionUpload else 0L, isRu = isRu)}",
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = c.foreground,
@@ -339,7 +341,7 @@ private fun TvHeroTrafficStats(connected: Boolean) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = formatSpeed(if (connected) traffic.up else 0L),
+                text = formatSpeed(if (connected) traffic.up else 0L, isRu = isRu),
                 fontSize = 13.sp,
                 color = c.mutedForeground,
                 maxLines = 1,

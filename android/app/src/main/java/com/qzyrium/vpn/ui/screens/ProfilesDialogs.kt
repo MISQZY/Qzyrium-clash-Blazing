@@ -46,6 +46,7 @@ import com.qzyrium.vpn.ui.components.QzyriumModalDialog
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.components.UsageProgressBar
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tr
 import kotlinx.coroutines.launch
@@ -443,6 +444,7 @@ internal fun ProfilesQrImportDialog(
 @Composable
 internal fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
     val hasTotal = usage != null && usage.total > 0L
     val remainingBytes = if (hasTotal) (usage!!.total - usage.used).coerceAtLeast(0L) else 0L
     val ratio = usage?.ratio ?: 0f
@@ -477,7 +479,7 @@ internal fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (hasTotal) formatBytes(remainingBytes) else tr("Безлимит", "Unlimited"),
+                    text = if (hasTotal) formatBytes(remainingBytes, isRu = isRu) else tr("Безлимит", "Unlimited"),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (hasTotal) c.foreground else c.primary,
@@ -525,9 +527,9 @@ internal fun ProfileSubscriptionMetrics(usage: SubscriptionUsage?) {
                 )
                 Text(
                     text = if (usage != null && usage.used > 0L) {
-                        formatBytes(usage.used)
+                        formatBytes(usage.used, isRu = isRu)
                     } else {
-                        "0 B"
+                        formatBytes(0L, isRu = isRu)
                     },
                     fontSize = 16.sp,
                     fontFamily = FontFamily.Monospace,

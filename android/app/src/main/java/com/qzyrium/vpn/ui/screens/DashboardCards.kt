@@ -54,6 +54,7 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.SubscriptionUsageBar
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.mixColor
@@ -292,6 +293,7 @@ internal fun DesktopControlPanelBody(
 
 @Composable
 private fun SessionTrafficColumns(running: Boolean) {
+    val isRu = LocalIsRussian.current
     val traffic by VpnIpcClient.traffic.collectAsStateWithLifecycle()
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -300,15 +302,15 @@ private fun SessionTrafficColumns(running: Boolean) {
         TrafficColumn(
             isDownload = true,
             label = tr("Загрузка", "Download"),
-            totalText = formatBytes(if (running) traffic.sessionDownload else 0L),
-            speedText = formatSpeed(if (running) traffic.down else 0L),
+            totalText = formatBytes(if (running) traffic.sessionDownload else 0L, isRu = isRu),
+            speedText = formatSpeed(if (running) traffic.down else 0L, isRu = isRu),
             modifier = Modifier.weight(1f),
         )
         TrafficColumn(
             isDownload = false,
             label = tr("Отдача", "Upload"),
-            totalText = formatBytes(if (running) traffic.sessionUpload else 0L),
-            speedText = formatSpeed(if (running) traffic.up else 0L),
+            totalText = formatBytes(if (running) traffic.sessionUpload else 0L, isRu = isRu),
+            speedText = formatSpeed(if (running) traffic.up else 0L, isRu = isRu),
             modifier = Modifier.weight(1f),
         )
     }

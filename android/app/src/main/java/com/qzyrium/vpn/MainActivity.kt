@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.FileIoUtils
 import com.qzyrium.vpn.data.NavDestination
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -42,8 +43,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_INTERNAL_AUTO_CONNECT_TOKEN = "com.qzyrium.vpn.INTERNAL_AUTO_CONNECT_TOKEN"
         private const val STATE_PENDING_BACKUP_REQUIRE_ENCRYPTION = "pending_backup_require_encryption"
-        private const val MAX_BACKUP_IMPORT_BYTES = 20 * 1024 * 1024
-        private const val MAX_THEME_IMPORT_BYTES = 256 * 1024
         private val pendingAutoConnectToken = AtomicReference<String?>(null)
 
         internal fun createInternalAutoConnectIntent(context: Context): Intent {
@@ -197,7 +196,7 @@ class MainActivity : ComponentActivity() {
     )
 
     private val importBackupLauncher = registerJsonImportLauncher(
-        maxBytes = MAX_BACKUP_IMPORT_BYTES,
+        maxBytes = AppConstants.MAX_BACKUP_IMPORT_BYTES,
         limitLabel = "20 MiB",
         readErrRu = "Не удалось прочитать выбранный файл",
         readErrEn = "Could not read selected file",
@@ -212,7 +211,7 @@ class MainActivity : ComponentActivity() {
     )
 
     private val importThemeFileLauncher = registerJsonImportLauncher(
-        maxBytes = MAX_THEME_IMPORT_BYTES,
+        maxBytes = AppConstants.MAX_THEME_IMPORT_BYTES,
         limitLabel = "256 KiB",
         readErrRu = "Не удалось прочитать файл темы",
         readErrEn = "Could not read theme file",

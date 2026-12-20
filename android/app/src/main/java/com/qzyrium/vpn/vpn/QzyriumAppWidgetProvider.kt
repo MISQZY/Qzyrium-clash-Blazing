@@ -15,9 +15,11 @@ import android.os.Build
 import android.util.Log
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.qzyrium.vpn.MainActivity
 import com.qzyrium.vpn.R
 import com.qzyrium.vpn.TileAutoConnectActivity
+import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.data.AppRepository
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.VpnConnectionState
@@ -37,7 +39,6 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
     companion object {
         const val ACTION_WIDGET_TOGGLE = "com.qzyrium.vpn.action.WIDGET_TOGGLE"
         const val ACTION_WIDGET_CONNECT = "com.qzyrium.vpn.action.WIDGET_CONNECT"
-        private const val VPN_CHANNEL_ID = "qzyrium_vpn_status"
         private const val WIDGET_FALLBACK_NOTIFICATION_ID = 1043
 
         internal fun isVpnProcess(): Boolean {
@@ -71,7 +72,7 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
             val nm = appCtx.getSystemService(NotificationManager::class.java) ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
-                    VPN_CHANNEL_ID,
+                    AppConstants.VPN_NOTIFICATION_CHANNEL_ID,
                     appCtx.getString(R.string.vpn_channel_name),
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
@@ -96,7 +97,7 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val notification = NotificationCompat.Builder(appCtx, VPN_CHANNEL_ID)
+            val notification = NotificationCompat.Builder(appCtx, AppConstants.VPN_NOTIFICATION_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_vpn_tile)
                 .setContentTitle(appCtx.getString(R.string.widget_open_to_connect_title))
                 .setContentText(appCtx.getString(R.string.widget_open_to_connect_body))
@@ -131,38 +132,43 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
                 activeProfile?.name?.takeIf { it.isNotBlank() }
                     ?: snap.activeProfileName.ifBlank { context.getString(R.string.app_name) }
             }
-            val (statusText, statusColor, buttonText, buttonBg) = when (snap.state) {
+            val visual = when (snap.state) {
                 VpnConnectionState.CONNECTED -> WidgetVisual(
                     statusText = context.getString(R.string.vpn_status_connected),
-                    statusColor = 0xFF4ADE80.toInt(),
+                    statusColor = ContextCompat.getColor(context, R.color.widget_status_connected),
                     buttonText = context.getString(R.string.action_disconnect),
                     buttonBg = R.drawable.bg_widget_button_active,
+                    buttonTextColor = ContextCompat.getColor(context, R.color.widget_btn_active_text),
                 )
                 VpnConnectionState.CONNECTING -> WidgetVisual(
                     statusText = context.getString(R.string.vpn_status_connecting),
-                    statusColor = 0xFFFACC15.toInt(),
+                    statusColor = ContextCompat.getColor(context, R.color.widget_status_connecting),
                     buttonText = context.getString(R.string.action_disconnect),
                     buttonBg = R.drawable.bg_widget_button_idle,
+                    buttonTextColor = ContextCompat.getColor(context, R.color.widget_text_primary),
                 )
                 VpnConnectionState.ERROR -> WidgetVisual(
                     statusText = context.getString(R.string.vpn_status_error),
-                    statusColor = 0xFFF87171.toInt(),
+                    statusColor = ContextCompat.getColor(context, R.color.widget_status_error),
                     buttonText = context.getString(R.string.action_connect),
                     buttonBg = R.drawable.bg_widget_button_idle,
+                    buttonTextColor = ContextCompat.getColor(context, R.color.widget_text_primary),
                 )
                 VpnConnectionState.DISCONNECTED -> WidgetVisual(
                     statusText = context.getString(R.string.vpn_status_disconnected),
-                    statusColor = 0xFF94A3B8.toInt(),
+                    statusColor = ContextCompat.getColor(context, R.color.widget_status_disconnected),
                     buttonText = context.getString(R.string.action_connect),
                     buttonBg = R.drawable.bg_widget_button_idle,
+                    buttonTextColor = ContextCompat.getColor(context, R.color.widget_text_primary),
                 )
             }
 
             views.setTextViewText(R.id.widget_title, title)
-            views.setTextViewText(R.id.widget_status, statusText)
-            views.setTextColor(R.id.widget_status, statusColor)
-            views.setTextViewText(R.id.widget_toggle_btn, buttonText)
-            views.setInt(R.id.widget_toggle_btn, "setBackgroundResource", buttonBg)
+            views.setTextViewText(R.id.widget_status, visual.statusText)
+            views.setTextColor(R.id.widget_status, visual.statusColor)
+            views.setTextViewText(R.id.widget_toggle_btn, visual.buttonText)
+            views.setTextColor(R.id.widget_toggle_btn, visual.buttonTextColor)
+            views.setInt(R.id.widget_toggle_btn, "setBackgroundResource", visual.buttonBg)
 
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -211,6 +217,7 @@ class QzyriumAppWidgetProvider : AppWidgetProvider() {
         val statusColor: Int,
         val buttonText: String,
         val buttonBg: Int,
+        val buttonTextColor: Int,
     )
 
     override fun onUpdate(

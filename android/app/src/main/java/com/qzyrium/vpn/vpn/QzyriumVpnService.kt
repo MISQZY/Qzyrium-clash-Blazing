@@ -17,6 +17,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.qzyrium.vpn.R
+import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.MihomoApiClient
 import com.qzyrium.vpn.core.MihomoProcessManager
 import com.qzyrium.vpn.core.NetworkClients
@@ -67,16 +68,15 @@ class QzyriumVpnService : VpnService() {
         private val _traffic = MutableStateFlow(VpnTrafficSnapshot())
         val traffic: StateFlow<VpnTrafficSnapshot> = _traffic.asStateFlow()
 
-        private const val MAX_LOG_ENTRIES = 250
         private val logLock = Any()
-        private val logRing = ArrayDeque<LogEntry>(MAX_LOG_ENTRIES)
+        private val logRing = ArrayDeque<LogEntry>(AppConstants.MAX_LOG_RING_ENTRIES)
         private val logSeq = AtomicLong(1L)
         private val timeFormatLocal = object : ThreadLocal<SimpleDateFormat>() {
             override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
         }
 
         @Volatile
-        private var activeControllerPort: Int = 9095
+        private var activeControllerPort: Int = AppConstants.DEFAULT_CONTROLLER_PORT
 
         private val ipcClients = CopyOnWriteArraySet<Messenger>()
         private val logSubscribers = CopyOnWriteArraySet<Messenger>()
@@ -139,7 +139,7 @@ class QzyriumVpnService : VpnService() {
                 time = timestamp,
             )
             synchronized(logLock) {
-                if (logRing.size >= MAX_LOG_ENTRIES) {
+                if (logRing.size >= AppConstants.MAX_LOG_RING_ENTRIES) {
                     logRing.removeFirst()
                 }
                 logRing.addLast(entry)
@@ -222,7 +222,7 @@ class QzyriumVpnService : VpnService() {
     private var activeEnableTun: Boolean = true
 
     @Volatile
-    private var activeMixedPort: Int = 7895
+    private var activeMixedPort: Int = AppConstants.DEFAULT_MIXED_PORT
 
     private val transitionGen = AtomicLong(0L)
 
@@ -693,7 +693,7 @@ class QzyriumVpnService : VpnService() {
                             runDir = repository.runDir,
                             tunFd = pfd.fd,
                             socksPort = settings.mixedPort,
-                            mtu = 8500,
+                            mtu = AppConstants.TUN_MTU,
                             enableIpv6 = settings.ipv6,
                         )
                         if (!bridged) {

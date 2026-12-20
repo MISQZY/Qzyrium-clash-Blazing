@@ -58,6 +58,7 @@ import com.qzyrium.vpn.data.formatSpeed
 import com.qzyrium.vpn.ui.components.DesktopPowerButton
 import com.qzyrium.vpn.ui.components.ProfileAvatar
 import com.qzyrium.vpn.ui.components.QzyriumGlobe
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.VpnStatusStyle
 import com.qzyrium.vpn.ui.theme.tr
@@ -441,9 +442,10 @@ private fun CollapsedControlBar(
 @Composable
 private fun CollapsedTrafficSpeedText() {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
     val traffic by VpnIpcClient.traffic.collectAsStateWithLifecycle()
     Text(
-        text = "· ↓ ${formatSpeed(traffic.down)} ↑ ${formatSpeed(traffic.up)}",
+        text = "· ↓ ${formatSpeed(traffic.down, isRu = isRu)} ↑ ${formatSpeed(traffic.up, isRu = isRu)}",
         fontSize = 13.sp,
         fontFamily = FontFamily.Monospace,
         color = c.mutedForeground,

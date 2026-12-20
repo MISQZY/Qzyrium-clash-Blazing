@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.SubscriptionMetadataDto
+import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.BackgroundImageManager
 import com.qzyrium.vpn.core.FileIoUtils
 import com.qzyrium.vpn.core.GeoDatabaseKind
@@ -62,11 +63,8 @@ class AppRepository(private val context: Context) {
         internal const val DESKTOP_BACKUP_FORMAT = BackupBundleCodec.DESKTOP_BACKUP_FORMAT
         private val SAFE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
         private const val MAX_SUBSCRIPTION_BYTES = 15L * 1024L * 1024L
-        private const val MAX_BACKUP_BYTES = 20 * 1024 * 1024
         private const val MAX_SUBSCRIPTION_REDIRECTS = 5
         private const val MAX_SELECTED_GROUP_PROXIES = 100
-        private const val DEFAULT_USER_AGENT = "clash.meta/qzyrium"
-        private const val DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
         private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         private val storageLock = Any()
         private var storageLockDepth = 0
@@ -82,16 +80,16 @@ class AppRepository(private val context: Context) {
         }
 
         internal fun sanitizeUserAgent(raw: String): String =
-            sanitizeAsciiHeaderValue(raw, DEFAULT_USER_AGENT, 256)
+            sanitizeAsciiHeaderValue(raw, AppConstants.DEFAULT_SUBSCRIPTION_USER_AGENT, 256)
 
         internal fun sanitizeDelayTestUrl(raw: String): String {
             val trimmed = raw.trim()
-            val parsed = trimmed.toHttpUrlOrNull() ?: return DEFAULT_DELAY_TEST_URL
+            val parsed = trimmed.toHttpUrlOrNull() ?: return AppConstants.DEFAULT_DELAY_TEST_URL
             val schemeOk = parsed.scheme.equals("https", ignoreCase = true) ||
                 parsed.scheme.equals("http", ignoreCase = true)
-            if (!schemeOk) return DEFAULT_DELAY_TEST_URL
-            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return DEFAULT_DELAY_TEST_URL
-            if (SafeImageLoader.isBlockedHostSyntax(parsed.host)) return DEFAULT_DELAY_TEST_URL
+            if (!schemeOk) return AppConstants.DEFAULT_DELAY_TEST_URL
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return AppConstants.DEFAULT_DELAY_TEST_URL
+            if (SafeImageLoader.isBlockedHostSyntax(parsed.host)) return AppConstants.DEFAULT_DELAY_TEST_URL
             return trimmed
         }
 
@@ -355,14 +353,14 @@ class AppRepository(private val context: Context) {
             ?: return emptyList()
         files.mapNotNull { file ->
             runCatching {
-                if (file.length() > 256 * 1024L) return@runCatching null
+                if (file.length() > AppConstants.MAX_THEME_IMPORT_BYTES.toLong()) return@runCatching null
                 parseThemePackJson(file.readText(Charsets.UTF_8))
             }.getOrNull()
         }.sortedBy { it.name.lowercase() }
     }
 
     fun importCustomThemeJson(rawJson: String): Result<CustomThemePack> = runCatching {
-        require(rawJson.toByteArray(Charsets.UTF_8).size <= 256 * 1024) { "Theme JSON exceeds 256 KiB" }
+        require(rawJson.toByteArray(Charsets.UTF_8).size <= AppConstants.MAX_THEME_IMPORT_BYTES) { "Theme JSON exceeds 256 KiB" }
         val pack = parseThemePackJson(rawJson)
         withStorageLock {
             val outFile = File(themesDir, "${requireSafeId(pack.id)}.json")
@@ -552,7 +550,7 @@ class AppRepository(private val context: Context) {
     }
 
     fun importBackupJson(rawJson: String, password: String? = null): Result<Int> = runCatching {
-        require(rawJson.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) {
+        require(rawJson.toByteArray(Charsets.UTF_8).size <= AppConstants.MAX_BACKUP_IMPORT_BYTES) {
             "Backup file exceeds 20 MiB limit"
         }
         val plainJson = if (NativeCore.isEncryptedBackupJson(rawJson)) {

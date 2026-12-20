@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.util.Log
+import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.data.LogEntry
 import com.qzyrium.vpn.data.RoutingMode
@@ -70,7 +71,7 @@ object VpnIpcContract {
     const val KEY_LOG_SOURCE = "log_source"
     const val KEY_LOG_TIME = "log_time"
 
-    const val MAX_CLIENT_LOGS = 250
+    const val MAX_CLIENT_LOGS = AppConstants.MAX_LOG_RING_ENTRIES
     private const val MAX_LOGS_JSON_BYTES = 128 * 1024
 
     val json: Json get() = JsonFormats.Default
@@ -101,7 +102,7 @@ object VpnIpcContract {
             connectedSinceMs = connectedSince,
             errorMessage = b.getString(KEY_ERROR_MSG),
         )
-        val port = b.getInt(KEY_CONTROLLER_PORT, 9095)
+        val port = b.getInt(KEY_CONTROLLER_PORT, AppConstants.DEFAULT_CONTROLLER_PORT)
         val secret = b.getString(KEY_CONTROLLER_SECRET).orEmpty()
         return Triple(snap, port, secret)
     }
@@ -177,7 +178,7 @@ object VpnIpcClient {
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
     @Volatile
-    var controllerPort: Int = 9095
+    var controllerPort: Int = AppConstants.DEFAULT_CONTROLLER_PORT
         private set
 
     @Volatile

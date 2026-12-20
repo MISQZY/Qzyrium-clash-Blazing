@@ -87,7 +87,7 @@ class MihomoProcessManager(private val context: Context) {
                         put("stack", "gvisor")
                         put("autoRoute", false)
                         put("strictRoute", false)
-                        put("mtu", 8500)
+                        put("mtu", AppConstants.TUN_MTU)
                         put("ipv6", settings.ipv6)
                     }
                     if (settings.dnsOverrideEnabled) {

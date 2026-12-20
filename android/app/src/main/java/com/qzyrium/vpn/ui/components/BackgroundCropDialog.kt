@@ -153,7 +153,7 @@ fun BackgroundCropDialog(
                 .weight(1f, fill = false)
                 .heightIn(min = 180.dp, max = 330.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF0A0D12)),
+                .background(c.background),
             contentAlignment = Alignment.Center,
         ) {
             val availW = (maxWidth - stagePadding * 2).coerceAtLeast(48.dp)

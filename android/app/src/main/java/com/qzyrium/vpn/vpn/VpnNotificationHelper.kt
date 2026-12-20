@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.qzyrium.vpn.MainActivity
 import com.qzyrium.vpn.R
+import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.data.RoutingMode
 import java.util.Locale
 
@@ -24,7 +25,6 @@ internal class VpnNotificationHelper(
 ) {
     companion object {
         private const val TAG = "QzyriumVpnService"
-        private const val CHANNEL_ID = "qzyrium_vpn_status"
         private const val NOTIFICATION_ID = 1042
     }
 
@@ -52,7 +52,7 @@ internal class VpnNotificationHelper(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = service.getSystemService(NotificationManager::class.java) ?: return
             val channel = NotificationChannel(
-                CHANNEL_ID,
+                AppConstants.VPN_NOTIFICATION_CHANNEL_ID,
                 service.getString(R.string.vpn_channel_name),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
@@ -64,7 +64,7 @@ internal class VpnNotificationHelper(
     }
 
     fun build(title: String, detail: String): Notification {
-        return NotificationCompat.Builder(service, CHANNEL_ID)
+        return NotificationCompat.Builder(service, AppConstants.VPN_NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_vpn_tile)
             .setContentTitle(title)
             .setContentText(detail.ifBlank { service.getString(R.string.app_name) })
@@ -107,7 +107,7 @@ internal class VpnNotificationHelper(
         val modeDetail = if (enableTun) {
             "TUN · ${mode.wireValue.uppercase(Locale.US)}"
         } else {
-            "Proxy :$mixedPort"
+            service.getString(R.string.vpn_notif_proxy_port, mixedPort)
         }
         update(
             title = "${service.getString(R.string.vpn_status_connected)} · $profileName",

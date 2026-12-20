@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
+import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.data.AppSettings
 import com.qzyrium.vpn.data.SplitTunnelMode
 import java.net.InetAddress
@@ -23,13 +24,13 @@ internal object VpnTunBuilder {
     ) {
         builder
             .setSession("Qzyrium Clash")
-            .setMtu(8500)
-            .addAddress("198.18.0.1", 15)
-            .addDnsServer("198.18.0.2")
+            .setMtu(AppConstants.TUN_MTU)
+            .addAddress(AppConstants.TUN_IPV4_ADDRESS, 15)
+            .addDnsServer(AppConstants.TUN_IPV4_DNS)
             .addRoute("0.0.0.0", 0)
 
         if (settings.ipv6) {
-            builder.addAddress("fdfe:dcba:9876::1", 126)
+            builder.addAddress(AppConstants.TUN_IPV6_ADDRESS, 126)
             builder.addRoute("::", 0)
         }
         // When IPv6 is disabled, omit IPv6 address/route and do not call allowFamily(AF_INET6).

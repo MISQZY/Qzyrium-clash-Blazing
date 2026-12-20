@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_bg">#EE12141A</color>
+    <color name="widget_stroke">#33FFFFFF</color>
+    <color name="widget_text_primary">#FFF8FAFC</color>
+    <color name="widget_text_secondary">#FF94A3B8</color>
+    <color name="widget_btn_idle_bg">#FF2A2F3D</color>
+    <color name="widget_btn_idle_stroke">#40FFFFFF</color>
+    <color name="widget_btn_active_bg">#FF22C55E</color>
+    <color name="widget_btn_active_text">#FF052E16</color>
+    <color name="widget_status_connected">#FF4ADE80</color>
+    <color name="widget_status_connecting">#FFFACC15</color>
+    <color name="widget_status_error">#FFF87171</color>
+    <color name="widget_status_disconnected">#FF94A3B8</color>
+</resources>

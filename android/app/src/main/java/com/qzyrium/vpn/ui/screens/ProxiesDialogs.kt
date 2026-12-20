@@ -64,11 +64,13 @@ import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.mixColor
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
+import java.util.Locale
 
 private val HeaderCardShape = RoundedCornerShape(14.dp)
 private val TileCardShape = RoundedCornerShape(12.dp)
@@ -500,6 +502,31 @@ private fun ProxyNodeTile(
     }
 }
 
+internal fun localizeServiceCheckDetail(raw: String, isRu: Boolean): String {
+    val trimmed = raw.trim()
+    if (!isRu || trimmed.isEmpty()) return trimmed
+    return when (trimmed.lowercase(Locale.US)) {
+        "originals only" -> "Только оригиналы"
+        "timeout" -> "Таймаут"
+        "dns error" -> "Ошибка DNS"
+        "tls error" -> "Ошибка TLS"
+        "connection refused" -> "Соединение отклонено"
+        "connection reset" -> "Соединение сброшено"
+        "protocol error" -> "Ошибка протокола"
+        "interrupted" -> "Прервано"
+        "network error" -> "Ошибка сети"
+        "error" -> "Ошибка"
+        "unreachable" -> "Недоступно"
+        "blocked" -> "Заблокировано"
+        "restricted" -> "Ограничено"
+        "available" -> "Доступно"
+        "unknown" -> "Неизвестно"
+        "challenged" -> "Капча"
+        "rejected" -> "Отклонено"
+        else -> trimmed
+    }
+}
+
 @Composable
 internal fun ServiceCheckModal(
     slice: ServiceCheckSlice,
@@ -509,6 +536,8 @@ internal fun ServiceCheckModal(
     onNotifyCopied: (String) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
+    val msUnit = tr("мс", "ms")
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
     val clipboard = LocalClipboardManager.current
     val copiedMsg = tr("IP скопирован", "IP copied")
@@ -646,7 +675,7 @@ internal fun ServiceCheckModal(
                     "unreachable" -> tr("Недоступно", "Unreachable")
                     else -> tr("Заблокировано", "Blocked")
                 }
-                val detailText = res.statusText.trim()
+                val localizedDetail = localizeServiceCheckDetail(res.statusText, isRu)
                 Row(
                     modifier = Modifier
                         .tvFocusableListRow(
@@ -672,9 +701,9 @@ internal fun ServiceCheckModal(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (detailText.isNotEmpty() && !detailText.equals(badgeText, ignoreCase = true)) {
+                        if (localizedDetail.isNotEmpty() && !localizedDetail.equals(badgeText, ignoreCase = true)) {
                             Text(
-                                text = detailText,
+                                text = localizedDetail,
                                 fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
                                 color = c.mutedForeground,
@@ -693,7 +722,7 @@ internal fun ServiceCheckModal(
                         )
                     }
                     Text(
-                        text = "${res.latencyMs} ms",
+                        text = "${res.latencyMs} $msUnit",
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         color = c.mutedForeground,

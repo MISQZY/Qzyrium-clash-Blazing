@@ -2,6 +2,7 @@ package com.qzyrium.vpn.ui
 
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.NetworkClients
 import com.qzyrium.vpn.core.awaitResponse
 import com.qzyrium.vpn.data.GlobeLocations
@@ -81,7 +82,7 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
         }
         val point = cachedPoint ?: run {
             if (_uiState.value.vpn.state.isActive) return@run null
-            val fresh = fetchOriginFromEndpoints() ?: return@run null
+            val fresh = fetchOriginFromEndpoints(isRu = isRu()) ?: return@run null
             // Never cache direct-origin if VPN became active mid-flight (prevents VPN exit IP poisoning 6h cache).
             if (_uiState.value.vpn.state.isActive) return@run null
             runCatching {
@@ -107,21 +108,24 @@ internal fun QzyriumViewModel.fetchDirectOriginIfNeeded() {
     }
 }
 
-private suspend fun fetchOriginFromEndpoints(): GlobePoint? =
+private suspend fun fetchOriginFromEndpoints(isRu: Boolean): GlobePoint? =
     fetchOriginEndpoint(
-        url = "https://ipwho.is/",
+        url = AppConstants.DEFAULT_GEOIP_LOOKUP_URL,
         countryKey = "country",
         requireSuccessFlag = true,
+        isRu = isRu,
     ) ?: fetchOriginEndpoint(
         url = "https://ipapi.co/json/",
         countryKey = "country_name",
         requireSuccessFlag = false,
+        isRu = isRu,
     )
 
 private suspend fun fetchOriginEndpoint(
     url: String,
     countryKey: String,
     requireSuccessFlag: Boolean,
+    isRu: Boolean,
 ): GlobePoint? = try {
     val req = Request.Builder().url(url).build()
     directOriginHttpClient.newCall(req).awaitResponse().use { resp ->
@@ -146,7 +150,7 @@ private suspend fun fetchOriginEndpoint(
             city != null && country != null -> "$city, $country"
             country != null -> country
             code != null -> code
-            else -> "Origin"
+            else -> if (isRu) "Источник" else "Origin"
         }
         GlobePoint(
             lat = lat.toFloat(),

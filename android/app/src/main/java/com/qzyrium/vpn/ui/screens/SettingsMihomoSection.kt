@@ -232,6 +232,7 @@ private fun GeoDatabasesSection(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -269,7 +270,7 @@ private fun GeoDatabasesSection(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (sizeBytes > 0L) formatBytes(sizeBytes) else "—",
+                        text = if (sizeBytes > 0L) formatBytes(sizeBytes, isRu = isRu) else "—",
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         color = c.mutedForeground,

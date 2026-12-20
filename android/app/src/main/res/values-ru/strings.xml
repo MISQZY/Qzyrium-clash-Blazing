@@ -6,6 +6,7 @@
     <string name="vpn_status_connecting">Подключение…</string>
     <string name="vpn_status_disconnected">Отключено</string>
     <string name="vpn_status_error">Ошибка подключения</string>
+    <string name="vpn_notif_proxy_port">Прокси :%1$d</string>
     <string name="action_connect">Подключить</string>
     <string name="action_disconnect">Отключить</string>
     <string name="widget_description">Статус VPN и быстрое подключение в одно касание</string>

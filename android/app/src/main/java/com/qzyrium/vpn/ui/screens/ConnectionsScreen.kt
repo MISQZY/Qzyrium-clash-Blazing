@@ -56,6 +56,7 @@ import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
@@ -121,6 +122,7 @@ private fun ConnectionsScreenContent(
     onNotifyCopied: (String) -> Unit,
 ) {
     val c = LocalQzyriumColors.current
+    val isRu = LocalIsRussian.current
     val deviceClass = LocalDeviceClass.current
     val isTv = deviceClass == UiDeviceClass.TV
     val isPhone = deviceClass == UiDeviceClass.PHONE
@@ -171,7 +173,7 @@ private fun ConnectionsScreenContent(
         ) {
             if (isPhone) {
                 Text(
-                    text = "${filtered.size} · ↓ ${formatBytes(slice.connectionsDownloadTotal)}  ↑ ${formatBytes(slice.connectionsUploadTotal)}",
+                    text = "${filtered.size} · ↓ ${formatBytes(slice.connectionsDownloadTotal, isRu = isRu)}  ↑ ${formatBytes(slice.connectionsUploadTotal, isRu = isRu)}",
                     fontSize = 14.sp,
                     fontFamily = FontFamily.Monospace,
                     color = c.mutedForeground,
@@ -182,7 +184,7 @@ private fun ConnectionsScreenContent(
             } else {
                 SectionTitle(
                     title = tr("Подключения", "Connections"),
-                    subtitle = "${filtered.size} · ↓ ${formatBytes(slice.connectionsDownloadTotal)}  ↑ ${formatBytes(slice.connectionsUploadTotal)}",
+                    subtitle = "${filtered.size} · ↓ ${formatBytes(slice.connectionsDownloadTotal, isRu = isRu)}  ↑ ${formatBytes(slice.connectionsUploadTotal, isRu = isRu)}",
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                 )
             }
@@ -288,7 +290,7 @@ private fun ConnectionsScreenContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${conn.rule} · ↓ ${formatBytes(conn.download)} ↑ ${formatBytes(conn.upload)}",
+                                text = "${conn.rule} · ↓ ${formatBytes(conn.download, isRu = isRu)} ↑ ${formatBytes(conn.upload, isRu = isRu)}",
                                 fontSize = 13.sp,
                                 color = c.mutedForeground,
                                 maxLines = 1,
@@ -452,6 +454,7 @@ private fun ConnectionDetailsDialog(
     }
     val startLabel = remember(conn.startTime) { formatIsoTimestamp(conn.startTime) }
     val copiedMsg = tr("Скопировано: $hostTarget", "Copied: $hostTarget")
+    val isRu = LocalIsRussian.current
 
     QzyriumModalDialog(
         title = tr("Детали соединения", "Connection Details"),
@@ -527,7 +530,7 @@ private fun ConnectionDetailsDialog(
         }
         ConnectionDetailRow(
             label = tr("Трафик", "Traffic"),
-            value = "↓ ${formatBytes(conn.download)}   ↑ ${formatBytes(conn.upload)}",
+            value = "↓ ${formatBytes(conn.download, isRu = isRu)}   ↑ ${formatBytes(conn.upload, isRu = isRu)}",
             isTv = isTv,
         )
         if (startLabel.isNotBlank()) {

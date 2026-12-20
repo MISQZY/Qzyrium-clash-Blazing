@@ -1,5 +1,6 @@
 package com.qzyrium.vpn.vpn
 
+import com.qzyrium.vpn.core.AppConstants
 import hev.htproxy.TProxyService
 import java.io.File
 
@@ -20,7 +21,7 @@ object HevTunBridge {
         runDir: File,
         tunFd: Int,
         socksPort: Int,
-        mtu: Int = 8500,
+        mtu: Int = AppConstants.TUN_MTU,
         enableIpv6: Boolean = false,
     ): Boolean = synchronized(lock) {
         if (!isLibraryAvailable()) return false
@@ -45,16 +46,16 @@ object HevTunBridge {
             appendLine("  name: tun0")
             appendLine("  mtu: $mtu")
             appendLine("  multi-queue: false")
-            appendLine("  ipv4: 198.18.0.1")
+            appendLine("  ipv4: ${AppConstants.TUN_IPV4_ADDRESS}")
             if (enableIpv6) {
-                appendLine("  ipv6: 'fdfe:dcba:9876::1'")
+                appendLine("  ipv6: '${AppConstants.TUN_IPV6_ADDRESS}'")
             }
             appendLine("socks5:")
             appendLine("  port: $socksPort")
             appendLine("  address: 127.0.0.1")
             appendLine("  udp: 'udp'")
             appendLine("mapdns:")
-            appendLine("  address: 198.18.0.2")
+            appendLine("  address: ${AppConstants.TUN_IPV4_DNS}")
             appendLine("  port: 53")
             appendLine("  network: 198.19.0.0")
             appendLine("  netmask: 255.255.0.0")

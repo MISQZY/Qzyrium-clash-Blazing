@@ -8,8 +8,14 @@ final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
     private let tunnelAddress = "198.18.0.1"
     private let tunnelSubnetMask = "255.254.0.0"
     private let dnsAddress = "198.18.0.2"
-    private let appGroupId = "group.com.qzyrium.vpn"
+    private let appGroupId: String = QzyriumNativeBridge.appGroupIdentifier
     private let configFilename = "config.yaml"
+
+    private static func makeError(_ code: Int, _ message: String) -> NSError {
+        NSError(domain: QzyriumErrorDomain, code: code, userInfo: [
+            NSLocalizedDescriptionKey: message
+        ])
+    }
 
     override func startTunnel(
         options: [String: NSObject]?,
@@ -20,9 +26,7 @@ final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
         let customRulesJson = (options?["customRulesJson"] as? String) ?? "[]"
 
         guard !profileYaml.isEmpty else {
-            completionHandler(NSError(domain: "com.qzyrium.vpn", code: 1001, userInfo: [
-                NSLocalizedDescriptionKey: "Active profile YAML is empty."
-            ]))
+            completionHandler(Self.makeError(1001, "Active profile YAML is empty."))
             return
         }
 
@@ -61,17 +65,13 @@ final class QzyriumPacketTunnelProvider: NEPacketTunnelProvider {
             guard let container = FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: groupId
             ) else {
-                completionHandler(NSError(domain: "com.qzyrium.vpn", code: 1002, userInfo: [
-                    NSLocalizedDescriptionKey: "Failed to locate App Group container \(groupId)."
-                ]))
+                completionHandler(Self.makeError(1002, "Failed to locate App Group container \(groupId)."))
                 return
             }
             let cfgUrl = container.appendingPathComponent(filename)
             do {
                 guard let configData = renderedConfig.data(using: .utf8) else {
-                    throw NSError(domain: "com.qzyrium.vpn", code: 1003, userInfo: [
-                        NSLocalizedDescriptionKey: "Failed to encode rendered config as UTF-8."
-                    ])
+                    throw Self.makeError(1003, "Failed to encode rendered config as UTF-8.")
                 }
                 try configData.write(
                     to: cfgUrl,

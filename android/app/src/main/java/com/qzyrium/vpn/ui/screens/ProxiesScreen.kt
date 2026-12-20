@@ -40,6 +40,7 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumSearchBar
 import com.qzyrium.vpn.ui.components.SectionTitle
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
+import com.qzyrium.vpn.ui.theme.LocalIsRussian
 import com.qzyrium.vpn.ui.theme.UiDeviceClass
 import com.qzyrium.vpn.ui.theme.tr
 import com.qzyrium.vpn.ui.theme.trCount
@@ -170,6 +171,7 @@ private fun ProxiesListContent(
     onOpenProviders: () -> Unit,
 ) {
     val deviceClass = LocalDeviceClass.current
+    val isRu = LocalIsRussian.current
     val isTv = deviceClass == UiDeviceClass.TV
     val columns = if (deviceClass == UiDeviceClass.TV) 3 else 2
 
@@ -248,8 +250,10 @@ private fun ProxiesListContent(
         expandedGroups,
         searchQuery,
         columns,
+        isRu,
     ) {
         val searchActive = searchQuery.isNotBlank()
+        val proxyFallback = if (isRu) "Прокси" else "Proxy"
         buildList(preparedGroups.size * 6) {
             preparedGroups.forEachIndexed { idx, prepared ->
                 val group = prepared.group
@@ -280,7 +284,7 @@ private fun ProxiesListContent(
                             val nodeSubtitle = if (slice.protocolsHidden) {
                                 ""
                             } else {
-                                val baseType = info?.type?.ifBlank { "Proxy" } ?: "Proxy"
+                                val baseType = info?.type?.ifBlank { proxyFallback } ?: proxyFallback
                                 if (info?.udp == true) "$baseType · UDP" else baseType
                             }
                             val nodeIconUrl = info?.icon?.takeIf { it.isNotBlank() }

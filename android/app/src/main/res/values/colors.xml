@@ -7,4 +7,17 @@
     <color name="qzyrium_bg_sapphire">#050A14</color>
     <color name="qzyrium_bg_amethyst">#0B0612</color>
     <color name="qzyrium_bg_crimson">#0F0608</color>
+
+    <color name="widget_bg">#F2F8FAFC</color>
+    <color name="widget_stroke">#1F0F172A</color>
+    <color name="widget_text_primary">#FF0F172A</color>
+    <color name="widget_text_secondary">#FF475569</color>
+    <color name="widget_btn_idle_bg">#FFE2E8F0</color>
+    <color name="widget_btn_idle_stroke">#260F172A</color>
+    <color name="widget_btn_active_bg">#FF16A34A</color>
+    <color name="widget_btn_active_text">#FFFFFFFF</color>
+    <color name="widget_status_connected">#FF15803D</color>
+    <color name="widget_status_connecting">#FFB45309</color>
+    <color name="widget_status_error">#FFDC2626</color>
+    <color name="widget_status_disconnected">#FF64748B</color>
 </resources>

@@ -154,7 +154,7 @@ object ServiceCheckRunner {
     /** Fallback connectivity endpoints used only when `libqzyrium_mobile.so` is unavailable. */
     private val FALLBACK_DEFAULT_TARGETS: List<ServiceCheckTarget> = listOf(
         httpTarget("cloudflare", "Cloudflare", "https://cp.cloudflare.com/generate_204", "204"),
-        httpTarget("google", "Google", "https://www.gstatic.com/generate_204", "204"),
+        httpTarget("google", "Google", AppConstants.DEFAULT_DELAY_TEST_URL, "204"),
         httpTarget("github", "GitHub", "https://github.com/robots.txt", "200-399"),
         httpTarget("youtube", "YouTube", "https://www.youtube.com/generate_204", "204"),
         httpTarget("telegram-default", "Telegram", "https://web.telegram.org/", "200-399"),
@@ -258,7 +258,7 @@ object ServiceCheckRunner {
 
     private suspend fun fetchExitIp(client: OkHttpClient): ExitIpInfo? = try {
         val req = Request.Builder()
-            .url("https://ipwho.is/")
+            .url(AppConstants.DEFAULT_GEOIP_LOOKUP_URL)
             .header("User-Agent", UA)
             .build()
         client.newCall(req).awaitResponse().use { resp ->

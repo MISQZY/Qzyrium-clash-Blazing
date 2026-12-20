@@ -1,6 +1,7 @@
 package com.qzyrium.vpn.data
 
 import com.qzyrium.vpn.NativeCore
+import com.qzyrium.vpn.core.AppConstants
 import com.qzyrium.vpn.core.JsonFormats
 import com.qzyrium.vpn.core.SafeImageLoader
 import kotlinx.serialization.Serializable
@@ -53,7 +54,7 @@ internal object BackupBundleCodec {
         for (pack in themes) {
             if (result.size >= MAX_BACKUP_CUSTOM_THEMES) break
             val rawPackJson = runCatching { JsonFormats.Pretty.encodeToString(pack) }.getOrNull() ?: continue
-            if (rawPackJson.toByteArray(Charsets.UTF_8).size > 256 * 1024) continue
+            if (rawPackJson.toByteArray(Charsets.UTF_8).size > AppConstants.MAX_THEME_IMPORT_BYTES) continue
             val validated = runCatching { validator(rawPackJson) }.getOrNull() ?: continue
             if (seenIds.add(validated.id)) {
                 result.add(validated.copy(builtIn = false))

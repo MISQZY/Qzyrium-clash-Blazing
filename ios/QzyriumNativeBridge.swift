@@ -1,12 +1,30 @@
 import Foundation
 import QzyriumCore
 
+public let QzyriumErrorDomain = "com.qzyrium.vpn"
+public let QzyriumDefaultMixedPort: UInt16 = 7895
+public let QzyriumDefaultControllerPort: UInt16 = 9095
+public let QzyriumAppGroupInfoKey = "QzyriumAppGroupIdentifier"
+public let QzyriumDefaultAppGroupIdentifier = "group.com.qzyrium.vpn"
+
 /// Safe Swift wrapper around `QzyriumCore.xcframework` (`crates/qzyrium-mobile`).
 public enum QzyriumNativeBridge {
     private typealias CStr = UnsafePointer<CChar>
     private typealias CMutStr = UnsafeMutablePointer<CChar>?
 
-    private static let errorDomain = "com.qzyrium.vpn"
+    public static let errorDomain = QzyriumErrorDomain
+    public static let defaultMixedPort: UInt16 = QzyriumDefaultMixedPort
+    public static let defaultControllerPort: UInt16 = QzyriumDefaultControllerPort
+
+    public static var appGroupIdentifier: String {
+        let configured = (Bundle.main.object(forInfoDictionaryKey: QzyriumAppGroupInfoKey) as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let configured, !configured.isEmpty {
+            return configured
+        }
+        return QzyriumDefaultAppGroupIdentifier
+    }
+
     private static let nulByteErrorMessage = "Input contains an unexpected NUL byte."
     private static let invalidInputJson = #"{"ok":false,"error":"Invalid input"}"#
 
@@ -102,8 +120,8 @@ public enum QzyriumNativeBridge {
 
     public static func buildConfig(
         profileYaml: String,
-        mixedPort: UInt16 = 7895,
-        controllerPort: UInt16 = 9095
+        mixedPort: UInt16 = QzyriumDefaultMixedPort,
+        controllerPort: UInt16 = QzyriumDefaultControllerPort
     ) -> String? {
         callC(profileYaml) { qzyrium_build_config($0, mixedPort, controllerPort) }
     }
@@ -430,7 +448,7 @@ public enum QzyriumNativeBridge {
     }
 
     public static func runServiceChecks(
-        mixedPort: UInt16,
+        mixedPort: UInt16 = QzyriumDefaultMixedPort,
         nodeName: String = "",
         targetsJson: String = "geocheck"
     ) -> String {

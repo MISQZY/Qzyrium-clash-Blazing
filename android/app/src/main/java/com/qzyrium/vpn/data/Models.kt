@@ -1,6 +1,7 @@
 package com.qzyrium.vpn.data
 
 import androidx.compose.runtime.Immutable
+import com.qzyrium.vpn.core.AppConstants
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.util.Locale
@@ -135,16 +136,16 @@ data class AppSettings(
     val theme: ThemePreference = ThemePreference.DARK,
     val activeThemeId: String = "dark", // "dark" | "light" | "system" | custom pack id
     val mode: RoutingMode = RoutingMode.RULE,
-    val mixedPort: Int = 7895,
-    val controllerPort: Int = 9095,
+    val mixedPort: Int = AppConstants.DEFAULT_MIXED_PORT,
+    val controllerPort: Int = AppConstants.DEFAULT_CONTROLLER_PORT,
     val allowLan: Boolean = false,
     val ipv6: Boolean = false,
     val logLevel: String = DEFAULT_LOG_LEVEL, // "silent" | "error" | "warning" | "info" | "debug"
     val enableTun: Boolean = true,
     val autoConnectOnBoot: Boolean = false,
     val autoUpdateProfiles: Boolean = true,
-    val userAgent: String = "clash.meta/qzyrium",
-    val delayTestUrl: String = "https://www.gstatic.com/generate_204",
+    val userAgent: String = AppConstants.DEFAULT_SUBSCRIPTION_USER_AGENT,
+    val delayTestUrl: String = AppConstants.DEFAULT_DELAY_TEST_URL,
     val delayTestTimeoutMs: Int = 5000,
     val geoDownloadMirror: String = "",
     val splitTunnelMode: SplitTunnelMode = SplitTunnelMode.DISABLED,
@@ -371,7 +372,8 @@ fun formatIsoTimestamp(raw: String): String {
     return trimmed.substringBefore('.').substringBefore('Z').replace('T', ' ')
 }
 
-fun formatSpeed(bytesPerSec: Long): String = "${formatBytes(bytesPerSec)}/s"
+fun formatSpeed(bytesPerSec: Long, isRu: Boolean = false): String =
+    "${formatBytes(bytesPerSec, isRu = isRu)}${if (isRu) "/с" else "/s"}"
 
 fun formatDuration(elapsedMs: Long): String {
     val totalSecs = (elapsedMs / 1000L).coerceAtLeast(0L)
