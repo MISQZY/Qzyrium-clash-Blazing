@@ -24,7 +24,13 @@ impl SettingsPageView {
                         let mut key_ctx = gpui::KeyContext::default();
                         key_ctx.add("Input");
                         key_ctx.add("ShortcutRecorder");
-                        el.key_context(key_ctx)
+                        el.key_context(key_ctx).on_mouse_down_out(cx.listener(
+                            |this, _ev: &gpui::MouseDownEvent, _, cx| {
+                                if this.recording_shortcut.take().is_some() {
+                                    cx.notify();
+                                }
+                            },
+                        ))
                     })
                     .track_focus(&this.shortcut_focus)
                     .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {

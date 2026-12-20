@@ -65,6 +65,7 @@ pub struct SettingsPageView {
     expanded_groups: HashSet<&'static str>,
     loaded_tab: Option<NavTab>,
     last_snapshot_gen: u64,
+    last_placeholder_locale: (String, u64),
     tun_admin_prompt: bool,
     hub_scroll: ScrollHandle,
     last_tour_scroll_step: Option<usize>,
@@ -258,11 +259,23 @@ impl SettingsPageView {
             }));
         }
 
+        let last_placeholder_locale = (
+            cx.locale().to_string(),
+            state.read(cx).localization_gen,
+        );
+        let shortcut_focus = cx.focus_handle();
+        input_subs.push(cx.on_blur(&shortcut_focus, window, |this, _, cx| {
+            if this.recording_shortcut.take().is_some() {
+                cx.notify();
+            }
+        }));
+
         Self {
             state,
             expanded_groups,
             loaded_tab: None,
             last_snapshot_gen: 0,
+            last_placeholder_locale,
             tun_admin_prompt: false,
             hub_scroll: ScrollHandle::new(),
             last_tour_scroll_step: None,
@@ -320,7 +333,7 @@ impl SettingsPageView {
             }),
             shortcut_inputs,
             recording_shortcut: None,
-            shortcut_focus: cx.focus_handle(),
+            shortcut_focus,
             reset_confirm: false,
             crop_session_preview: None,
             crop_rect: [0.0, 0.0, 1.0, 1.0],
@@ -436,6 +449,24 @@ impl SettingsPageView {
             .update(cx, |i, cx| i.set_value("", window, cx));
     }
 
+    fn sync_localized_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shortcut_ph = cx.t("networksettings", "shortcutPlaceholder");
+        let pac_ph = cx.t("networksettings", "pacScriptPlaceholder");
+        let svc_name_ph = cx.t("networksettings", "serviceName");
+        let backup_pw_ph = cx.t("networksettings", "backupPasswordPlaceholder");
+
+        for inp in self.shortcut_inputs.values() {
+            let ph = shortcut_ph.clone();
+            inp.update(cx, |i, cx| i.set_placeholder(ph, window, cx));
+        }
+        self.sp_pac_input
+            .update(cx, |i, cx| i.set_placeholder(pac_ph, window, cx));
+        self.svc_name_input
+            .update(cx, |i, cx| i.set_placeholder(svc_name_ph, window, cx));
+        self.backup_password_input
+            .update(cx, |i, cx| i.set_placeholder(backup_pw_ph, window, cx));
+    }
+
     fn render_group_card<E: IntoElement>(
         &mut self,
         key: &'static str,
@@ -486,6 +517,8 @@ impl SettingsPageView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.expanded_groups.remove(key) {
                             this.expanded_groups.insert(key);
+                        } else if key == "shortcuts" {
+                            this.recording_shortcut = None;
                         }
                         cx.notify();
                     }))
@@ -542,6 +575,8 @@ impl SettingsPageView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.expanded_groups.remove(key) {
                             this.expanded_groups.insert(key);
+                        } else if key == "shortcuts" {
+                            this.recording_shortcut = None;
                         }
                         cx.notify();
                     }))
@@ -591,14 +626,22 @@ impl SettingsPageView {
 
 impl Render for SettingsPageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tab, snap_gen) = {
+        let (tab, snap_gen, loc_gen) = {
             let s = self.state.read(cx);
-            (s.active_tab, s.settings_snapshot_gen)
+            (s.active_tab, s.settings_snapshot_gen, s.localization_gen)
         };
         if self.loaded_tab != Some(tab) || self.last_snapshot_gen != snap_gen {
+            if self.loaded_tab != Some(tab) {
+                self.recording_shortcut = None;
+            }
             self.loaded_tab = Some(tab);
             self.last_snapshot_gen = snap_gen;
             self.sync_inputs_from_settings(window, cx);
+        }
+        let cur_placeholder_locale = (cx.locale().to_string(), loc_gen);
+        if self.last_placeholder_locale != cur_placeholder_locale {
+            self.last_placeholder_locale = cur_placeholder_locale;
+            self.sync_localized_placeholders(window, cx);
         }
 
         let (preview_open, crop_session) = {

@@ -1,12 +1,10 @@
 {
   "logs": "Журнал",
-  "realtimeOutputStreamFromMihomoEngine": "События ядра VPN в реальном времени",
   "autoscroll": "Автопрокрутка",
   "clearLogs": "Очистить журнал",
   "noLogEntriesRecordedYet": "В журнале пока нет записей.",
   "searchLogs": "Поиск",
   "noMatchingEntries": "Нет записей, соответствующих фильтру.",
-  "logSource": "Тип журнала",
   "applicationLogs": "Приложение",
   "connectionLogs": "Подключения",
   "copyLogs": "Скопировать журнал",
