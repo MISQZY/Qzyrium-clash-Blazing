@@ -15,7 +15,53 @@ use qzyrium_core::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+pub(super) async fn write_settings_via_queue(
+    tx: &super::SettingsWriteTx,
+    patch: Value,
+) -> anyhow::Result<(u64, Value)> {
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    if tx.send((patch, reply_tx)).is_err() {
+        anyhow::bail!("Settings writer channel closed");
+    }
+    reply_rx
+        .await
+        .map_err(|_| anyhow::anyhow!("Settings writer task cancelled"))?
+}
+
 impl AppState {
+    pub(super) fn apply_persisted_settings(&mut self, seq: u64, value: Value) {
+        if seq > self.settings_applied_gen {
+            self.settings_applied_gen = seq;
+            self.settings = value;
+            self.refresh_effective_core();
+            self.refresh_service_check_targets();
+        }
+    }
+
+    pub(crate) fn sync_auto_start(
+        &mut self,
+        enabled: bool,
+        as_admin: bool,
+        silent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.spawn_tokio_blocking(
+            cx,
+            move |services| services.hooks.set_auto_start(enabled, as_admin, silent),
+            |res, s, cx| {
+                if let Err(err) = res {
+                    let raw = err.to_string();
+                    if crate::error_i18n::is_admin_required_error(&raw) {
+                        let title = cx.t("app", "adminPrivilegesRequired");
+                        s.push_rich_toast(Some(title), raw, None, true, ToastKind::Warning, cx);
+                    } else {
+                        s.push_toast(raw, ToastKind::Warning, cx);
+                    }
+                }
+            },
+        );
+    }
+
     pub fn reload_custom_themes(&mut self) {
         self.custom_themes = ThemeStore::new(&self.services.data_dir)
             .load_all()
@@ -34,8 +80,11 @@ impl AppState {
         appearance: gpui::WindowAppearance,
         cx: &mut Context<Self>,
     ) {
-        self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
-        self.settings_applied_gen = self.settings_save_gen;
+        let seq = self
+            .settings_write_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        self.settings_applied_gen = seq;
         self.settings = settings.clone();
         self.mode = TunnelMode::from_setting(settings["kernel"]["mode"].as_str().unwrap_or("rule"));
         self.tun_enabled = settings["kernel"]["tun"]["enable"].as_bool().unwrap_or(false);
@@ -202,8 +251,6 @@ impl AppState {
         cx: &mut Context<Self>,
         done: impl FnOnce(bool, &mut Self, &mut Context<Self>) + 'static,
     ) {
-        self.settings_save_gen = self.settings_save_gen.wrapping_add(1);
-        let gen = self.settings_save_gen;
         let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
         // Enqueue synchronously on the UI thread so disk writes strictly preserve call order (FIFO).
         let enqueued = self.settings_write_tx.send((patch, reply_tx)).is_ok();
@@ -219,13 +266,8 @@ impl AppState {
             },
             move |res, s, cx| {
                 let saved = res.is_some();
-                if let Some(v) = res {
-                    if gen > s.settings_applied_gen {
-                        s.settings_applied_gen = gen;
-                        s.settings = v;
-                        s.refresh_effective_core();
-                        s.refresh_service_check_targets();
-                    }
+                if let Some((seq, v)) = res {
+                    s.apply_persisted_settings(seq, v);
                 }
                 done(saved, s, cx);
                 cx.notify();
@@ -278,35 +320,45 @@ impl AppState {
     ) {
         let pw_opt = password.filter(|p| !p.is_empty());
         let is_encrypted = pw_opt.is_some();
-        self.spawn_file_dialog_async(
+        self.spawn_dialog_task(
             cx,
             move |services| async move {
-                let json = export_backup_json_with_password(
-                    &services.settings,
-                    &services.profiles,
-                    &services.data_dir,
-                    &services.app_version,
-                    pw_opt.as_deref(),
-                )
-                .await?;
                 let default_name = if is_encrypted {
                     "qzyrium-backup-encrypted.json"
                 } else {
                     "qzyrium-backup.json"
                 };
-                tokio::task::spawn_blocking(move || {
-                    let chosen = rfd::FileDialog::new()
-                        .set_file_name(default_name)
-                        .add_filter("Qzyrium Backup", &["json"])
-                        .save_file();
-                    if let Some(path) = chosen {
-                        qzyrium_core::atomic::write_atomic(&path, json.as_bytes(), false)?;
+                // Open the save dialog first so cancelling never wastes CPU encrypting up to 100 MiB.
+                let Some(handle) = rfd::AsyncFileDialog::new()
+                    .set_file_name(default_name)
+                    .add_filter("Qzyrium Backup", &["json"])
+                    .save_file()
+                    .await
+                else {
+                    return Ok(None);
+                };
+                let path = handle.path().to_path_buf();
+                let tokio_rt = services.tokio.clone();
+                tokio_rt
+                    .spawn(async move {
+                        let json = export_backup_json_with_password(
+                            &services.settings,
+                            &services.profiles,
+                            &services.data_dir,
+                            &services.app_version,
+                            pw_opt.as_deref(),
+                        )
+                        .await?;
+                        let write_path = path.clone();
+                        tokio::task::spawn_blocking(move || {
+                            qzyrium_core::atomic::write_atomic(&write_path, json.as_bytes(), false)
+                        })
+                        .await
+                        .map_err(|e| anyhow::anyhow!(e))??;
                         Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
-                    } else {
-                        Ok(None)
-                    }
-                })
-                .await?
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?
             },
             move |res, s, cx| {
                 if res.flatten().is_some() {
@@ -335,59 +387,63 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let pw_opt = password.filter(|p| !p.is_empty());
-        self.spawn_file_dialog_async(
+        self.spawn_dialog_task(
             cx,
             move |services| async move {
-                let picked = tokio::task::spawn_blocking(|| {
-                    const MAX_BACKUP_BYTES: u64 = 100 * 1024 * 1024;
-                    let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Qzyrium Backup", &["json"])
-                        .pick_file()
-                    else {
-                        return Ok::<Option<String>, anyhow::Error>(None);
-                    };
-                    let len = std::fs::metadata(&path)?.len();
-                    if len > MAX_BACKUP_BYTES {
-                        anyhow::bail!("Backup file exceeds maximum allowed size (100 MiB)");
-                    }
-                    Ok(Some(std::fs::read_to_string(&path)?))
-                })
-                .await??;
-                let Some(raw) = picked else {
+                const MAX_BACKUP_BYTES: u64 = 100 * 1024 * 1024;
+                let Some(handle) = rfd::AsyncFileDialog::new()
+                    .add_filter("Qzyrium Backup", &["json"])
+                    .pick_file()
+                    .await
+                else {
                     return Ok(None);
                 };
-                let archive = import_backup_json_with_password(
-                    &raw,
-                    pw_opt.as_deref(),
-                    &services.settings,
-                    &services.profiles,
-                    &services.data_dir,
-                )
-                .await?;
-                let active = services.profiles.get_active_profile_id().await;
-                let active_yaml = services
-                    .profiles
-                    .get_active_profile_content()
+                let path = handle.path().to_path_buf();
+                let tokio_rt = services.tokio.clone();
+                tokio_rt
+                    .spawn(async move {
+                        let raw = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+                            let len = std::fs::metadata(&path)?.len();
+                            if len > MAX_BACKUP_BYTES {
+                                anyhow::bail!("Backup file exceeds maximum allowed size (100 MiB)");
+                            }
+                            Ok(std::fs::read_to_string(&path)?)
+                        })
+                        .await
+                        .map_err(|e| anyhow::anyhow!(e))??;
+                        let archive = import_backup_json_with_password(
+                            &raw,
+                            pw_opt.as_deref(),
+                            &services.settings,
+                            &services.profiles,
+                            &services.data_dir,
+                        )
+                        .await?;
+                        let active = services.profiles.get_active_profile_id().await;
+                        let active_yaml = services
+                            .profiles
+                            .get_active_profile_content()
+                            .await
+                            .unwrap_or_default();
+                        Ok::<Option<(Value, Vec<ProfileItem>, Option<String>, String)>, anyhow::Error>(
+                            Some((archive.settings, archive.profiles, active, active_yaml)),
+                        )
+                    })
                     .await
-                    .unwrap_or_default();
-                Ok::<Option<(Value, Vec<ProfileItem>, Option<String>, String)>, anyhow::Error>(Some(
-                    (archive.settings, archive.profiles, active, active_yaml),
-                ))
+                    .map_err(|e| anyhow::anyhow!(e))?
             },
             move |res, s, cx| {
                 if let Some((settings, profs, active, active_yaml)) = res.flatten() {
-                    s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
-                    for id in [
-                        "prof-settings-backdrop",
-                        "file-editor-backdrop",
-                        "prof-rule-ed-backdrop",
-                        "diff-backdrop",
-                        "del-prof-backdrop",
-                        "conn-details-backdrop",
-                        "quick-rule-backdrop",
-                    ] {
-                        s.finish_close(id);
-                    }
+                    let prev_auto = (
+                        s.settings["general"]["autoStart"].as_bool().unwrap_or(false),
+                        s.settings["general"]["autoStartAsAdmin"]
+                            .as_bool()
+                            .unwrap_or(false),
+                        s.settings["general"]["silentStart"].as_bool().unwrap_or(false),
+                    );
+                    let prev_channel = crate::state::normalized_core_channel(&s.settings);
+
+                    s.close_all_page_modals();
                     s.reload_custom_themes();
                     s.reload_custom_localizations();
                     s.apply_settings_snapshot(&settings, appearance, cx);
@@ -398,6 +454,31 @@ impl AppState {
                     s.ensure_profile_logos_cached(cx);
                     s.ensure_backgrounds_cached(cx);
                     s.ensure_proxy_icons_and_emojis_cached(cx);
+
+                    let next_auto = (
+                        settings["general"]["autoStart"].as_bool().unwrap_or(false),
+                        settings["general"]["autoStartAsAdmin"]
+                            .as_bool()
+                            .unwrap_or(false),
+                        settings["general"]["silentStart"].as_bool().unwrap_or(false),
+                    );
+                    if next_auto != prev_auto && (prev_auto.0 || next_auto.0) {
+                        s.sync_auto_start(next_auto.0, next_auto.1, next_auto.2, cx);
+                    }
+
+                    let next_channel = crate::state::normalized_core_channel(&settings);
+                    if next_channel != prev_channel {
+                        s.invalidate_core_update_check();
+                        s.spawn_tokio_default(
+                            cx,
+                            |services| async move { services.hooks.get_core_binary_version().await },
+                            |ver, s, cx| {
+                                s.core_version = ver;
+                                cx.notify();
+                            },
+                        );
+                    }
+
                     let msg = cx.t("networksettings", "backupRestored");
                     s.push_toast(msg, ToastKind::Success, cx);
                 }
@@ -412,26 +493,35 @@ impl AppState {
         let mihomo_logs: Vec<LogMessage> = self.logs.iter().map(|msg| (**msg).clone()).collect();
         let app_logs: Vec<LogMessage> = self.app_logs.iter().map(|msg| (**msg).clone()).collect();
 
-        self.spawn_file_dialog_blocking(
+        self.spawn_dialog_task(
             cx,
-            move |services| {
-                let chosen = rfd::FileDialog::new()
+            move |services| async move {
+                let Some(handle) = rfd::AsyncFileDialog::new()
                     .set_file_name("qzyrium-diagnostics.zip")
                     .add_filter("ZIP Archive", &["zip"])
-                    .save_file();
-                let Some(path) = chosen else {
+                    .save_file()
+                    .await
+                else {
                     return Ok(None);
                 };
-                export_diagnostics_zip(
-                    &path,
-                    &settings,
-                    &services.app_version,
-                    &core_ver,
-                    elevated,
-                    &mihomo_logs,
-                    &app_logs,
-                )?;
-                Ok(Some(path))
+                let path = handle.path().to_path_buf();
+                let app_version = services.app_version.clone();
+                services
+                    .tokio
+                    .spawn_blocking(move || {
+                        export_diagnostics_zip(
+                            &path,
+                            &settings,
+                            &app_version,
+                            &core_ver,
+                            elevated,
+                            &mihomo_logs,
+                            &app_logs,
+                        )?;
+                        Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?
             },
             |res, s, cx| {
                 if res.flatten().is_some() {
@@ -454,39 +544,59 @@ impl AppState {
         let copy = cx.t("networksettings", "themeImportCopy");
         let copy_name = cx.t("networksettings", "themeCopyName");
         let cancel = cx.t("networksettings", "cancel");
-        self.spawn_file_dialog_blocking(
+        self.spawn_dialog_task(
             cx,
-            move |_| {
+            move |services| async move {
                 const MAX_THEME_BYTES: u64 = 256 * 1024;
-                let Some(path) = rfd::FileDialog::new()
+                let Some(handle) = rfd::AsyncFileDialog::new()
                     .add_filter("Theme JSON", &["json"])
                     .pick_file()
+                    .await
                 else {
                     return Ok(None);
                 };
-                let len = std::fs::metadata(&path)?.len();
-                if len > MAX_THEME_BYTES {
-                    anyhow::bail!("Theme file exceeds maximum allowed size (256 KiB)");
-                }
-                let raw = std::fs::read_to_string(&path)?;
-                let store = ThemeStore::new(&data_dir);
-                let mut pack: qzyrium_core::CustomThemePack = serde_json::from_str(&raw)?;
-                ThemeStore::validate(&pack)?;
-                if let Some(existing) = store
-                    .load_all()
-                    .iter()
-                    .find(|t| t.id.eq_ignore_ascii_case(&pack.id))
-                {
-                    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
-                    let choice = MessageDialog::new()
+                let path = handle.path().to_path_buf();
+                let load_dir = data_dir.clone();
+                let (mut pack, existing) = services
+                    .tokio
+                    .spawn_blocking(
+                        move || -> anyhow::Result<(
+                            qzyrium_core::CustomThemePack,
+                            Option<(String, String)>,
+                        )> {
+                            let len = std::fs::metadata(&path)?.len();
+                            if len > MAX_THEME_BYTES {
+                                anyhow::bail!(
+                                    "Theme file exceeds maximum allowed size (256 KiB)"
+                                );
+                            }
+                            let raw = std::fs::read_to_string(&path)?;
+                            let store = ThemeStore::new(&load_dir);
+                            let pack: qzyrium_core::CustomThemePack = serde_json::from_str(&raw)?;
+                            ThemeStore::validate(&pack)?;
+                            let existing = store
+                                .load_all()
+                                .into_iter()
+                                .find(|t| t.id.eq_ignore_ascii_case(&pack.id))
+                                .map(|t| (t.id, t.name));
+                            Ok((pack, existing))
+                        },
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))??;
+
+                if let Some((existing_id, existing_name)) = existing {
+                    use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult};
+                    let choice = AsyncMessageDialog::new()
                         .set_title(title)
-                        .set_description(description.replace("{name}", &existing.name))
+                        .set_description(description.replace("{name}", &existing_name))
                         .set_buttons(MessageButtons::YesNoCancelCustom(
                             replace.clone(),
                             copy.clone(),
                             cancel,
                         ))
-                        .show();
+                        .show()
+                        .await;
                     if choice == MessageDialogResult::Custom(copy)
                         || choice == MessageDialogResult::No
                     {
@@ -496,13 +606,20 @@ impl AppState {
                     } else if choice == MessageDialogResult::Custom(replace)
                         || choice == MessageDialogResult::Yes
                     {
-                        pack.id = existing.id.clone();
+                        pack.id = existing_id;
                     } else {
                         return Ok(None);
                     }
                 }
-                store.save(&pack)?;
-                Ok(Some(pack))
+                services
+                    .tokio
+                    .spawn_blocking(move || -> anyhow::Result<qzyrium_core::CustomThemePack> {
+                        ThemeStore::new(&data_dir).save(&pack)?;
+                        Ok(pack)
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?
+                    .map(Some)
             },
             move |res, s, cx| {
                 if let Some(pack) = res.flatten() {
@@ -546,19 +663,27 @@ impl AppState {
         build_sample: impl FnOnce() -> String + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.spawn_file_dialog_blocking(
+        self.spawn_dialog_task(
             cx,
-            move |_| {
-                let Some(path) = rfd::FileDialog::new()
+            move |services| async move {
+                let Some(handle) = rfd::AsyncFileDialog::new()
                     .set_file_name(file_name)
                     .add_filter(filter_name, &["json"])
                     .save_file()
+                    .await
                 else {
                     return Ok(None);
                 };
-                let sample = build_sample();
-                qzyrium_core::atomic::write_atomic(&path, sample.as_bytes(), false)?;
-                Ok(Some(path))
+                let path = handle.path().to_path_buf();
+                services
+                    .tokio
+                    .spawn_blocking(move || {
+                        let sample = build_sample();
+                        qzyrium_core::atomic::write_atomic(&path, sample.as_bytes(), false)?;
+                        Ok::<Option<PathBuf>, anyhow::Error>(Some(path))
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?
             },
             |res, s, cx| {
                 if let Some(p) = res.flatten() {
@@ -585,23 +710,33 @@ impl AppState {
         cx: &mut Context<Self>,
     ) {
         let data_dir = self.services.data_dir.clone();
-        self.spawn_file_dialog_blocking(
+        self.spawn_dialog_task(
             cx,
-            move |_| -> anyhow::Result<Option<CustomLocalizationPack>> {
+            move |services| async move {
                 const MAX_LOCALIZATION_BYTES: u64 = 2 * 1024 * 1024;
-                let Some(path) = rfd::FileDialog::new()
+                let Some(handle) = rfd::AsyncFileDialog::new()
                     .add_filter("Localization JSON", &["json"])
                     .pick_file()
+                    .await
                 else {
                     return Ok(None);
                 };
-                let len = std::fs::metadata(&path)?.len();
-                if len > MAX_LOCALIZATION_BYTES {
-                    anyhow::bail!("Localization file exceeds maximum allowed size (2 MiB)");
-                }
-                let raw = std::fs::read_to_string(&path)?;
-                let pack = CustomLocalizationStore::new(&data_dir).import_from_json(&raw)?;
-                Ok(Some(pack))
+                let path = handle.path().to_path_buf();
+                services
+                    .tokio
+                    .spawn_blocking(move || -> anyhow::Result<Option<CustomLocalizationPack>> {
+                        let len = std::fs::metadata(&path)?.len();
+                        if len > MAX_LOCALIZATION_BYTES {
+                            anyhow::bail!(
+                                "Localization file exceeds maximum allowed size (2 MiB)"
+                            );
+                        }
+                        let raw = std::fs::read_to_string(&path)?;
+                        let pack = CustomLocalizationStore::new(&data_dir).import_from_json(&raw)?;
+                        Ok(Some(pack))
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?
             },
             move |res, s, cx| {
                 if let Some(pack) = res.flatten() {

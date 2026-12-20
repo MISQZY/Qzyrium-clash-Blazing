@@ -28,6 +28,26 @@ impl AppState {
         }
     }
 
+    pub(super) fn insert_logo_path(&mut self, url: String, path: PathBuf) {
+        const MAX_LOGO_PATHS: usize = 128;
+        if !self.profiles_ui.logo_paths.contains_key(&url)
+            && self.profiles_ui.logo_paths.len() >= MAX_LOGO_PATHS
+        {
+            self.profiles_ui.logo_paths.clear();
+        }
+        self.profiles_ui.logo_paths.insert(url, path);
+    }
+
+    fn insert_clipboard_dismissed(&mut self, url: String) {
+        const MAX_CLIPBOARD_DISMISSED: usize = 64;
+        if !self.clipboard_dismissed.contains(&url)
+            && self.clipboard_dismissed.len() >= MAX_CLIPBOARD_DISMISSED
+        {
+            self.clipboard_dismissed.clear();
+        }
+        self.clipboard_dismissed.insert(url);
+    }
+
     pub(super) fn collect_uncached_logo(
         &mut self,
         url: &str,
@@ -44,7 +64,7 @@ impl AppState {
                 .map(|m| m.len() > 0)
                 .unwrap_or(false)
         {
-            self.profiles_ui.logo_paths.insert(url.to_string(), cached);
+            self.insert_logo_path(url.to_string(), cached);
         } else if !queue.iter().any(|x| x == url) {
             queue.push(url.to_string());
         }
@@ -84,7 +104,7 @@ impl AppState {
                     return;
                 }
                 for (url, path) in downloaded {
-                    s.profiles_ui.logo_paths.insert(url, path);
+                    s.insert_logo_path(url, path);
                 }
                 cx.notify();
             },
@@ -101,8 +121,6 @@ impl AppState {
 
     pub fn set_active_profile_yaml(&mut self, yaml: &str) {
         self.cached_profile_header = parse_profile_header_fast(yaml);
-        self.active_profile_yaml_cache.clear();
-        self.active_profile_yaml_cache.shrink_to_fit();
         self.refresh_effective_core();
     }
 
@@ -148,7 +166,7 @@ impl AppState {
 
     pub fn dismiss_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(url) = self.clipboard_url.take() {
-            self.clipboard_dismissed.insert(url);
+            self.insert_clipboard_dismissed(url);
         }
         self.clipboard_name = None;
         cx.notify();
@@ -158,7 +176,7 @@ impl AppState {
         let url = self.clipboard_url.take();
         let name = self.clipboard_name.take();
         if let Some(u) = url {
-            self.clipboard_dismissed.insert(u.clone());
+            self.insert_clipboard_dismissed(u.clone());
             self.set_tab(NavTab::Profiles, cx);
             self.profiles_ui.add_prefill_url = Some(u);
             self.profiles_ui.add_prefill_name = name;
@@ -255,6 +273,7 @@ impl AppState {
                     s.push_toast(msg, ToastKind::Warning, cx);
                 }
                 s.ensure_profile_logos_cached(cx);
+                s.ensure_backgrounds_cached(cx);
                 s.ensure_proxy_icons_and_emojis_cached(cx);
                 if active_updated {
                     s.apply_active_profile_yaml(active_yaml, cx);
@@ -273,28 +292,36 @@ impl AppState {
         cx.notify();
 
         let opts = self.build_fetch_options();
+        let write_tx = self.settings_write_tx.clone();
         self.spawn_tokio(
             cx,
             move |services| async move {
                 let item = services.profiles.add_profile_with_options(dto, opts).await?;
                 let active = services.profiles.get_active_profile_id().await;
-                if let Some(ref aid) = active {
-                    let _ = services
-                        .settings
-                        .update_value(json!({ "activeProfileId": aid }))
-                        .await;
-                }
+                let persisted = if let Some(ref aid) = active {
+                    super::settings::write_settings_via_queue(
+                        &write_tx,
+                        json!({ "activeProfileId": aid }),
+                    )
+                    .await
+                    .ok()
+                } else {
+                    None
+                };
                 let active_yaml = services
                     .profiles
                     .get_active_profile_content()
                     .await
                     .unwrap_or_default();
-                Ok((item, active, active_yaml))
+                Ok((item, active, active_yaml, persisted))
             },
             |res, s, cx| {
                 s.profiles_ui.add_submitting = false;
                 match res {
-                    Ok((item, active, active_yaml)) => {
+                    Ok((item, active, active_yaml, persisted)) => {
+                        if let Some((seq, val)) = persisted {
+                            s.apply_persisted_settings(seq, val);
+                        }
                         let added_name = item.name.clone();
                         s.upsert_profile_item(item);
                         s.profiles_ui.active_id = active;
@@ -328,27 +355,30 @@ impl AppState {
         cx.notify();
 
         let running = self.core_status == CoreState::Running;
+        let write_tx = self.settings_write_tx.clone();
         self.spawn_tokio_ok(
             cx,
             move |services| async move {
                 let yaml = services.profiles.get_profile_content(&id).await?;
                 let previous = services.profiles.get_active_profile_id().await;
                 let old_setting = services.settings.get_value().await["activeProfileId"].clone();
-                services
-                    .settings
-                    .update_value(json!({ "activeProfileId": id }))
-                    .await?;
+                let (seq, updated) = super::settings::write_settings_via_queue(
+                    &write_tx,
+                    json!({ "activeProfileId": id }),
+                )
+                .await?;
                 services.profiles.set_active_profile_id(Some(id.clone())).await;
                 if running {
                     if let Err(err) = services.hooks.reload_core().await {
                         services.profiles.set_active_profile_id(previous).await;
-                        services
-                            .settings
-                            .update_value(json!({ "activeProfileId": old_setting }))
-                            .await
-                            .map_err(|rollback| {
-                                anyhow::anyhow!("{err}. Profile rollback: {rollback}")
-                            })?;
+                        super::settings::write_settings_via_queue(
+                            &write_tx,
+                            json!({ "activeProfileId": old_setting }),
+                        )
+                        .await
+                        .map_err(|rollback| {
+                            anyhow::anyhow!("{err}. Profile rollback: {rollback}")
+                        })?;
                         services
                             .hooks
                             .reload_core()
@@ -359,13 +389,13 @@ impl AppState {
                         return Err(err);
                     }
                 }
-                Ok((id, yaml))
+                Ok((id, yaml, seq, updated))
             },
             |res, s, cx| {
                 s.busy = false;
                 s.profiles_ui.activating_id = None;
-                if let Some((aid, yaml)) = res {
-                    s.settings["activeProfileId"] = json!(aid);
+                if let Some((aid, yaml, seq, updated)) = res {
+                    s.apply_persisted_settings(seq, updated);
                     s.profiles_ui.active_id = Some(aid);
                     s.set_active_profile_yaml(&yaml);
                     s.proxies_ui.expanded_groups.clear();
@@ -427,25 +457,31 @@ impl AppState {
     pub fn delete_profile(&mut self, id: String, cx: &mut Context<Self>) {
         let was_active = self.profiles_ui.active_id.as_deref() == Some(id.as_str());
         let id_c = id.clone();
+        let write_tx = self.settings_write_tx.clone();
         self.spawn_tokio_ok(
             cx,
             move |services| async move {
                 services.profiles.delete_profile(&id_c).await?;
                 let active = services.profiles.get_active_profile_id().await;
-                let _ = services
-                    .settings
-                    .update_value(json!({ "activeProfileId": active }))
-                    .await;
+                let persisted = super::settings::write_settings_via_queue(
+                    &write_tx,
+                    json!({ "activeProfileId": active }),
+                )
+                .await
+                .ok();
                 let active_yaml = services
                     .profiles
                     .get_active_profile_content()
                     .await
                     .unwrap_or_default();
-                Ok((active, active_yaml))
+                Ok((active, active_yaml, persisted))
             },
             move |res, s, cx| {
                 s.profiles_ui.delete_confirm_id = None;
-                if let Some((active, active_yaml)) = res {
+                if let Some((active, active_yaml, persisted)) = res {
+                    if let Some((seq, val)) = persisted {
+                        s.apply_persisted_settings(seq, val);
+                    }
                     s.profiles_ui.items.retain(|p| p.id != id);
                     s.profiles_ui.active_id = active;
                     s.modal_open_gen = s.modal_open_gen.wrapping_add(1);
@@ -461,6 +497,7 @@ impl AppState {
                     if s.profiles_ui.diff_dialog_id.as_deref() == Some(id.as_str()) {
                         s.finish_close("diff-backdrop");
                     }
+                    s.ensure_backgrounds_cached(cx);
                     if was_active {
                         if s.core_status == CoreState::Running && s.profiles_ui.active_id.is_none()
                         {

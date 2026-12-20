@@ -319,33 +319,41 @@ impl AppState {
         }
         cx.notify();
 
+        let write_tx = self.settings_write_tx.clone();
         self.spawn_tokio(
             cx,
             move |services| async move {
+                let mut persisted: Option<(u64, Value)> = None;
                 if auto_enable_proxy {
-                    let _ = services
-                        .settings
-                        .update_value(json!({ "sysProxy": { "enable": true } }))
-                        .await;
+                    persisted = super::settings::write_settings_via_queue(
+                        &write_tx,
+                        json!({ "sysProxy": { "enable": true } }),
+                    )
+                    .await
+                    .ok();
                 }
                 if starting {
                     let start_res = services.hooks.start_core().await;
                     if start_res.is_err() && auto_enable_proxy {
-                        let _ = services
-                            .settings
-                            .update_value(json!({ "sysProxy": { "enable": false } }))
-                            .await;
+                        let _ = super::settings::write_settings_via_queue(
+                            &write_tx,
+                            json!({ "sysProxy": { "enable": false } }),
+                        )
+                        .await;
                     }
-                    start_res
+                    start_res.map(|()| persisted)
                 } else {
-                    services.hooks.stop_core().await
+                    services.hooks.stop_core().await.map(|()| None)
                 }
             },
             move |res, s, cx| {
                 s.busy = false;
                 match res {
-                    Ok(()) => {
+                    Ok(persisted) => {
                         if starting {
+                            if let Some((seq, val)) = persisted {
+                                s.apply_persisted_settings(seq, val);
+                            }
                             if auto_enable_proxy {
                                 s.sys_proxy_enabled = true;
                                 s.settings["sysProxy"]["enable"] = json!(true);
@@ -413,14 +421,6 @@ impl AppState {
         );
     }
 
-    pub(crate) fn save_and_reload(&mut self, patch: Value, cx: &mut Context<Self>) {
-        self.save_settings_patch_then(patch, cx, |saved, state, cx| {
-            if saved {
-                state.reload_after_save(true, cx);
-            }
-        });
-    }
-
     pub(super) fn drain_pending_reload(&mut self, cx: &mut Context<Self>) {
         if self.busy || self.core_installing || !self.pending_reload {
             return;
@@ -436,7 +436,7 @@ impl AppState {
         self.reload_after_save(false, cx);
     }
 
-    fn reload_after_save(&mut self, confirm: bool, cx: &mut Context<Self>) {
+    pub(crate) fn reload_after_save(&mut self, confirm: bool, cx: &mut Context<Self>) {
         if self.core_status != CoreState::Running {
             if confirm {
                 self.push_toast(cx.t("networksettings", "changesSaved"), ToastKind::Success, cx);
@@ -516,6 +516,7 @@ impl AppState {
         cx.notify();
 
         let running = self.core_status == CoreState::Running;
+        let write_tx = self.settings_write_tx.clone();
         self.spawn_tokio_ok(
             cx,
             move |services| async move {
@@ -525,7 +526,8 @@ impl AppState {
                         "sysProxy": { "enable": proxy }
                     })
                 };
-                let updated = services.settings.update_value(patch(tun, proxy)).await?;
+                let (seq, updated) =
+                    super::settings::write_settings_via_queue(&write_tx, patch(tun, proxy)).await?;
                 if running {
                     let apply = |enabled| {
                         if old.0 != tun {
@@ -535,9 +537,7 @@ impl AppState {
                         }
                     };
                     if let Err(err) = apply(proxy).await {
-                        services
-                            .settings
-                            .update_value(patch(old.0, old.1))
+                        super::settings::write_settings_via_queue(&write_tx, patch(old.0, old.1))
                             .await
                             .map_err(|rollback| {
                                 anyhow::anyhow!("{err}. Settings rollback: {rollback}")
@@ -548,13 +548,12 @@ impl AppState {
                         return Err(err);
                     }
                 }
-                Ok(updated)
+                Ok((seq, updated))
             },
             move |res, s, cx| {
                 s.busy = false;
-                if let Some(v) = res {
-                    s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
-                    s.settings = v;
+                if let Some((seq, v)) = res {
+                    s.apply_persisted_settings(seq, v);
                     s.tun_enabled = tun;
                     s.sys_proxy_enabled = proxy;
                     if running && old.0 != tun {
@@ -581,36 +580,38 @@ impl AppState {
         let auto_close = self.settings["general"]["autoCloseConnection"]
             .as_bool()
             .unwrap_or(false);
+        let write_tx = self.settings_write_tx.clone();
         self.spawn_tokio_ok(
             cx,
             move |services| async move {
-                let updated = services
-                    .settings
-                    .update_value(json!({ "kernel": { "mode": mode.as_str() } }))
-                    .await?;
+                let (seq, updated) = super::settings::write_settings_via_queue(
+                    &write_tx,
+                    json!({ "kernel": { "mode": mode.as_str() } }),
+                )
+                .await?;
                 if running {
                     if let Err(err) = services
                         .api_client
                         .patch_configs(json!({ "mode": mode.as_str() }))
                         .await
                     {
-                        services
-                            .settings
-                            .update_value(json!({ "kernel": { "mode": old.as_str() } }))
-                            .await?;
+                        super::settings::write_settings_via_queue(
+                            &write_tx,
+                            json!({ "kernel": { "mode": old.as_str() } }),
+                        )
+                        .await?;
                         return Err(err);
                     }
                     if auto_close {
                         let _ = services.api_client.close_all_connections().await;
                     }
                 }
-                Ok(updated)
+                Ok((seq, updated))
             },
             move |res, s, cx| {
                 s.busy = false;
-                if let Some(v) = res {
-                    s.settings_save_gen = s.settings_save_gen.wrapping_add(1);
-                    s.settings = v;
+                if let Some((seq, v)) = res {
+                    s.apply_persisted_settings(seq, v);
                     s.mode = mode;
                     s.recompute_globe_locations();
                 }

@@ -244,13 +244,14 @@ impl SettingsPageView {
                             let id_for_del = id_del.clone();
                             let prompt_c = prompt.clone();
                             state_del.update(cx, |s, cx| {
-                                s.spawn_file_dialog_blocking(
+                                s.spawn_dialog_task(
                                     cx,
-                                    move |_| {
-                                        Ok(rfd::MessageDialog::new()
+                                    move |_| async move {
+                                        Ok(rfd::AsyncMessageDialog::new()
                                             .set_description(&prompt_c)
                                             .set_buttons(rfd::MessageButtons::OkCancel)
                                             .show()
+                                            .await
                                             == rfd::MessageDialogResult::Ok)
                                     },
                                     move |confirmed, s, cx| {

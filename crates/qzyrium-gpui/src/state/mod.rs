@@ -31,6 +31,11 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub(super) type SettingsWriteTx = tokio::sync::mpsc::UnboundedSender<(
+    Value,
+    tokio::sync::oneshot::Sender<anyhow::Result<(u64, Value)>>,
+)>;
+
 pub struct AppState {
     pub services: Arc<CoreServices>,
 
@@ -97,7 +102,6 @@ pub struct AppState {
     globe_chains: HashMap<Vec<String>, usize>,
     pub globe_hovered_route: Option<String>,
     pub globe_pinned_route: Option<String>,
-    pub active_profile_yaml_cache: String,
     pub cached_profile_header: CachedProfileHeader,
     pub cached_service_check_targets: Vec<ServiceCheckTarget>,
 
@@ -159,13 +163,10 @@ pub struct AppState {
     pub emoji_paths: HashMap<String, PathBuf>,
     // Async safety / generation / re-entry guards
     modal_open_gen: u64,
-    settings_save_gen: u64,
+    settings_write_seq: Arc<std::sync::atomic::AtomicU64>,
     settings_applied_gen: u64,
     pub(crate) settings_snapshot_gen: u64,
-    settings_write_tx: tokio::sync::mpsc::UnboundedSender<(
-        Value,
-        tokio::sync::oneshot::Sender<anyhow::Result<Value>>,
-    )>,
+    settings_write_tx: SettingsWriteTx,
     session_gen: u64,
     file_dialog_open: bool,
     pub(crate) geodata_downloading: HashSet<String>,
@@ -178,14 +179,19 @@ impl AppState {
     pub fn new(services: Arc<CoreServices>, _cx: &mut Context<Self>) -> Self {
         let is_elevated = services.hooks.is_elevated();
         let can_use_tun = services.hooks.can_use_tun();
+        let settings_write_seq = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let (settings_write_tx, mut settings_write_rx) = tokio::sync::mpsc::unbounded_channel::<(
             Value,
-            tokio::sync::oneshot::Sender<anyhow::Result<Value>>,
+            tokio::sync::oneshot::Sender<anyhow::Result<(u64, Value)>>,
         )>();
         let settings_svc = services.settings.clone();
+        let writer_seq = settings_write_seq.clone();
         services.tokio.spawn(async move {
             while let Some((patch, reply)) = settings_write_rx.recv().await {
-                let res = settings_svc.update_value(patch).await;
+                let res = settings_svc.update_value(patch).await.map(|val| {
+                    let seq = writer_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    (seq, val)
+                });
                 let _ = reply.send(res);
             }
         });
@@ -253,7 +259,6 @@ impl AppState {
             globe_chains: HashMap::new(),
             globe_hovered_route: None,
             globe_pinned_route: None,
-            active_profile_yaml_cache: String::new(),
             cached_profile_header: CachedProfileHeader::default(),
             cached_service_check_targets: default_service_check_targets(),
             settings: Value::Object(Default::default()),
@@ -313,7 +318,7 @@ impl AppState {
             custom_localizations,
             emoji_paths: HashMap::new(),
             modal_open_gen: 0,
-            settings_save_gen: 0,
+            settings_write_seq,
             settings_applied_gen: 0,
             settings_snapshot_gen: 0,
             settings_write_tx,

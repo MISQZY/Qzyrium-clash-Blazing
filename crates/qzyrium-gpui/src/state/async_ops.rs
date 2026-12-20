@@ -128,53 +128,42 @@ impl AppState {
         .detach();
     }
 
-    /// Guard against concurrent OS dialogs, run a blocking dialog task on Tokio's blocking pool,
-    /// push an error toast on `Err`, clear `file_dialog_open`, and notify.
-    pub(crate) fn spawn_file_dialog_blocking<T, F, OnDone>(
+    /// Guard against concurrent OS dialogs and run an async dialog workflow on the GPUI main
+    /// thread (foreground executor), keeping AppKit (`rfd::AsyncFileDialog` / `rfd::AsyncMessageDialog`)
+    /// safely on the macOS main thread without blocking GPUI.
+    pub(crate) fn spawn_dialog_task<T, F, Fut, OnDone>(
         &mut self,
         cx: &mut Context<Self>,
         work: F,
         on_done: OnDone,
     ) -> bool
     where
-        T: Send + 'static,
-        F: FnOnce(Arc<CoreServices>) -> Result<T> + Send + 'static,
+        T: 'static,
+        F: FnOnce(Arc<CoreServices>) -> Fut + 'static,
+        Fut: Future<Output = Result<T>> + 'static,
         OnDone: FnOnce(Option<T>, &mut Self, &mut Context<Self>) + 'static,
     {
         if self.file_dialog_open {
             return false;
         }
         self.file_dialog_open = true;
-        self.spawn_tokio_blocking_ok(cx, work, move |res, s, cx| {
-            s.file_dialog_open = false;
-            on_done(res, s, cx);
-            cx.notify();
-        });
-        true
-    }
-
-    /// Guard against concurrent OS dialogs for tasks combining async service calls with a blocking dialog.
-    pub(super) fn spawn_file_dialog_async<T, F, Fut, OnDone>(
-        &mut self,
-        cx: &mut Context<Self>,
-        work: F,
-        on_done: OnDone,
-    ) -> bool
-    where
-        T: Send + 'static,
-        F: FnOnce(Arc<CoreServices>) -> Fut,
-        Fut: Future<Output = Result<T>> + Send + 'static,
-        OnDone: FnOnce(Option<T>, &mut Self, &mut Context<Self>) + 'static,
-    {
-        if self.file_dialog_open {
-            return false;
-        }
-        self.file_dialog_open = true;
-        self.spawn_tokio_ok(cx, work, move |res, s, cx| {
-            s.file_dialog_open = false;
-            on_done(res, s, cx);
-            cx.notify();
-        });
+        let services = self.services.clone();
+        cx.spawn(async move |this, cx| {
+            let res = work(services).await;
+            let _ = this.update(cx, |s, cx| {
+                s.file_dialog_open = false;
+                let ok = match res {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
+                        None
+                    }
+                };
+                on_done(ok, s, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         true
     }
 

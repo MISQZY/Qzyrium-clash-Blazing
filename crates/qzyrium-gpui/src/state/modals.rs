@@ -25,6 +25,16 @@ const PAGE_DIALOG_IDS: &[&str] = &[
 ];
 
 impl AppState {
+    pub(super) fn close_all_page_modals(&mut self) {
+        self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
+        for &id in PAGE_DIALOG_IDS {
+            self.finish_close(id);
+        }
+        if !self.whats_new_open {
+            self.closing_dialog = None;
+        }
+    }
+
     fn clear_page_modals_for_tab(&mut self, target_tab: NavTab) {
         self.modal_open_gen = self.modal_open_gen.wrapping_add(1);
         let preserve_deep_link_add =
@@ -148,8 +158,8 @@ impl AppState {
             self.release_rules();
             LocalGeoIp::clear_cache();
             crate::assets::clear_dynamic_assets();
-            self.active_background_image = None;
-            self.active_background_key = None;
+            self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
+            self.clear_active_background_image(cx);
             qzyrium_core::background::clear_background_memory_cache();
             self.globe_chains = HashMap::new();
             self.globe_locations = Arc::default();
@@ -220,8 +230,12 @@ impl AppState {
         if crate::components::reduced_motion() {
             self.finish_close(id);
         } else {
+            let close_gen = self.modal_open_gen;
             self.closing_dialog = Some(id);
             self.spawn_after(cx, crate::components::DIALOG_DURATION, move |s, cx| {
+                if s.modal_open_gen != close_gen || s.closing_dialog != Some(id) {
+                    return;
+                }
                 s.closing_dialog = None;
                 // A different dialog may have been opened by an asynchronous action.
                 if s.active_dialog() == Some(id) {

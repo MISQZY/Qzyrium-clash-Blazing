@@ -93,6 +93,7 @@ impl AppState {
             self.collect_uncached_logo(url, &logos_dir, &mut icons_to_dl);
         }
 
+        const MAX_EMOJI_PATHS: usize = 512;
         let mut collect_emojis = |text: &str| {
             for (is_emoji, seg) in split_emoji_segments(text) {
                 if !is_emoji
@@ -107,6 +108,9 @@ impl AppState {
                         .map(|m| m.len() > 0)
                         .unwrap_or(false)
                 {
+                    if self.emoji_paths.len() >= MAX_EMOJI_PATHS {
+                        self.emoji_paths.clear();
+                    }
                     self.emoji_paths.insert(seg, cached);
                 } else if !emojis_to_dl.iter().any(|x| x == &seg) {
                     emojis_to_dl.push(seg);
@@ -161,9 +165,12 @@ impl AppState {
                     return;
                 }
                 for (url, path) in dl_icons {
-                    s.profiles_ui.logo_paths.insert(url, path);
+                    s.insert_logo_path(url, path);
                 }
                 for (em, path) in dl_emojis {
+                    if !s.emoji_paths.contains_key(&em) && s.emoji_paths.len() >= MAX_EMOJI_PATHS {
+                        s.emoji_paths.clear();
+                    }
                     s.emoji_paths.insert(em, path);
                 }
                 cx.notify();
@@ -267,6 +274,7 @@ impl AppState {
             .as_bool()
             .unwrap_or(false);
         let running = self.core_status == CoreState::Running;
+        let write_tx = self.settings_write_tx.clone();
         let group_c = group.clone();
         let proxy_c = proxy.clone();
         let group_rb = group.clone();
@@ -280,44 +288,45 @@ impl AppState {
                         let _ = services.api_client.close_all_connections().await;
                     }
                 }
-                // Persist selection in selectedGroupProxies
-                let current = services.settings.get_value().await;
-                let mut map = current["selectedGroupProxies"]
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default();
-                map.insert(group_c, json!(proxy_c));
-                let _ = services
-                    .settings
-                    .update_value(json!({ "selectedGroupProxies": map }))
-                    .await;
-                Ok(())
+                // Persist selection atomically via the serialized settings writer queue;
+                // SettingService::update_value deep-merges nested objects so rapid selections
+                // across different groups never clobber one another.
+                super::settings::write_settings_via_queue(
+                    &write_tx,
+                    json!({ "selectedGroupProxies": { group_c: proxy_c } }),
+                )
+                .await
             },
             move |res, s, cx| {
-                if let Err(e) = res {
-                    if let Some(prev) = prev_now {
-                        if let Some(g) = s
-                            .proxies_ui
-                            .groups
-                            .iter_mut()
-                            .find(|g| g.name == group_rb && g.now == proxy_rb)
-                        {
-                            g.now = prev;
-                        }
+                match res {
+                    Ok((seq, updated)) => {
+                        s.apply_persisted_settings(seq, updated);
                     }
-                    if let Some(map) = s.settings["selectedGroupProxies"].as_object_mut() {
-                        if map.get(&group_rb).and_then(|v| v.as_str()) == Some(proxy_rb.as_str()) {
-                            match prev_setting {
-                                Some(v) => {
-                                    map.insert(group_rb.clone(), v);
-                                }
-                                None => {
-                                    map.remove(&group_rb);
+                    Err(e) => {
+                        if let Some(prev) = prev_now {
+                            if let Some(g) = s
+                                .proxies_ui
+                                .groups
+                                .iter_mut()
+                                .find(|g| g.name == group_rb && g.now == proxy_rb)
+                            {
+                                g.now = prev;
+                            }
+                        }
+                        if let Some(map) = s.settings["selectedGroupProxies"].as_object_mut() {
+                            if map.get(&group_rb).and_then(|v| v.as_str()) == Some(proxy_rb.as_str()) {
+                                match prev_setting {
+                                    Some(v) => {
+                                        map.insert(group_rb.clone(), v);
+                                    }
+                                    None => {
+                                        map.remove(&group_rb);
+                                    }
                                 }
                             }
                         }
+                        s.push_toast(e.to_string(), ToastKind::Error, cx);
                     }
-                    s.push_toast(e.to_string(), ToastKind::Error, cx);
                 }
                 s.recompute_globe_locations();
                 cx.notify();

@@ -374,16 +374,17 @@ impl AppState {
         if self.busy || self.core_installing {
             return;
         }
-        if !self.spawn_file_dialog_blocking(
+        if !self.spawn_dialog_task(
             cx,
-            |_| {
+            |_| async move {
                 #[allow(unused_mut)]
-                let mut dlg = rfd::FileDialog::new();
+                let mut dlg = rfd::AsyncFileDialog::new();
                 #[cfg(windows)]
                 {
                     dlg = dlg.add_filter("Executable", &["exe"]);
                 }
-                Ok::<Option<PathBuf>, anyhow::Error>(dlg.pick_file())
+                let picked = dlg.pick_file().await.map(|h| h.path().to_path_buf());
+                Ok::<Option<PathBuf>, anyhow::Error>(picked)
             },
             |picked_res, s, cx| {
                 let Some(Some(path)) = picked_res else {

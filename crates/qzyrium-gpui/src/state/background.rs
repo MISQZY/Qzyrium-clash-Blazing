@@ -4,7 +4,7 @@ use super::{AppState, ToastKind};
 use crate::i18n::ActiveI18n;
 use gpui::Context;
 use qzyrium_core::background::{
-    BackgroundCropRect, MAX_BACKGROUND_BLUR, PreparedBackgroundCrop, background_url_cache_path,
+    BackgroundCropRect, MAX_BACKGROUND_BLUR, background_url_cache_path,
     clear_background_memory_cache, download_and_sanitize_background,
     import_local_background_file_cropped, prepare_local_background_crop, render_background_bgra,
     validate_background_url,
@@ -14,6 +14,38 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 impl AppState {
+    /// Replace `active_background_image` and release the previous GPU atlas texture via `cx.drop_image`.
+    pub(super) fn set_active_background_image(
+        &mut self,
+        next: Option<Arc<gpui::RenderImage>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old) = std::mem::replace(&mut self.active_background_image, next) {
+            cx.drop_image(old.clone(), None);
+            // If called during a window event/render cycle where the active window is temporarily
+            // removed from `App.windows`, perform a second no-op-safe drop on the next main-thread tick.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |_, cx| cx.drop_image(old, None));
+            })
+            .detach();
+        }
+    }
+
+    pub(super) fn clear_active_background_image(&mut self, cx: &mut Context<Self>) {
+        self.set_active_background_image(None, cx);
+        self.active_background_key = None;
+    }
+
+    fn insert_profile_background_path(&mut self, url: String, path: PathBuf) {
+        const MAX_PROFILE_BG_PATHS: usize = 64;
+        if !self.profile_background_paths.contains_key(&url)
+            && self.profile_background_paths.len() >= MAX_PROFILE_BG_PATHS
+        {
+            self.profile_background_paths.clear();
+        }
+        self.profile_background_paths.insert(url, path);
+    }
+
     /// Resolve the active base (unblurred) page background PNG path when display is enabled.
     /// Custom user background ALWAYS overrides any subscription header background.
     fn effective_base_background(&self) -> Option<PathBuf> {
@@ -56,8 +88,7 @@ impl AppState {
         let Some(base) = self.effective_base_background() else {
             self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
             if self.active_background_image.is_some() || self.active_background_key.is_some() {
-                self.active_background_image = None;
-                self.active_background_key = None;
+                self.clear_active_background_image(cx);
                 clear_background_memory_cache();
                 cx.notify();
             }
@@ -113,9 +144,10 @@ impl AppState {
                     if s.bg_blur_gen != my_gen
                         || s.effective_base_background().as_ref() != Some(&base)
                     {
+                        cx.drop_image(render_img, None);
                         return;
                     }
-                    s.active_background_image = Some(render_img);
+                    s.set_active_background_image(Some(render_img), cx);
                     s.active_background_key = Some((base, blur));
                     cx.notify();
                 });
@@ -174,20 +206,23 @@ impl AppState {
             .filter(|u| !u.is_empty())
             .map(String::from)
         else {
+            self.ensure_background_blur_ready(0, cx);
             return;
         };
         if self.profile_background_paths.contains_key(&hdr_url)
             || validate_background_url(&hdr_url).is_err()
         {
+            self.ensure_background_blur_ready(0, cx);
             return;
         }
         let bg_dir = self.services.data_dir.join("backgrounds");
         let cached = background_url_cache_path(&hdr_url, &bg_dir);
         if cached.is_file() {
-            self.profile_background_paths.insert(hdr_url, cached);
+            self.insert_profile_background_path(hdr_url, cached);
             self.ensure_background_blur_ready(0, cx);
             return;
         }
+        self.ensure_background_blur_ready(0, cx);
 
         let fallback_proxy = self.local_proxy_url();
         let url_dl = hdr_url.clone();
@@ -200,7 +235,7 @@ impl AppState {
             },
             move |res, s, cx| {
                 if let Some(path) = res {
-                    s.profile_background_paths.insert(hdr_url, path);
+                    s.insert_profile_background_path(hdr_url, path);
                     s.ensure_background_blur_ready(0, cx);
                     cx.notify();
                 }
@@ -214,16 +249,22 @@ impl AppState {
         }
         let open_gen = self.modal_open_gen;
         let bg_dir = self.services.data_dir.join("backgrounds");
-        if !self.spawn_file_dialog_blocking(
+        if !self.spawn_dialog_task(
             cx,
-            move |_| -> anyhow::Result<Option<PreparedBackgroundCrop>> {
-                let Some(path) = rfd::FileDialog::new()
+            move |services| async move {
+                let Some(handle) = rfd::AsyncFileDialog::new()
                     .add_filter("Images (PNG, JPEG, WebP)", &["png", "jpg", "jpeg", "webp"])
                     .pick_file()
+                    .await
                 else {
                     return Ok(None);
                 };
-                let prepared = prepare_local_background_crop(&path, &bg_dir)?;
+                let path = handle.path().to_path_buf();
+                let prepared = services
+                    .tokio
+                    .spawn_blocking(move || prepare_local_background_crop(&path, &bg_dir))
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))??;
                 Ok(Some(prepared))
             },
             move |res, s, _| {
@@ -329,8 +370,7 @@ impl AppState {
             self.ensure_background_blur_ready(0, cx);
         } else {
             self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
-            self.active_background_image = None;
-            self.active_background_key = None;
+            self.clear_active_background_image(cx);
             clear_background_memory_cache();
         }
         cx.notify();
