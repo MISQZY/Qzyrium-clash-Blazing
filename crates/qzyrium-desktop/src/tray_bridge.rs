@@ -5,11 +5,14 @@ use qzyrium_desktop::{TrayAction, TrayController};
 use qzyrium_gpui::format::format_speed_locale;
 use qzyrium_gpui::i18n::ActiveI18n;
 use qzyrium_gpui::{AppState, TunnelMode};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
 
 fn spawn_tray_event_handler(
     mut tray_rx: tokio::sync::mpsc::UnboundedReceiver<TrayAction>,
     state_entity: gpui::Entity<AppState>,
+    shutdown_flag: Arc<AtomicBool>,
     ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
     cx: &mut gpui::App,
 ) {
@@ -69,7 +72,7 @@ fn spawn_tray_event_handler(
                     state_entity.update(cx, |s, cx| s.select_proxy(group, node, cx));
                 }
                 TrayAction::Quit => {
-                    cx.update(|cx| window::quit_all_windows(None, cx));
+                    cx.update(|cx| window::quit_all_windows(None, &shutdown_flag, cx));
                     return;
                 }
             }
@@ -160,8 +163,9 @@ fn spawn_tray_state_sync(
 
 /// Wire the OS system tray controller to GPUI `AppState` and `UiWindowCmd`.
 pub(crate) fn spawn_tray_bridge(
-    tray_ctrl: TrayController,
+    mut tray_ctrl: TrayController,
     state_entity: gpui::Entity<AppState>,
+    shutdown_flag: Arc<AtomicBool>,
     ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
     cx: &mut gpui::App,
 ) {
@@ -172,6 +176,6 @@ pub(crate) fn spawn_tray_bridge(
     tray_ctrl.set_hover_window_enabled(init_hover_mode == "window");
 
     let tray_rx = tray_ctrl.start_event_channel();
-    spawn_tray_event_handler(tray_rx, state_entity.clone(), ui_cmd_tx, cx);
+    spawn_tray_event_handler(tray_rx, state_entity.clone(), shutdown_flag, ui_cmd_tx, cx);
     spawn_tray_state_sync(tray_ctrl, state_entity, cx);
 }

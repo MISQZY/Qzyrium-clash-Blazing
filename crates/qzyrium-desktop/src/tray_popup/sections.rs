@@ -304,7 +304,8 @@ impl TrayPopupView {
                     .when(busy, |el| el.opacity(0.45))
                     .child(lucide_icon("rotate-cw", px(14.0), p.foreground)),
             )
-            .child(
+            .child({
+                let sd_quit = self.shutting_down.clone();
                 div()
                     .id("tp-quit-app")
                     .size(px(26.0))
@@ -315,10 +316,10 @@ impl TrayPopupView {
                     .cursor_pointer()
                     .hover(move |st| st.bg(p_quit_h.destructive.opacity(0.14)))
                     .on_click(move |_, window, cx| {
-                        crate::window::quit_all_windows(Some(window), cx);
+                        crate::window::quit_all_windows(Some(window), &sd_quit, cx);
                     })
-                    .child(lucide_icon("log-out", px(14.0), p.destructive)),
-            )
+                    .child(lucide_icon("log-out", px(14.0), p.destructive))
+            })
     }
 }
 

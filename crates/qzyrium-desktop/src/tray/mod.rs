@@ -273,9 +273,13 @@ impl TrayController {
         rx
     }
 
-    pub fn set_hover_window_enabled(&self, enabled: bool) {
-        self.popup_on_left_click
-            .store(cfg!(windows) && enabled, Ordering::Relaxed);
+    pub fn set_hover_window_enabled(&mut self, enabled: bool) {
+        let effective = cfg!(windows) && enabled;
+        self.popup_on_left_click.store(effective, Ordering::Relaxed);
+        if effective && !self.last_tooltip.is_empty() {
+            let _ = self.tray.set_tooltip(None::<&str>);
+            self.last_tooltip.clear();
+        }
     }
 
     /// Update dynamic Profiles & primary Selector Proxy Group submenus only when changed.

@@ -73,7 +73,13 @@ fn set_auto_start_linux(enabled: bool, silent: bool) -> Result<()> {
         return Ok(());
     }
     std::fs::create_dir_all(&autostart_dir)?;
-    let exe = std::env::current_exe()?;
+    let exe = match std::env::var_os("APPIMAGE")
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty() && p.is_file())
+    {
+        Some(appimage) => appimage,
+        None => std::env::current_exe()?,
+    };
     let escaped_exe = exe
         .to_string_lossy()
         .replace('\\', "\\\\")

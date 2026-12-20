@@ -71,7 +71,12 @@ fn schedule_memory_trim_guarded(
     let _ = (cx, delay_ms, gen_watch, expected_gen);
 }
 
-pub(crate) fn quit_all_windows(current_window: Option<&mut gpui::Window>, cx: &mut gpui::App) {
+pub(crate) fn quit_all_windows(
+    current_window: Option<&mut gpui::Window>,
+    shutting_down: &std::sync::atomic::AtomicBool,
+    cx: &mut gpui::App,
+) {
+    shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
     if let Some(win) = current_window {
         win.remove_window();
     }
@@ -174,61 +179,71 @@ pub(crate) fn open_main_window(
     let state_clone = state.clone();
     let cmd_close = ui_cmd_tx.clone();
     let shutdown_flag = shutting_down.clone();
-    cx.open_window(options, move |window, cx| {
-        window.set_window_title(qzyrium_desktop::PRODUCT_NAME);
-        let root_view = build_root_view(state_clone.clone(), window, cx);
+    let handle = cx
+        .open_window(options, move |window, cx| {
+            window.set_window_title(qzyrium_desktop::PRODUCT_NAME);
+            let root_view = build_root_view(state_clone.clone(), window, cx);
 
-        // Respect user's `closeAction` setting ("tray" | "quit" | "core-only")
-        {
-            let st_close = state_clone.clone();
-            let cmd_tx = cmd_close.clone();
-            let shutting_down = shutdown_flag.clone();
-            window.on_window_should_close(cx, move |window, cx| {
-                if shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
-                    cx.quit();
-                    return true;
-                }
-                let (close_action, low_memory) = {
-                    let s = st_close.read(cx);
-                    (
-                        s.settings["general"]["closeAction"]
-                            .as_str()
-                            .unwrap_or("tray")
-                            .to_string(),
-                        s.settings["general"]["lowMemoryMode"]
-                            .as_bool()
-                            .unwrap_or(false),
-                    )
-                };
-                if close_action == "quit" || !has_tray {
-                    shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
-                    cx.quit();
-                    true
-                } else if close_action == "core-only" || low_memory || !cfg!(windows) {
-                    let _ = cmd_tx.send(UiWindowCmd::EnterHeadless);
-                    false
-                } else {
-                    show_main_window(window, false);
-                    // Drop the active page view tree & background GPU textures while hidden in tray;
-                    // `restore_window` transparently rebuilds `QzyriumRootView` when reopened.
-                    window.replace_root(cx, |_, _| gpui::EmptyView);
-                    st_close.update(cx, |s, cx| s.set_view_suspended(true, cx));
-                    #[cfg(windows)]
-                    cx.spawn(async move |cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(180))
-                            .await;
-                        win_sys::trim_working_set();
-                    })
-                    .detach();
-                    false
-                }
-            });
-        }
+            // Respect user's `closeAction` setting ("tray" | "quit" | "core-only")
+            {
+                let st_close = state_clone.clone();
+                let cmd_tx = cmd_close.clone();
+                let shutting_down = shutdown_flag.clone();
+                window.on_window_should_close(cx, move |window, cx| {
+                    if shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                        cx.quit();
+                        return true;
+                    }
+                    let (close_action, low_memory) = {
+                        let s = st_close.read(cx);
+                        (
+                            s.settings["general"]["closeAction"]
+                                .as_str()
+                                .unwrap_or("tray")
+                                .to_string(),
+                            s.settings["general"]["lowMemoryMode"]
+                                .as_bool()
+                                .unwrap_or(false),
+                        )
+                    };
+                    if close_action == "quit" || !has_tray {
+                        shutting_down.store(true, std::sync::atomic::Ordering::SeqCst);
+                        cx.quit();
+                        true
+                    } else if close_action == "core-only" || low_memory || !cfg!(windows) {
+                        let _ = cmd_tx.send(UiWindowCmd::EnterHeadless);
+                        false
+                    } else {
+                        show_main_window(window, false);
+                        // Drop the active page view tree & background GPU textures while hidden in tray;
+                        // `restore_window` transparently rebuilds `QzyriumRootView` when reopened.
+                        window.replace_root(cx, |_, _| gpui::EmptyView);
+                        st_close.update(cx, |s, cx| s.set_view_suspended(true, cx));
+                        #[cfg(windows)]
+                        {
+                            let st_trim = st_close.clone();
+                            cx.spawn(async move |cx| {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(180))
+                                    .await;
+                                if st_trim.read_with(cx, |s, _| s.view_suspended) {
+                                    win_sys::trim_working_set();
+                                }
+                            })
+                            .detach();
+                        }
+                        false
+                    }
+                });
+            }
 
-        cx.new(|cx| Root::new(root_view, window, cx))
-    })
-    .ok()
+            cx.new(|cx| Root::new(root_view, window, cx))
+        })
+        .ok();
+    if handle.is_some() {
+        cx.activate(true);
+    }
+    handle
 }
 
 pub(crate) fn restore_window(
@@ -243,6 +258,7 @@ pub(crate) fn restore_window(
             Root::new(root, window, cx)
         });
     }
+    cx.activate(true);
     show_main_window(window, true);
 }
 
@@ -295,6 +311,7 @@ fn resolve_logical_work_area(scale: f32, cx: &gpui::App) -> tray_popup::LogicalR
 
 fn open_tray_popup(
     state: gpui::Entity<qzyrium_gpui::AppState>,
+    shutting_down: Arc<std::sync::atomic::AtomicBool>,
     rect: PhysicalTrayRect,
     scale: f32,
     ui_cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
@@ -356,7 +373,9 @@ fn open_tray_popup(
                 let _ = tx_close_win.send(UiWindowCmd::HidePopup);
                 false
             });
-            let view = cx.new(|cx| tray_popup::TrayPopupView::new(state, on_open, on_close, cx));
+            let view = cx.new(|cx| {
+                tray_popup::TrayPopupView::new(state, shutting_down, on_open, on_close, cx)
+            });
             if let Ok(mut g) = slot_for_open.lock() {
                 *g = Some(view.clone());
             }
@@ -610,7 +629,14 @@ pub(crate) fn spawn_window_coordinator(
                         height,
                     };
                     let opened = cx.update(|cx| {
-                        open_tray_popup(state_entity.clone(), rect, scale, &ui_cmd_tx, cx)
+                        open_tray_popup(
+                            state_entity.clone(),
+                            shutdown_flag_main.clone(),
+                            rect,
+                            scale,
+                            &ui_cmd_tx,
+                            cx,
+                        )
                     });
 
                     if let Some((handle, popup_view)) = opened {

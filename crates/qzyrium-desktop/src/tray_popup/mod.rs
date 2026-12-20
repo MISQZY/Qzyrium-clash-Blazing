@@ -46,6 +46,7 @@ pub(crate) fn primary_selector_group(
 /// Compact floating tray hover window matching Electron `TrayPopup.tsx` 1-to-1.
 pub struct TrayPopupView {
     pub(super) state: Entity<AppState>,
+    pub(super) shutting_down: Arc<std::sync::atomic::AtomicBool>,
     pub(super) on_open_main: OpenMainCallback,
     pub(super) on_close_popup: ClosePopupCallback,
 }
@@ -53,6 +54,7 @@ pub struct TrayPopupView {
 impl TrayPopupView {
     pub fn new(
         state: Entity<AppState>,
+        shutting_down: Arc<std::sync::atomic::AtomicBool>,
         on_open_main: OpenMainCallback,
         on_close_popup: ClosePopupCallback,
         cx: &mut Context<Self>,
@@ -60,6 +62,7 @@ impl TrayPopupView {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         Self {
             state,
+            shutting_down,
             on_open_main,
             on_close_popup,
         }

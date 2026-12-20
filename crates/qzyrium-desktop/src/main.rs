@@ -28,7 +28,7 @@ use qzyrium_desktop::ensure_child_job;
 use qzyrium_desktop::{
     elevation::{
         acquire_startup_lock, ensure_elevation_task, notify_running_instance, register_uri_schemes,
-        spawn_single_instance_ipc_server,
+        spawn_single_instance_ipc_server, stop_single_instance_ipc_server,
     },
     DesktopSysProxy, FileLogger, MihomoSupervisor, TrayController,
 };
@@ -44,11 +44,11 @@ fn main() {
     qzyrium_service::security::harden_dll_search_order();
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--proxy-watchdog")) {
-        let pid = std::env::args()
+        let pid = std::env::args_os()
             .nth(2)
-            .and_then(|s| s.parse::<u32>().ok())
+            .and_then(|s| s.to_str().and_then(|s| s.parse::<u32>().ok()))
             .unwrap_or(0);
-        let data_dir = std::env::args()
+        let data_dir = std::env::args_os()
             .nth(3)
             .map(std::path::PathBuf::from)
             .unwrap_or_else(get_app_data_dir);
@@ -123,6 +123,119 @@ fn start_hidden(has_tray: bool, deep_link: bool, mut args: impl Iterator<Item = 
     has_tray && !deep_link && args.any(|arg| matches!(arg.as_str(), "--silent" | "-s"))
 }
 
+#[cfg(target_os = "linux")]
+fn probe_dbus_name_has_owner(cmd: &str, args: &[&str], timeout: Duration) -> Option<bool> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(cmd)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return Some(false);
+                }
+                let mut stdout = String::new();
+                if let Some(mut pipe) = child.stdout.take() {
+                    let _ = pipe.read_to_string(&mut stdout);
+                }
+                let has_owner = stdout
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|tok| tok == "true");
+                return Some(has_owner);
+            }
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Some(false);
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Some(false);
+            }
+        }
+    }
+}
+
+/// Probe the Linux session D-Bus for an active `org.kde.StatusNotifierWatcher` before
+/// enabling close-to-tray, so desktops without AppIndicator support (e.g. stock GNOME)
+/// never trap the user in an unreachable headless windowless state.
+#[cfg(target_os = "linux")]
+fn linux_sni_watcher_available() -> bool {
+    let has_session_bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS")
+        .is_some_and(|v| !v.is_empty())
+        || std::env::var_os("XDG_RUNTIME_DIR")
+            .map(|d| std::path::PathBuf::from(d).join("bus"))
+            .is_some_and(|p| p.exists());
+    if !has_session_bus {
+        return false;
+    }
+
+    let timeout = Duration::from_millis(800);
+    if let Some(has_owner) = probe_dbus_name_has_owner(
+        "dbus-send",
+        &[
+            "--session",
+            "--print-reply=literal",
+            "--reply-timeout=800",
+            "--dest=org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus.NameHasOwner",
+            "string:org.kde.StatusNotifierWatcher",
+        ],
+        timeout,
+    ) {
+        return has_owner;
+    }
+    if let Some(has_owner) = probe_dbus_name_has_owner(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--timeout",
+            "1",
+            "--dest",
+            "org.freedesktop.DBus",
+            "--object-path",
+            "/org/freedesktop/DBus",
+            "--method",
+            "org.freedesktop.DBus.NameHasOwner",
+            "org.kde.StatusNotifierWatcher",
+        ],
+        timeout,
+    ) {
+        return has_owner;
+    }
+    if let Some(has_owner) = probe_dbus_name_has_owner(
+        "busctl",
+        &[
+            "--user",
+            "--timeout=1",
+            "call",
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameHasOwner",
+            "s",
+            "org.kde.StatusNotifierWatcher",
+        ],
+        timeout,
+    ) {
+        return has_owner;
+    }
+    false
+}
+
 fn run_app() -> Result<()> {
     info!(
         "Starting Qzyrium VPN Native GPUI Host v{}...",
@@ -174,8 +287,9 @@ fn run_app() -> Result<()> {
         let cleanup_dir = data_dir.clone();
         let startup_time = std::time::SystemTime::now();
         let mut skip_paths = Vec::new();
-        if let Ok(cur) = std::env::current_exe() {
-            skip_paths.push(cur);
+        let current_exe = std::env::current_exe().ok();
+        if let Some(ref cur) = current_exe {
+            skip_paths.push(cur.clone());
         }
         let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
         let portable_exe = raw_args
@@ -205,6 +319,14 @@ fn run_app() -> Result<()> {
                 if let Some(ref p) = portable_exe {
                     qzyrium_desktop::portable_update::cleanup_portable_update_artifacts(p);
                 }
+                #[cfg(windows)]
+                if let Some(ref cur) = current_exe {
+                    if portable_exe.as_ref() != Some(cur) {
+                        qzyrium_desktop::portable_update::cleanup_portable_update_artifacts(cur);
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = current_exe;
                 #[cfg(target_os = "linux")]
                 if let Some(ref p) = appimage_path {
                     qzyrium_desktop::portable_update::cleanup_portable_update_artifacts(p);
@@ -326,12 +448,28 @@ fn run_app() -> Result<()> {
     let pre_run_tray = if cfg!(target_os = "macos") {
         None
     } else {
-        match TrayController::new(&locale) {
-            Ok(t) => Some(t),
-            Err(e) => {
-                warn!("System tray unavailable: {e}");
-                None
+        #[cfg(target_os = "linux")]
+        let can_init_tray = if linux_sni_watcher_available() {
+            true
+        } else {
+            info!(
+                "Linux StatusNotifierWatcher unavailable on D-Bus; disabling close-to-tray"
+            );
+            false
+        };
+        #[cfg(not(target_os = "linux"))]
+        let can_init_tray = true;
+
+        if can_init_tray {
+            match TrayController::new(&locale) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    warn!("System tray unavailable: {e}");
+                    None
+                }
             }
+        } else {
+            None
         }
     };
     let has_tray_pre = pre_run_tray.is_some();
@@ -342,6 +480,8 @@ fn run_app() -> Result<()> {
             startup_deep_link.is_some(),
             std::env::args().skip(1),
         ) || (has_tray_pre && startup_deep_link.is_none() && silent_setting));
+
+    let (ui_cmd_tx, ui_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<UiWindowCmd>();
 
     let mut app = gpui_platform::application()
         .with_assets(QzyriumAssets)
@@ -354,7 +494,44 @@ fn run_app() -> Result<()> {
         app = app.with_windowing(WindowingRequest::Headless);
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        let reopen_tx = ui_cmd_tx.clone();
+        app.on_reopen(move |_cx| {
+            let _ = reopen_tx.send(UiWindowCmd::OpenMain(None));
+        });
+    }
+
+    let cleanup_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hooks_for_quit = hooks.clone();
+    let file_logger_for_quit = file_logger.clone();
+    let tokio_handle_for_quit = tokio_handle.clone();
+    let cleanup_done_for_quit = cleanup_done.clone();
+
     app.run(move |cx| {
+        // On macOS, `[NSApplication terminate:]` exits without returning from `app.run()`.
+        // Run bounded synchronous proxy/core cleanup + log flush inside `on_app_quit` (guarded
+        // by `cleanup_done` so Windows/Linux post-`app.run()` cleanup never runs twice).
+        cx.on_app_quit(move |_cx| {
+            if !cleanup_done_for_quit.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let res = tokio_handle_for_quit.block_on(async {
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        hooks_for_quit.shutdown_and_restore_proxy(),
+                    )
+                    .await
+                });
+                match res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => warn!("Cleanup on app quit reported error: {e}"),
+                    Err(_) => warn!("Cleanup on app quit timed out after 5s"),
+                }
+                file_logger_for_quit.flush();
+            }
+            async {}
+        })
+        .detach();
+
         if hidden {
             init_gpui_headless(cx, &locale, &theme_pref, &startup_themes);
         } else {
@@ -405,7 +582,6 @@ fn run_app() -> Result<()> {
             ipc::apply_deep_link(&state_entity, &deep, cx);
         }
 
-        let (ui_cmd_tx, ui_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<UiWindowCmd>();
         shortcuts::install(state_entity.clone(), ui_cmd_tx.clone(), cx);
         let main_window_alive = Arc::new(std::sync::atomic::AtomicBool::new(!hidden));
         let shutdown_flag_main = monitor.shutting_down.clone();
@@ -439,7 +615,7 @@ fn run_app() -> Result<()> {
         window::spawn_window_coordinator(
             state_entity.clone(),
             has_tray,
-            shutdown_flag_main,
+            shutdown_flag_main.clone(),
             ui_cmd_tx.clone(),
             ui_cmd_rx,
             main_window_alive.clone(),
@@ -463,13 +639,26 @@ fn run_app() -> Result<()> {
 
         // Event-driven System Tray (zero 150ms polling!) + 2s state-diffed icon/tooltip sync
         if let Some(tray_ctrl) = tray {
-            tray_bridge::spawn_tray_bridge(tray_ctrl, state_entity, ui_cmd_tx, cx);
+            tray_bridge::spawn_tray_bridge(
+                tray_ctrl,
+                state_entity,
+                shutdown_flag_main,
+                ui_cmd_tx,
+                cx,
+            );
         }
     });
 
-    // Final safety cleanup if window loop exits cleanly: mark shutting_down first so no queued
-    // background task can re-enable Windows System Proxy after stop_core() completes.
-    let stop_res = tokio_rt.block_on(hooks.shutdown_and_restore_proxy());
+    // Release the single-instance IPC pipe BEFORE `_single_instance` is dropped and before
+    // `wait_for_portable_child()` blocks, so an elevated replacement can bind immediately.
+    stop_single_instance_ipc_server();
+
+    // Final safety cleanup if window loop exits cleanly without firing `on_app_quit`.
+    let stop_res = if !cleanup_done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        tokio_rt.block_on(hooks.shutdown_and_restore_proxy())
+    } else {
+        Ok(())
+    };
     tokio_rt.shutdown_timeout(Duration::from_secs(2));
     file_logger.flush();
     stop_res?;

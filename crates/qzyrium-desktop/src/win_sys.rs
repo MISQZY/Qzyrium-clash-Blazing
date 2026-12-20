@@ -58,11 +58,9 @@ pub(crate) fn ensure_proxy_watchdog_spawned(data_dir: &std::path::Path) {
     };
     const DETACHED_PROCESS: u32 = 0x00000008;
     if let Ok(child) = std::process::Command::new(exe)
-        .args([
-            "--proxy-watchdog",
-            &std::process::id().to_string(),
-            &data_dir.to_string_lossy(),
-        ])
+        .arg("--proxy-watchdog")
+        .arg(std::process::id().to_string())
+        .arg(data_dir)
         .creation_flags(qzyrium_core::process::CREATE_NO_WINDOW | DETACHED_PROCESS)
         .spawn()
     {
