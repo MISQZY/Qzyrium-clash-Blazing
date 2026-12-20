@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const CROP_PREVIEW_MAX_SIDE: u32 = 1280;
+const SANITIZED_BACKGROUND_MAX_SIDE: u32 = 1920;
 
 /// Detect allowed raster image format strictly from magic bytes (PNG, JPEG, WebP ONLY).
 fn detect_allowed_raster_format(bytes: &[u8]) -> Result<ImageFormat> {
@@ -112,13 +113,14 @@ pub(super) fn encode_rgba_png(rgba: &RgbaImage) -> Result<Vec<u8>> {
 }
 
 /// Decode raw image bytes under strict dimension/memory limits, optionally crop in pixel coordinates,
-/// and re-encode as a brand-new, metadata-free RGBA8 PNG (preserving semi-transparency).
+/// downscale to at most 1920px on the longest edge (preserving aspect ratio), and re-encode as a
+/// brand-new, metadata-free RGBA8 PNG (preserving semi-transparency).
 pub fn sanitize_background_image_bytes_cropped(
     bytes: &[u8],
     crop: Option<BackgroundCropRect>,
 ) -> Result<Vec<u8>> {
     let rgba = decode_validated_background_image(bytes)?;
-    let output = if let Some(rect) = crop {
+    let cropped = if let Some(rect) = crop {
         let img_w = rgba.width();
         let img_h = rgba.height();
         let x = rect.x.min(img_w.saturating_sub(1));
@@ -129,6 +131,9 @@ pub fn sanitize_background_image_bytes_cropped(
     } else {
         rgba
     };
+    let output = downscale_to_max_side(&cropped, SANITIZED_BACKGROUND_MAX_SIDE)
+        .map(|(img, _)| img)
+        .unwrap_or(cropped);
     encode_rgba_png(&output)
 }
 
@@ -263,5 +268,14 @@ mod tests {
         assert_eq!(out.dimensions(), (2, 2));
         assert_eq!(out.get_pixel(0, 0).0, [50, 120, 200, 120]);
         assert_eq!(out.get_pixel(1, 1).0, [100, 180, 200, 120]);
+    }
+
+    #[test]
+    fn downscales_oversized_background_to_max_1920_preserving_aspect_ratio() {
+        let img = RgbaImage::from_pixel(2400, 1200, image::Rgba([20, 140, 210, 200]));
+        let raw_png = encode_rgba_png(&img).unwrap();
+        let clean = sanitize_background_image_bytes(&raw_png).unwrap();
+        let out = image::load_from_memory(&clean).unwrap().to_rgba8();
+        assert_eq!(out.dimensions(), (1920, 960));
     }
 }

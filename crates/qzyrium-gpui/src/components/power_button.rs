@@ -333,10 +333,11 @@ pub fn neumorphic_power_button(
                         px(spin_size),
                         accent,
                         was_running,
+                        animate,
                     )
                     .into_any_element()
                 } else {
-                    rotating_icon(spin_id, "loader-circle", px(spin_size), accent)
+                    rotating_icon(spin_id, "loader-circle", px(spin_size), accent, animate)
                         .into_any_element()
                 }
             } else {

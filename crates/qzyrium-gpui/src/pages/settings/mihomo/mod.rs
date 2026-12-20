@@ -61,7 +61,7 @@ impl SettingsPageView {
                         st_back.update(cx, |s, cx| s.set_tab(NavTab::Settings, cx));
                     },
                 ))
-                .child(self.render_mihomo_core_source_card(&p, cx))
+                .child(self.render_mihomo_core_source_card(&p, window.is_window_active(), cx))
                 .child(self.render_mihomo_effective_card(&p, cx))
                 .child(self.render_mihomo_options_card(&p, cx))
             },

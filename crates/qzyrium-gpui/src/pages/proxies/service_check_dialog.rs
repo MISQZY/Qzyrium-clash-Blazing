@@ -210,6 +210,7 @@ pub(super) fn render_service_check_dialog(
                                     "loader-circle",
                                     px(14.0),
                                     p.muted_foreground,
+                                    window.is_window_active(),
                                 ))
                             })
                             .child(

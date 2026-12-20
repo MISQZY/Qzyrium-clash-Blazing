@@ -55,15 +55,18 @@ pub async fn download_geo_file_with_proxy(
         );
     }
     let len = bytes.len();
+    let is_country_mmdb = dest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("country.mmdb"));
+    if is_country_mmdb {
+        crate::geo::LocalGeoIp::clear_cache();
+    }
     let dest = dest_path.to_path_buf();
     tokio::task::spawn_blocking(move || write_atomic(&dest, &bytes, false))
         .await
         .context("Geo file save task panicked")??;
-    if dest_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("country.mmdb"))
-    {
+    if is_country_mmdb {
         crate::geo::LocalGeoIp::clear_cache();
     }
     Ok(len)

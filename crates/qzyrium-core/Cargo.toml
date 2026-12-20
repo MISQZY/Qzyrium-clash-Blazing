@@ -31,3 +31,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 ring = "0.17"
 
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+maxminddb = { workspace = true, features = ["mmap"] }

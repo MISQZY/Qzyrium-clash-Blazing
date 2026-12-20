@@ -374,7 +374,6 @@ impl ActiveConfigBuilder {
         }
 
         let ipv6 = self.apply_untrusted_and_options(&mut doc, &effective);
-        mobile_power::apply_mobile_power_save(&self.settings, &mut doc);
 
         // Apply custom rules non-destructively and preserve per-index custom rule ID attribution
         let base_rules: Vec<String> = doc
@@ -395,6 +394,7 @@ impl ActiveConfigBuilder {
         };
 
         self.apply_resources_and_mirrors(&mut doc);
+        mobile_power::apply_mobile_power_save(&self.settings, &mut doc);
         sanitize_provider_paths(&mut doc)?;
         let has_dns_override = tun_dns::apply_sniffer_and_dns(&self.settings, &mut doc);
         tun_dns::apply_tun_and_fakeip(&self.settings, &mut doc, has_dns_override, ipv6);
@@ -686,5 +686,31 @@ rules:
                 "key '{stripped}' must be stripped in strict_service_mode"
             );
         }
+    }
+
+    #[test]
+    fn low_memory_mode_overrides_kernel_resources_geodata_mode() {
+        let settings = json!({
+            "general": {
+                "lowMemoryMode": true
+            },
+            "kernel": {
+                "mixedPort": 7895,
+                "controllerPort": 9095,
+                "controllerSecret": "sec",
+                "resources": {
+                    "geodata-mode": true
+                }
+            }
+        });
+        let profile = "proxies: []\ngeodata-mode: true\nrules:\n  - MATCH,DIRECT\n";
+        let rendered = ActiveConfigBuilder::from_settings(settings)
+            .render(profile)
+            .unwrap();
+        let doc: Json = serde_yaml::from_str(&rendered).unwrap();
+        assert_eq!(
+            doc["geodata-mode"], false,
+            "lowMemoryMode must force geodata-mode: false even when kernel.resources enables it"
+        );
     }
 }

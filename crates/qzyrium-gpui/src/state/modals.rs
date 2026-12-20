@@ -169,10 +169,25 @@ impl AppState {
             self.proxies_ui.service_check_results.shrink_to_fit();
             self.whats_new_releases.clear();
             self.whats_new_releases.shrink_to_fit();
+            const SUSPENDED_LOG_RETAIN: usize = 150;
+            if self.logs.len() > SUSPENDED_LOG_RETAIN {
+                let drop_count = self.logs.len() - SUSPENDED_LOG_RETAIN;
+                self.logs.drain(..drop_count);
+            }
+            if self.app_logs.len() > SUSPENDED_LOG_RETAIN {
+                let drop_count = self.app_logs.len() - SUSPENDED_LOG_RETAIN;
+                self.app_logs.drain(..drop_count);
+            }
             self.logs.shrink_to_fit();
             self.app_logs.shrink_to_fit();
-            if !self.connections_ui.paused {
+            let low_memory = self.settings["general"]["lowMemoryMode"]
+                .as_bool()
+                .unwrap_or(false);
+            if !self.connections_ui.paused || low_memory {
                 self.connections_ui.items = Arc::default();
+                if low_memory {
+                    self.connections_ui.paused = false;
+                }
                 self.connections_version = self.connections_version.wrapping_add(1);
             }
         } else {

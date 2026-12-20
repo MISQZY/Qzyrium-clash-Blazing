@@ -85,6 +85,10 @@ impl AppState {
         write_disk_cache: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.view_suspended {
+            self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
+            return;
+        }
         let Some(base) = self.effective_base_background() else {
             self.bg_blur_gen = self.bg_blur_gen.wrapping_add(1);
             if self.active_background_image.is_some() || self.active_background_key.is_some() {
@@ -141,7 +145,8 @@ impl AppState {
                 .and_then(|r| r.ok());
             if let Some(render_img) = res {
                 let _ = this.update(cx, |s, cx| {
-                    if s.bg_blur_gen != my_gen
+                    if s.view_suspended
+                        || s.bg_blur_gen != my_gen
                         || s.effective_base_background().as_ref() != Some(&base)
                     {
                         cx.drop_image(render_img, None);

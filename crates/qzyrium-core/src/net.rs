@@ -171,6 +171,7 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
             let is_cgnat = a == 100 && (64..=127).contains(&b);
+            let is_benchmarking = a == 198 && (b == 18 || b == 19);
             a == 0
                 || a >= 240
                 || v4.is_loopback()
@@ -179,7 +180,9 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                 || v4.is_unspecified()
                 || v4.is_broadcast()
                 || v4.is_multicast()
+                || v4.is_documentation()
                 || is_cgnat
+                || is_benchmarking
         }
         IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
@@ -600,8 +603,14 @@ mod tests {
             "100.64.0.1",
             "127.0.0.1",
             "169.254.169.254",
+            "192.0.2.1",
+            "198.18.0.1",
+            "198.19.255.254",
+            "198.51.100.42",
+            "203.0.113.99",
             "::1",
             "::ffff:127.0.0.1",
+            "::ffff:198.18.0.1",
             "::ffff:0:127.0.0.1",
             "::ffff:0:10.0.0.1",
             "64:ff9b::127.0.0.1",
@@ -616,7 +625,15 @@ mod tests {
             let ip: IpAddr = blocked.parse().unwrap();
             assert!(is_blocked_ip(ip), "expected {blocked} to be blocked");
         }
-        for allowed in ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700:4700::1111"] {
+        for allowed in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.216.34",
+            "192.0.3.1",
+            "198.17.0.1",
+            "198.20.0.1",
+            "2606:4700:4700::1111",
+        ] {
             let ip: IpAddr = allowed.parse().unwrap();
             assert!(!is_blocked_ip(ip), "expected {allowed} to be allowed");
         }

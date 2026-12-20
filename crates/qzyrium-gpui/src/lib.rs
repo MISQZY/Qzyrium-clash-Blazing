@@ -295,6 +295,7 @@ impl Render for QzyriumRootView {
                             "loader-circle",
                             px(14.),
                             p.muted_foreground,
+                            window.is_window_active(),
                         )
                         .into_any_element()
                     } else if let Some(lp) = active_logo_path {
@@ -339,6 +340,7 @@ impl Render for QzyriumRootView {
                                 is_updating_active,
                                 px(14.),
                                 p.muted_foreground,
+                                window.is_window_active(),
                             )),
                     ),
             )

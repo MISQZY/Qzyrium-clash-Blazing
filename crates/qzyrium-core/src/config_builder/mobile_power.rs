@@ -99,7 +99,6 @@ pub(super) fn apply_mobile_power_save(settings: &Json, doc: &mut Json) {
     if settings["general"]["lowMemoryMode"]
         .as_bool()
         .unwrap_or(false)
-        && doc.get("geodata-mode").is_none()
     {
         doc["geodata-mode"] = json!(false);
     }

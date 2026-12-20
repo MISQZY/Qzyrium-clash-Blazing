@@ -19,6 +19,7 @@ impl SettingsPageView {
     pub(super) fn render_mihomo_core_source_card(
         &self,
         p: &QzyriumPalette,
+        window_active: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = p.clone();
@@ -57,8 +58,14 @@ impl SettingsPageView {
         });
 
         // CoreVersionSection Card
-        surface_card(&p, 16.0, 10.0)
-            .child(self.render_core_source_header(&p, &channel, checking, core_actions_busy, cx))
+        surface_card(&p, 16.0, 10.0).child(self.render_core_source_header(
+            &p,
+            &channel,
+            checking,
+            core_actions_busy,
+            window_active,
+            cx,
+        ))
             // Setting rows for Core Type + Variant (aligned with all other settings rows)
             .child(
                 div()
@@ -170,6 +177,7 @@ impl SettingsPageView {
         channel: &str,
         checking: bool,
         core_actions_busy: bool,
+        window_active: bool,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = p.clone();
@@ -253,6 +261,7 @@ impl SettingsPageView {
                                     checking,
                                     px(14.0),
                                     p.muted_foreground,
+                                    window_active,
                                 ))
                                 .px(px(11.0))
                                 .py(px(6.0))

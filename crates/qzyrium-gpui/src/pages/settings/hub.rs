@@ -535,7 +535,11 @@ impl SettingsPageView {
                             .child(self.render_shortcuts_group(cx))
                             // 4. SettingsOverview: Tour Mascot, App & Core Version Grid, Maintenance Card
                             .child(self.render_tour_mascot_card(tour_open, cx))
-                            .child(self.render_version_cards(&settings, cx))
+                            .child(self.render_version_cards(
+                                &settings,
+                                window.is_window_active(),
+                                cx,
+                            ))
                             .child(self.render_maintenance_card(appearance, cx)),
                     ),
             )

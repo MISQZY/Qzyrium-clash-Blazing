@@ -99,8 +99,8 @@ fn link_hover(
 #[derive(Default)]
 struct VpnRippleDotView {
     dot_color: gpui::Hsla,
-    has_ripple: bool,
-    animate: bool,
+    has_halo: bool,
+    animate_ripple: bool,
     stopping: bool,
     ms: u64,
 }
@@ -118,7 +118,7 @@ impl gpui::Render for VpnRippleDotView {
             .rounded_full()
             .relative()
             .flex_shrink_0()
-            .when(self.has_ripple && self.animate, |r| {
+            .when(self.animate_ripple, |r| {
                 use gpui::AnimationExt;
                 r.child(
                     div()
@@ -144,6 +144,17 @@ impl gpui::Render for VpnRippleDotView {
                                     .opacity(0.6 * (1.0 - k))
                             },
                         ),
+                )
+            })
+            .when(!self.animate_ripple && self.has_halo, |r| {
+                r.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded_full()
+                        .bg(dot_color.opacity(0.22))
+                        .border_1()
+                        .border_color(dot_color.opacity(0.4)),
                 )
             })
             .child(div().size(px(10.0)).rounded_full().bg(dot_color))
@@ -288,8 +299,14 @@ fn render_update_indicator(frame: &SidebarFrame, ver: String, cx: &App) -> impl 
         })
         .tooltip(app_tooltip(tip))
         .child(if app_downloading_update {
-            super::rotating_icon("sidebar-upd-spin", "loader-circle", px(16.0), p.primary)
-                .into_any_element()
+            super::rotating_icon(
+                "sidebar-upd-spin",
+                "loader-circle",
+                px(16.0),
+                p.primary,
+                frame.animate,
+            )
+            .into_any_element()
         } else if app_update_ready {
             lucide_icon("rotate-cw", px(16.0), p.primary).into_any_element()
         } else {
@@ -333,7 +350,7 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
         VpnStatusKind::CoreOnly => cx.t("dashboard", "coreRunningState"),
         VpnStatusKind::Disconnected => cx.t("common", "disconnected"),
     };
-    let (dot_color, has_ripple) = match status_kind {
+    let (dot_color, has_halo) = match status_kind {
         VpnStatusKind::Tun => (p.success, true),
         VpnStatusKind::SysProxy => (p.info, true),
         VpnStatusKind::CoreOnly => (p.warning, true),
@@ -374,13 +391,14 @@ fn render_sidebar_footer(frame: &SidebarFrame, window: &mut Window, cx: &mut App
 
     let ripple_dot = window.use_state(cx, |_, _| VpnRippleDotView::default());
     let stopping = busy && !matches!(status_kind, VpnStatusKind::Starting);
-    let ms = if busy { 1250 } else { 2800 };
+    // Animate ripple ONLY during Starting or busy transitions; render a crisp static soft halo when connected.
+    let animate_ripple = frame.animate && (matches!(status_kind, VpnStatusKind::Starting) || busy);
     ripple_dot.update(cx, |v, _| {
         v.dot_color = dot_color;
-        v.has_ripple = has_ripple;
-        v.animate = frame.animate;
+        v.has_halo = has_halo;
+        v.animate_ripple = animate_ripple;
         v.stopping = stopping;
-        v.ms = ms;
+        v.ms = 1250;
     });
 
     div()

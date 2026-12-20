@@ -9,12 +9,20 @@ use std::time::SystemTime;
 type CachedGeoIp = (PathBuf, Option<SystemTime>, Arc<LocalGeoIp>);
 static CACHED_GEOIP: OnceLock<RwLock<Option<CachedGeoIp>>> = OnceLock::new();
 
+#[cfg(unix)]
+type MmdbSource = maxminddb::Mmap;
+#[cfg(not(unix))]
+type MmdbSource = Vec<u8>;
+
 pub struct LocalGeoIp {
-    reader: Option<maxminddb::Reader<Vec<u8>>>,
+    reader: Option<maxminddb::Reader<MmdbSource>>,
 }
 
 impl LocalGeoIp {
     pub fn open(mmdb_path: &Path) -> Self {
+        #[cfg(unix)]
+        let reader = maxminddb::Reader::open_mmap(mmdb_path).ok();
+        #[cfg(not(unix))]
         let reader = maxminddb::Reader::open_readfile(mmdb_path).ok();
         Self { reader }
     }

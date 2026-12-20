@@ -169,7 +169,7 @@ pub struct AppState {
     modal_open_gen: u64,
     settings_write_seq: Arc<std::sync::atomic::AtomicU64>,
     settings_applied_gen: u64,
-    pub(crate) settings_snapshot_gen: u64,
+    pub settings_snapshot_gen: u64,
     settings_write_tx: SettingsWriteTx,
     session_gen: u64,
     file_dialog_open: bool,
@@ -335,5 +335,10 @@ impl AppState {
             geodata_downloading: HashSet::new(),
             geodata_version: 0,
         }
+    }
+
+    /// Monotonic generation pair that advances whenever `settings` is loaded, persisted, or rolled back.
+    pub fn settings_version(&self) -> (u64, u64) {
+        (self.settings_applied_gen, self.settings_snapshot_gen)
     }
 }

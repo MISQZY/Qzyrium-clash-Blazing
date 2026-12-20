@@ -493,7 +493,14 @@ impl Render for ProfileConfigPageView {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(spinning_icon("saving", icon, busy, px(16.), color))
+                    .child(spinning_icon(
+                        "saving",
+                        icon,
+                        busy,
+                        px(16.),
+                        color,
+                        window.is_window_active(),
+                    ))
                     .child(
                         div()
                             .min_w(px(0.))
@@ -563,6 +570,7 @@ impl Render for ProfileConfigPageView {
                                 } else {
                                     p.primary_foreground
                                 },
+                                window.is_window_active(),
                             ))
                             .child(cx.t(
                                 "networksettings",

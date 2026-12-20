@@ -161,9 +161,10 @@ impl ProfilesPageView {
                                 .child(spinning_icon(
                                     SharedString::from(format!("refresh-spin-{}", prof.id)),
                                     "refresh-cw",
-                                    is_updating && animate,
+                                    is_updating,
                                     px(14.0),
                                     p.muted_foreground,
+                                    animate,
                                 )),
                         )
                     })

@@ -7,7 +7,7 @@ use crate::atomic::{sha256_short_16, write_atomic};
 use anyhow::{Context, Result};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 const BLUR_PREBAKE_MAX_SIDE: u32 = 960;
@@ -174,8 +174,8 @@ struct CachedBgSource {
     path: PathBuf,
     modified: Option<SystemTime>,
     len: u64,
-    full: RgbaImage,
-    work: RgbaImage,
+    full: Arc<RgbaImage>,
+    work: Arc<RgbaImage>,
     work_scale: f64,
 }
 
@@ -188,7 +188,10 @@ pub fn clear_background_memory_cache() {
     }
 }
 
-fn load_or_get_cached_bg_source(source: &Path) -> Result<(RgbaImage, RgbaImage, f64)> {
+fn load_or_get_cached_bg_source(
+    source: &Path,
+    keep_in_cache: bool,
+) -> Result<(Arc<RgbaImage>, Arc<RgbaImage>, f64)> {
     let meta = std::fs::metadata(source).context("Background image file not accessible")?;
     let modified = meta.modified().ok();
     let len = meta.len();
@@ -197,25 +200,29 @@ fn load_or_get_cached_bg_source(source: &Path) -> Result<(RgbaImage, RgbaImage, 
     if let Ok(guard) = lock.lock() {
         if let Some(ref c) = *guard {
             if c.path == source && c.modified == modified && c.len == len {
-                return Ok((c.full.clone(), c.work.clone(), c.work_scale));
+                return Ok((Arc::clone(&c.full), Arc::clone(&c.work), c.work_scale));
             }
         }
     }
 
     let raw = read_local_background_bytes(source)?;
-    let full = decode_validated_background_image(&raw)?;
-    let (work, work_scale) =
-        downscale_to_max_side(&full, BLUR_PREBAKE_MAX_SIDE).unwrap_or_else(|| (full.clone(), 1.0));
+    let full = Arc::new(decode_validated_background_image(&raw)?);
+    let (work, work_scale) = match downscale_to_max_side(&full, BLUR_PREBAKE_MAX_SIDE) {
+        Some((resized, scale)) => (Arc::new(resized), scale),
+        None => (Arc::clone(&full), 1.0),
+    };
 
-    if let Ok(mut guard) = lock.lock() {
-        *guard = Some(CachedBgSource {
-            path: source.to_path_buf(),
-            modified,
-            len,
-            full: full.clone(),
-            work: work.clone(),
-            work_scale,
-        });
+    if keep_in_cache {
+        if let Ok(mut guard) = lock.lock() {
+            *guard = Some(CachedBgSource {
+                path: source.to_path_buf(),
+                modified,
+                len,
+                full: Arc::clone(&full),
+                work: Arc::clone(&work),
+                work_scale,
+            });
+        }
     }
     Ok((full, work, work_scale))
 }
@@ -231,8 +238,8 @@ fn write_blurred_png_cache(dest: &Path, blurred: &RgbaImage, backgrounds_dir: &P
 /// Produce a ready-to-upload BGRA8 pixel buffer `(width, height, bgra_bytes)` for GPUI's `RenderImage`.
 /// - During live slider drags (`write_disk_cache = false`), operates purely in RAM using the cached
 ///   downscaled source image (~2-4ms, zero disk I/O, zero PNG encode/decode flicker).
-/// - On cold startup (`write_disk_cache = true`, `blur > 0`), reads the pre-baked blurred PNG cache
-///   directly if present on disk, avoiding full-res decode + blur at app launch.
+/// - On cold startup or commit (`write_disk_cache = true`), reads/writes the pre-baked blurred PNG
+///   cache on disk and drops `CACHED_BG_SOURCE` from RAM once rendering completes.
 pub fn render_background_bgra(
     source: &Path,
     blur: u32,
@@ -241,9 +248,13 @@ pub fn render_background_bgra(
 ) -> Result<(u32, u32, Vec<u8>)> {
     let clamped = blur.min(MAX_BACKGROUND_BLUR);
     if clamped == 0 {
-        let (full, _, _) = load_or_get_cached_bg_source(source)?;
+        let (full, _, _) = load_or_get_cached_bg_source(source, !write_disk_cache)?;
         let (w, h) = full.dimensions();
-        return Ok((w, h, rgba_to_bgra_bytes(&full)));
+        let bgra = rgba_to_bgra_bytes(&full);
+        if write_disk_cache {
+            clear_background_memory_cache();
+        }
+        return Ok((w, h, bgra));
     }
 
     let dest = blurred_background_cache_path(source, clamped, backgrounds_dir);
@@ -251,16 +262,18 @@ pub fn render_background_bgra(
         if let Ok(raw) = read_local_background_bytes(&dest) {
             if let Ok(cached_img) = decode_validated_background_image(&raw) {
                 let (w, h) = cached_img.dimensions();
+                clear_background_memory_cache();
                 return Ok((w, h, rgba_to_bgra_bytes(&cached_img)));
             }
         }
     }
 
-    let (_, work, scale) = load_or_get_cached_bg_source(source)?;
+    let (_, work, scale) = load_or_get_cached_bg_source(source, !write_disk_cache)?;
     let radius = ((clamped as f64 * scale * 1.15).round() as usize).max(1);
     let blurred = fast_blur_rgba(&work, radius);
     if write_disk_cache {
         let _ = write_blurred_png_cache(&dest, &blurred, backgrounds_dir);
+        clear_background_memory_cache();
     }
     let (w, h) = blurred.dimensions();
     Ok((w, h, rgba_to_bgra_bytes(&blurred)))

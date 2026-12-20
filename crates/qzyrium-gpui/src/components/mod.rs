@@ -543,15 +543,17 @@ pub fn maybe_scroll_box(
 }
 
 /// Render either a continuously spinning icon or a static Lucide icon depending on `spinning`.
+/// When `active` is false (e.g. window unfocused), renders the static icon to avoid idle GPU frames.
 pub fn spinning_icon(
     id: impl Into<ElementId>,
     name: &str,
     spinning: bool,
     size: Pixels,
     color: Hsla,
+    active: bool,
 ) -> AnyElement {
     if spinning {
-        rotating_icon(id, name, size, color).into_any_element()
+        rotating_icon(id, name, size, color, active).into_any_element()
     } else {
         lucide_icon(name, size, color).into_any_element()
     }
@@ -717,8 +719,9 @@ pub fn rotating_icon(
     name: &str,
     size: Pixels,
     color: Hsla,
+    active: bool,
 ) -> impl IntoElement {
-    directed_rotating_icon(id, name, size, color, false)
+    directed_rotating_icon(id, name, size, color, false, active)
 }
 
 pub(crate) fn directed_rotating_icon(
@@ -727,13 +730,14 @@ pub(crate) fn directed_rotating_icon(
     size: Pixels,
     color: Hsla,
     reverse: bool,
+    active: bool,
 ) -> impl IntoElement {
     let icon = svg()
         .path(format!("icons/{name}.svg"))
         .size(size)
         .flex_shrink_0()
         .text_color(color);
-    if reduced_motion() {
+    if !active || reduced_motion() {
         return icon.into_any_element();
     }
     icon.with_animation(

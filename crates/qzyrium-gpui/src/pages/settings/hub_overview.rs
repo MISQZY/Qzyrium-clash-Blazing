@@ -87,6 +87,7 @@ impl SettingsPageView {
     pub(super) fn render_version_cards(
         &self,
         settings: &Value,
+        window_active: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
@@ -263,6 +264,7 @@ impl SettingsPageView {
                                 app_checking,
                                 px(14.0),
                                 p.muted_foreground,
+                                window_active,
                             ))
                             .child(if app_checking {
                                 cx.t("networksettings", "checkingForUpdates")

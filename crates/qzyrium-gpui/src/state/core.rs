@@ -641,10 +641,15 @@ impl AppState {
         if batch.is_empty() {
             return;
         }
-        let max_logs = self.settings["general"]["maxLogs"]
+        let configured_max = self.settings["general"]["maxLogs"]
             .as_u64()
             .unwrap_or(500)
             .clamp(100, 5000) as usize;
+        let max_logs = if self.view_suspended {
+            configured_max.min(150)
+        } else {
+            configured_max
+        };
         for msg in batch {
             let target = match msg.source {
                 LogSource::Mihomo => &mut self.logs,
@@ -656,7 +661,7 @@ impl AppState {
             }
         }
         self.logs_version = self.logs_version.wrapping_add(1);
-        if self.active_tab == super::NavTab::Logs && !self.logs_paused {
+        if !self.view_suspended && self.active_tab == super::NavTab::Logs && !self.logs_paused {
             cx.notify();
         }
     }
