@@ -5,12 +5,12 @@ import com.qzyrium.vpn.NativeCore
 import com.qzyrium.vpn.core.GeoDatabaseKind
 import com.qzyrium.vpn.core.GeoDatabaseUpdater
 import com.qzyrium.vpn.core.GeoUpdateResult
+import com.qzyrium.vpn.data.formatBytes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
 internal fun QzyriumViewModel.performRefreshGeoFileSizes() {
     viewModelScope.launch(Dispatchers.IO) {
@@ -58,7 +58,7 @@ internal fun QzyriumViewModel.performUpdateGeoDatabase(kind: GeoDatabaseKind) {
             }
             when (result) {
                 is GeoUpdateResult.Success -> {
-                    val sizeText = formatGeoToastSize(result.bytesWritten, isRu())
+                    val sizeText = formatBytes(result.bytesWritten, isRu = isRu())
                     showToast(
                         msg(
                             "Обновлено ${kind.displayName} ($sizeText)",
@@ -94,13 +94,4 @@ internal fun QzyriumViewModel.performUpdateGeoDatabase(kind: GeoDatabaseKind) {
             }
         }
     }
-}
-
-private fun formatGeoToastSize(bytes: Long, isRu: Boolean): String {
-    if (bytes >= 1024L * 1024L) {
-        val mb = bytes.toDouble() / (1024.0 * 1024.0)
-        return String.format(Locale.US, "%.2f %s", mb, if (isRu) "МБ" else "MB")
-    }
-    val kb = (bytes / 1024L).coerceAtLeast(1L)
-    return "$kb ${if (isRu) "КБ" else "KB"}"
 }

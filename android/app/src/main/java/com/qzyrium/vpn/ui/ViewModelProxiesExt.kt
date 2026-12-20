@@ -328,62 +328,57 @@ internal fun QzyriumViewModel.performRefreshProvidersList() {
     }
 }
 
-internal fun QzyriumViewModel.performRefreshProxyProvider(name: String) {
+private fun QzyriumViewModel.refreshProvider(
+    name: String,
+    getUpdating: (QzyriumUiState) -> Set<String>,
+    withUpdating: (QzyriumUiState, Set<String>) -> QzyriumUiState,
+    refreshCall: suspend () -> Boolean,
+    successToast: () -> String,
+    onRefreshed: () -> Unit,
+) {
     if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return
     var acquired = false
     _uiState.update { cur ->
-        if (name in cur.updatingProxyProviders) {
+        val updating = getUpdating(cur)
+        if (name in updating) {
             acquired = false
             cur
         } else {
             acquired = true
-            cur.copy(updatingProxyProviders = cur.updatingProxyProviders + name)
+            withUpdating(cur, updating + name)
         }
     }
     if (!acquired) return
 
     viewModelScope.launch {
         try {
-            val ok = apiClient.refreshProxyProvider(name)
-            if (ok) {
-                showToast(msg("Провайдер «$name» обновлён", "Provider \"$name\" updated"))
+            if (refreshCall()) {
+                showToast(successToast())
                 performRefreshProvidersList()
-                refreshLiveProxies()
+                onRefreshed()
             } else {
                 showToast(msg("Не удалось обновить «$name»", "Failed to update \"$name\""))
             }
         } finally {
-            _uiState.update { cur -> cur.copy(updatingProxyProviders = cur.updatingProxyProviders - name) }
+            _uiState.update { cur -> withUpdating(cur, getUpdating(cur) - name) }
         }
     }
 }
 
-internal fun QzyriumViewModel.performRefreshRuleProvider(name: String) {
-    if (_uiState.value.vpn.state != VpnConnectionState.CONNECTED) return
-    var acquired = false
-    _uiState.update { cur ->
-        if (name in cur.updatingRuleProviders) {
-            acquired = false
-            cur
-        } else {
-            acquired = true
-            cur.copy(updatingRuleProviders = cur.updatingRuleProviders + name)
-        }
-    }
-    if (!acquired) return
+internal fun QzyriumViewModel.performRefreshProxyProvider(name: String) = refreshProvider(
+    name = name,
+    getUpdating = { it.updatingProxyProviders },
+    withUpdating = { cur, set -> cur.copy(updatingProxyProviders = set) },
+    refreshCall = { apiClient.refreshProxyProvider(name) },
+    successToast = { msg("Провайдер «$name» обновлён", "Provider \"$name\" updated") },
+    onRefreshed = { refreshLiveProxies() },
+)
 
-    viewModelScope.launch {
-        try {
-            val ok = apiClient.refreshRuleProvider(name)
-            if (ok) {
-                showToast(msg("Провайдер правил «$name» обновлён", "Rule provider \"$name\" updated"))
-                performRefreshProvidersList()
-                refreshLiveRules()
-            } else {
-                showToast(msg("Не удалось обновить «$name»", "Failed to update \"$name\""))
-            }
-        } finally {
-            _uiState.update { cur -> cur.copy(updatingRuleProviders = cur.updatingRuleProviders - name) }
-        }
-    }
-}
+internal fun QzyriumViewModel.performRefreshRuleProvider(name: String) = refreshProvider(
+    name = name,
+    getUpdating = { it.updatingRuleProviders },
+    withUpdating = { cur, set -> cur.copy(updatingRuleProviders = set) },
+    refreshCall = { apiClient.refreshRuleProvider(name) },
+    successToast = { msg("Провайдер правил «$name» обновлён", "Rule provider \"$name\" updated") },
+    onRefreshed = { refreshLiveRules() },
+)

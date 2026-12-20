@@ -52,6 +52,7 @@ import com.qzyrium.vpn.data.ProxyProviderInfo
 import com.qzyrium.vpn.data.RuleProviderInfo
 import com.qzyrium.vpn.data.ServiceCheckResultItem
 import com.qzyrium.vpn.data.countryCodeToFlag
+import com.qzyrium.vpn.data.formatIsoTimestamp
 import com.qzyrium.vpn.ui.components.DelayBadge
 import com.qzyrium.vpn.ui.components.ProxyIconImage
 import com.qzyrium.vpn.ui.components.QzyriumBadge
@@ -709,12 +710,6 @@ internal fun ServiceCheckModal(
     }
 }
 
-private fun formatProviderTimestamp(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty() || trimmed.startsWith("0001-01-01")) return ""
-    return trimmed.substringBefore('.').substringBefore('Z').replace('T', ' ')
-}
-
 @Composable
 internal fun ProvidersModal(
     slice: ProvidersModalSlice,
@@ -760,7 +755,7 @@ internal fun ProvidersModal(
                 for (provider in slice.proxyProviders) {
                     val updating = provider.name in slice.updatingProxyProviders
                     val canRefresh = !provider.vehicleType.equals("Inline", ignoreCase = true)
-                    val updatedLabel = formatProviderTimestamp(provider.updatedAt)
+                    val updatedLabel = formatIsoTimestamp(provider.updatedAt)
                         .ifEmpty { tr("Не обновлялось", "Never updated") }
                     val countLabel = trCount(provider.proxyCount, "узел", "узла", "узлов", "node", "nodes")
                     ProviderItemRow(
@@ -786,7 +781,7 @@ internal fun ProvidersModal(
                 for (provider in slice.ruleProviders) {
                     val updating = provider.name in slice.updatingRuleProviders
                     val canRefresh = !provider.vehicleType.equals("Inline", ignoreCase = true)
-                    val updatedLabel = formatProviderTimestamp(provider.updatedAt)
+                    val updatedLabel = formatIsoTimestamp(provider.updatedAt)
                         .ifEmpty { tr("Не обновлялось", "Never updated") }
                     val countLabel = trCount(provider.ruleCount, "правило", "правила", "правил", "rule", "rules")
                     ProviderItemRow(
@@ -886,7 +881,8 @@ private fun ProviderItemRow(
                 label = if (updating) tr("Обновление…", "Updating…") else tr("Обновить", "Refresh"),
                 icon = Icons.Rounded.Refresh,
                 active = updating,
-                onClick = { if (!updating) onRefresh() },
+                loading = updating,
+                onClick = { onRefresh() },
             )
         }
     }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -21,8 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,8 +51,6 @@ import com.qzyrium.vpn.ui.components.DesktopTextField
 import com.qzyrium.vpn.ui.components.QzyriumBadge
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
-import com.qzyrium.vpn.ui.components.dpadClickable
-import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
 import com.qzyrium.vpn.ui.theme.LocalIsRussian
@@ -282,77 +277,16 @@ private fun GeoDatabasesSection(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                GeoUpdateActionChip(
-                    updating = updating,
+                QzyriumFocusableChip(
+                    label = if (updating) tr("Обновление…", "Updating…") else tr("Обновить", "Update"),
+                    icon = Icons.Rounded.Refresh,
+                    active = false,
+                    accentColor = if (updating) c.primary else null,
+                    loading = updating,
                     onClick = { onUpdateGeoDatabase(kind) },
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun GeoUpdateActionChip(
-    updating: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = LocalQzyriumColors.current
-    val isTv = LocalDeviceClass.current == UiDeviceClass.TV
-    var focused by remember { mutableStateOf(false) }
-
-    val bgColor = when {
-        updating -> c.primarySoft
-        focused -> c.primary.copy(alpha = 0.18f)
-        else -> c.secondary.copy(alpha = 0.65f)
-    }
-    val fgColor = if (updating) c.primary else c.foreground
-
-    Row(
-        modifier = modifier
-            .dpadFocusableSurface(
-                focused = focused,
-                shape = RoundedCornerShape(10.dp),
-                backgroundColor = bgColor,
-                focusedBackgroundColor = bgColor,
-                focusedBorderColor = c.primary,
-                focusedBorderWidth = 1.8.dp,
-            )
-            .dpadClickable(
-                enabled = true,
-                onFocusChange = { focused = it },
-                onClick = { if (!updating) onClick() },
-            )
-            .padding(
-                horizontal = if (isTv) 12.dp else 10.dp,
-                vertical = if (isTv) 8.dp else 6.dp,
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-    ) {
-        if (updating) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(14.dp),
-                strokeWidth = 2.dp,
-                color = c.primary,
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = null,
-                tint = fgColor,
-                modifier = Modifier.size(15.dp),
-            )
-        }
-        Text(
-            text = if (updating) tr("Обновление…", "Updating…") else tr("Обновить", "Update"),
-            fontSize = if (isTv) 14.sp else 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = fgColor,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

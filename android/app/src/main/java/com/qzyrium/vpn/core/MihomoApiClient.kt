@@ -91,30 +91,29 @@ class MihomoApiClient(
         runCatching { loopbackPool.evictAll() }
     }
 
-    private fun baseUrl(): String = "http://127.0.0.1:$port"
-
-    private fun Request.Builder.withAuth(): Request.Builder {
-        val sec = secret
-        if (sec.isNotBlank()) {
-            header("Authorization", "Bearer $sec")
-        }
-        return this
-    }
-
-    private fun requestBuilder(path: String): Request.Builder =
-        Request.Builder().url("${baseUrl()}$path").withAuth()
-
-    private fun requestBuilder(url: HttpUrl): Request.Builder =
-        Request.Builder().url(url).withAuth()
-
-    private fun delayUrl(prefix: String, target: String, testUrl: String, timeoutMs: Int): HttpUrl =
+    private fun loopbackUrl(port: Int, vararg segments: String): HttpUrl =
         HttpUrl.Builder()
             .scheme("http")
             .host("127.0.0.1")
             .port(port)
-            .addPathSegment(prefix)
-            .addPathSegment(target)
-            .addPathSegment("delay")
+            .apply { segments.forEach(::addPathSegment) }
+            .build()
+
+    private fun Request.Builder.withAuth(secret: String = this@MihomoApiClient.secret): Request.Builder {
+        if (secret.isNotBlank()) {
+            header("Authorization", "Bearer $secret")
+        }
+        return this
+    }
+
+    private fun requestBuilder(url: HttpUrl, secret: String = this.secret): Request.Builder =
+        Request.Builder().url(url).withAuth(secret)
+
+    private fun requestBuilder(vararg segments: String): Request.Builder =
+        requestBuilder(loopbackUrl(port, *segments))
+
+    private fun delayUrl(prefix: String, target: String, testUrl: String, timeoutMs: Int): HttpUrl =
+        loopbackUrl(port, prefix, target, "delay").newBuilder()
             .addQueryParameter("url", testUrl)
             .addQueryParameter("timeout", timeoutMs.toString())
             .build()
@@ -151,7 +150,7 @@ class MihomoApiClient(
     ): Boolean = executeRequest(request, false, httpClient) { it.isSuccessful }
 
     suspend fun getVersion(): String? = executeJson(
-        request = requestBuilder("/version").get().build(),
+        request = requestBuilder("version").get().build(),
         default = null,
     ) { obj ->
         (obj["version"] as? JsonPrimitive)?.contentOrNull
@@ -161,11 +160,11 @@ class MihomoApiClient(
         val payload = buildJsonObject { put("mode", mode.wireValue) }
             .toString()
             .toRequestBody(mediaTypeJson)
-        return executeSuccess(requestBuilder("/configs").patch(payload).build())
+        return executeSuccess(requestBuilder("configs").patch(payload).build())
     }
 
     suspend fun getProxies(): Pair<List<ProxyGroup>, Map<String, ProxyNodeInfo>> = executeJson(
-        request = requestBuilder("/proxies").get().build(),
+        request = requestBuilder("proxies").get().build(),
         default = emptyList<ProxyGroup>() to emptyMap<String, ProxyNodeInfo>(),
     ) { root ->
         val proxiesObj = root["proxies"] as? JsonObject
@@ -229,17 +228,10 @@ class MihomoApiClient(
     }
 
     suspend fun selectProxy(group: String, node: String): Boolean {
-        val url = HttpUrl.Builder()
-            .scheme("http")
-            .host("127.0.0.1")
-            .port(port)
-            .addPathSegment("proxies")
-            .addPathSegment(group)
-            .build()
         val payload = buildJsonObject { put("name", node) }
             .toString()
             .toRequestBody(mediaTypeJson)
-        return executeSuccess(requestBuilder(url).put(payload).build())
+        return executeSuccess(requestBuilder("proxies", group).put(payload).build())
     }
 
     suspend fun testNodeDelay(
@@ -268,7 +260,7 @@ class MihomoApiClient(
     }
 
     suspend fun getRules(): List<RuleEntry> = executeJson(
-        request = requestBuilder("/rules").get().build(),
+        request = requestBuilder("rules").get().build(),
         default = emptyList(),
     ) { root ->
         val arr = root["rules"] as? JsonArray ?: return@executeJson emptyList()
@@ -282,8 +274,22 @@ class MihomoApiClient(
         }
     }
 
+    private suspend fun putProvider(
+        port: Int,
+        secret: String,
+        kind: String,
+        name: String,
+    ): Boolean {
+        val url = loopbackUrl(port, "providers", kind, name)
+        val emptyBody = ByteArray(0).toRequestBody(null)
+        return executeSuccess(
+            request = requestBuilder(url, secret).put(emptyBody).build(),
+            httpClient = groupDelayClient,
+        )
+    }
+
     suspend fun getProxyProviders(): List<ProxyProviderInfo> = executeJson(
-        request = requestBuilder("/providers/proxies").get().build(),
+        request = requestBuilder("providers", "proxies").get().build(),
         default = emptyList(),
     ) { root ->
         val providersObj = root["providers"] as? JsonObject ?: return@executeJson emptyList()
@@ -305,24 +311,11 @@ class MihomoApiClient(
         }.sortedBy { it.name.lowercase() }
     }
 
-    suspend fun refreshProxyProvider(name: String): Boolean {
-        val url = HttpUrl.Builder()
-            .scheme("http")
-            .host("127.0.0.1")
-            .port(port)
-            .addPathSegment("providers")
-            .addPathSegment("proxies")
-            .addPathSegment(name)
-            .build()
-        val emptyBody = ByteArray(0).toRequestBody(null)
-        return executeSuccess(
-            request = requestBuilder(url).put(emptyBody).build(),
-            httpClient = groupDelayClient,
-        )
-    }
+    suspend fun refreshProxyProvider(name: String): Boolean =
+        putProvider(port, secret, "proxies", name)
 
     suspend fun getRuleProviders(): List<RuleProviderInfo> = executeJson(
-        request = requestBuilder("/providers/rules").get().build(),
+        request = requestBuilder("providers", "rules").get().build(),
         default = emptyList(),
     ) { root ->
         val providersObj = root["providers"] as? JsonObject ?: return@executeJson emptyList()
@@ -343,24 +336,11 @@ class MihomoApiClient(
         }.sortedBy { it.name.lowercase() }
     }
 
-    suspend fun refreshRuleProvider(name: String): Boolean {
-        val url = HttpUrl.Builder()
-            .scheme("http")
-            .host("127.0.0.1")
-            .port(port)
-            .addPathSegment("providers")
-            .addPathSegment("rules")
-            .addPathSegment(name)
-            .build()
-        val emptyBody = ByteArray(0).toRequestBody(null)
-        return executeSuccess(
-            request = requestBuilder(url).put(emptyBody).build(),
-            httpClient = groupDelayClient,
-        )
-    }
+    suspend fun refreshRuleProvider(name: String): Boolean =
+        putProvider(port, secret, "rules", name)
 
     suspend fun getTrafficTotals(): Pair<Long, Long>? = executeJson(
-        request = requestBuilder("/connections").get().build(),
+        request = requestBuilder("connections").get().build(),
         default = null,
     ) { root ->
         val dlTotal = (root["downloadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
@@ -376,13 +356,8 @@ class MihomoApiClient(
         port: Int = this.port,
         secret: String = this.secret,
     ): List<List<String>> {
-        val reqBuilder = Request.Builder()
-            .url("http://127.0.0.1:$port/connections")
-            .get()
-        if (secret.isNotBlank()) {
-            reqBuilder.header("Authorization", "Bearer $secret")
-        }
-        return executeRequest(reqBuilder.build(), default = emptyList()) { resp ->
+        val request = requestBuilder(loopbackUrl(port, "connections"), secret).get().build()
+        return executeRequest(request, default = emptyList()) { resp ->
             if (!resp.isSuccessful) return@executeRequest emptyList()
             val body = resp.body?.string() ?: return@executeRequest emptyList()
             parseConnectionChainsJson(body)
@@ -390,7 +365,7 @@ class MihomoApiClient(
     }
 
     suspend fun getConnections(): Triple<Long, Long, List<ConnectionEntry>> = executeJson(
-        request = requestBuilder("/connections").get().build(),
+        request = requestBuilder("connections").get().build(),
         default = Triple(0L, 0L, emptyList()),
     ) { root ->
         val dlTotal = (root["downloadTotal"] as? JsonPrimitive)?.longOrNull ?: 0L
@@ -438,31 +413,18 @@ class MihomoApiClient(
     }
 
     suspend fun closeConnection(id: String) {
-        val url = HttpUrl.Builder()
-            .scheme("http")
-            .host("127.0.0.1")
-            .port(port)
-            .addPathSegment("connections")
-            .addPathSegment(id)
-            .build()
-        executeRequest(requestBuilder(url).delete().build(), default = Unit) {}
+        executeRequest(requestBuilder("connections", id).delete().build(), default = Unit) {}
     }
 
     suspend fun closeAllConnections() {
-        executeRequest(requestBuilder("/connections").delete().build(), default = Unit) {}
+        executeRequest(requestBuilder("connections").delete().build(), default = Unit) {}
     }
 
     fun openTrafficStream(
         onSample: (WebSocket, TrafficSample) -> Unit,
         onClosed: (WebSocket) -> Unit = {},
     ): WebSocket {
-        val url = HttpUrl.Builder()
-            .scheme("http")
-            .host("127.0.0.1")
-            .port(port)
-            .addPathSegment("traffic")
-            .build()
-        val req = requestBuilder(url).build()
+        val req = requestBuilder("traffic").build()
         return client.newWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 runCatching {

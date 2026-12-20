@@ -45,6 +45,7 @@ import com.qzyrium.vpn.data.ProxyGroup
 import com.qzyrium.vpn.data.RoutingMode
 import com.qzyrium.vpn.data.VpnConnectionState
 import com.qzyrium.vpn.data.formatBytes
+import com.qzyrium.vpn.data.formatIsoTimestamp
 import com.qzyrium.vpn.ui.QzyriumUiState
 import com.qzyrium.vpn.ui.components.QzyriumEmptyState
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
@@ -396,12 +397,6 @@ private fun ConnectionsScreenContent(
     }
 }
 
-private fun formatConnectionStartTime(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return ""
-    return trimmed.substringBefore('.').substringBefore('Z').replace('T', ' ')
-}
-
 @Composable
 private fun ConnectionDetailsDialog(
     conn: ConnectionEntry,
@@ -455,7 +450,7 @@ private fun ConnectionDetailsDialog(
             else -> conn.ruleName
         }
     }
-    val startLabel = remember(conn.startTime) { formatConnectionStartTime(conn.startTime) }
+    val startLabel = remember(conn.startTime) { formatIsoTimestamp(conn.startTime) }
     val copiedMsg = tr("Скопировано: $hostTarget", "Copied: $hostTarget")
 
     QzyriumModalDialog(

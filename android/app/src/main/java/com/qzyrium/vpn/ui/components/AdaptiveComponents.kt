@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -459,6 +460,7 @@ fun QzyriumFocusableChip(
     accentColor: Color? = null,
     icon: ImageVector? = null,
     ghost: Boolean = false,
+    loading: Boolean = false,
 ) {
     val c = LocalQzyriumColors.current
     val isTv = LocalDeviceClass.current == UiDeviceClass.TV
@@ -498,7 +500,7 @@ fun QzyriumFocusableChip(
                 focusedBorderColor = if (active && !ghost) c.foreground else c.primary,
                 focusedBorderWidth = 1.8.dp,
             )
-            .dpadClickable(onFocusChange = { focused = it }, onClick = onClick)
+            .dpadClickable(onFocusChange = { focused = it }, onClick = { if (!loading) onClick() })
             .padding(
                 horizontal = if (isTv) 14.dp else if (ghost) 9.dp else 12.dp,
                 vertical = if (isTv) 9.dp else if (ghost) 6.dp else 8.dp,
@@ -506,7 +508,13 @@ fun QzyriumFocusableChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     ) {
-        if (icon != null) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = fgColor,
+            )
+        } else if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,

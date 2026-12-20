@@ -7,6 +7,7 @@ import com.qzyrium.vpn.data.CustomRuleItem
 import com.qzyrium.vpn.data.countryCodeToFlag
 import com.qzyrium.vpn.data.formatBytes
 import com.qzyrium.vpn.data.formatDuration
+import com.qzyrium.vpn.data.formatIsoTimestamp
 import com.qzyrium.vpn.tv.SimpleQrEncoder
 import com.qzyrium.vpn.tv.TvWebImportServer
 import com.qzyrium.vpn.ui.screens.classifyHostToRule
@@ -205,6 +206,12 @@ class RulesAndServiceCheckTest {
         assertEquals("1.00 KB", formatBytes(1024L))
         assertEquals("1.50 MB", formatBytes(1024L * 1024L + 512L * 1024L))
         assertEquals("2.00 GB", formatBytes(2L * 1024L * 1024L * 1024L))
+        assertEquals("0 Б", formatBytes(0L, isRu = true))
+        assertEquals("1.50 МБ", formatBytes(1024L * 1024L + 512L * 1024L, isRu = true))
+
+        assertEquals("", formatIsoTimestamp(""))
+        assertEquals("", formatIsoTimestamp("0001-01-01T00:00:00Z"))
+        assertEquals("2026-04-12 10:20:30", formatIsoTimestamp("2026-04-12T10:20:30.123456Z"))
 
         assertEquals("00:00:00", formatDuration(0L))
         assertEquals("00:00:00", formatDuration(-5000L))

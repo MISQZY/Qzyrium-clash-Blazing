@@ -30,6 +30,7 @@ import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumIconButton
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
+import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tr
 
@@ -47,7 +48,7 @@ internal fun SettingsStartupCard(
             title = tr("Запуск и профили", "Startup & Profiles"),
         )
         Spacer(Modifier.height(6.dp))
-        SettingsToggleRow(
+        QzyriumToggleRow(
             title = tr("Автоподключение при загрузке", "Auto-connect on Boot"),
             description = tr(
                 "Запускать VPN автоматически после включения устройства.",
@@ -57,7 +58,7 @@ internal fun SettingsStartupCard(
             onToggle = { onSetAutoConnectBoot(!settings.autoConnectOnBoot) },
         )
         Spacer(Modifier.height(4.dp))
-        SettingsToggleRow(
+        QzyriumToggleRow(
             title = tr("Автообновление подписок", "Auto-update Subscriptions"),
             description = tr(
                 "Автоматически обновлять устаревшие подписки при открытии приложения.",
@@ -68,7 +69,7 @@ internal fun SettingsStartupCard(
         )
         if (isTv) {
             Spacer(Modifier.height(4.dp))
-            SettingsToggleRow(
+            QzyriumToggleRow(
                 title = tr("Безопасные отступы TV (Overscan)", "TV Overscan Safe Area"),
                 description = tr("Отступы по краям экрана телевизора.", "Safe margins around TV screen edges."),
                 checked = settings.tvOverscanPadding,

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
@@ -30,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,9 +54,49 @@ import com.qzyrium.vpn.ui.components.QzyriumSectionLabel
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
 import com.qzyrium.vpn.ui.components.tvFocusableListRow
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
+import com.qzyrium.vpn.ui.theme.QzyriumColors
 import com.qzyrium.vpn.ui.theme.tr
 
 private val LiveRulesListShape = RoundedCornerShape(14.dp)
+
+internal fun ruleTargetColor(target: String, c: QzyriumColors): Color = when (target.uppercase()) {
+    "DIRECT" -> c.success
+    "REJECT", "REJECT-DROP" -> c.destructive
+    else -> c.primary
+}
+
+@Composable
+internal fun RuleTargetChipRow(
+    targets: List<String>,
+    selectedTarget: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    localizeBuiltins: Boolean = false,
+) {
+    val c = LocalQzyriumColors.current
+    LazyRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items(targets, key = { it }) { target ->
+            val label = if (localizeBuiltins) {
+                when (target.uppercase()) {
+                    "DIRECT" -> tr("DIRECT (Напрямую)", "DIRECT")
+                    "REJECT" -> tr("REJECT (Блок)", "REJECT")
+                    else -> target
+                }
+            } else {
+                target
+            }
+            QzyriumFocusableChip(
+                label = label,
+                active = selectedTarget.equals(target, ignoreCase = true),
+                accentColor = ruleTargetColor(target, c),
+                onClick = { onSelect(target) },
+            )
+        }
+    }
+}
 
 internal enum class RuleActionChoice {
     VPN,
@@ -375,11 +417,7 @@ internal fun LiveRulesInspectorTab(
                 ) { _, r ->
                     val active = !r.isDeleted && r.enabled
                     val isOverridden = remember(r) { isBaseRuleOverridden(r) }
-                    val proxyColor = when (r.proxy.uppercase()) {
-                        "DIRECT" -> c.success
-                        "REJECT", "REJECT-DROP" -> c.destructive
-                        else -> c.primary
-                    }
+                    val proxyColor = ruleTargetColor(r.proxy, c)
                     Row(
                         modifier = Modifier
                             .tvFocusableListRow(
@@ -535,11 +573,7 @@ internal fun LiveRulesInspectorTab(
                         fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        color = when (r.proxy.uppercase()) {
-                            "DIRECT" -> c.success
-                            "REJECT", "REJECT-DROP" -> c.destructive
-                            else -> c.primary
-                        },
+                        color = ruleTargetColor(r.proxy, c),
                         maxLines = 1,
                     )
                 }
@@ -641,11 +675,12 @@ internal fun CustomSiteListRow(
     val hasError = localizedError != null
     val effectivelyActive = item.enabled && !hasError
 
-    val (actionLabel, actionColor) = when (item.proxy.uppercase()) {
-        "DIRECT" -> tr("Напрямую", "Direct") to c.success
-        "REJECT", "REJECT-DROP" -> tr("Блок", "Block") to c.destructive
-        else -> item.proxy to c.primary
+    val actionLabel = when (item.proxy.uppercase()) {
+        "DIRECT" -> tr("Напрямую", "Direct")
+        "REJECT", "REJECT-DROP" -> tr("Блок", "Block")
+        else -> item.proxy
     }
+    val actionColor = ruleTargetColor(item.proxy, c)
     val posLabel = if (item.position.equals("bottom", ignoreCase = true)) {
         tr("Снизу", "Bottom")
     } else {

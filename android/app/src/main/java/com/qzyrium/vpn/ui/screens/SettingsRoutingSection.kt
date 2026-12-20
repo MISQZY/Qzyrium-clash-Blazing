@@ -15,6 +15,7 @@ import com.qzyrium.vpn.data.SplitTunnelMode
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumFocusableChip
 import com.qzyrium.vpn.ui.components.QzyriumSegmentedControl
+import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.theme.LocalQzyriumColors
 import com.qzyrium.vpn.ui.theme.tr
 
@@ -111,14 +112,14 @@ internal fun SettingsNetworkCard(
             color = c.mutedForeground,
         )
         Spacer(Modifier.height(10.dp))
-        SettingsToggleRow(
+        QzyriumToggleRow(
             title = "IPv6",
             description = tr("Маршрутизация IPv6 внутри VPN-туннеля.", "Route IPv6 packets inside VPN tunnel."),
             checked = settings.ipv6,
             onToggle = { onSetIpv6(!settings.ipv6) },
         )
         Spacer(Modifier.height(4.dp))
-        SettingsToggleRow(
+        QzyriumToggleRow(
             title = tr("Доступ по LAN (Allow LAN)", "Allow LAN Proxy"),
             description = tr(
                 "Разрешить устройствам в Wi-Fi доступ к прокси :${settings.mixedPort}.",
@@ -153,7 +154,7 @@ internal fun SettingsDnsSnifferCard(
         expanded = expanded,
         onToggle = onToggleExpanded,
     ) {
-        SettingsToggleRow(
+        QzyriumToggleRow(
             title = tr("Переопределять DNS (127.0.0.1:1053)", "Override DNS (127.0.0.1:1053)"),
             description = tr("Использовать встроенный DNS ядра.", "Use built-in core DNS resolver."),
             checked = settings.dnsOverrideEnabled,
@@ -161,7 +162,7 @@ internal fun SettingsDnsSnifferCard(
         )
         if (settings.dnsOverrideEnabled) {
             Spacer(Modifier.height(4.dp))
-            SettingsToggleRow(
+            QzyriumToggleRow(
                 title = tr("Режим Fake-IP", "Fake-IP Mode"),
                 description = tr("Рекомендуется для TUN-режима.", "Recommended for TUN mode."),
                 checked = settings.dnsFakeIp,
@@ -169,7 +170,7 @@ internal fun SettingsDnsSnifferCard(
             )
         }
         Spacer(Modifier.height(4.dp))
-        SettingsToggleRow(
+        QzyriumToggleRow(
             title = tr("Переопределять Sniffer", "Override Sniffer"),
             description = tr("Переопределение параметров TLS/HTTP sniffer.", "Override TLS/HTTP domain sniffer."),
             checked = settings.snifferOverrideEnabled,
@@ -177,7 +178,7 @@ internal fun SettingsDnsSnifferCard(
         )
         if (settings.snifferOverrideEnabled) {
             Spacer(Modifier.height(4.dp))
-            SettingsToggleRow(
+            QzyriumToggleRow(
                 title = tr("Включить Sniffer (TLS/HTTP)", "Enable Sniffer (TLS/HTTP)"),
                 description = tr("Определять домены по SNI/Host.", "Detect domains via SNI/Host headers."),
                 checked = settings.snifferEnabled,

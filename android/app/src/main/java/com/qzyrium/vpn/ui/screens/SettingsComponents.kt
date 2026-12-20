@@ -43,7 +43,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.qzyrium.vpn.ui.components.QzyriumFocusableCard
 import com.qzyrium.vpn.ui.components.QzyriumModalDialog
-import com.qzyrium.vpn.ui.components.QzyriumToggleRow
 import com.qzyrium.vpn.ui.components.dpadClickable
 import com.qzyrium.vpn.ui.components.dpadFocusableSurface
 import com.qzyrium.vpn.ui.theme.LocalDeviceClass
@@ -419,19 +418,4 @@ internal fun SettingsSectionHeader(
             overflow = TextOverflow.Ellipsis,
         )
     }
-}
-
-@Composable
-internal fun SettingsToggleRow(
-    title: String,
-    description: String,
-    checked: Boolean,
-    onToggle: () -> Unit,
-) {
-    QzyriumToggleRow(
-        title = title,
-        description = description,
-        checked = checked,
-        onToggle = onToggle,
-    )
 }

@@ -351,16 +351,24 @@ enum class NavDestination {
 }
 
 private val BYTE_UNITS = arrayOf("B", "KB", "MB", "GB", "TB")
+private val BYTE_UNITS_RU = arrayOf("Б", "КБ", "МБ", "ГБ", "ТБ")
 
-fun formatBytes(bytes: Long): String {
-    if (bytes <= 0L) return "0 B"
+fun formatBytes(bytes: Long, isRu: Boolean = false): String {
+    val units = if (isRu) BYTE_UNITS_RU else BYTE_UNITS
+    if (bytes <= 0L) return "0 ${units[0]}"
     var value = bytes.toDouble()
     var idx = 0
-    while (value >= 1024.0 && idx < BYTE_UNITS.lastIndex) {
+    while (value >= 1024.0 && idx < units.lastIndex) {
         value /= 1024.0
         idx++
     }
-    return if (idx == 0) "${value.toLong()} B" else String.format(Locale.US, "%.2f %s", value, BYTE_UNITS[idx])
+    return if (idx == 0) "${value.toLong()} ${units[0]}" else String.format(Locale.US, "%.2f %s", value, units[idx])
+}
+
+fun formatIsoTimestamp(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed.startsWith("0001-01-01")) return ""
+    return trimmed.substringBefore('.').substringBefore('Z').replace('T', ' ')
 }
 
 fun formatSpeed(bytesPerSec: Long): String = "${formatBytes(bytesPerSec)}/s"

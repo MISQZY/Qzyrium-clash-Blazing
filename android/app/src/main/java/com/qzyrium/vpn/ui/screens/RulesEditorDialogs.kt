@@ -209,26 +209,12 @@ internal fun AddSiteRuleDialog(
         }
 
         QzyriumSectionLabel(title = tr("ЦЕЛЕВАЯ ГРУППА / ДЕЙСТВИЕ", "TARGET GROUP / ACTION"))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(targetOptions, key = { it }) { target ->
-                val accent = when (target.uppercase()) {
-                    "DIRECT" -> c.success
-                    "REJECT", "REJECT-DROP" -> c.destructive
-                    else -> c.primary
-                }
-                val label = when (target.uppercase()) {
-                    "DIRECT" -> tr("DIRECT (Напрямую)", "DIRECT")
-                    "REJECT" -> tr("REJECT (Блок)", "REJECT")
-                    else -> target
-                }
-                QzyriumFocusableChip(
-                    label = label,
-                    active = selectedTarget.equals(target, ignoreCase = true),
-                    accentColor = accent,
-                    onClick = { selectedTarget = target },
-                )
-            }
-        }
+        RuleTargetChipRow(
+            targets = targetOptions,
+            selectedTarget = selectedTarget,
+            onSelect = { selectedTarget = it },
+            localizeBuiltins = true,
+        )
 
         QzyriumSectionLabel(title = tr("ПОЗИЦИЯ", "POSITION"))
         QzyriumSegmentedControl(
@@ -307,21 +293,11 @@ internal fun BaseRuleOverrideDialog(
         )
 
         QzyriumSectionLabel(title = tr("ЦЕЛЕВАЯ ГРУППА", "TARGET GROUP"))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(targetOptions, key = { it }) { target ->
-                val accent = when (target.uppercase()) {
-                    "DIRECT" -> c.success
-                    "REJECT", "REJECT-DROP" -> c.destructive
-                    else -> c.primary
-                }
-                QzyriumFocusableChip(
-                    label = target,
-                    active = selectedTarget.equals(target, ignoreCase = true),
-                    accentColor = accent,
-                    onClick = { selectedTarget = target },
-                )
-            }
-        }
+        RuleTargetChipRow(
+            targets = targetOptions,
+            selectedTarget = selectedTarget,
+            onSelect = { selectedTarget = it },
+        )
     }
 }
 
