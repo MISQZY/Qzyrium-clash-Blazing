@@ -70,6 +70,10 @@ impl ProfileManager {
         &self.data_dir
     }
 
+    pub(crate) fn profiles_file(&self) -> &Path {
+        &self.profiles_file
+    }
+
     pub async fn get_profiles(&self) -> Vec<ProfileItem> {
         self.profiles.lock().await.clone()
     }
@@ -85,21 +89,16 @@ impl ProfileManager {
 
     pub async fn get_profile_content(&self, id: &str) -> Result<String> {
         let _guard = self.profiles.lock().await;
-        self.read_profile(id)
+        self.read_profile_async(id).await
     }
 
-    pub(crate) fn read_profile(&self, id: &str) -> Result<String> {
+    async fn read_profile_async(&self, id: &str) -> Result<String> {
         ensure_safe_identifier(id)?;
-        let path = self.profile_yaml_path(id);
-        read_checked(&path, |text| {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            validate_yaml(text).ok()?;
-            Some(text.to_string())
-        })
-        .with_context(|| format!("Failed to read valid profile YAML at {}", path.display()))
+        let data_dir = self.data_dir.clone();
+        let id_owned = id.to_string();
+        tokio::task::spawn_blocking(move || read_profile_in(&data_dir, &id_owned))
+            .await
+            .context("Profile read task panicked")?
     }
 
     pub async fn save_profile_content(&self, id: &str, content: &str) -> Result<()> {
@@ -109,7 +108,11 @@ impl ProfileManager {
         if !guard.iter().any(|item| item.id == id) {
             bail!("Profile not found");
         }
-        write_atomic(&self.profile_yaml_path(id), content.as_bytes(), true)
+        let path = self.profile_yaml_path(id);
+        let bytes = content.as_bytes().to_vec();
+        tokio::task::spawn_blocking(move || write_atomic(&path, &bytes, true))
+            .await
+            .context("Profile content save task panicked")?
     }
 
     pub async fn get_active_profile_id(&self) -> Option<String> {
@@ -129,9 +132,11 @@ impl ProfileManager {
     pub async fn get_active_profile_with_content(&self) -> Result<(ProfileItem, String)> {
         let profiles = self.profiles.lock().await;
         let active = self.active_id.lock().await;
-        let profile =
-            selected_profile(&profiles, active.as_deref()).context("No active profile")?;
-        Ok((profile.clone(), self.read_profile(&profile.id)?))
+        let profile = selected_profile(&profiles, active.as_deref())
+            .context("No active profile")?
+            .clone();
+        let content = self.read_profile_async(&profile.id).await?;
+        Ok((profile, content))
     }
 
     pub async fn get_active_profile_content(&self) -> Result<String> {
@@ -156,7 +161,7 @@ impl ProfileManager {
     ) -> Result<ProfileItem> {
         let id = uuid::Uuid::new_v4().to_string();
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-        fs::create_dir_all(self.data_dir.join("profiles"))?;
+        tokio::fs::create_dir_all(self.data_dir.join("profiles")).await?;
 
         // Unwrap clash:// deep link if passed as URL
         if let Some(ref raw_url) = dto.url {
@@ -250,7 +255,7 @@ impl ProfileManager {
         let mut active_lock = self.active_id.lock().await;
         let mut next = lock.clone();
         next.push(item.clone());
-        self.save_profile_pair(&next, &id, &final_content)?;
+        self.save_profile_pair(&next, &id, &final_content).await?;
         *lock = next;
         if active_lock.is_none() {
             *active_lock = Some(id);
@@ -352,7 +357,7 @@ impl ProfileManager {
         profile.device_status = meta.device_status;
 
         let updated_item = profile.clone();
-        self.save_profile_pair(&next, id, &content)?;
+        self.save_profile_pair(&next, id, &content).await?;
         *lock = next;
         drop(lock);
 
@@ -393,7 +398,7 @@ impl ProfileManager {
             .ok_or_else(|| anyhow::anyhow!("Profile not found: {}", id))?;
         mutator(profile);
         let cloned = profile.clone();
-        self.save_profiles_locked(&next)?;
+        self.save_profiles_locked(&next).await?;
         *lock = next;
         Ok(cloned)
     }
@@ -433,13 +438,16 @@ impl ProfileManager {
             let mut active_lock = self.active_id.lock().await;
             let mut next = lock.clone();
             next.remove(pos);
-            self.save_profiles_locked(&next)?;
+            self.save_profiles_locked(&next).await?;
             *lock = next;
 
             let yaml_path = self.profile_yaml_path(id);
-            let _ = fs::remove_file(&yaml_path);
             let bak_path = yaml_path.with_file_name(format!("{}.yaml.bak", id));
-            let _ = fs::remove_file(&bak_path);
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = fs::remove_file(&yaml_path);
+                let _ = fs::remove_file(&bak_path);
+            })
+            .await;
 
             if active_lock.as_deref() == Some(id) {
                 *active_lock = lock.first().map(|p| p.id.clone());
@@ -455,9 +463,17 @@ impl ProfileManager {
     ) -> Result<()> {
         let mut lock = self.profiles.lock().await;
         let mut active = self.active_id.lock().await;
-        let mut batch = WriteBatch::default();
-        self.stage_profiles(&mut batch, &list, contents)?;
-        batch.commit()?;
+        let data_dir = self.data_dir.clone();
+        let profiles_file = self.profiles_file.clone();
+        let contents_owned = contents.clone();
+        let list = tokio::task::spawn_blocking(move || -> Result<Vec<ProfileItem>> {
+            let mut batch = WriteBatch::default();
+            stage_profiles_in(&data_dir, &profiles_file, &mut batch, &list, &contents_owned)?;
+            batch.commit()?;
+            Ok(list)
+        })
+        .await
+        .context("Replace profiles task panicked")??;
         if selected_profile(&list, active.as_deref()).is_none() || active.is_none() {
             *active = list.first().map(|p| p.id.clone());
         }
@@ -465,30 +481,20 @@ impl ProfileManager {
         Ok(())
     }
 
-    pub(crate) fn stage_profiles(
-        &self,
-        batch: &mut WriteBatch,
-        list: &[ProfileItem],
-        contents: &std::collections::HashMap<String, String>,
-    ) -> Result<()> {
-        validate_profile_ids(list)?;
-        if contents.len() != list.len() {
-            bail!("Profile content count mismatch");
-        }
-        for item in list {
-            let yaml = contents.get(&item.id).context("Missing profile content")?;
-            validate_yaml(yaml)?;
-            batch.add(&self.profile_yaml_path(&item.id), yaml.as_bytes(), true)?;
-        }
-        batch.add(&self.profiles_file, &serde_json::to_vec_pretty(list)?, true)
-    }
-
-    fn save_profile_pair(&self, list: &[ProfileItem], id: &str, yaml: &str) -> Result<()> {
+    async fn save_profile_pair(&self, list: &[ProfileItem], id: &str, yaml: &str) -> Result<()> {
         validate_yaml(yaml)?;
-        let mut batch = WriteBatch::default();
-        batch.add(&self.profile_yaml_path(id), yaml.as_bytes(), true)?;
-        batch.add(&self.profiles_file, &serde_json::to_vec_pretty(list)?, true)?;
-        batch.commit()
+        let yaml_path = self.profile_yaml_path(id);
+        let profiles_file = self.profiles_file.clone();
+        let yaml_bytes = yaml.as_bytes().to_vec();
+        let list_bytes = serde_json::to_vec_pretty(list)?;
+        tokio::task::spawn_blocking(move || {
+            let mut batch = WriteBatch::default();
+            batch.add(&yaml_path, &yaml_bytes, true)?;
+            batch.add(&profiles_file, &list_bytes, true)?;
+            batch.commit()
+        })
+        .await
+        .context("Profile pair save task panicked")?
     }
 
     async fn fetch_remote_subscription(
@@ -589,11 +595,47 @@ impl ProfileManager {
         Ok((converted, metadata))
     }
 
-    fn save_profiles_locked(&self, list: &[ProfileItem]) -> Result<()> {
-        let serialized = serde_json::to_string_pretty(list)?;
-        write_atomic(&self.profiles_file, serialized.as_bytes(), true)?;
-        Ok(())
+    async fn save_profiles_locked(&self, list: &[ProfileItem]) -> Result<()> {
+        let serialized = serde_json::to_vec_pretty(list)?;
+        let path = self.profiles_file.clone();
+        tokio::task::spawn_blocking(move || write_atomic(&path, &serialized, true))
+            .await
+            .context("Profiles save task panicked")?
     }
+}
+
+pub(crate) fn read_profile_in(data_dir: &Path, id: &str) -> Result<String> {
+    ensure_safe_identifier(id)?;
+    let path = data_dir.join("profiles").join(format!("{}.yaml", id));
+    read_checked(&path, |text| {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        validate_yaml(text).ok()?;
+        Some(text.to_string())
+    })
+    .with_context(|| format!("Failed to read valid profile YAML at {}", path.display()))
+}
+
+pub(crate) fn stage_profiles_in(
+    data_dir: &Path,
+    profiles_file: &Path,
+    batch: &mut WriteBatch,
+    list: &[ProfileItem],
+    contents: &std::collections::HashMap<String, String>,
+) -> Result<()> {
+    validate_profile_ids(list)?;
+    if contents.len() != list.len() {
+        bail!("Profile content count mismatch");
+    }
+    for item in list {
+        let yaml = contents.get(&item.id).context("Missing profile content")?;
+        validate_yaml(yaml)?;
+        let path = data_dir.join("profiles").join(format!("{}.yaml", item.id));
+        batch.add(&path, yaml.as_bytes(), true)?;
+    }
+    batch.add(profiles_file, &serde_json::to_vec_pretty(list)?, true)
 }
 
 fn sanitize_url_for_log(url: &Url) -> String {

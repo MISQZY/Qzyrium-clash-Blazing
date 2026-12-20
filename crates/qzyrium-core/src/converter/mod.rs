@@ -20,13 +20,17 @@ pub use uri::parse_proxy_uri;
 use base64::{engine::general_purpose, Engine};
 use serde_json::Value;
 
-pub fn decode_base64(raw: &str) -> Option<String> {
+pub(crate) fn decode_base64_bytes(raw: &str) -> Option<Vec<u8>> {
     let text: String = raw.chars().filter(|ch| !ch.is_whitespace()).collect();
     let text = text.trim_end_matches('=');
-    let bytes = general_purpose::STANDARD_NO_PAD
+    general_purpose::STANDARD_NO_PAD
         .decode(text)
         .or_else(|_| general_purpose::URL_SAFE_NO_PAD.decode(text))
-        .ok()?;
+        .ok()
+}
+
+pub fn decode_base64(raw: &str) -> Option<String> {
+    let bytes = decode_base64_bytes(raw)?;
     let value = String::from_utf8(bytes).ok()?;
     if value.is_empty()
         || value

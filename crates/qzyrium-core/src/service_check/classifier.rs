@@ -1,5 +1,6 @@
 use super::presets::matches_service_http_status;
 use crate::models::{ServiceCheckResult, ServiceCheckTarget};
+use crate::net::read_response_prefix;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,18 +35,6 @@ pub(super) fn unreachable_results(
             ip_info: None,
         })
         .collect()
-}
-
-async fn read_body_capped(mut resp: reqwest::Response) -> String {
-    let mut buf = Vec::new();
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        let take = (MAX_CHECK_BODY_BYTES.saturating_sub(buf.len())).min(chunk.len());
-        buf.extend_from_slice(&chunk[..take]);
-        if buf.len() >= MAX_CHECK_BODY_BYTES {
-            break;
-        }
-    }
-    String::from_utf8_lossy(&buf).into_owned()
 }
 
 fn is_challenge_body(body_lower: &str) -> bool {
@@ -89,7 +78,8 @@ pub(super) async fn check_single_target(
     let delay = start.elapsed().as_millis() as u32;
     let code = resp.status().as_u16();
     let final_url = resp.url().as_str().to_string();
-    let body = read_body_capped(resp).await;
+    let body = String::from_utf8_lossy(&read_response_prefix(resp, MAX_CHECK_BODY_BYTES).await)
+        .into_owned();
 
     let mut classified =
         classify_service_check_response(target, code, &body, &final_url, region_hint);

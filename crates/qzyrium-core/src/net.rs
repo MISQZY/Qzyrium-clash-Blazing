@@ -110,6 +110,23 @@ pub async fn read_response_capped(
     read_response_capped_with_progress(resp, max_bytes, None).await
 }
 
+/// Reads at most `max_bytes` from `resp`, truncating cleanly instead of failing on large pages
+/// (used by HTML/service-check classifiers that inspect response prefixes).
+pub async fn read_response_prefix(mut resp: reqwest::Response, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(max_bytes.min(64 * 1024));
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let rem = max_bytes.saturating_sub(out.len());
+        if rem == 0 {
+            break;
+        }
+        out.extend_from_slice(&chunk[..chunk.len().min(rem)]);
+        if out.len() >= max_bytes {
+            break;
+        }
+    }
+    out
+}
+
 const MAX_INITIAL_RESPONSE_CAPACITY: usize = 1024 * 1024;
 
 fn initial_response_capacity(content_length: Option<u64>, max_bytes: usize) -> Result<usize> {

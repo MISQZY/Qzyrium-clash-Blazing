@@ -1,9 +1,9 @@
+use super::decode_base64_bytes;
 use crate::atomic::{sha256_short_16, write_atomic};
 use crate::net::{
     fetch_external_safe, read_response_capped, validate_external_url, SafeFetchOpts, APP_USER_AGENT,
 };
 use anyhow::{bail, Context, Result};
-use base64::{engine::general_purpose, Engine};
 use reqwest::header::HeaderMap;
 use reqwest::Url;
 use std::path::{Path, PathBuf};
@@ -128,19 +128,13 @@ pub async fn download_profile_logo(url: &str, logos_dir: &Path) -> Result<PathBu
         };
         // Reject oversized base64 payloads BEFORE allocating or decoding
         let max_b64_len = (MAX_LOGO_BYTES / 3 + 2) * 4;
-        if b64.len() > max_b64_len.saturating_mul(2) {
+        if b64.len() > max_b64_len.saturating_mul(2)
+            || b64.chars().filter(|c| !c.is_whitespace()).count() > max_b64_len
+        {
             bail!("Inline profile logo exceeds 4 MiB limit");
         }
-        let cleaned: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
-        if cleaned.len() > max_b64_len {
-            bail!("Inline profile logo exceeds 4 MiB limit");
-        }
-        let decoded = general_purpose::STANDARD
-            .decode(cleaned.as_bytes())
-            .or_else(|_| {
-                general_purpose::STANDARD_NO_PAD
-                    .decode(cleaned.trim_end_matches('=').as_bytes())
-            })?;
+        let decoded =
+            decode_base64_bytes(b64).context("Invalid base64 payload in inline profile logo")?;
         if decoded.len() > MAX_LOGO_BYTES {
             bail!("Inline profile logo exceeds 4 MiB limit");
         }
@@ -216,5 +210,25 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("scheme"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn download_profile_logo_decodes_binary_png_and_svg_data_uris() {
+        let dir = tempfile::tempdir().unwrap();
+        // Minimal 1x1 transparent PNG with embedded whitespace and standard padding
+        let png_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB\nCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        let png_path = download_profile_logo(png_uri, dir.path()).await.unwrap();
+        assert!(png_path.is_file());
+        let png_bytes = std::fs::read(&png_path).unwrap();
+        assert!(png_bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+
+        // Safe SVG data URI without padding
+        let svg_uri = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg";
+        let svg_path = download_profile_logo(svg_uri, dir.path()).await.unwrap();
+        assert!(svg_path.is_file());
+        assert_eq!(
+            std::fs::read_to_string(&svg_path).unwrap(),
+            r#"<svg xmlns="http://www.w3.org/2000/svg"></svg>"#
+        );
     }
 }

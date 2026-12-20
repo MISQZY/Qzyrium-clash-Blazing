@@ -318,24 +318,37 @@ pub async fn export_backup_json(
     settings["activeProfileId"] = json!(active
         .as_deref()
         .or_else(|| profiles.first().map(|p| p.id.as_str())));
-    let mut profile_contents = HashMap::new();
-    for p in &profiles {
-        let content = profile_mgr.read_profile(&p.id)?;
-        crate::profile_manager::validate_yaml(&content)?;
-        profile_contents.insert(p.id.clone(), content);
-    }
-    let themes = ThemeStore::new(data_dir).load_all();
 
-    let archive = BackupArchive {
-        format: "qzyrium-backup".to_string(),
-        version: 1,
-        exported_at: chrono::Utc::now().to_rfc3339(),
-        app_version: app_version.to_string(),
-        settings,
-        profiles,
-        profile_contents,
-        themes,
-    };
+    let profile_data_dir = profile_mgr.data_dir().to_path_buf();
+    let theme_data_dir = data_dir.to_path_buf();
+    let app_version_owned = app_version.to_string();
+
+    let archive = tokio::task::spawn_blocking(move || -> Result<BackupArchive> {
+        let mut profile_contents = HashMap::new();
+        for p in &profiles {
+            let content = crate::profile_manager::read_profile_in(&profile_data_dir, &p.id)?;
+            crate::profile_manager::validate_yaml(&content)?;
+            profile_contents.insert(p.id.clone(), content);
+        }
+        let themes = ThemeStore::new(&theme_data_dir).load_all();
+
+        Ok(BackupArchive {
+            format: "qzyrium-backup".to_string(),
+            version: 1,
+            exported_at: chrono::Utc::now().to_rfc3339(),
+            app_version: app_version_owned,
+            settings,
+            profiles,
+            profile_contents,
+            themes,
+        })
+    })
+    .await
+    .context("Backup export task panicked")??;
+
+    drop(active);
+    drop(profiles_guard);
+    drop(settings_guard);
 
     Ok(serde_json::to_string_pretty(&archive)?)
 }
@@ -369,53 +382,71 @@ pub async fn import_backup_json(
     let mut settings = settings_svc.cache.lock().await;
     let mut profiles = profile_mgr.profiles.lock().await;
     let mut active = profile_mgr.active_id.lock().await;
-    let mut batch = WriteBatch::default();
-    profile_mgr.stage_profiles(&mut batch, &archive.profiles, &archive.profile_contents)?;
-    for pack in &archive.themes {
-        let path = data_dir.join("themes").join(format!("{}.json", pack.id));
-        batch.add(&path, &serde_json::to_vec_pretty(pack)?, false)?;
-    }
-    batch.add(
-        settings_svc.config_path(),
-        &serde_json::to_vec_pretty(&normalized)?,
-        true,
-    )?;
-    batch.commit()?;
 
-    // Clean up orphaned profile YAML files and custom themes not present in restored backup
-    // Compare ASCII-lowercased IDs so Windows case-preserving NTFS never deletes a restored profile.
-    let keep_profiles: HashSet<String> = archive
-        .profiles
-        .iter()
-        .map(|p| p.id.to_ascii_lowercase())
-        .collect();
-    if let Ok(entries) = std::fs::read_dir(data_dir.join("profiles")) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
-                let stem = fname
-                    .strip_suffix(".yaml.bak")
-                    .or_else(|| fname.strip_suffix(".yaml"));
-                if let Some(id) = stem {
-                    if !keep_profiles.contains(&id.to_ascii_lowercase()) {
-                        let _ = std::fs::remove_file(&path);
+    let profile_data_dir = profile_mgr.data_dir().to_path_buf();
+    let profiles_file = profile_mgr.profiles_file().to_path_buf();
+    let config_path = settings_svc.config_path().to_path_buf();
+    let data_dir_owned = data_dir.to_path_buf();
+    let normalized_bytes = serde_json::to_vec_pretty(&normalized)?;
+    let archive_profiles = archive.profiles.clone();
+    let archive_contents = archive.profile_contents.clone();
+    let archive_themes = archive.themes.clone();
+
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut batch = WriteBatch::default();
+        crate::profile_manager::stage_profiles_in(
+            &profile_data_dir,
+            &profiles_file,
+            &mut batch,
+            &archive_profiles,
+            &archive_contents,
+        )?;
+        for pack in &archive_themes {
+            let path = data_dir_owned
+                .join("themes")
+                .join(format!("{}.json", pack.id));
+            batch.add(&path, &serde_json::to_vec_pretty(pack)?, false)?;
+        }
+        batch.add(&config_path, &normalized_bytes, true)?;
+        batch.commit()?;
+
+        // Clean up orphaned profile YAML files and custom themes not present in restored backup
+        // Compare ASCII-lowercased IDs so Windows case-preserving NTFS never deletes a restored profile.
+        let keep_profiles: HashSet<String> = archive_profiles
+            .iter()
+            .map(|p| p.id.to_ascii_lowercase())
+            .collect();
+        if let Ok(entries) = std::fs::read_dir(data_dir_owned.join("profiles")) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if let Some(fname) = path.file_name().and_then(|s| s.to_str()) {
+                    let stem = fname
+                        .strip_suffix(".yaml.bak")
+                        .or_else(|| fname.strip_suffix(".yaml"));
+                    if let Some(id) = stem {
+                        if !keep_profiles.contains(&id.to_ascii_lowercase()) {
+                            let _ = std::fs::remove_file(&path);
+                        }
                     }
                 }
             }
         }
-    }
-    if let Ok(entries) = std::fs::read_dir(data_dir.join("themes")) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if !themes.contains(&stem.to_ascii_lowercase()) {
-                        let _ = std::fs::remove_file(&path);
+        if let Ok(entries) = std::fs::read_dir(data_dir_owned.join("themes")) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        if !themes.contains(&stem.to_ascii_lowercase()) {
+                            let _ = std::fs::remove_file(&path);
+                        }
                     }
                 }
             }
         }
-    }
+        Ok(())
+    })
+    .await
+    .context("Backup import task panicked")??;
 
     *settings = normalized.clone();
     *profiles = archive.profiles.clone();

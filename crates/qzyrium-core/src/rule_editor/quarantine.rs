@@ -5,7 +5,7 @@ use crate::models::CustomRuleItem;
 use crate::process::{format_mihomo_test_error, run_mihomo_config_test};
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -59,14 +59,6 @@ pub fn parse_mihomo_rule_error(output: &str) -> Option<(usize, String)> {
     None
 }
 
-struct TempValidateFileGuard(PathBuf);
-
-impl Drop for TempValidateFileGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// Validate custom rules against Mihomo (`mihomo -t`) in a quarantine loop:
 /// 1. Locally validates enabled custom/replaced rules first (quarantining syntax/type errors).
 /// 2. Iteratively runs `mihomo -t` on the synthesized config; if Mihomo reports a `rules[N]`
@@ -89,21 +81,37 @@ pub async fn validate_rules_with_mihomo(
         .await
         .with_context(|| format!("Failed to create validation directory {:?}", run_dir))?;
 
-    let temp_path = run_dir.join(format!(".validate-{}.yaml", uuid::Uuid::new_v4()));
-    let _guard = TempValidateFileGuard(temp_path.clone());
-
     let max_iters = rules.len().saturating_add(2);
     let mut quarantined_ids: HashSet<String> = HashSet::new();
 
     for _ in 0..max_iters {
         let (rendered, rule_ids) = builder.render_with_rule_ids(profile_yaml, &rules)?;
-        tokio::fs::write(&temp_path, rendered.as_bytes())
+        let dir_owned = run_dir.to_path_buf();
+        let temp_file =
+            tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
+                use std::io::Write;
+                let mut file = tempfile::Builder::new()
+                    .prefix(".validate-rule-")
+                    .suffix(".yaml")
+                    .tempfile_in(&dir_owned)
+                    .context("Failed to create temporary validation config")?;
+                file.write_all(rendered.as_bytes())
+                    .context("Failed to write temporary validation config")?;
+                file.flush()
+                    .context("Failed to flush temporary validation config")?;
+                Ok(file)
+            })
             .await
-            .context("Failed to write temporary validation config")?;
+            .context("Validation config write task panicked")??;
 
-        let output =
-            run_mihomo_config_test(mihomo_binary, run_dir, &temp_path, Duration::from_secs(15))
-                .await?;
+        let output = run_mihomo_config_test(
+            mihomo_binary,
+            run_dir,
+            temp_file.path(),
+            Duration::from_secs(15),
+        )
+        .await?;
+        drop(temp_file);
 
         if output.status.success() {
             return Ok(rules);
