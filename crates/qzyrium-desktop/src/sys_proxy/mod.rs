@@ -29,7 +29,7 @@ fn default_proxy_port_str() -> &'static str {
     PORT.get_or_init(|| qzyrium_core::settings::DEFAULT_MIXED_PORT.to_string())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(super) fn default_proxy_endpoint() -> &'static str {
     static ENDPOINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ENDPOINT.get_or_init(|| {
@@ -370,6 +370,12 @@ mod tests {
 
     #[test]
     fn split_proxy_endpoint_and_parse_bypass_list_handle_ipv4_ipv6_and_local() {
+        let missing: Option<String> = None;
+        let fallback = missing.as_deref().unwrap_or_else(|| default_proxy_endpoint());
+        assert_eq!(
+            fallback,
+            format!("127.0.0.1:{}", qzyrium_core::settings::DEFAULT_MIXED_PORT)
+        );
         assert_eq!(split_proxy_endpoint("127.0.0.1:7895"), ("127.0.0.1", "7895"));
         assert_eq!(split_proxy_endpoint("[::1]:10808"), ("::1", "10808"));
         assert_eq!(split_proxy_endpoint("invalid"), ("127.0.0.1", "7895"));

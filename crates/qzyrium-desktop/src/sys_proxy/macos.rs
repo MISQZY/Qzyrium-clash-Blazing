@@ -144,7 +144,7 @@ fn write_macos_service_snapshot(svc: &str, target: &ProxyRecoverySnapshot) -> Re
         let server = target
             .proxy_server
             .as_deref()
-            .unwrap_or_else(super::default_proxy_endpoint);
+            .unwrap_or_else(|| super::default_proxy_endpoint());
         let (host_clean, port) = split_proxy_endpoint(server);
         run_networksetup(&["-setautoproxystate", svc, "off"])?;
         run_networksetup(&["-setwebproxy", svc, host_clean, port])?;
