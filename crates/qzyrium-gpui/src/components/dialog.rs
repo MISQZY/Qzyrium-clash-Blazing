@@ -113,14 +113,35 @@ pub fn dialog_footer(
     left: Option<AnyElement>,
     right: impl IntoIterator<Item = AnyElement>,
 ) -> Div {
+    let has_left = left.is_some();
     div()
+        .w_full()
         .flex_shrink_0()
         .flex()
+        .flex_wrap()
         .items_center()
-        .justify_between()
+        .when(has_left, |el| el.justify_between())
+        .when(!has_left, |el| el.justify_end())
         .gap(px(8.0))
-        .child(div().flex().items_center().gap(px(8.0)).children(left))
-        .child(div().flex().items_center().gap(px(8.0)).children(right))
+        .when_some(left, |el, left_el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(left_el),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .children(right),
+        )
 }
 
 /// Visual tone for dialog footer action buttons.
@@ -176,6 +197,8 @@ pub fn dialog_action_btn(
     };
     div()
         .id(id)
+        .flex_shrink_0()
+        .whitespace_nowrap()
         .px(px(pad_x))
         .py(px(7.0))
         .rounded(px(8.0))
