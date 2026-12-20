@@ -51,23 +51,33 @@ pub(crate) fn show_main_window(window: &gpui::Window, visible: bool) {
     }
 }
 
+#[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
+fn trim_process_memory() {
+    #[cfg(windows)]
+    win_sys::trim_working_set();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 fn schedule_memory_trim_guarded(
     cx: &mut gpui::AsyncApp,
     delay_ms: u64,
     gen_watch: Arc<std::sync::atomic::AtomicU64>,
     expected_gen: u64,
 ) {
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(Duration::from_millis(delay_ms))
             .await;
         if gen_watch.load(std::sync::atomic::Ordering::SeqCst) == expected_gen {
-            win_sys::trim_working_set();
+            trim_process_memory();
         }
     })
     .detach();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
     let _ = (cx, delay_ms, gen_watch, expected_gen);
 }
 
@@ -469,6 +479,8 @@ pub(crate) fn spawn_window_coordinator(
     ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
     mut ui_cmd_rx: tokio::sync::mpsc::UnboundedReceiver<UiWindowCmd>,
     main_window_alive: Arc<std::sync::atomic::AtomicBool>,
+    popup_visible: Arc<std::sync::atomic::AtomicBool>,
+    traffic_active_tx: tokio::sync::watch::Sender<bool>,
     initial_main_window: Option<gpui::WindowHandle<Root>>,
     cx: &mut gpui::App,
 ) {
@@ -476,6 +488,20 @@ pub(crate) fn spawn_window_coordinator(
         let mut main_win: Option<gpui::WindowHandle<Root>> = initial_main_window;
         let mut popup_win: Option<gpui::WindowHandle<Root>> = None;
         let hover_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let set_popup_visible = |visible: bool, cx: &mut gpui::AsyncApp| {
+            popup_visible.store(visible, std::sync::atomic::Ordering::SeqCst);
+            let needed = state_entity.read_with(cx, |s, _| {
+                crate::monitors::compute_traffic_needed(s, visible, has_tray)
+            });
+            traffic_active_tx.send_if_modified(|cur| {
+                if *cur != needed {
+                    *cur = needed;
+                    true
+                } else {
+                    false
+                }
+            });
+        };
 
         while let Some(cmd) = ui_cmd_rx.recv().await {
             match cmd {
@@ -484,6 +510,7 @@ pub(crate) fn spawn_window_coordinator(
                     if let Some(pop) = popup_win.take() {
                         close_window(pop, cx);
                     }
+                    set_popup_visible(false, cx);
                     if let Err(e) = ensure_windowed(cx).await {
                         error!("Failed to re-attach GPU windowing: {e}");
                         continue;
@@ -526,6 +553,7 @@ pub(crate) fn spawn_window_coordinator(
                     }
                     main_window_alive.store(false, std::sync::atomic::Ordering::SeqCst);
                     state_entity.update(cx, |s, cx| s.set_view_suspended(true, cx));
+                    set_popup_visible(false, cx);
                     detach_gpu_if_empty_and_trim(
                         cx,
                         had_any,
@@ -539,6 +567,7 @@ pub(crate) fn spawn_window_coordinator(
                         hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     if let Some(pop) = popup_win.take() {
                         close_window(pop, cx);
+                        set_popup_visible(false, cx);
                         detach_gpu_if_empty_and_trim(
                             cx,
                             true,
@@ -547,6 +576,7 @@ pub(crate) fn spawn_window_coordinator(
                         )
                         .await;
                     } else {
+                        set_popup_visible(false, cx);
                         schedule_memory_trim_guarded(cx, 250, hover_gen.clone(), gen_at_hide);
                     }
                 }
@@ -641,6 +671,7 @@ pub(crate) fn spawn_window_coordinator(
 
                     if let Some((handle, popup_view)) = opened {
                         popup_win = Some(handle);
+                        set_popup_visible(true, cx);
                         let my_gen =
                             hover_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                         spawn_popup_auto_hide(

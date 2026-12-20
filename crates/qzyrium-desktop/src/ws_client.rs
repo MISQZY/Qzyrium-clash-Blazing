@@ -22,13 +22,14 @@ pub(crate) fn append_ws_token(url: &mut String, secret: Option<&str>, has_query:
     }
 }
 
-/// Event-driven WebSocket loop synchronized to [`CoreEpoch`] watch notifications.
-/// Idles with zero polling while `is_ready(epoch)` is false, reconnects immediately whenever the
-/// core epoch changes (port/secret rotation or mode switch), and applies capped exponential backoff
-/// (`1s..=6s`) on transient disconnects.
+/// Event-driven WebSocket loop synchronized to [`CoreEpoch`] and `active_rx` watch notifications.
+/// Idles with zero polling while `!active` or `is_ready(epoch)` is false, closes cleanly when
+/// `active` flips false, reconnects immediately whenever the core epoch changes or `active` flips
+/// true, and applies capped exponential backoff (`1s..=6s`) on transient disconnects.
 pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>(
     tokio_handle: &tokio::runtime::Handle,
     mut epoch_rx: watch::Receiver<Option<CoreEpoch>>,
+    mut active_rx: watch::Receiver<bool>,
     mut is_ready: Ready,
     mut prepare_url: Prepare,
     mut on_text: OnText,
@@ -43,29 +44,48 @@ pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>
         let mut backoff = Duration::from_secs(1);
         loop {
             loop {
-                let epoch = *epoch_rx.borrow();
-                if is_ready(epoch) {
+                let epoch = *epoch_rx.borrow_and_update();
+                let active = *active_rx.borrow_and_update();
+                if active && is_ready(epoch) {
                     break;
                 }
-                if epoch_rx.changed().await.is_err() {
-                    return;
+                tokio::select! {
+                    res = epoch_rx.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
+                    res = active_rx.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
                 }
             }
-            // Mark current epoch as seen so subsequent changes wake `changed()` inside select!
             let Some(current_epoch) = *epoch_rx.borrow_and_update() else {
                 continue;
             };
+            if !*active_rx.borrow_and_update() {
+                continue;
+            }
             let Some(url) = prepare_url(current_epoch).await else {
                 return;
             };
 
-            let mut epoch_changed = false;
+            let mut state_changed = false;
             let connect_res = tokio::select! {
                 changed = epoch_rx.changed() => {
                     if changed.is_err() {
                         return;
                     }
-                    epoch_changed = true;
+                    state_changed = true;
+                    None
+                }
+                changed = active_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    state_changed = true;
                     None
                 }
                 res = tokio::time::timeout(Duration::from_secs(5), tokio_tungstenite::connect_async(&url)) => {
@@ -81,8 +101,19 @@ pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>
                             if changed.is_err() {
                                 return;
                             }
-                            epoch_changed = true;
+                            let _ = ws.close(None).await;
+                            state_changed = true;
                             break;
+                        }
+                        changed = active_rx.changed() => {
+                            if changed.is_err() {
+                                return;
+                            }
+                            if !*active_rx.borrow_and_update() {
+                                let _ = ws.close(None).await;
+                                state_changed = true;
+                                break;
+                            }
                         }
                         frame = ws.next() => {
                             match frame {
@@ -102,12 +133,18 @@ pub(crate) fn spawn_epoch_ws_loop<Ready, Prepare, PrepareFut, OnText, OnTextFut>
                 }
             }
 
-            if epoch_changed {
+            if state_changed {
                 backoff = Duration::from_secs(1);
                 continue;
             }
             tokio::select! {
                 changed = epoch_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    backoff = Duration::from_secs(1);
+                }
+                changed = active_rx.changed() => {
                     if changed.is_err() {
                         return;
                     }

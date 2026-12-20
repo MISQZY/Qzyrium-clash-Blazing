@@ -74,7 +74,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for AppTracingLayer {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LogRuntimeConfig {
     pub(crate) app_enabled: bool,
     pub(crate) app_max_mb: u64,
@@ -226,11 +226,13 @@ fn spawn_local_core_log_forwarder(
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn spawn_service_log_forwarder(
     tokio_handle: &tokio::runtime::Handle,
     api_client: Arc<MihomoApiClient>,
     using_service: Arc<std::sync::atomic::AtomicBool>,
     core_epoch_rx: tokio::sync::watch::Receiver<Option<CoreEpoch>>,
+    service_logs_active_rx: tokio::sync::watch::Receiver<bool>,
     file_logger: Arc<FileLogger>,
     log_cfg: Arc<RwLock<LogRuntimeConfig>>,
     log_tx: tokio::sync::mpsc::Sender<LogMessage>,
@@ -245,6 +247,7 @@ fn spawn_service_log_forwarder(
     spawn_epoch_ws_loop(
         tokio_handle,
         core_epoch_rx,
+        service_logs_active_rx,
         move |epoch| {
             if epoch.is_none() {
                 if let Ok(mut guard) = seeded_ready.lock() {
@@ -311,6 +314,7 @@ pub(crate) fn spawn_log_pipelines(
     api_client: &Arc<MihomoApiClient>,
     using_service: &Arc<std::sync::atomic::AtomicBool>,
     core_epoch_rx: tokio::sync::watch::Receiver<Option<CoreEpoch>>,
+    service_logs_active_rx: tokio::sync::watch::Receiver<bool>,
     file_logger: &Arc<FileLogger>,
     log_cfg: &Arc<RwLock<LogRuntimeConfig>>,
     log_tx: &tokio::sync::mpsc::Sender<LogMessage>,
@@ -338,10 +342,11 @@ pub(crate) fn spawn_log_pipelines(
         api_client.clone(),
         using_service.clone(),
         core_epoch_rx,
+        service_logs_active_rx,
         file_logger.clone(),
         log_cfg.clone(),
         log_tx.clone(),
     );
     #[cfg(not(windows))]
-    let _ = (api_client, using_service, core_epoch_rx);
+    let _ = (api_client, using_service, core_epoch_rx, service_logs_active_rx);
 }

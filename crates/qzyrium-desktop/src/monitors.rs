@@ -4,22 +4,42 @@ use crate::win_sys;
 use crate::window::UiWindowCmd;
 use crate::ws_client::{append_ws_token, spawn_epoch_ws_loop, WsControl};
 use qzyrium_core::{LogMessage, MihomoApiClient, TrafficSample};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::error;
 
+/// Returns whether the `/traffic` WebSocket should stay open:
+/// needed while the main window is visible, while the tray hover popup is visible,
+/// or while native tray tooltip speed updates are active (`!hover_window_enabled && has_tray`).
+pub(crate) fn compute_traffic_needed(
+    s: &qzyrium_gpui::AppState,
+    popup_visible: bool,
+    has_tray: bool,
+) -> bool {
+    let hover_window_enabled = cfg!(windows)
+        && s.settings["general"]["trayHoverMode"]
+            .as_str()
+            .unwrap_or("window")
+            == "window";
+    !s.view_suspended || popup_visible || (!hover_window_enabled && has_tray)
+}
+
 /// Event-driven `/traffic` WebSocket stream for BOTH local Mihomo and Qzyrium TUN Service
-/// (zero idle polling; immediately reconnects when secret/port rotates or mode switches).
+/// (zero idle polling; closes cleanly when hidden in tray without tooltip need, and
+/// immediately reconnects on restore, popup hover, or core secret/port/mode rotation).
 pub(crate) fn spawn_traffic_ws(
     tokio_handle: &tokio::runtime::Handle,
     api_client: &Arc<MihomoApiClient>,
     core_epoch_rx: tokio::sync::watch::Receiver<Option<CoreEpoch>>,
+    traffic_active_rx: tokio::sync::watch::Receiver<bool>,
     traffic_tx: tokio::sync::mpsc::Sender<TrafficSample>,
 ) {
     let api = api_client.clone();
     spawn_epoch_ws_loop(
         tokio_handle,
         core_epoch_rx,
+        traffic_active_rx,
         |epoch| epoch.is_some(),
         move |_epoch| {
             let api = api.clone();
@@ -72,7 +92,7 @@ fn spawn_log_batch_consumer(
     mut log_rx: tokio::sync::mpsc::Receiver<LogMessage>,
     cx: &mut gpui::App,
 ) {
-    // Batched logs stream consumer (drains bursts every 150ms; only notifies on Logs tab)
+    // Batched logs stream consumer (drains bursts every 150ms; only notifies on visible Logs tab)
     cx.spawn(async move |cx| {
         while let Some(first) = log_rx.recv().await {
             let mut batch = Vec::with_capacity(64);
@@ -96,37 +116,64 @@ fn spawn_core_exit_watcher(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
     tokio_handle: tokio::runtime::Handle,
     monitor: Arc<DesktopBridgeHooks>,
+    mut core_epoch_rx: tokio::sync::watch::Receiver<Option<CoreEpoch>>,
     cx: &mut gpui::App,
 ) {
-    // Observe the owned process on every tab, independently of API polling.
-    // Never interpret a deliberate restart during update/reload as a crash.
-    cx.spawn(async move |cx| loop {
-        cx.background_executor().timer(Duration::from_secs(1)).await;
-        let watching = state_entity.update(cx, |s, _| {
-            !s.busy && s.core_status == qzyrium_gpui::CoreState::Running
-        });
-        if !watching {
-            continue;
+    // Parks on `core_epoch_rx.changed()` with 0 wakeups while stopped.
+    // While running, polls local supervisor every 2s and Windows TUN Service every 5s.
+    let (exit_tx, mut exit_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    tokio_handle.spawn(async move {
+        loop {
+            loop {
+                if core_epoch_rx.borrow_and_update().is_some() {
+                    break;
+                }
+                if core_epoch_rx.changed().await.is_err() {
+                    return;
+                }
+            }
+
+            #[cfg(windows)]
+            let poll_interval = if monitor.using_service.load(Ordering::SeqCst) {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(2)
+            };
+            #[cfg(not(windows))]
+            let poll_interval = Duration::from_secs(2);
+
+            tokio::select! {
+                res = core_epoch_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep(poll_interval) => {}
+            }
+
+            if core_epoch_rx.borrow().is_none() {
+                continue;
+            }
+            let Ok(_guard) = monitor.operation.try_lock() else {
+                continue;
+            };
+            if monitor.is_any_core_running().await {
+                continue;
+            }
+            if let Err(e) = monitor.clear_proxy().await {
+                error!("Failed to restore proxy after core exited: {e}");
+            }
+            if exit_tx.send(()).is_err() {
+                return;
+            }
         }
-        let hooks = monitor.clone();
-        let exited = tokio_handle
-            .spawn(async move {
-                let Ok(_guard) = hooks.operation.try_lock() else {
-                    return false;
-                };
-                if hooks.is_any_core_running().await {
-                    return false;
-                }
-                if let Err(e) = hooks.clear_proxy().await {
-                    error!("Failed to restore proxy after core exited: {e}");
-                }
-                true
-            })
-            .await
-            .unwrap_or(false);
-        if exited {
+    });
+
+    cx.spawn(async move |cx| {
+        while exit_rx.recv().await.is_some() {
             state_entity.update(cx, |s, cx| {
-                if !s.busy {
+                if !s.busy && s.core_status == qzyrium_gpui::CoreState::Running {
                     s.core_exited(cx);
                 }
             });
@@ -135,19 +182,103 @@ fn spawn_core_exit_watcher(
     .detach();
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionWatcherMode {
+    /// Visible Dashboard with active session: 1 Hz timer for live Session Duration (+ sleep check).
+    DashboardTick1Hz,
+    /// Hidden / non-Dashboard tab while running with `reconnectAfterSleep`: 10s sleep-jump poll.
+    SleepPoll10s,
+    /// Stopped or `!reconnectAfterSleep` without visible Dashboard session: parked (0 wakeups).
+    Parked,
+}
+
+fn compute_session_watcher_mode(s: &qzyrium_gpui::AppState) -> SessionWatcherMode {
+    if !s.view_suspended
+        && s.active_tab == qzyrium_gpui::NavTab::Dashboard
+        && s.session_started_at.is_some()
+    {
+        SessionWatcherMode::DashboardTick1Hz
+    } else if s.core_status == qzyrium_gpui::CoreState::Running
+        && s.settings["general"]["reconnectAfterSleep"]
+            .as_bool()
+            .unwrap_or(false)
+    {
+        SessionWatcherMode::SleepPoll10s
+    } else {
+        SessionWatcherMode::Parked
+    }
+}
+
 fn spawn_session_and_sleep_watcher(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
+    tokio_handle: tokio::runtime::Handle,
     cx: &mut gpui::App,
 ) {
-    // 1-second timer for live Session Duration + OS sleep/resume detection (`reconnectAfterSleep`)
-    cx.spawn(async move |cx| {
+    let initial_mode = compute_session_watcher_mode(state_entity.read(cx));
+    let (mode_tx, mut mode_rx) = tokio::sync::watch::channel(initial_mode);
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<(bool, bool)>(4);
+
+    let mode_tx_obs = mode_tx;
+    cx.observe(&state_entity, move |entity, cx| {
+        let next = compute_session_watcher_mode(entity.read(cx));
+        mode_tx_obs.send_if_modified(|cur| {
+            if *cur != next {
+                *cur = next;
+                true
+            } else {
+                false
+            }
+        });
+    })
+    .detach();
+
+    tokio_handle.spawn(async move {
         #[cfg(windows)]
         let (mut last_total_ms, mut last_awake_ms) = win_sys::sleep_clock_pair();
         #[cfg(not(windows))]
-        let (mut last_wall, mut last_mono) =
-            (std::time::SystemTime::now(), std::time::Instant::now());
+        let (mut last_wall, mut last_mono) = (std::time::SystemTime::now(), Instant::now());
+        let mut was_parked = *mode_rx.borrow() == SessionWatcherMode::Parked;
+
         loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let mode = *mode_rx.borrow_and_update();
+            if mode == SessionWatcherMode::Parked {
+                was_parked = true;
+                if mode_rx.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            if was_parked {
+                was_parked = false;
+                #[cfg(windows)]
+                {
+                    let (t, a) = win_sys::sleep_clock_pair();
+                    last_total_ms = t;
+                    last_awake_ms = a;
+                }
+                #[cfg(not(windows))]
+                {
+                    last_wall = std::time::SystemTime::now();
+                    last_mono = Instant::now();
+                }
+            }
+
+            let interval = match mode {
+                SessionWatcherMode::DashboardTick1Hz => Duration::from_secs(1),
+                SessionWatcherMode::SleepPoll10s => Duration::from_secs(10),
+                SessionWatcherMode::Parked => continue,
+            };
+
+            tokio::select! {
+                res = mode_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep(interval) => {}
+            }
+
             #[cfg(windows)]
             let woke_from_sleep = {
                 let (now_total, now_awake) = win_sys::sleep_clock_pair();
@@ -162,14 +293,30 @@ fn spawn_session_and_sleep_watcher(
                 let now_wall = std::time::SystemTime::now();
                 let wall_dt = now_wall
                     .duration_since(last_wall)
-                    .unwrap_or(Duration::from_secs(1));
+                    .unwrap_or(interval);
                 let mono_dt = last_mono.elapsed();
                 last_wall = now_wall;
-                last_mono = std::time::Instant::now();
+                last_mono = Instant::now();
                 wall_dt > mono_dt + Duration::from_secs(15)
             };
+
+            let notify_dashboard = mode == SessionWatcherMode::DashboardTick1Hz;
+            if (notify_dashboard || woke_from_sleep)
+                && event_tx
+                    .send((notify_dashboard, woke_from_sleep))
+                    .await
+                    .is_err()
+            {
+                return;
+            }
+        }
+    });
+
+    cx.spawn(async move |cx| {
+        while let Some((notify_dashboard, woke_from_sleep)) = event_rx.recv().await {
             let resume_delay = state_entity.update(cx, |s, cx| {
-                if !s.view_suspended
+                if notify_dashboard
+                    && !s.view_suspended
                     && s.session_started_at.is_some()
                     && s.active_tab == qzyrium_gpui::NavTab::Dashboard
                 {
@@ -214,14 +361,78 @@ fn spawn_session_and_sleep_watcher(
     .detach();
 }
 
+fn compute_profile_auto_update_secs(s: &qzyrium_gpui::AppState) -> Option<u64> {
+    if !s.settings["general"]["autoUpdateProfiles"]
+        .as_bool()
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let interval_mins = s.settings["general"]["profileUpdateInterval"]
+        .as_u64()
+        .unwrap_or(60)
+        .clamp(5, 10080);
+    Some(interval_mins * 60)
+}
+
 fn spawn_profile_auto_updater(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
+    tokio_handle: tokio::runtime::Handle,
     cx: &mut gpui::App,
 ) {
-    // Startup & periodic remote profile updates (`updateProfilesOnStart` + `autoUpdateProfiles`)
+    // Startup & periodic remote profile updates (`updateProfilesOnStart` + `autoUpdateProfiles`).
+    // Parks with 0 wakeups when `autoUpdateProfiles` is disabled; checks at most every 5 min when enabled.
+    let initial_secs = compute_profile_auto_update_secs(state_entity.read(cx));
+    let (interval_tx, mut interval_rx) = tokio::sync::watch::channel(initial_secs);
+    let (due_tx, mut due_rx) = tokio::sync::mpsc::channel::<()>(1);
+    let (startup_done_tx, startup_done_rx) = tokio::sync::oneshot::channel::<Instant>();
+
+    cx.observe(&state_entity, move |entity, cx| {
+        let next = compute_profile_auto_update_secs(entity.read(cx));
+        interval_tx.send_if_modified(|cur| {
+            if *cur != next {
+                *cur = next;
+                true
+            } else {
+                false
+            }
+        });
+    })
+    .detach();
+
+    tokio_handle.spawn(async move {
+        let mut last_auto = startup_done_rx.await.unwrap_or_else(|_| Instant::now());
+        loop {
+            let Some(interval_secs) = *interval_rx.borrow_and_update() else {
+                if interval_rx.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            let interval = Duration::from_secs(interval_secs);
+            let elapsed = last_auto.elapsed();
+            if elapsed >= interval {
+                last_auto = Instant::now();
+                if due_tx.send(()).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            let remaining = interval.saturating_sub(elapsed);
+            let wait = remaining.min(Duration::from_secs(300));
+            tokio::select! {
+                res = interval_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                }
+                _ = tokio::time::sleep(wait) => {}
+            }
+        }
+    });
+
     cx.spawn(async move |cx| {
         cx.background_executor().timer(Duration::from_secs(3)).await;
-        let mut last_auto = std::time::Instant::now();
         let should_startup = state_entity.update(cx, |s, _| {
             if !s.settings["general"]["updateProfilesOnStart"]
                 .as_bool()
@@ -246,64 +457,87 @@ fn spawn_profile_auto_updater(
         });
         if should_startup {
             state_entity.update(cx, |s, cx| s.update_all_profiles(cx));
-            last_auto = std::time::Instant::now();
         }
+        let _ = startup_done_tx.send(Instant::now());
 
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_secs(60))
-                .await;
-            let due = state_entity.update(cx, |s, _| {
-                if !s.settings["general"]["autoUpdateProfiles"]
-                    .as_bool()
-                    .unwrap_or(false)
-                {
-                    return false;
+        while due_rx.recv().await.is_some() {
+            state_entity.update(cx, |s, cx| {
+                if compute_profile_auto_update_secs(s).is_some() {
+                    s.update_all_profiles(cx);
                 }
-                let interval_mins = s.settings["general"]["profileUpdateInterval"]
-                    .as_u64()
-                    .unwrap_or(60)
-                    .clamp(5, 10080);
-                last_auto.elapsed() >= Duration::from_secs(interval_mins * 60)
             });
-            if due {
-                last_auto = std::time::Instant::now();
-                state_entity.update(cx, |s, cx| s.update_all_profiles(cx));
-            }
         }
     })
     .detach();
 }
 
+fn compute_connections_poll_ms(s: &qzyrium_gpui::AppState) -> Option<u64> {
+    if s.core_status != qzyrium_gpui::CoreState::Running || s.view_suspended {
+        return None;
+    }
+    let base_ms = s.settings["general"]["connectionInterval"]
+        .as_u64()
+        .unwrap_or(2000)
+        .clamp(500, 15000);
+    match s.active_tab {
+        qzyrium_gpui::NavTab::Connections if !s.connections_ui.paused => Some(base_ms),
+        qzyrium_gpui::NavTab::Rules if s.split_tunnel_open => Some(base_ms),
+        qzyrium_gpui::NavTab::Dashboard => Some(base_ms.saturating_mul(2)),
+        _ => None,
+    }
+}
+
 fn spawn_connections_poller(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
+    tokio_handle: tokio::runtime::Handle,
     cx: &mut gpui::App,
 ) {
-    // Adaptive connections polling (respects connectionInterval, pauses when hidden, active on Connections/Dashboard/SplitTunneling)
-    cx.spawn(async move |cx| {
-        let mut tick = 0u64;
+    // Adaptive connections polling: parks with 0 wakeups when stopped, hidden, paused, or
+    // on non-polling tabs, and wakes the UI thread only once per tick when active.
+    let initial_ms = compute_connections_poll_ms(state_entity.read(cx));
+    let (interval_tx, mut interval_rx) = tokio::sync::watch::channel(initial_ms);
+    let (poll_tx, mut poll_rx) = tokio::sync::mpsc::channel::<()>(1);
+
+    cx.observe(&state_entity, move |entity, cx| {
+        let next = compute_connections_poll_ms(entity.read(cx));
+        interval_tx.send_if_modified(|cur| {
+            if *cur != next {
+                *cur = next;
+                true
+            } else {
+                false
+            }
+        });
+    })
+    .detach();
+
+    tokio_handle.spawn(async move {
         loop {
-            let interval_ms = state_entity.update(cx, |s, _| {
-                s.settings["general"]["connectionInterval"]
-                    .as_u64()
-                    .unwrap_or(2000)
-                    .clamp(500, 15000)
-            });
-            cx.background_executor()
-                .timer(Duration::from_millis(interval_ms))
-                .await;
-            tick += 1;
-            state_entity.update(cx, |s, cx| {
-                if s.core_status != qzyrium_gpui::CoreState::Running || s.view_suspended {
+            let Some(ms) = *interval_rx.borrow_and_update() else {
+                if interval_rx.changed().await.is_err() {
                     return;
                 }
-                let should_poll = match s.active_tab {
-                    qzyrium_gpui::NavTab::Connections => true,
-                    qzyrium_gpui::NavTab::Rules => s.split_tunnel_open,
-                    qzyrium_gpui::NavTab::Dashboard => tick.is_multiple_of(2),
-                    _ => false,
-                };
-                if should_poll {
+                continue;
+            };
+            tokio::select! {
+                res = interval_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_millis(ms)) => {
+                    if interval_rx.borrow().is_some() {
+                        let _ = poll_tx.try_send(());
+                    }
+                }
+            }
+        }
+    });
+
+    cx.spawn(async move |cx| {
+        while poll_rx.recv().await.is_some() {
+            state_entity.update(cx, |s, cx| {
+                if compute_connections_poll_ms(s).is_some() {
                     s.fetch_connections(cx);
                 }
             });
@@ -326,43 +560,92 @@ fn spawn_core_only_forwarder(
     .detach();
 }
 
+fn compute_auto_release_secs(
+    s: &qzyrium_gpui::AppState,
+    main_window_alive: &AtomicBool,
+) -> Option<u64> {
+    let enabled = s.settings["general"]["autoReleaseWindow"]
+        .as_bool()
+        .unwrap_or(true);
+    if s.view_suspended && enabled && main_window_alive.load(Ordering::SeqCst) {
+        let mins = s.settings["general"]["autoReleaseWindowMinutes"]
+            .as_u64()
+            .unwrap_or(5)
+            .clamp(1, 240);
+        Some(mins * 60)
+    } else {
+        None
+    }
+}
+
 fn spawn_window_auto_release(
     state_entity: gpui::Entity<qzyrium_gpui::AppState>,
+    tokio_handle: tokio::runtime::Handle,
     ui_cmd_tx: tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
-    main_window_alive: Arc<std::sync::atomic::AtomicBool>,
+    main_window_alive: Arc<AtomicBool>,
     cx: &mut gpui::App,
 ) {
-    // Auto-release window & detach GPU after N minutes hidden in tray (`autoReleaseWindow`)
-    cx.spawn(async move |cx| {
-        let mut hidden_since: Option<std::time::Instant> = None;
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_secs(15))
-                .await;
-            let (suspended, enabled, mins) = state_entity.update(cx, |s, _| {
-                (
-                    s.view_suspended,
-                    s.settings["general"]["autoReleaseWindow"]
-                        .as_bool()
-                        .unwrap_or(true),
-                    s.settings["general"]["autoReleaseWindowMinutes"]
-                        .as_u64()
-                        .unwrap_or(5)
-                        .clamp(1, 240),
-                )
-            });
-            if suspended && enabled && main_window_alive.load(std::sync::atomic::Ordering::SeqCst) {
-                let start = *hidden_since.get_or_insert_with(std::time::Instant::now);
-                if start.elapsed() >= Duration::from_secs(mins * 60) {
-                    let _ = ui_cmd_tx.send(UiWindowCmd::EnterHeadless);
-                    hidden_since = None;
-                }
+    // Auto-release window & detach GPU after N minutes hidden in tray (`autoReleaseWindow`).
+    // Parks with 0 wakeups whenever window is visible, feature is disabled, or already headless.
+    let initial_secs = compute_auto_release_secs(state_entity.read(cx), &main_window_alive);
+    let (secs_tx, mut secs_rx) = tokio::sync::watch::channel(initial_secs);
+    let alive_obs = main_window_alive.clone();
+
+    cx.observe(&state_entity, move |entity, cx| {
+        let next = compute_auto_release_secs(entity.read(cx), &alive_obs);
+        secs_tx.send_if_modified(|cur| {
+            if *cur != next {
+                *cur = next;
+                true
             } else {
-                hidden_since = None;
+                false
             }
-        }
+        });
     })
     .detach();
+
+    tokio_handle.spawn(async move {
+        let mut hidden_since: Option<Instant> = None;
+        loop {
+            let Some(target_secs) = *secs_rx.borrow_and_update() else {
+                hidden_since = None;
+                if secs_rx.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            };
+            if !main_window_alive.load(Ordering::SeqCst) {
+                hidden_since = None;
+                if secs_rx.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            let start = *hidden_since.get_or_insert_with(Instant::now);
+            let target = Duration::from_secs(target_secs);
+            let elapsed = start.elapsed();
+            if elapsed >= target {
+                if main_window_alive.load(Ordering::SeqCst) {
+                    let _ = ui_cmd_tx.send(UiWindowCmd::EnterHeadless);
+                }
+                hidden_since = None;
+                // Wait for the next suspend cycle (restore -> suspend) before re-arming.
+                if secs_rx.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            let remaining = target.saturating_sub(elapsed);
+            tokio::select! {
+                res = secs_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                }
+                _ = tokio::time::sleep(remaining) => {}
+            }
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -370,22 +653,30 @@ pub(crate) fn spawn_ui_monitors(
     state_entity: &gpui::Entity<qzyrium_gpui::AppState>,
     tokio_handle: &tokio::runtime::Handle,
     monitor: Arc<DesktopBridgeHooks>,
+    core_epoch_rx: tokio::sync::watch::Receiver<Option<CoreEpoch>>,
     traffic_rx: tokio::sync::mpsc::Receiver<TrafficSample>,
     log_rx: tokio::sync::mpsc::Receiver<LogMessage>,
     core_only_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
     ui_cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiWindowCmd>,
-    main_window_alive: &Arc<std::sync::atomic::AtomicBool>,
+    main_window_alive: &Arc<AtomicBool>,
     cx: &mut gpui::App,
 ) {
     spawn_traffic_consumer(state_entity.clone(), traffic_rx, cx);
     spawn_log_batch_consumer(state_entity.clone(), log_rx, cx);
-    spawn_core_exit_watcher(state_entity.clone(), tokio_handle.clone(), monitor, cx);
-    spawn_session_and_sleep_watcher(state_entity.clone(), cx);
-    spawn_profile_auto_updater(state_entity.clone(), cx);
-    spawn_connections_poller(state_entity.clone(), cx);
+    spawn_core_exit_watcher(
+        state_entity.clone(),
+        tokio_handle.clone(),
+        monitor,
+        core_epoch_rx,
+        cx,
+    );
+    spawn_session_and_sleep_watcher(state_entity.clone(), tokio_handle.clone(), cx);
+    spawn_profile_auto_updater(state_entity.clone(), tokio_handle.clone(), cx);
+    spawn_connections_poller(state_entity.clone(), tokio_handle.clone(), cx);
     spawn_core_only_forwarder(core_only_rx, ui_cmd_tx.clone(), cx);
     spawn_window_auto_release(
         state_entity.clone(),
+        tokio_handle.clone(),
         ui_cmd_tx.clone(),
         main_window_alive.clone(),
         cx,

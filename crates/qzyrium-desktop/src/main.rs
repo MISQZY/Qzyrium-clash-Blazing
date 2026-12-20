@@ -348,24 +348,37 @@ fn run_app() -> Result<()> {
     let profiles = Arc::new(ProfileManager::new(&data_dir));
     let file_logger = Arc::new(FileLogger::new(&data_dir));
 
-    let (controller_port, secret, locale, theme_pref, silent_setting, core_channel, log_cfg_init) =
-        tokio_rt.block_on(async {
-            let s = settings.get_value().await;
-            let cp = s["kernel"]["controllerPort"].as_u64().unwrap_or(9095) as u16;
-            let sec = s["kernel"]["controllerSecret"].as_str().map(String::from);
-            let lang = s["general"]["language"]
+    let (
+        controller_port,
+        secret,
+        locale,
+        theme_pref,
+        silent_setting,
+        tray_hover_window_init,
+        core_channel,
+        log_cfg_init,
+    ) = tokio_rt.block_on(async {
+        let s = settings.get_value().await;
+        let cp = s["kernel"]["controllerPort"].as_u64().unwrap_or(9095) as u16;
+        let sec = s["kernel"]["controllerSecret"].as_str().map(String::from);
+        let lang = s["general"]["language"]
+            .as_str()
+            .unwrap_or("ru")
+            .to_string();
+        let theme = s["general"]["theme"].as_str().unwrap_or("dark").to_string();
+        let silent = s["general"]["silentStart"].as_bool().unwrap_or(false);
+        let hover_window = cfg!(windows)
+            && s["general"]["trayHoverMode"]
                 .as_str()
-                .unwrap_or("ru")
-                .to_string();
-            let theme = s["general"]["theme"].as_str().unwrap_or("dark").to_string();
-            let silent = s["general"]["silentStart"].as_bool().unwrap_or(false);
-            let channel = s["kernel"]["channel"]
-                .as_str()
-                .unwrap_or("stable")
-                .to_string();
-            let cfg = LogRuntimeConfig::from_settings(&s);
-            (cp, sec, lang, theme, silent, channel, cfg)
-        });
+                .unwrap_or("window")
+                == "window";
+        let channel = s["kernel"]["channel"]
+            .as_str()
+            .unwrap_or("stable")
+            .to_string();
+        let cfg = LogRuntimeConfig::from_settings(&s);
+        (cp, sec, lang, theme, silent, hover_window, channel, cfg)
+    });
     let log_cfg = Arc::new(RwLock::new(log_cfg_init));
 
     let startup_themes: Vec<CustomThemePack> = ThemeStore::new(&data_dir)
@@ -430,18 +443,6 @@ fn run_app() -> Result<()> {
     let (traffic_tx, traffic_rx) = tokio::sync::mpsc::channel::<TrafficSample>(32);
     let (log_tx, log_rx) = tokio::sync::mpsc::channel::<LogMessage>(512);
 
-    logging::spawn_log_pipelines(
-        &tokio_handle,
-        &supervisor,
-        &api_client,
-        &using_service,
-        core_epoch_rx.clone(),
-        &file_logger,
-        &log_cfg,
-        &log_tx,
-    );
-    monitors::spawn_traffic_ws(&tokio_handle, &api_client, core_epoch_rx, traffic_tx);
-
     // Windows (Win32) and Linux (pure-Rust ksni StatusNotifierItem over D-Bus) can initialize
     // before `app.run`. macOS AppKit `NSStatusItem` must be created on the main thread inside
     // `app.run` after `NSApplication` is initialized.
@@ -480,6 +481,33 @@ fn run_app() -> Result<()> {
             startup_deep_link.is_some(),
             std::env::args().skip(1),
         ) || (has_tray_pre && startup_deep_link.is_none() && silent_setting));
+
+    let popup_visible = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let initial_traffic_active = !hidden || (!tray_hover_window_init && has_tray_pre);
+    let (traffic_active_tx, traffic_active_rx) =
+        tokio::sync::watch::channel::<bool>(initial_traffic_active);
+    let initial_service_logs_active = !hidden || log_cfg_init.conn_enabled;
+    let (service_logs_active_tx, service_logs_active_rx) =
+        tokio::sync::watch::channel::<bool>(initial_service_logs_active);
+
+    logging::spawn_log_pipelines(
+        &tokio_handle,
+        &supervisor,
+        &api_client,
+        &using_service,
+        core_epoch_rx.clone(),
+        service_logs_active_rx,
+        &file_logger,
+        &log_cfg,
+        &log_tx,
+    );
+    monitors::spawn_traffic_ws(
+        &tokio_handle,
+        &api_client,
+        core_epoch_rx.clone(),
+        traffic_active_rx,
+        traffic_tx,
+    );
 
     let (ui_cmd_tx, ui_cmd_rx) = tokio::sync::mpsc::unbounded_channel::<UiWindowCmd>();
 
@@ -565,14 +593,49 @@ fn run_app() -> Result<()> {
             }
         });
 
-        // Keep FileLogger runtime config synchronized with Settings changes
+        // Keep FileLogger runtime config + WebSocket idle gates synchronized with AppState
         {
             let cfg_obs = log_cfg.clone();
+            let mut last_settings_ver = state_entity.read(cx).settings_version();
+            let mut last_log_cfg = log_cfg_init;
+            let popup_vis_obs = popup_visible.clone();
+            let traffic_tx_obs = traffic_active_tx.clone();
+            let svc_logs_tx_obs = service_logs_active_tx.clone();
             cx.observe(&state_entity, move |entity, cx| {
-                let s = &entity.read(cx).settings;
-                if let Ok(mut guard) = cfg_obs.write() {
-                    *guard = LogRuntimeConfig::from_settings(s);
+                let s = entity.read(cx);
+                let cur_ver = s.settings_version();
+                if cur_ver != last_settings_ver {
+                    last_settings_ver = cur_ver;
+                    let next_cfg = LogRuntimeConfig::from_settings(&s.settings);
+                    if next_cfg != last_log_cfg {
+                        last_log_cfg = next_cfg;
+                        if let Ok(mut guard) = cfg_obs.write() {
+                            *guard = next_cfg;
+                        }
+                    }
                 }
+                let traffic_needed = monitors::compute_traffic_needed(
+                    s,
+                    popup_vis_obs.load(std::sync::atomic::Ordering::SeqCst),
+                    has_tray,
+                );
+                traffic_tx_obs.send_if_modified(|cur| {
+                    if *cur != traffic_needed {
+                        *cur = traffic_needed;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                let svc_logs_needed = !s.view_suspended || last_log_cfg.conn_enabled;
+                svc_logs_tx_obs.send_if_modified(|cur| {
+                    if *cur != svc_logs_needed {
+                        *cur = svc_logs_needed;
+                        true
+                    } else {
+                        false
+                    }
+                });
             })
             .detach();
         }
@@ -619,6 +682,8 @@ fn run_app() -> Result<()> {
             ui_cmd_tx.clone(),
             ui_cmd_rx,
             main_window_alive.clone(),
+            popup_visible,
+            traffic_active_tx,
             initial_main_window,
             cx,
         );
@@ -627,6 +692,7 @@ fn run_app() -> Result<()> {
             &state_entity,
             &tokio_handle,
             monitor,
+            core_epoch_rx,
             traffic_rx,
             log_rx,
             core_only_rx,
@@ -637,11 +703,12 @@ fn run_app() -> Result<()> {
 
         ipc::spawn_ipc_listener(ipc_rx, ui_cmd_tx.clone(), cx);
 
-        // Event-driven System Tray (zero 150ms polling!) + 2s state-diffed icon/tooltip sync
+        // Reactive System Tray (0 idle wakeups when stopped or in Windows hover-window mode!)
         if let Some(tray_ctrl) = tray {
             tray_bridge::spawn_tray_bridge(
                 tray_ctrl,
                 state_entity,
+                &tokio_handle,
                 shutdown_flag_main,
                 ui_cmd_tx,
                 cx,
