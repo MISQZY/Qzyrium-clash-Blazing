@@ -298,6 +298,7 @@ impl SettingsPageView {
                         let mut next_list = targets_clone.clone();
                         next_list.remove(idx);
                         let st_rm = this.state.clone();
+                        let rm_hover = p.destructive.opacity(0.14);
                         div()
                             .px(px(10.0))
                             .py(px(6.0))
@@ -308,26 +309,66 @@ impl SettingsPageView {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(10.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(div().text_xs().font_medium().text_color(p.foreground).child(crate::components::flag_text(&t.name)))
-                                    .child(div().text_size(px(10.5)).font_family(mono.clone()).text_color(p.muted_foreground).child(t.url.clone()))
-                                    .child(div().px(px(5.0)).py(px(1.0)).rounded(px(4.0)).bg(p.muted).text_size(px(10.0)).font_family(mono.clone()).text_color(p.primary).child(t.expected.clone())),
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(p.foreground)
+                                            .child(crate::components::flag_text(&t.name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .text_size(px(10.5))
+                                            .font_family(mono.clone())
+                                            .text_color(p.muted_foreground)
+                                            .child(t.url.clone()),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .id(("rm-svc", idx))
-                                    .p(px(4.0))
-                                    .cursor_pointer()
-                                    .on_click(move |_, _, cx| {
-                                        st_rm.update(cx, |s, cx| {
-                                            s.save_settings_patch(json!({ "general": { "serviceCheckTargets": next_list } }), cx);
-                                        });
-                                    })
-                                    .child(lucide_icon("trash", px(13.0), p.destructive)),
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(6.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .bg(p.muted)
+                                            .text_size(px(10.0))
+                                            .font_family(mono.clone())
+                                            .text_color(p.primary)
+                                            .child(t.expected.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("rm-svc", idx))
+                                            .p(px(4.0))
+                                            .rounded(px(4.0))
+                                            .cursor_pointer()
+                                            .hover(move |st| st.bg(rm_hover))
+                                            .on_click(move |_, _, cx| {
+                                                st_rm.update(cx, |s, cx| {
+                                                    s.save_settings_patch(json!({ "general": { "serviceCheckTargets": next_list } }), cx);
+                                                });
+                                            })
+                                            .child(lucide_icon("trash", px(13.0), p.destructive)),
+                                    ),
                             )
                     }))
                     .child(
