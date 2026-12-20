@@ -41,6 +41,33 @@ pub fn toolbar_btn(
         .child(label.into())
 }
 
+/// Compact outline button chrome (`28px`–`30px`) used inside settings cards and action rows.
+pub fn outline_btn(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    height_px: f32,
+) -> Stateful<Div> {
+    let hover_bg = p.muted;
+    let hover_fg = p.foreground;
+    div()
+        .id(id)
+        .h(px(height_px))
+        .px(px(10.0))
+        .rounded(px(7.0))
+        .bg(p.card.opacity(0.88))
+        .border_1()
+        .border_color(p.border)
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .text_xs()
+        .text_color(p.foreground)
+        .cursor_pointer()
+        .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
+}
+
 /// Square outline icon-only button (`28px` for card actions, `32px` for page toolbars).
 pub fn icon_btn(
     p: &QzyriumPalette,

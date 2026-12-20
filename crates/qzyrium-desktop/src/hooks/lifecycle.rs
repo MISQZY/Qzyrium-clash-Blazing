@@ -11,6 +11,7 @@ use qzyrium_core::process::ConfigStager;
 use qzyrium_core::ActiveConfigBuilder;
 #[cfg(any(windows, target_os = "linux"))]
 use qzyrium_desktop::is_elevated;
+use qzyrium_desktop::MihomoSupervisor;
 use std::path::PathBuf;
 use std::time::Duration;
 #[cfg(windows)]
@@ -182,6 +183,16 @@ impl DesktopBridgeHooks {
         if !self.supervisor.binary_path().await.exists() {
             return Ok(());
         }
+        self.validate_rendered_temp_with(&self.supervisor, prefix, rendered)
+            .await
+    }
+
+    pub(super) async fn validate_rendered_temp_with(
+        &self,
+        supervisor: &MihomoSupervisor,
+        prefix: &'static str,
+        rendered: String,
+    ) -> Result<()> {
         tokio::fs::create_dir_all(&self.run_dir).await?;
         let run_dir = self.run_dir.clone();
         let bytes = rendered.into_bytes();
@@ -196,7 +207,7 @@ impl DesktopBridgeHooks {
             Ok(f)
         })
         .await??;
-        self.supervisor
+        supervisor
             .validate_config(&self.run_dir, temp_file.path())
             .await
     }

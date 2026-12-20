@@ -1,6 +1,8 @@
 //! Shared form and control factories used across GPUI settings and page views.
 
 use crate::components::{lucide_icon, render_emoji_text, render_switch_visual};
+use crate::i18n::ActiveI18n;
+use crate::state::{AppState, ToastKind};
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
     App, ClickEvent, Div, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -140,6 +142,18 @@ pub fn toggle_pill(
         .cursor_pointer()
         .on_click(move |_, _, cx| on_click(cx))
         .child(render_switch_visual(on, p))
+}
+
+/// Horizontal setting row pairing a left title/description with a right-aligned switch pill.
+pub fn setting_toggle_row(
+    p: &QzyriumPalette,
+    id: &'static str,
+    title: String,
+    desc: String,
+    on: bool,
+    on_click: impl Fn(&mut App) + 'static,
+) -> impl IntoElement {
+    setting_row(p, title, desc, toggle_pill(p, id, on, on_click))
 }
 
 /// Compact segmented-mode card button with optional Lucide icon.
@@ -561,15 +575,12 @@ fn plain_select_inner<T: PartialEq + Clone + 'static>(
 }
 
 /// Dropdown select factory for `(value, label)` pairs that renders Twemoji SVG flags/emojis.
-#[allow(clippy::too_many_arguments)]
 pub fn emoji_select_pairs<T: PartialEq + Clone + 'static>(
     id: impl Into<ElementId>,
     selected: T,
     items: Vec<(T, String)>,
     emoji_paths: Arc<HashMap<String, PathBuf>>,
-    width: Option<Pixels>,
-    height: Pixels,
-    menu_min_w: Pixels,
+    cfg: SelectConfig,
     on_select: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
     let trigger_label = items
@@ -577,79 +588,75 @@ pub fn emoji_select_pairs<T: PartialEq + Clone + 'static>(
         .find(|(value, _)| value == &selected)
         .map(|(_, label)| label.clone())
         .unwrap_or_default();
-    emoji_select_inner(
-        id,
-        trigger_label,
-        selected,
-        items,
-        emoji_paths,
-        width,
-        height,
-        menu_min_w,
-        on_select,
-    )
+    emoji_select_inner(id, trigger_label, selected, items, emoji_paths, cfg, on_select)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emoji_select_inner<T: PartialEq + Clone + 'static>(
     id: impl Into<ElementId>,
     trigger_label: String,
     selected: T,
     items: Vec<(T, String)>,
     emoji_paths: Arc<HashMap<String, PathBuf>>,
-    width: Option<Pixels>,
-    height: Pixels,
-    menu_min_w: Pixels,
+    cfg: SelectConfig,
     on_select: impl Fn(T, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_select = Rc::new(on_select);
     let trigger = render_emoji_text(&trigger_label, &emoji_paths, 13.0);
     let btn = Button::new(id)
-        .h(height)
+        .h(cfg.height)
         .px(px(10.))
         .text_xs()
         .outline()
         .dropdown_caret(true);
-    let btn = match width {
+    let btn = match cfg.width {
         Some(w) => btn.w(w).flex_shrink_0(),
+        None if cfg.min_width.is_some() => btn.flex_shrink_0(),
         None => btn.w_full(),
     };
-    btn.child(div().flex_1().min_w(px(0.)).overflow_hidden().child(trigger))
-        .dropdown_menu(move |mut menu, _, _| {
-            menu = menu.min_w(menu_min_w).max_h(px(260.)).scrollable(true);
-            for (value, label) in &items {
-                let checked = value == &selected;
-                let value = value.clone();
-                let item_label = label.clone();
-                let emoji_item = emoji_paths.clone();
-                let on_select = on_select.clone();
-                menu = menu.item(
-                    PopupMenuItem::element(move |_, _| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w(px(0.))
-                            .text_xs()
-                            .child(render_emoji_text(&item_label, &emoji_item, 13.0))
-                    })
-                    .checked(checked)
-                    .on_click(move |_, _, cx| on_select(value.clone(), cx)),
-                );
-            }
-            menu
-        })
+    let btn = match cfg.min_width {
+        Some(mw) => btn.min_w(mw),
+        None => btn,
+    };
+    let btn = btn.child(div().flex_1().min_w(px(0.)).overflow_hidden().child(trigger));
+    if cfg.disabled {
+        return btn.disabled(true).into_any_element();
+    }
+    btn.dropdown_menu(move |mut menu, _, _| {
+        menu = menu.min_w(cfg.menu_min_w).max_h(cfg.menu_max_h);
+        if cfg.scrollable {
+            menu = menu.scrollable(true);
+        }
+        for (value, label) in &items {
+            let checked = value == &selected;
+            let value = value.clone();
+            let item_label = label.clone();
+            let emoji_item = emoji_paths.clone();
+            let on_select = on_select.clone();
+            menu = menu.item(
+                PopupMenuItem::element(move |_, _| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w(px(0.))
+                        .text_xs()
+                        .child(render_emoji_text(&item_label, &emoji_item, 13.0))
+                })
+                .checked(checked)
+                .on_click(move |_, _, cx| on_select(value.clone(), cx)),
+            );
+        }
+        menu
+    })
+    .into_any_element()
 }
 
 /// Dropdown select factory that renders Twemoji SVG flags/emojis in both trigger and items.
-#[allow(clippy::too_many_arguments)]
 pub fn emoji_select(
     id: impl Into<ElementId>,
     selected: String,
     items: Vec<String>,
     emoji_paths: Arc<HashMap<String, PathBuf>>,
-    width: Option<Pixels>,
-    height: Pixels,
-    menu_min_w: Pixels,
+    cfg: SelectConfig,
     on_select: impl Fn(usize, String, &mut App) + 'static,
 ) -> impl IntoElement {
     let selected_idx = items.iter().position(|item| item == &selected);
@@ -666,9 +673,7 @@ pub fn emoji_select(
         selected_idx,
         pairs,
         emoji_paths,
-        width,
-        height,
-        menu_min_w,
+        cfg,
         move |opt_idx, cx| {
             if let Some(idx) = opt_idx {
                 if let Some(label) = items_for_cb.get(idx) {
@@ -827,21 +832,50 @@ pub fn disclosure_toggle(
         .child(label.into())
 }
 
-/// Parse an unsigned integer from an `InputState`, falling back to `default` and clamping to `[min, max]`.
-pub fn parse_clamped_u64(
+fn push_invalid_numeric_toast(field_label: &str, state: &Entity<AppState>, cx: &mut App) {
+    let msg = cx.t_args(
+        "networksettings",
+        "invalidNumericOption",
+        &[("field", field_label)],
+    );
+    state.update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
+}
+
+/// Parse a required `u64` from an `InputState`, clamping to `[min, max]`.
+/// On invalid input, pushes a localized error toast and returns `None`.
+pub fn parse_u64_field(
     input: &Entity<InputState>,
-    default: u64,
     min: u64,
     max: u64,
-    cx: &App,
-) -> u64 {
-    input
-        .read(cx)
-        .value()
-        .trim()
-        .parse::<u64>()
-        .unwrap_or(default)
-        .clamp(min, max)
+    field_label: &str,
+    state: &Entity<AppState>,
+    cx: &mut App,
+) -> Option<u64> {
+    let raw = input.read(cx).value().trim().to_string();
+    let Ok(parsed) = raw.parse::<u64>() else {
+        push_invalid_numeric_toast(field_label, state, cx);
+        return None;
+    };
+    Some(parsed.clamp(min, max))
+}
+
+/// Parse an optional `u64` from an `InputState`: empty returns `Some(None)`,
+/// valid returns `Some(Some(value))`, and invalid pushes a localized error toast and returns `None`.
+pub fn parse_optional_u64_field(
+    input: &Entity<InputState>,
+    field_label: &str,
+    state: &Entity<AppState>,
+    cx: &mut App,
+) -> Option<Option<u64>> {
+    let raw = input.read(cx).value().trim().to_string();
+    if raw.is_empty() {
+        return Some(None);
+    }
+    let Ok(parsed) = raw.parse::<u64>() else {
+        push_invalid_numeric_toast(field_label, state, cx);
+        return None;
+    };
+    Some(Some(parsed))
 }
 
 /// Split a comma/semicolon/newline-delimited textarea value into trimmed non-empty strings.

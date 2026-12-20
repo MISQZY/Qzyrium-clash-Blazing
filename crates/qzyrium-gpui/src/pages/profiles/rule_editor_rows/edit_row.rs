@@ -107,9 +107,13 @@ pub(super) fn render_inline_edit_row(
                             edit_proxy_cur,
                             (*ctx.targets).clone(),
                             ctx.emoji_paths.clone(),
-                            Some(px(154.0)),
-                            px(30.0),
-                            px(210.0),
+                            SelectConfig {
+                                width: Some(px(154.0)),
+                                height: px(30.0),
+                                menu_min_w: px(210.0),
+                                menu_max_h: px(260.0),
+                                ..Default::default()
+                            },
                             move |_, chosen, cx| {
                                 view_p.update(cx, |this, cx| {
                                     this.edit_rule_proxy = chosen;

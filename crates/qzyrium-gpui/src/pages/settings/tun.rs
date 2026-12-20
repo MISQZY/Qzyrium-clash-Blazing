@@ -1,14 +1,14 @@
 use super::{
-    SettingsPageView, admin_elevation_banner, apply_optimistic_settings_patch, parse_u64_field,
+    SettingsPageView, admin_elevation_banner, apply_optimistic_settings_patch,
     persist_capture_settings, subpage_footer_bar, subpage_header_with_reset, subpage_shell,
 };
 use crate::components::form::{
-    multiline_field, parse_string_list, setting_input_row, setting_row, settings_select,
-    toggle_pill, warning_banner,
+    multiline_field, parse_optional_u64_field, parse_string_list, parse_u64_field,
+    setting_input_row, setting_row, setting_toggle_row, settings_select, warning_banner,
 };
 use crate::components::{page_spacing, render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
-use crate::state::{AppState, NavTab, ToastKind};
+use crate::state::{AppState, NavTab};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
@@ -62,12 +62,6 @@ impl SettingsPageView {
         let st_back = self.state.clone();
         let st_tog = self.state.clone();
         let st_admin = self.state.clone();
-        let st_ar = self.state.clone();
-        let st_sr = self.state.clone();
-        let st_v6 = self.state.clone();
-        let st_ad = self.state.clone();
-        let st_eim = self.state.clone();
-        let st_icmp = self.state.clone();
 
         let (pad, _gap) = page_spacing(window);
         let footer = tun_dirty.then(|| {
@@ -94,20 +88,13 @@ impl SettingsPageView {
                     ) else {
                         return;
                     };
-                    let udp_to = this.tun_udp_timeout_input.read(cx).value().trim().to_string();
-                    let udp_opt = if udp_to.is_empty() {
-                        None
-                    } else if let Ok(v) = udp_to.parse::<u64>() {
-                        Some(v)
-                    } else {
-                        let field = cx.t("networksettings", "tunUdpTimeout");
-                        let msg = cx.t_args(
-                            "networksettings",
-                            "invalidNumericOption",
-                            &[("field", &field)],
-                        );
-                        this.state
-                            .update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
+                    let udp_lbl = cx.t("networksettings", "tunUdpTimeout");
+                    let Some(udp_opt) = parse_optional_u64_field(
+                        &this.tun_udp_timeout_input,
+                        &udp_lbl,
+                        &this.state,
+                        cx,
+                    ) else {
                         return;
                     };
                     let hijack = parse_string_list(&this.tun_hijack_input.read(cx).value());
@@ -227,15 +214,30 @@ impl SettingsPageView {
                             move |stack, cx| state.update(cx, |s, cx| persist_capture_settings(s, json!({"kernel":{"tun":{"stack":stack}}}), cx))
                         }),
                     ))
-                    .child(setting_row(&p, cx.t("networksettings", "automaticRouting"), cx.t("networksettings", "createRoutesForTheVirtualInterface"), toggle_pill(&p, "tun-ar", auto_route, move |cx| {
-                        st_ar.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "tun": { "autoRoute": !auto_route } } }), cx));
-                    })))
-                    .child(setting_row(&p, cx.t("networksettings", "strictRouting"), cx.t("networksettings", "restrictTrafficThatCouldBypassTheVirtualInterface"), toggle_pill(&p, "tun-sr", strict_route, move |cx| {
-                        st_sr.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "tun": { "strictRoute": !strict_route } } }), cx));
-                    })))
-                    .child(setting_row(&p, cx.t("networksettings", "tunIpv6Routing"), cx.t("networksettings", "tunIpv6RoutingDescription"), toggle_pill(&p, "tun-v6", tun_ipv6, move |cx| {
-                        st_v6.update(cx, |s, cx| persist_capture_settings(s, json!({ "kernel": { "tun": { "ipv6": !tun_ipv6 } } }), cx));
-                    })))
+                    .child(self.kernel_toggle_row(
+                        &p,
+                        "tun-ar",
+                        "tun.autoRoute",
+                        cx.t("networksettings", "automaticRouting"),
+                        cx.t("networksettings", "createRoutesForTheVirtualInterface"),
+                        auto_route,
+                    ))
+                    .child(self.kernel_toggle_row(
+                        &p,
+                        "tun-sr",
+                        "tun.strictRoute",
+                        cx.t("networksettings", "strictRouting"),
+                        cx.t("networksettings", "restrictTrafficThatCouldBypassTheVirtualInterface"),
+                        strict_route,
+                    ))
+                    .child(self.kernel_toggle_row(
+                        &p,
+                        "tun-v6",
+                        "tun.ipv6",
+                        cx.t("networksettings", "tunIpv6Routing"),
+                        cx.t("networksettings", "tunIpv6RoutingDescription"),
+                        tun_ipv6,
+                    ))
                     .child(setting_input_row(&p, "MTU".into(), String::new(), &self.tun_mtu_input, 220.0))
                     .child(multiline_field(&p, cx.t("networksettings", "dNSHijackDestinations"),
                         cx.t("networksettings", "oneEntryPerLineForExampleAny53"), &self.tun_hijack_input, 3))
@@ -245,16 +247,17 @@ impl SettingsPageView {
                         cx.t("networksettings", "advancedTun"),
                         cx,
                         |box_body| {
+                            let tun_opt_toggle =
+                                |id: &'static str, title: String, key: &'static str, def: bool, on: bool| {
+                                    let st = self.state.clone();
+                                    setting_toggle_row(&p, id, title, String::new(), on, move |cx| {
+                                        st.update(cx, |s, cx| toggle_tun_option(s, key, def, cx));
+                                    })
+                                };
                             box_body
-                                .child(setting_row(&p, cx.t("networksettings", "tunAutoDetectInterface"), String::new(), toggle_pill(&p, "tun-opt-ad", tun_auto_detect, move |cx| {
-                                    st_ad.update(cx, |s, cx| toggle_tun_option(s, "auto-detect-interface", true, cx));
-                                })))
-                                .child(setting_row(&p, cx.t("networksettings", "tunEndpointIndependentNat"), String::new(), toggle_pill(&p, "tun-opt-eim", tun_eim, move |cx| {
-                                    st_eim.update(cx, |s, cx| toggle_tun_option(s, "endpoint-independent-nat", false, cx));
-                                })))
-                                .child(setting_row(&p, cx.t("networksettings", "tunDisableIcmpForwarding"), String::new(), toggle_pill(&p, "tun-opt-icmp", tun_no_icmp, move |cx| {
-                                    st_icmp.update(cx, |s, cx| toggle_tun_option(s, "disable-icmp-forwarding", false, cx));
-                                })))
+                                .child(tun_opt_toggle("tun-opt-ad", cx.t("networksettings", "tunAutoDetectInterface"), "auto-detect-interface", true, tun_auto_detect))
+                                .child(tun_opt_toggle("tun-opt-eim", cx.t("networksettings", "tunEndpointIndependentNat"), "endpoint-independent-nat", false, tun_eim))
+                                .child(tun_opt_toggle("tun-opt-icmp", cx.t("networksettings", "tunDisableIcmpForwarding"), "disable-icmp-forwarding", false, tun_no_icmp))
                                 .child(setting_input_row(&p, cx.t("networksettings", "tunDevice"), String::new(), &self.tun_device_input, 220.0))
                                 .child(setting_input_row(&p, cx.t("networksettings", "tunUdpTimeout"), String::new(), &self.tun_udp_timeout_input, 220.0))
                                 .child(multiline_field(&p, cx.t("networksettings", "tunRouteAddress"), cx.t("networksettings", "onePerLine"), &self.tun_route_addr_input, 3))

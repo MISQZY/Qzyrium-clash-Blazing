@@ -1,10 +1,10 @@
 //! Resources & GeoData section loading, patch serialization, and rendering for ProfileConfigPageView.
 
 use super::ProfileConfigPageView;
-use crate::components::form::{accent_chip, pill_choice_row, setting_input_row};
+use crate::components::form::{accent_chip, parse_u64_field, pill_choice_row, setting_input_row};
 use crate::components::{lucide_icon, surface_card};
 use crate::i18n::ActiveI18n;
-use crate::state::{AppState, ToastKind};
+use crate::state::AppState;
 use crate::theme::QzyriumPalette;
 use gpui::{
     App, Context, Div, Entity, InteractiveElement, ParentElement, Stateful,
@@ -85,24 +85,15 @@ impl ProfileConfigPageView {
         cx: &mut Context<Self>,
     ) -> Option<Value> {
         let res_val = if self.res_override {
-            let iv_raw = self
-                .res_geo_interval_input
-                .read(cx)
-                .value()
-                .trim()
-                .to_string();
-            let Ok(iv_parsed) = iv_raw.parse::<u64>() else {
-                let field = cx.t("profileconfig", "resGeoUpdateInterval");
-                let msg = cx.t_args(
-                    "networksettings",
-                    "invalidNumericOption",
-                    &[("field", &field)],
-                );
-                self.state
-                    .update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
-                return None;
-            };
-            let iv = iv_parsed.clamp(1, 720);
+            let field = cx.t("profileconfig", "resGeoUpdateInterval");
+            let iv = parse_u64_field(
+                &self.res_geo_interval_input,
+                1,
+                720,
+                &field,
+                &self.state,
+                cx,
+            )?;
             self.res_geo_interval_input
                 .update(cx, |i, cx| i.set_value(iv.to_string(), window, cx));
             let mut obj = json!({

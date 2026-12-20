@@ -1,17 +1,69 @@
-use super::{SettingsPageView, inline_save_btn, parse_u64_field};
-use crate::components::form::{setting_input_row, setting_row, settings_input, toggle_pill};
+use super::inputs::GeneralU64Field;
+use super::{SettingsPageView, inline_save_btn};
+use crate::components::form::{setting_input_row, setting_toggle_row, settings_input};
 use crate::components::lucide_icon;
 use crate::i18n::ActiveI18n;
 use crate::state::ToastKind;
-use crate::theme::ActiveQzyriumPalette;
+use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, prelude::FluentBuilder as _, px,
+    App, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
+use gpui_component::input::InputState;
 use qzyrium_core::ServiceCheckTarget;
 use qzyrium_core::service_check::{default_service_check_targets, validate_service_check_targets};
 use serde_json::{Value, json};
+
+const LOG_LIMIT_SPECS: [(&str, u64, u64); 3] = [
+    ("logMaxSizeMb", 1, 500),
+    ("logArchives", 1, 100),
+    ("logRetentionDays", 1, 365),
+];
+
+#[derive(Clone, Copy)]
+struct LogLimitGroup {
+    toggle_id: &'static str,
+    enabled_key: &'static str,
+    desc_key: &'static str,
+    json_keys: [&'static str; 3],
+    enabled: bool,
+    inputs: fn(&SettingsPageView) -> [&Entity<InputState>; 3],
+}
+
+impl LogLimitGroup {
+    fn render_fields(&self, page: &SettingsPageView, p: &QzyriumPalette, cx: &App) -> Div {
+        let mut col = div()
+            .pl(px(12.0))
+            .border_l_2()
+            .border_color(p.border.opacity(0.6))
+            .flex()
+            .flex_col();
+        for (input, (label_key, _, _)) in (self.inputs)(page).into_iter().zip(LOG_LIMIT_SPECS) {
+            col = col.child(setting_input_row(
+                p,
+                cx.t("networksettings", label_key),
+                String::new(),
+                input,
+                220.0,
+            ));
+        }
+        col
+    }
+
+    fn collect_fields<'a>(&self, page: &'a SettingsPageView, out: &mut Vec<GeneralU64Field<'a>>) {
+        if !self.enabled {
+            return;
+        }
+        for ((input, json_key), (label_key, min, max)) in (self.inputs)(page)
+            .into_iter()
+            .zip(self.json_keys)
+            .zip(LOG_LIMIT_SPECS)
+        {
+            out.push((input, json_key, label_key, min, max));
+        }
+    }
+}
 
 impl SettingsPageView {
     pub(super) fn render_connection_group(
@@ -37,27 +89,52 @@ impl SettingsPageView {
             cx.t("networksettings", "connectionDescription"),
             cx,
             |this, cx| {
-                let st4 = this.state.clone();
-                let st5 = this.state.clone();
-                let st6 = this.state.clone();
-                let st7 = this.state.clone();
-                div().flex().flex_col().gap(px(6.0))
-                    .child(setting_row(&p, cx.t("networksettings", "onlyVpnTraffic"), cx.t("networksettings", "onlyVpnTrafficDescription"), toggle_pill(&p, "set-ovpn", only_vpn, move |cx| {
-                        st4.update(cx, |s, cx| {
-                            s.only_vpn_traffic = !only_vpn;
-                            s.save_settings_patch(json!({ "general": { "onlyVpnTraffic": !only_vpn } }), cx);
-                            cx.notify();
-                        });
-                    })))
-                    .child(setting_row(&p, cx.t("networksettings", "autoCloseConnection"), cx.t("networksettings", "autoCloseConnectionDescription"), toggle_pill(&p, "set-acc", auto_close_conn, move |cx| {
-                        st5.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "autoCloseConnection": !auto_close_conn } }), cx));
-                    })))
-                    .child(setting_row(&p, cx.t("networksettings", "reconnectAfterSleep"), cx.t("networksettings", "reconnectAfterSleepDescription"), toggle_pill(&p, "set-ras", reconnect_sleep, move |cx| {
-                        st6.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "reconnectAfterSleep": !reconnect_sleep } }), cx));
-                    })))
-                    .child(setting_row(&p, cx.t("networksettings", "autoRestartCore"), cx.t("networksettings", "autoRestartCoreDescription"), toggle_pill(&p, "set-arc", auto_restart, move |cx| {
-                        st7.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "autoRestartCore": !auto_restart } }), cx));
-                    })))
+                let st_ovpn = this.state.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(setting_toggle_row(
+                        &p,
+                        "set-ovpn",
+                        cx.t("networksettings", "onlyVpnTraffic"),
+                        cx.t("networksettings", "onlyVpnTrafficDescription"),
+                        only_vpn,
+                        move |cx| {
+                            st_ovpn.update(cx, |s, cx| {
+                                s.only_vpn_traffic = !only_vpn;
+                                s.save_settings_patch(
+                                    json!({ "general": { "onlyVpnTraffic": !only_vpn } }),
+                                    cx,
+                                );
+                                cx.notify();
+                            });
+                        },
+                    ))
+                    .child(this.general_toggle_row(
+                        &p,
+                        "set-acc",
+                        "autoCloseConnection",
+                        cx.t("networksettings", "autoCloseConnection"),
+                        cx.t("networksettings", "autoCloseConnectionDescription"),
+                        auto_close_conn,
+                    ))
+                    .child(this.general_toggle_row(
+                        &p,
+                        "set-ras",
+                        "reconnectAfterSleep",
+                        cx.t("networksettings", "reconnectAfterSleep"),
+                        cx.t("networksettings", "reconnectAfterSleepDescription"),
+                        reconnect_sleep,
+                    ))
+                    .child(this.general_toggle_row(
+                        &p,
+                        "set-arc",
+                        "autoRestartCore",
+                        cx.t("networksettings", "autoRestartCore"),
+                        cx.t("networksettings", "autoRestartCoreDescription"),
+                        auto_restart,
+                    ))
                     .child(setting_input_row(
                         &p,
                         cx.t("networksettings", "resumeDelaySeconds"),
@@ -85,54 +162,33 @@ impl SettingsPageView {
                             "save-conn-nums",
                             cx.t("common", "save"),
                             cx.listener(|this, _, window, cx| {
-                                let rd_lbl = cx.t("networksettings", "resumeDelaySeconds");
-                                let Some(rd) = parse_u64_field(
-                                    &this.resume_delay_input,
-                                    0,
-                                    30,
-                                    &rd_lbl,
-                                    &this.state,
+                                this.save_general_u64_fields(
+                                    &[
+                                        (
+                                            &this.resume_delay_input,
+                                            "resumeDelaySeconds",
+                                            "resumeDelaySeconds",
+                                            0,
+                                            30,
+                                        ),
+                                        (
+                                            &this.restart_delay_input,
+                                            "coreRestartDelaySeconds",
+                                            "coreRestartDelaySeconds",
+                                            1,
+                                            60,
+                                        ),
+                                        (
+                                            &this.restart_max_input,
+                                            "coreRestartMaxAttempts",
+                                            "coreRestartMaxAttempts",
+                                            1,
+                                            10,
+                                        ),
+                                    ],
+                                    window,
                                     cx,
-                                ) else {
-                                    return;
-                                };
-                                let cd_lbl = cx.t("networksettings", "coreRestartDelaySeconds");
-                                let Some(cd) = parse_u64_field(
-                                    &this.restart_delay_input,
-                                    1,
-                                    60,
-                                    &cd_lbl,
-                                    &this.state,
-                                    cx,
-                                ) else {
-                                    return;
-                                };
-                                let ma_lbl = cx.t("networksettings", "coreRestartMaxAttempts");
-                                let Some(ma) = parse_u64_field(
-                                    &this.restart_max_input,
-                                    1,
-                                    10,
-                                    &ma_lbl,
-                                    &this.state,
-                                    cx,
-                                ) else {
-                                    return;
-                                };
-                                this.resume_delay_input
-                                    .update(cx, |i, cx| i.set_value(rd.to_string(), window, cx));
-                                this.restart_delay_input
-                                    .update(cx, |i, cx| i.set_value(cd.to_string(), window, cx));
-                                this.restart_max_input
-                                    .update(cx, |i, cx| i.set_value(ma.to_string(), window, cx));
-                                this.state.update(cx, |s, cx| {
-                                    s.save_settings_with_toast(json!({
-                                        "general": {
-                                            "resumeDelaySeconds": rd,
-                                            "coreRestartDelaySeconds": cd,
-                                            "coreRestartMaxAttempts": ma
-                                        }
-                                    }), cx);
-                                });
+                                );
                             }),
                         )),
                     )
@@ -377,15 +433,25 @@ impl SettingsPageView {
             cx.t("networksettings", "updatesDescription"),
             cx,
             |this, cx| {
-                let st4 = this.state.clone();
-                let st5 = this.state.clone();
-                div().flex().flex_col()
-                    .child(setting_row(&p, cx.t("networksettings", "autoCheckUpdates"), cx.t("networksettings", "autoCheckUpdatesDescription"), toggle_pill(&p, "set-acu", auto_check_upd, move |cx| {
-                        st4.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "autoCheckUpdates": !auto_check_upd } }), cx));
-                    })))
-                    .child(setting_row(&p, cx.t("networksettings", "autoDownloadUpdates"), cx.t("networksettings", "autoDownloadUpdatesDescription"), toggle_pill(&p, "set-adu", auto_dl_upd, move |cx| {
-                        st5.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "autoDownloadUpdates": !auto_dl_upd } }), cx));
-                    })))
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(this.general_toggle_row(
+                        &p,
+                        "set-acu",
+                        "autoCheckUpdates",
+                        cx.t("networksettings", "autoCheckUpdates"),
+                        cx.t("networksettings", "autoCheckUpdatesDescription"),
+                        auto_check_upd,
+                    ))
+                    .child(this.general_toggle_row(
+                        &p,
+                        "set-adu",
+                        "autoDownloadUpdates",
+                        cx.t("networksettings", "autoDownloadUpdates"),
+                        cx.t("networksettings", "autoDownloadUpdatesDescription"),
+                        auto_dl_upd,
+                    ))
             },
         )
     }
@@ -396,10 +462,35 @@ impl SettingsPageView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let p = cx.palette().clone();
-        let app_log_en = settings["general"]["appLogEnabled"].as_bool().unwrap_or(true);
-        let conn_log_en = settings["general"]["connectionLogEnabled"]
-            .as_bool()
-            .unwrap_or(true);
+        let groups = [
+            LogLimitGroup {
+                toggle_id: "set-ale",
+                enabled_key: "appLogEnabled",
+                desc_key: "appLogEnabledDescription",
+                json_keys: ["appLogMaxSizeMb", "appLogArchives", "appLogRetentionDays"],
+                enabled: settings["general"]["appLogEnabled"].as_bool().unwrap_or(true),
+                inputs: |v| [&v.app_log_mb_input, &v.app_log_arch_input, &v.app_log_days_input],
+            },
+            LogLimitGroup {
+                toggle_id: "set-cle",
+                enabled_key: "connectionLogEnabled",
+                desc_key: "connectionLogEnabledDescription",
+                json_keys: [
+                    "connectionLogMaxSizeMb",
+                    "connectionLogArchives",
+                    "connectionLogRetentionDays",
+                ],
+                enabled: settings["general"]["connectionLogEnabled"]
+                    .as_bool()
+                    .unwrap_or(true),
+                inputs: |v| [
+                    &v.conn_log_mb_input,
+                    &v.conn_log_arch_input,
+                    &v.conn_log_days_input,
+                ],
+            },
+        ];
+        let any_enabled = groups.iter().any(|g| g.enabled);
 
         self.render_group_card(
             "logStorage",
@@ -407,167 +498,36 @@ impl SettingsPageView {
             cx.t("networksettings", "logStorageDescription"),
             cx,
             |this, cx| {
-                let st2 = this.state.clone();
-                let st3 = this.state.clone();
-                div().flex().flex_col().gap(px(8.0))
-                    .child(setting_row(&p, cx.t("networksettings", "appLogEnabled"), cx.t("networksettings", "appLogEnabledDescription"), toggle_pill(&p, "set-ale", app_log_en, move |cx| {
-                        st2.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "appLogEnabled": !app_log_en } }), cx));
-                    })))
-                    .when(app_log_en, |col| {
-                        col.child(
-                            div()
-                                .pl(px(12.0))
-                                .border_l_2()
-                                .border_color(p.border.opacity(0.6))
-                                .flex()
-                                .flex_col()
-                                .child(setting_input_row(&p, cx.t("networksettings", "logMaxSizeMb"), String::new(), &this.app_log_mb_input, 220.0))
-                                .child(setting_input_row(&p, cx.t("networksettings", "logArchives"), String::new(), &this.app_log_arch_input, 220.0))
-                                .child(setting_input_row(&p, cx.t("networksettings", "logRetentionDays"), String::new(), &this.app_log_days_input, 220.0)),
-                        )
-                    })
-                    .child(setting_row(&p, cx.t("networksettings", "connectionLogEnabled"), cx.t("networksettings", "connectionLogEnabledDescription"), toggle_pill(&p, "set-cle", conn_log_en, move |cx| {
-                        st3.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "connectionLogEnabled": !conn_log_en } }), cx));
-                    })))
-                    .when(conn_log_en, |col| {
-                        col.child(
-                            div()
-                                .pl(px(12.0))
-                                .border_l_2()
-                                .border_color(p.border.opacity(0.6))
-                                .flex()
-                                .flex_col()
-                                .child(setting_input_row(&p, cx.t("networksettings", "logMaxSizeMb"), String::new(), &this.conn_log_mb_input, 220.0))
-                                .child(setting_input_row(&p, cx.t("networksettings", "logArchives"), String::new(), &this.conn_log_arch_input, 220.0))
-                                .child(setting_input_row(&p, cx.t("networksettings", "logRetentionDays"), String::new(), &this.conn_log_days_input, 220.0)),
-                        )
-                    })
-                    .when(app_log_en || conn_log_en, |col| {
-                        col.child(
-                            div().flex().justify_end().child(inline_save_btn(
-                                &p,
-                                "save-log-limits",
-                                cx.t("common", "save"),
-                                cx.listener(move |this, _, window, cx| {
-                                    let mb_lbl = cx.t("networksettings", "logMaxSizeMb");
-                                    let arch_lbl = cx.t("networksettings", "logArchives");
-                                    let days_lbl = cx.t("networksettings", "logRetentionDays");
-                                    let mut gen_patch = serde_json::Map::new();
-                                    let app_vals = if app_log_en {
-                                        let Some(amb) = parse_u64_field(
-                                            &this.app_log_mb_input,
-                                            1,
-                                            500,
-                                            &mb_lbl,
-                                            &this.state,
-                                            cx,
-                                        ) else {
-                                            return;
-                                        };
-                                        let Some(aar) = parse_u64_field(
-                                            &this.app_log_arch_input,
-                                            1,
-                                            100,
-                                            &arch_lbl,
-                                            &this.state,
-                                            cx,
-                                        ) else {
-                                            return;
-                                        };
-                                        let Some(ady) = parse_u64_field(
-                                            &this.app_log_days_input,
-                                            1,
-                                            365,
-                                            &days_lbl,
-                                            &this.state,
-                                            cx,
-                                        ) else {
-                                            return;
-                                        };
-                                        Some((amb, aar, ady))
-                                    } else {
-                                        None
-                                    };
-                                    let conn_vals = if conn_log_en {
-                                        let Some(cmb) = parse_u64_field(
-                                            &this.conn_log_mb_input,
-                                            1,
-                                            500,
-                                            &mb_lbl,
-                                            &this.state,
-                                            cx,
-                                        ) else {
-                                            return;
-                                        };
-                                        let Some(car) = parse_u64_field(
-                                            &this.conn_log_arch_input,
-                                            1,
-                                            100,
-                                            &arch_lbl,
-                                            &this.state,
-                                            cx,
-                                        ) else {
-                                            return;
-                                        };
-                                        let Some(cdy) = parse_u64_field(
-                                            &this.conn_log_days_input,
-                                            1,
-                                            365,
-                                            &days_lbl,
-                                            &this.state,
-                                            cx,
-                                        ) else {
-                                            return;
-                                        };
-                                        Some((cmb, car, cdy))
-                                    } else {
-                                        None
-                                    };
-                                    if let Some((amb, aar, ady)) = app_vals {
-                                        this.app_log_mb_input.update(cx, |i, cx| {
-                                            i.set_value(amb.to_string(), window, cx)
-                                        });
-                                        this.app_log_arch_input.update(cx, |i, cx| {
-                                            i.set_value(aar.to_string(), window, cx)
-                                        });
-                                        this.app_log_days_input.update(cx, |i, cx| {
-                                            i.set_value(ady.to_string(), window, cx)
-                                        });
-                                        gen_patch.insert("appLogMaxSizeMb".into(), json!(amb));
-                                        gen_patch.insert("appLogArchives".into(), json!(aar));
-                                        gen_patch.insert("appLogRetentionDays".into(), json!(ady));
-                                    }
-                                    if let Some((cmb, car, cdy)) = conn_vals {
-                                        this.conn_log_mb_input.update(cx, |i, cx| {
-                                            i.set_value(cmb.to_string(), window, cx)
-                                        });
-                                        this.conn_log_arch_input.update(cx, |i, cx| {
-                                            i.set_value(car.to_string(), window, cx)
-                                        });
-                                        this.conn_log_days_input.update(cx, |i, cx| {
-                                            i.set_value(cdy.to_string(), window, cx)
-                                        });
-                                        gen_patch
-                                            .insert("connectionLogMaxSizeMb".into(), json!(cmb));
-                                        gen_patch
-                                            .insert("connectionLogArchives".into(), json!(car));
-                                        gen_patch.insert(
-                                            "connectionLogRetentionDays".into(),
-                                            json!(cdy),
-                                        );
-                                    }
-                                    if !gen_patch.is_empty() {
-                                        this.state.update(cx, |s, cx| {
-                                            s.save_settings_with_toast(
-                                                json!({ "general": Value::Object(gen_patch) }),
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                            )),
-                        )
-                    })
+                let mut col = div().flex().flex_col().gap(px(8.0));
+                for group in &groups {
+                    col = col
+                        .child(this.general_toggle_row(
+                            &p,
+                            group.toggle_id,
+                            group.enabled_key,
+                            cx.t("networksettings", group.enabled_key),
+                            cx.t("networksettings", group.desc_key),
+                            group.enabled,
+                        ))
+                        .when(group.enabled, |col| col.child(group.render_fields(this, &p, cx)));
+                }
+                col.when(any_enabled, |col| {
+                    let groups_save = groups;
+                    col.child(
+                        div().flex().justify_end().child(inline_save_btn(
+                            &p,
+                            "save-log-limits",
+                            cx.t("common", "save"),
+                            cx.listener(move |this, _, window, cx| {
+                                let mut fields = Vec::with_capacity(6);
+                                for group in &groups_save {
+                                    group.collect_fields(this, &mut fields);
+                                }
+                                this.save_general_u64_fields(&fields, window, cx);
+                            }),
+                        )),
+                    )
+                })
             },
         )
     }

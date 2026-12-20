@@ -272,9 +272,12 @@ impl ConnectionsPageView {
                                             cur_proxy,
                                             action_options,
                                             emoji_paths,
-                                            None,
-                                            px(34.0),
-                                            px(220.0),
+                                            SelectConfig {
+                                                height: px(34.0),
+                                                menu_min_w: px(220.0),
+                                                menu_max_h: px(260.0),
+                                                ..Default::default()
+                                            },
                                             move |next, cx| {
                                                 view_action.update(cx, |this, cx| {
                                                     this.quick_rule_target_proxy = next;

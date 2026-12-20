@@ -2,12 +2,11 @@
 
 use super::{ProfileConfigPageView, insert_non_empty_list};
 use crate::components::form::{
-    accent_chip, join_json_string_list, multiline_field, parse_string_list, pill_choice_row,
-    setting_input_row,
+    accent_chip, join_json_string_list, multiline_field, parse_optional_u64_field,
+    parse_string_list, pill_choice_row, setting_input_row,
 };
 use crate::components::{render_switch_visual, surface_card};
 use crate::i18n::ActiveI18n;
-use crate::state::ToastKind;
 use crate::theme::QzyriumPalette;
 use gpui::{
     App, Context, Div, InteractiveElement, ParentElement, SharedString, Stateful,
@@ -157,27 +156,13 @@ impl ProfileConfigPageView {
         cx: &mut Context<Self>,
     ) -> Option<Value> {
         let dns_val = if self.dns_override {
-            let timeout_raw = self
-                .dns_ipv6_timeout_input
-                .read(cx)
-                .value()
-                .trim()
-                .to_string();
-            let timeout_val = if timeout_raw.is_empty() {
-                None
-            } else if let Ok(v) = timeout_raw.parse::<u64>() {
-                Some(v)
-            } else {
-                let field = cx.t("profileconfig", "dnsIpv6Timeout");
-                let msg = cx.t_args(
-                    "networksettings",
-                    "invalidNumericOption",
-                    &[("field", &field)],
-                );
-                self.state
-                    .update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
-                return None;
-            };
+            let field = cx.t("profileconfig", "dnsIpv6Timeout");
+            let timeout_val = parse_optional_u64_field(
+                &self.dns_ipv6_timeout_input,
+                &field,
+                &self.state,
+                cx,
+            )?;
             self.dns_ipv6_timeout_input.update(cx, |i, cx| {
                 i.set_value(
                     timeout_val.map(|v| v.to_string()).unwrap_or_default(),

@@ -1,5 +1,6 @@
 use super::{SettingsPageView, admin_elevation_banner, persist_capture_settings};
 use crate::components::form::mode_card;
+use crate::components::toolbar::outline_btn;
 use crate::components::{
     app_tooltip, card_frame, lucide_icon, page_heading, page_spacing, render_switch_visual,
     surface_card, tour_target_probe,
@@ -190,20 +191,9 @@ impl SettingsPageView {
                                                 .items_center()
                                                 .gap(px(6.0))
                                                 .child(
-                                                    div()
-                                                        .id("settings-reset-cancel")
-                                                        .h(px(30.0))
-                                                        .px(px(10.0))
+                                                    outline_btn(&p, "settings-reset-cancel", 30.0)
                                                         .rounded(px(8.0))
-                                                        .bg(p.card.opacity(0.88))
-                                                        .border_1()
-                                                        .border_color(p.border)
-                                                        .flex()
-                                                        .items_center()
-                                                        .text_xs()
                                                         .text_color(p.muted_foreground)
-                                                        .cursor_pointer()
-                                                        .hover(move |st| st.bg(p.muted).text_color(p.foreground))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.reset_confirm = false;
                                                             cx.notify();
@@ -250,21 +240,9 @@ impl SettingsPageView {
                                                 )
                                                 .into_any_element()
                                         } else {
-                                            div()
-                                                .id("settings-reset-section")
-                                                .h(px(30.0))
-                                                .px(px(10.0))
+                                            outline_btn(&p, "settings-reset-section", 30.0)
                                                 .rounded(px(8.0))
-                                                .bg(p.card.opacity(0.88))
-                                                .border_1()
-                                                .border_color(p.border)
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .text_xs()
                                                 .text_color(p.muted_foreground)
-                                                .cursor_pointer()
-                                                .hover(move |st| st.bg(p.muted).text_color(p.foreground))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.reset_confirm = true;
                                                     cx.notify();
@@ -399,7 +377,6 @@ impl SettingsPageView {
                                     .children(network_rows.into_iter().enumerate().map(|(idx, (key, label, status_desc, target_tab, icon, override_opt))| {
                                         let st_nav = self.state.clone();
                                         let st_ovr = self.state.clone();
-                                        let p_h = p.clone();
                                         let cfg_lbl = configure_lbl.clone();
                                         let hint_lbl = sub_hint_lbl.clone();
                                         let p_row_h = p.clone();
@@ -498,26 +475,17 @@ impl SettingsPageView {
                                                         )
                                                     })
                                                     .child(
-                                                        div()
-                                                            .id(SharedString::from(format!("net-cfg-{}", key)))
-                                                            .h(px(28.0))
-                                                            .px(px(10.0))
-                                                            .rounded(px(7.0))
-                                                            .bg(p.card.opacity(0.88))
-                                                            .border_1()
-                                                            .border_color(p.border)
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(4.0))
-                                                            .text_xs()
-                                                            .text_color(p.foreground)
-                                                            .cursor_pointer()
-                                                            .hover(move |st| st.bg(p_h.muted))
-                                                            .on_click(move |_, _, cx| {
-                                                                st_nav.update(cx, |s, cx| s.set_tab(target_tab, cx));
-                                                            })
-                                                            .child(cfg_lbl)
-                                                            .child(lucide_icon("chevron-right", px(13.0), p.muted_foreground)),
+                                                        outline_btn(
+                                                            &p,
+                                                            SharedString::from(format!("net-cfg-{}", key)),
+                                                            28.0,
+                                                        )
+                                                        .gap(px(4.0))
+                                                        .on_click(move |_, _, cx| {
+                                                            st_nav.update(cx, |s, cx| s.set_tab(target_tab, cx));
+                                                        })
+                                                        .child(cfg_lbl)
+                                                        .child(lucide_icon("chevron-right", px(13.0), p.muted_foreground)),
                                                     ),
                                             )
                                     })),

@@ -1,7 +1,8 @@
-use super::{SettingsPageView, inline_save_btn, parse_u64_field};
+use super::{SettingsPageView, inline_save_btn};
 use crate::components::form::{
-    icon_select, setting_input_row, setting_row, settings_select, toggle_pill,
+    icon_select, setting_input_row, setting_row, setting_toggle_row, settings_select, toggle_pill,
 };
+use crate::components::toolbar::outline_btn;
 use crate::components::{app_tooltip, lucide_icon};
 use crate::i18n::ActiveI18n;
 use crate::state::SidebarPosition;
@@ -228,30 +229,15 @@ impl SettingsPageView {
                                     .justify_end()
                                     .gap(px(6.0))
                                     .child(
-                                        div()
-                                            .id("set-bg-pick")
-                                            .flex_shrink_0()
-                                            .whitespace_nowrap()
-                                            .h(px(30.0))
+                                        outline_btn(&p, "set-bg-pick", 30.0)
                                             .px(px(9.0))
-                                            .rounded(px(7.0))
-                                            .bg(p.card.opacity(0.88))
-                                            .border_1()
-                                            .border_color(p.border)
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .text_xs()
-                                            .text_color(p.foreground)
-                                            .when(bg_loading, |b| b.opacity(0.5))
+                                            .when(bg_loading, |b| b.opacity(0.5).cursor_default())
                                             .when(!bg_loading, |b| {
-                                                b.cursor_pointer()
-                                                    .hover(move |st| st.bg(p.muted))
-                                                    .on_click(move |_, _, cx| {
-                                                        st_pick.update(cx, |s, cx| {
-                                                            s.pick_custom_background_file(cx);
-                                                        });
-                                                    })
+                                                b.on_click(move |_, _, cx| {
+                                                    st_pick.update(cx, |s, cx| {
+                                                        s.pick_custom_background_file(cx);
+                                                    });
+                                                })
                                             })
                                             .child(lucide_icon("image", px(13.0), p.muted_foreground))
                                             .child(cx.t("networksettings", "chooseBackgroundImage")),
@@ -386,11 +372,13 @@ impl SettingsPageView {
                         ),
                     ))
                     // Lite Dashboard + Tray Hover Mode (Windows only)
-                    .child(setting_row(
+                    .child(setting_toggle_row(
                         &p,
+                        "set-lite",
                         cx.t("networksettings", "liteDashboard"),
                         cx.t("networksettings", "liteDashboardDescription"),
-                        toggle_pill(&p, "set-lite", lite_dash, move |cx| {
+                        lite_dash,
+                        move |cx| {
                             st_lite.update(cx, |s, cx| {
                                 let next = !s.lite_dashboard;
                                 s.lite_dashboard = next;
@@ -400,7 +388,7 @@ impl SettingsPageView {
                                 );
                                 cx.notify();
                             });
-                        }),
+                        },
                     ))
                     .when_some(tray_hover_row, |col, row| col.child(row))
             },
@@ -431,17 +419,18 @@ impl SettingsPageView {
             cx,
             |this, cx| {
                 let st_as = this.state.clone();
-                let st_ac = this.state.clone();
                 let st_sil = this.state.clone();
                 #[cfg(windows)]
                 let auto_start_admin_row = {
                     let st_asa = this.state.clone();
                     Some(
-                        setting_row(
+                        setting_toggle_row(
                             &p,
+                            "set-autostart-adm",
                             cx.t("networksettings", "autoStartAsAdmin"),
                             cx.t("networksettings", "autoStartAsAdminDescription"),
-                            toggle_pill(&p, "set-autostart-adm", auto_start_admin, move |cx| {
+                            auto_start_admin,
+                            move |cx| {
                                 st_asa.update(cx, |s, cx| {
                                     s.persist_startup_settings(
                                         auto_start,
@@ -450,7 +439,7 @@ impl SettingsPageView {
                                         cx,
                                     );
                                 });
-                            }),
+                            },
                         )
                         .into_any_element(),
                     )
@@ -462,39 +451,38 @@ impl SettingsPageView {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(setting_row(
+                    .child(setting_toggle_row(
                         &p,
+                        "set-autostart",
                         cx.t("networksettings", "autoStart"),
                         cx.t("networksettings", "autoStartDescription"),
-                        toggle_pill(&p, "set-autostart", auto_start, move |cx| {
+                        auto_start,
+                        move |cx| {
                             st_as.update(cx, |s, cx| {
                                 s.persist_startup_settings(!auto_start, auto_start_admin, silent_start, cx);
                             });
-                        }),
+                        },
                     ))
                     .when_some(auto_start_admin_row, |col, row| col.child(row))
-                    .child(setting_row(
+                    .child(this.general_toggle_row(
                         &p,
+                        "set-autoconn",
+                        "autoConnect",
                         cx.t("networksettings", "startCoreOnLaunch"),
                         cx.t("networksettings", "automaticallyStartMihomoWhenQzyriumOpens"),
-                        toggle_pill(&p, "set-autoconn", auto_connect, move |cx| {
-                            st_ac.update(cx, |s, cx| {
-                                s.save_settings_patch(
-                                    json!({ "general": { "autoConnect": !auto_connect } }),
-                                    cx,
-                                );
-                            });
-                        }),
+                        auto_connect,
                     ))
-                    .child(setting_row(
+                    .child(setting_toggle_row(
                         &p,
+                        "set-silent",
                         cx.t("networksettings", "silentStart"),
                         cx.t("networksettings", "silentStartDescription"),
-                        toggle_pill(&p, "set-silent", silent_start, move |cx| {
+                        silent_start,
+                        move |cx| {
                             st_sil.update(cx, |s, cx| {
                                 s.persist_startup_settings(auto_start, auto_start_admin, !silent_start, cx);
                             });
-                        }),
+                        },
                     ))
                     .child(setting_row(
                         &p,
@@ -544,38 +532,26 @@ impl SettingsPageView {
             cx.t("networksettings", "performanceDescription"),
             cx,
             |this, cx| {
-                let st_lm = this.state.clone();
-                let st_ar = this.state.clone();
                 let st_co = this.state.clone();
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(8.0))
-                    .child(setting_row(
+                    .child(this.general_toggle_row(
                         &p,
+                        "set-lowmem",
+                        "lowMemoryMode",
                         cx.t("networksettings", "lowMemoryMode"),
                         cx.t("networksettings", "lowMemoryModeDescription"),
-                        toggle_pill(&p, "set-lowmem", low_mem_mode, move |cx| {
-                            st_lm.update(cx, |s, cx| {
-                                s.save_settings_patch(
-                                    json!({ "general": { "lowMemoryMode": !low_mem_mode } }),
-                                    cx,
-                                );
-                            });
-                        }),
+                        low_mem_mode,
                     ))
-                    .child(setting_row(
+                    .child(this.general_toggle_row(
                         &p,
+                        "set-autorelease",
+                        "autoReleaseWindow",
                         cx.t("networksettings", "autoReleaseWindow"),
                         cx.t("networksettings", "autoReleaseWindowDescription"),
-                        toggle_pill(&p, "set-autorelease", auto_release, move |cx| {
-                            st_ar.update(cx, |s, cx| {
-                                s.save_settings_patch(
-                                    json!({ "general": { "autoReleaseWindow": !auto_release } }),
-                                    cx,
-                                );
-                            });
-                        }),
+                        auto_release,
                     ))
                     .child(setting_input_row(
                         &p,
@@ -604,54 +580,27 @@ impl SettingsPageView {
                             "save-perf-nums",
                             cx.t("common", "save"),
                             cx.listener(|this, _, window, cx| {
-                                let ci_lbl = cx.t("networksettings", "connectionInterval");
-                                let Some(ci) = parse_u64_field(
-                                    &this.conn_interval_input,
-                                    500,
-                                    15000,
-                                    &ci_lbl,
-                                    &this.state,
+                                this.save_general_u64_fields(
+                                    &[
+                                        (
+                                            &this.conn_interval_input,
+                                            "connectionInterval",
+                                            "connectionInterval",
+                                            500,
+                                            15000,
+                                        ),
+                                        (&this.max_logs_input, "maxLogs", "maxLogs", 100, 5000),
+                                        (
+                                            &this.auto_release_mins_input,
+                                            "autoReleaseWindowMinutes",
+                                            "autoReleaseWindowMinutes",
+                                            1,
+                                            240,
+                                        ),
+                                    ],
+                                    window,
                                     cx,
-                                ) else {
-                                    return;
-                                };
-                                let ml_lbl = cx.t("networksettings", "maxLogs");
-                                let Some(ml) = parse_u64_field(
-                                    &this.max_logs_input,
-                                    100,
-                                    5000,
-                                    &ml_lbl,
-                                    &this.state,
-                                    cx,
-                                ) else {
-                                    return;
-                                };
-                                let arm_lbl = cx.t("networksettings", "autoReleaseWindowMinutes");
-                                let Some(arm) = parse_u64_field(
-                                    &this.auto_release_mins_input,
-                                    1,
-                                    240,
-                                    &arm_lbl,
-                                    &this.state,
-                                    cx,
-                                ) else {
-                                    return;
-                                };
-                                this.conn_interval_input
-                                    .update(cx, |i, cx| i.set_value(ci.to_string(), window, cx));
-                                this.max_logs_input
-                                    .update(cx, |i, cx| i.set_value(ml.to_string(), window, cx));
-                                this.auto_release_mins_input
-                                    .update(cx, |i, cx| i.set_value(arm.to_string(), window, cx));
-                                this.state.update(cx, |s, cx| {
-                                    s.save_settings_with_toast(json!({
-                                        "general": {
-                                            "connectionInterval": ci,
-                                            "maxLogs": ml,
-                                            "autoReleaseWindowMinutes": arm
-                                        }
-                                    }), cx);
-                                });
+                                );
                             }),
                         )),
                     )
@@ -702,23 +651,34 @@ impl SettingsPageView {
             cx.t("networksettings", "subscriptionsDescription"),
             cx,
             |this, cx| {
-                let st1 = this.state.clone();
-                let st2 = this.state.clone();
-                let st3 = this.state.clone();
-
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(setting_row(&p, cx.t("networksettings", "autoUpdateProfiles"), cx.t("networksettings", "autoUpdateProfilesDescription"), toggle_pill(&p, "set-aup", auto_upd_profs, move |cx| {
-                        st1.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "autoUpdateProfiles": !auto_upd_profs } }), cx));
-                    })))
-                    .child(setting_row(&p, cx.t("networksettings", "updateProfilesOnStart"), cx.t("networksettings", "updateProfilesOnStartDescription"), toggle_pill(&p, "set-uos", upd_on_start, move |cx| {
-                        st2.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "updateProfilesOnStart": !upd_on_start } }), cx));
-                    })))
-                    .child(setting_row(&p, cx.t("networksettings", "subscriptionNotifications"), cx.t("networksettings", "subscriptionNotificationsDescription"), toggle_pill(&p, "set-snot", sub_notifs, move |cx| {
-                        st3.update(cx, |s, cx| s.save_settings_patch(json!({ "general": { "subscriptionNotifications": !sub_notifs } }), cx));
-                    })))
+                    .child(this.general_toggle_row(
+                        &p,
+                        "set-aup",
+                        "autoUpdateProfiles",
+                        cx.t("networksettings", "autoUpdateProfiles"),
+                        cx.t("networksettings", "autoUpdateProfilesDescription"),
+                        auto_upd_profs,
+                    ))
+                    .child(this.general_toggle_row(
+                        &p,
+                        "set-uos",
+                        "updateProfilesOnStart",
+                        cx.t("networksettings", "updateProfilesOnStart"),
+                        cx.t("networksettings", "updateProfilesOnStartDescription"),
+                        upd_on_start,
+                    ))
+                    .child(this.general_toggle_row(
+                        &p,
+                        "set-snot",
+                        "subscriptionNotifications",
+                        cx.t("networksettings", "subscriptionNotifications"),
+                        cx.t("networksettings", "subscriptionNotificationsDescription"),
+                        sub_notifs,
+                    ))
                     .child(setting_input_row(
                         &p,
                         cx.t("networksettings", "profileUpdateInterval"),
@@ -739,40 +699,26 @@ impl SettingsPageView {
                             "save-sub-nums",
                             cx.t("common", "save"),
                             cx.listener(|this, _, window, cx| {
-                                let iv_lbl = cx.t("networksettings", "profileUpdateInterval");
-                                let Some(iv) = parse_u64_field(
-                                    &this.prof_upd_interval_input,
-                                    5,
-                                    10080,
-                                    &iv_lbl,
-                                    &this.state,
+                                this.save_general_u64_fields(
+                                    &[
+                                        (
+                                            &this.prof_upd_interval_input,
+                                            "profileUpdateInterval",
+                                            "profileUpdateInterval",
+                                            5,
+                                            10080,
+                                        ),
+                                        (
+                                            &this.prof_stale_hours_input,
+                                            "profileStartupMaxAgeHours",
+                                            "profileStartupMaxAgeHours",
+                                            1,
+                                            720,
+                                        ),
+                                    ],
+                                    window,
                                     cx,
-                                ) else {
-                                    return;
-                                };
-                                let mh_lbl = cx.t("networksettings", "profileStartupMaxAgeHours");
-                                let Some(mh) = parse_u64_field(
-                                    &this.prof_stale_hours_input,
-                                    1,
-                                    720,
-                                    &mh_lbl,
-                                    &this.state,
-                                    cx,
-                                ) else {
-                                    return;
-                                };
-                                this.prof_upd_interval_input
-                                    .update(cx, |i, cx| i.set_value(iv.to_string(), window, cx));
-                                this.prof_stale_hours_input
-                                    .update(cx, |i, cx| i.set_value(mh.to_string(), window, cx));
-                                this.state.update(cx, |s, cx| {
-                                    s.save_settings_with_toast(json!({
-                                        "general": {
-                                            "profileUpdateInterval": iv,
-                                            "profileStartupMaxAgeHours": mh
-                                        }
-                                    }), cx);
-                                });
+                                );
                             }),
                         )),
                     )

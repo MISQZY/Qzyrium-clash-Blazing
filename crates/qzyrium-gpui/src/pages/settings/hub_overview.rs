@@ -1,6 +1,6 @@
 use super::{SettingsPageView, format_core_channel_label};
 use crate::components::form::settings_input;
-use crate::components::toolbar::toolbar_btn;
+use crate::components::toolbar::{outline_btn, toolbar_btn};
 use crate::components::tour::{MascotPose, render_tour_mascot};
 use crate::components::{
     BadgeTone, app_tooltip, badge_pill, card_frame, lucide_icon, spinning_icon, surface_card,
@@ -237,24 +237,9 @@ impl SettingsPageView {
                         )
                     })
                     .child(
-                        div()
-                            .id("overview-check-upd")
+                        outline_btn(&p, "overview-check-upd", 30.0)
                             .mt_auto()
-                            .flex_shrink_0()
-                            .h(px(30.0))
-                            .px(px(10.0))
-                            .rounded(px(7.0))
-                            .bg(p.card.opacity(0.88))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
                             .justify_center()
-                            .gap(px(6.0))
-                            .text_xs()
-                            .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
                             .on_click(move |_, _, cx| {
                                 st_upd_app.update(cx, |s, cx| s.check_for_app_updates(true, cx));
                             })
@@ -357,23 +342,9 @@ impl SettingsPageView {
                         }
                     })
                     .child(
-                        div()
-                            .id("overview-open-core")
+                        outline_btn(&p, "overview-open-core", 30.0)
                             .mt_auto()
-                            .flex_shrink_0()
-                            .h(px(30.0))
-                            .px(px(10.0))
-                            .rounded(px(7.0))
-                            .bg(p.card.opacity(0.88))
-                            .border_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
                             .justify_center()
-                            .text_xs()
-                            .text_color(p.foreground)
-                            .cursor_pointer()
-                            .hover(move |st| st.bg(p.muted))
                             .on_click(move |_, _, cx| {
                                 st_core_nav.update(cx, |s, cx| s.set_tab(NavTab::Mihomo, cx));
                             })

@@ -1,7 +1,7 @@
 use super::super::{SettingsPageView, apply_optimistic_settings_patch, persist_capture_settings};
 use crate::components::form::{
-    accent_chip, setting_input_row, setting_row, settings_input, settings_select,
-    settings_select_disabled, toggle_pill,
+    accent_chip, setting_input_row, setting_row, setting_toggle_row, settings_input,
+    settings_select, settings_select_disabled,
 };
 use crate::components::surface_card;
 use crate::i18n::ActiveI18n;
@@ -72,13 +72,6 @@ impl SettingsPageView {
             .unwrap_or(true);
         let kopts = s.settings["kernel"]["options"].clone();
 
-        let st_lan = self.state.clone();
-        let st_v6 = self.state.clone();
-        let st_imp = self.state.clone();
-        let st_ill = self.state.clone();
-        let st_mrp = self.state.clone();
-        let st_gau = self.state.clone();
-
         // Core Ports, Secret, Log Level, Mirrors
         surface_card(&p, 18.0, 12.0)
             .child(
@@ -141,85 +134,53 @@ impl SettingsPageView {
                     )
                 }),
             ))
-            .child(setting_row(
+            .child(self.kernel_toggle_row(
                 &p,
+                "k-lan",
+                "allowLan",
                 cx.t("networksettings", "allowLANAccess"),
                 cx.t("networksettings", "letOtherDevicesConnectToTheLocalProxy"),
-                toggle_pill(&p, "k-lan", allow_lan, move |cx| {
-                    st_lan.update(cx, |s, cx| {
-                        persist_capture_settings(
-                            s,
-                            json!({ "kernel": { "allowLan": !allow_lan } }),
-                            cx,
-                        )
-                    });
-                }),
+                allow_lan,
             ))
-            .child(setting_row(
+            .child(self.kernel_toggle_row(
                 &p,
+                "k-v6",
+                "ipv6",
                 "IPv6".into(),
                 cx.t("profileconfig", "dnsIpv6"),
-                toggle_pill(&p, "k-v6", ipv6, move |cx| {
-                    st_v6.update(cx, |s, cx| {
-                        persist_capture_settings(s, json!({ "kernel": { "ipv6": !ipv6 } }), cx)
-                    });
-                }),
+                ipv6,
             ))
-            .child(setting_row(
+            .child(self.kernel_toggle_row(
                 &p,
+                "k-imp",
+                "inheritMixedPort",
                 cx.t("networksettings", "inheritProfile") + " (mixed-port)",
-                "".into(),
-                toggle_pill(&p, "k-imp", inherit_mp, move |cx| {
-                    st_imp.update(cx, |s, cx| {
-                        persist_capture_settings(
-                            s,
-                            json!({ "kernel": { "inheritMixedPort": !inherit_mp } }),
-                            cx,
-                        )
-                    });
-                }),
+                String::new(),
+                inherit_mp,
             ))
-            .child(setting_row(
+            .child(self.kernel_toggle_row(
                 &p,
+                "k-ill",
+                "inheritLogLevel",
                 cx.t("networksettings", "inheritProfile") + " (log-level)",
-                "".into(),
-                toggle_pill(&p, "k-ill", inherit_ll, move |cx| {
-                    st_ill.update(cx, |s, cx| {
-                        persist_capture_settings(
-                            s,
-                            json!({ "kernel": { "inheritLogLevel": !inherit_ll } }),
-                            cx,
-                        )
-                    });
-                }),
+                String::new(),
+                inherit_ll,
             ))
-            .child(setting_row(
+            .child(self.kernel_toggle_row(
                 &p,
+                "k-mrp",
+                "mirrorRuleProviders",
                 cx.t("networksettings", "mirrorRuleProviders"),
                 cx.t("networksettings", "mirrorRuleProvidersDescription"),
-                toggle_pill(&p, "k-mrp", mirror_rp, move |cx| {
-                    st_mrp.update(cx, |s, cx| {
-                        persist_capture_settings(
-                            s,
-                            json!({ "kernel": { "mirrorRuleProviders": !mirror_rp } }),
-                            cx,
-                        )
-                    });
-                }),
+                mirror_rp,
             ))
-            .child(setting_row(
+            .child(self.kernel_toggle_row(
                 &p,
+                "k-gau",
+                "geoAutoUpdate",
                 cx.t("networksettings", "geoAutoUpdate"),
                 cx.t("networksettings", "geoAutoUpdateDescription"),
-                toggle_pill(&p, "k-gau", geo_auto_upd, move |cx| {
-                    st_gau.update(cx, |s, cx| {
-                        persist_capture_settings(
-                            s,
-                            json!({ "kernel": { "geoAutoUpdate": !geo_auto_upd } }),
-                            cx,
-                        )
-                    });
-                }),
+                geo_auto_upd,
             ))
             .child(setting_input_row(
                 &p,
@@ -287,8 +248,6 @@ impl SettingsPageView {
             .as_str()
             .unwrap_or("strict")
             .to_string();
-        let st_ud = self.state.clone();
-        let st_tc = self.state.clone();
         let st_fp = self.state.clone();
 
         self.render_advanced_box(
@@ -296,22 +255,25 @@ impl SettingsPageView {
             cx.t("networksettings", "advancedCore"),
             cx,
             |box_body| {
+                let kopt_toggle =
+                    |id: &'static str, title: String, key: &'static str, on: bool| {
+                        let st = self.state.clone();
+                        setting_toggle_row(&p, id, title, String::new(), on, move |cx| {
+                            st.update(cx, |s, cx| toggle_kernel_option(s, key, cx));
+                        })
+                    };
                 box_body
-                    .child(setting_row(
-                        &p,
+                    .child(kopt_toggle(
+                        "kopt-ud",
                         cx.t("networksettings", "coreUnifiedDelay"),
-                        String::new(),
-                        toggle_pill(&p, "kopt-ud", k_unified_delay, move |cx| {
-                            st_ud.update(cx, |s, cx| toggle_kernel_option(s, "unified-delay", cx));
-                        }),
+                        "unified-delay",
+                        k_unified_delay,
                     ))
-                    .child(setting_row(
-                        &p,
+                    .child(kopt_toggle(
+                        "kopt-tc",
                         cx.t("networksettings", "coreTcpConcurrent"),
-                        String::new(),
-                        toggle_pill(&p, "kopt-tc", k_tcp_conc, move |cx| {
-                            st_tc.update(cx, |s, cx| toggle_kernel_option(s, "tcp-concurrent", cx));
-                        }),
+                        "tcp-concurrent",
+                        k_tcp_conc,
                     ))
                     .child(setting_row(
                         &p,

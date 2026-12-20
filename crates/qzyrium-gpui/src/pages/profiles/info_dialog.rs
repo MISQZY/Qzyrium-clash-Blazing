@@ -3,10 +3,9 @@ use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
     dialog_footer, dialog_header, dialog_title_block,
 };
-use crate::components::form::{accent_chip, disclosure_toggle, field_block};
+use crate::components::form::{accent_chip, disclosure_toggle, field_block, parse_u64_field};
 use crate::components::modal_backdrop;
 use crate::i18n::ActiveI18n;
-use crate::state::ToastKind;
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window, div,
@@ -46,22 +45,20 @@ impl ProfilesPageView {
             if !u.is_empty() {
                 updated.url = Some(u);
             }
-            let iv_raw = self.info_interval_input.read(cx).value().trim().to_string();
-            let Ok(iv_parsed) = iv_raw.parse::<u32>() else {
-                let field_lbl = cx.t("profiles", "updateIntervalMinutes");
-                let msg = cx.t_args(
-                    "networksettings",
-                    "invalidNumericOption",
-                    &[("field", &field_lbl)],
-                );
-                self.state
-                    .update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
+            let field_lbl = cx.t("profiles", "updateIntervalMinutes");
+            let Some(clamped) = parse_u64_field(
+                &self.info_interval_input,
+                15,
+                43200,
+                &field_lbl,
+                &self.state,
+                cx,
+            ) else {
                 return;
             };
-            let clamped = iv_parsed.clamp(15, 43200);
             self.info_interval_input
                 .update(cx, |inp, cx| inp.set_value(clamped.to_string(), window, cx));
-            updated.update_interval = Some(clamped);
+            updated.update_interval = Some(clamped as u32);
         }
         let ua = self.info_ua_input.read(cx).value().trim().to_string();
         updated.custom_ua = if ua.is_empty() { None } else { Some(ua) };

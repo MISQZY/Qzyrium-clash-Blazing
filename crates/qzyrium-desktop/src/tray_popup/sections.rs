@@ -1,9 +1,7 @@
 use super::TrayPopupView;
 use gpui::prelude::*;
 use gpui::{div, px, Context, SharedString};
-use gpui_component::button::Button;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_component::{Disableable, Sizable};
+use qzyrium_gpui::components::form::{emoji_select, SelectConfig};
 use qzyrium_gpui::components::power_button::{neumorphic_power_button, PowerButtonVisual};
 use qzyrium_gpui::components::{lucide_icon, reduced_motion};
 use qzyrium_gpui::i18n::ActiveI18n;
@@ -188,16 +186,19 @@ impl TrayPopupView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let st_sel = self.state.clone();
-        let trigger_label = primary_group
-            .as_ref()
-            .map(|(_, now, _)| {
-                if now.is_empty() {
+        let emoji_paths = self.state.read(cx).emoji_paths.clone();
+        let disabled = busy || primary_group.is_none();
+        let (group_name, trigger_label, items) = match primary_group {
+            Some((gname, now, all)) => {
+                let lbl = if now.is_empty() {
                     cx.t("dashboard", "proxyGroup")
                 } else {
-                    now.clone()
-                }
-            })
-            .unwrap_or_else(|| cx.t("dashboard", "noProxies"));
+                    now
+                };
+                (Some(gname), lbl, all)
+            }
+            None => (None, cx.t("dashboard", "noProxies"), Vec::new()),
+        };
 
         div()
             .flex()
@@ -212,37 +213,24 @@ impl TrayPopupView {
                     .whitespace_nowrap()
                     .child(group_label_el),
             )
-            .child(
-                Button::new("tp-proxy-select")
-                    .xsmall()
-                    .w_full()
-                    .h(px(28.0))
-                    .px(px(8.0))
-                    .outline()
-                    .dropdown_caret(true)
-                    .disabled(busy || primary_group.is_none())
-                    .label(trigger_label)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        menu = menu.min_w(px(284.0)).max_h(px(180.0));
-                        if let Some((ref gname, ref now, ref all)) = primary_group {
-                            for node in all {
-                                let g = gname.clone();
-                                let n = node.clone();
-                                let st = st_sel.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(n.clone())
-                                        .checked(node == now)
-                                        .on_click(move |_, _, cx| {
-                                            st.update(cx, |s, cx| {
-                                                s.select_proxy(g.clone(), n.clone(), cx);
-                                            });
-                                        }),
-                                );
-                            }
-                        }
-                        menu
-                    }),
-            )
+            .child(emoji_select(
+                "tp-proxy-select",
+                trigger_label,
+                items,
+                emoji_paths,
+                SelectConfig {
+                    height: px(28.0),
+                    menu_min_w: px(284.0),
+                    menu_max_h: px(180.0),
+                    disabled,
+                    ..Default::default()
+                },
+                move |_, node, cx| {
+                    if let Some(g) = group_name.clone() {
+                        st_sel.update(cx, |s, cx| s.select_proxy(g, node, cx));
+                    }
+                },
+            ))
     }
 
     pub(super) fn render_footer(

@@ -176,9 +176,12 @@ impl ProfilesPageView {
                                 selected_target_menu,
                                 targets_menu,
                                 emoji_menu,
-                                None,
-                                px(32.0),
-                                px(220.0),
+                                SelectConfig {
+                                    height: px(32.0),
+                                    menu_min_w: px(220.0),
+                                    menu_max_h: px(260.0),
+                                    ..Default::default()
+                                },
                                 move |i, _, cx| {
                                     view_target.update(cx, |this, cx| {
                                         this.rule_target_idx = i;

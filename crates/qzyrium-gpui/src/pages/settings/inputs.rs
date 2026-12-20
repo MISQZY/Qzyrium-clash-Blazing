@@ -1,14 +1,24 @@
 use super::{SHORTCUT_ACTIONS, SettingsPageView};
 use crate::components::diff_viewer::{DiffCache, YamlLinesCache};
-use crate::components::form::{join_json_string_list, parse_string_list};
+use crate::components::form::{join_json_string_list, parse_string_list, parse_u64_field};
 use crate::i18n::ActiveI18n;
-use crate::state::{AppState, ToastKind, normalized_core_channel};
+use crate::state::{AppState, normalized_core_channel};
 use gpui::{App, AppContext, Context, Entity, ScrollHandle, Subscription, Window};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::slider::{SliderEvent, SliderState};
 use qzyrium_core::background::MAX_BACKGROUND_BLUR;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+
+/// Field descriptor for `SettingsPageView::save_general_u64_fields`:
+/// `(input, json_key_under_general, networksettings_label_key, min, max)`.
+pub(super) type GeneralU64Field<'a> = (
+    &'a Entity<InputState>,
+    &'static str,
+    &'static str,
+    u64,
+    u64,
+);
 
 impl SettingsPageView {
     pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -477,6 +487,32 @@ impl SettingsPageView {
         self.backup_password_input
             .update(cx, |i, cx| i.set_placeholder(backup_pw_ph, window, cx));
     }
+
+    pub(super) fn save_general_u64_fields(
+        &self,
+        fields: &[GeneralU64Field<'_>],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut parsed = Vec::with_capacity(fields.len());
+        for &(input, json_key, label_key, min, max) in fields {
+            let label = cx.t("networksettings", label_key);
+            let Some(val) = parse_u64_field(input, min, max, &label, &self.state, cx) else {
+                return;
+            };
+            parsed.push((input, json_key, val));
+        }
+        let mut gen_patch = serde_json::Map::with_capacity(parsed.len());
+        for (input, json_key, val) in parsed {
+            input.update(cx, |i, cx| i.set_value(val.to_string(), window, cx));
+            gen_patch.insert(json_key.into(), json!(val));
+        }
+        if !gen_patch.is_empty() {
+            self.state.update(cx, |s, cx| {
+                s.save_settings_with_toast(json!({ "general": Value::Object(gen_patch) }), cx);
+            });
+        }
+    }
 }
 
 fn set_input_str(
@@ -509,25 +545,4 @@ fn set_input_opt_u64(
 ) {
     let text = val.as_u64().map(|v| v.to_string()).unwrap_or_default();
     input.update(cx, |i, cx| i.set_value(text, window, cx));
-}
-
-pub(super) fn parse_u64_field(
-    input: &Entity<InputState>,
-    min: u64,
-    max: u64,
-    field_label: &str,
-    state: &Entity<AppState>,
-    cx: &mut App,
-) -> Option<u64> {
-    let raw = input.read(cx).value().trim().to_string();
-    let Ok(parsed) = raw.parse::<u64>() else {
-        let msg = cx.t_args(
-            "networksettings",
-            "invalidNumericOption",
-            &[("field", field_label)],
-        );
-        state.update(cx, |s, cx| s.push_toast(msg, ToastKind::Error, cx));
-        return None;
-    };
-    Some(parsed.clamp(min, max))
 }

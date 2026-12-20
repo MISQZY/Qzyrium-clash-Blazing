@@ -1,5 +1,5 @@
-use super::SettingsPageView;
-use crate::components::form::warning_callout;
+use super::{SettingsPageView, persist_capture_settings};
+use crate::components::form::{setting_toggle_row, warning_callout};
 use crate::components::toolbar::toolbar_btn;
 use crate::components::{card_frame, lucide_icon, page_heading, page_spacing};
 use crate::i18n::ActiveI18n;
@@ -12,8 +12,45 @@ use gpui::{
 };
 use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
+use serde_json::json;
 
 impl SettingsPageView {
+    pub(super) fn general_toggle_row(
+        &self,
+        p: &QzyriumPalette,
+        id: &'static str,
+        field: &'static str,
+        title: String,
+        desc: String,
+        on: bool,
+    ) -> impl IntoElement {
+        let state = self.state.clone();
+        setting_toggle_row(p, id, title, desc, on, move |cx| {
+            state.update(cx, |s, cx| {
+                s.save_settings_patch(json!({ "general": { field: !on } }), cx);
+            });
+        })
+    }
+
+    pub(super) fn kernel_toggle_row(
+        &self,
+        p: &QzyriumPalette,
+        id: &'static str,
+        field: &'static str,
+        title: String,
+        desc: String,
+        on: bool,
+    ) -> impl IntoElement {
+        let state = self.state.clone();
+        setting_toggle_row(p, id, title, desc, on, move |cx| {
+            let patch = match field.strip_prefix("tun.") {
+                Some(tun_field) => json!({ "kernel": { "tun": { tun_field: !on } } }),
+                None => json!({ "kernel": { field: !on } }),
+            };
+            state.update(cx, |s, cx| persist_capture_settings(s, patch, cx));
+        })
+    }
+
     pub(super) fn render_group_card<E: IntoElement>(
         &mut self,
         key: &'static str,

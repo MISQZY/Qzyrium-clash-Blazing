@@ -5,6 +5,7 @@ use super::{
     SettingsPageView, apply_optimistic_settings_patch, subpage_footer_bar,
     subpage_header_with_reset, subpage_shell,
 };
+use crate::components::form::parse_optional_u64_field;
 use crate::components::page_spacing;
 use crate::i18n::ActiveI18n;
 use crate::state::{CoreState, NavTab, ToastKind, normalized_core_channel};
@@ -160,47 +161,26 @@ impl SettingsPageView {
             });
             return;
         }
-        let set_opt_u64 =
-            |map: &mut serde_json::Map<String, Value>,
-             k: &'static str,
-             raw: String|
-             -> Result<(), &'static str> {
-                if raw.is_empty() {
-                    map.remove(k);
-                    Ok(())
-                } else if let Ok(n) = raw.parse::<u64>() {
-                    map.insert(k.into(), json!(n));
-                    Ok(())
-                } else {
-                    Err(k)
-                }
-            };
-        if let Err(field) = set_opt_u64(
-            &mut opts,
-            "keep-alive-idle",
-            self.core_ka_idle_input.read(cx).value().trim().to_string(),
-        )
-        .and_then(|_| {
-            set_opt_u64(
-                &mut opts,
+        for (key, label_key, input) in [
+            ("keep-alive-idle", "coreKeepAliveIdle", &self.core_ka_idle_input),
+            (
                 "keep-alive-interval",
-                self.core_ka_interval_input.read(cx).value().trim().to_string(),
-            )
-        }) {
-            self.state.update(cx, |s, cx| {
-                let label = match field {
-                    "keep-alive-idle" => cx.t("networksettings", "coreKeepAliveIdle"),
-                    "keep-alive-interval" => cx.t("networksettings", "coreKeepAliveInterval"),
-                    other => other.to_string(),
-                };
-                let msg = cx.t_args(
-                    "networksettings",
-                    "invalidNumericOption",
-                    &[("field", &label)],
-                );
-                s.push_toast(msg, ToastKind::Error, cx);
-            });
-            return;
+                "coreKeepAliveInterval",
+                &self.core_ka_interval_input,
+            ),
+        ] {
+            let label = cx.t("networksettings", label_key);
+            let Some(val) = parse_optional_u64_field(input, &label, &self.state, cx) else {
+                return;
+            };
+            match val {
+                Some(n) => {
+                    opts.insert(key.into(), json!(n));
+                }
+                None => {
+                    opts.remove(key);
+                }
+            }
         }
         set_opt_str(
             &mut opts,

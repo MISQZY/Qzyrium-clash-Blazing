@@ -150,23 +150,12 @@ impl DesktopBridgeHooks {
                 .validate_config(&self.run_dir, &self.config_path)
                 .await?;
         } else {
-            tokio::fs::create_dir_all(&self.run_dir).await?;
-            let run_dir = self.run_dir.clone();
-            let temp_cfg =
-                tokio::task::spawn_blocking(move || -> Result<tempfile::NamedTempFile> {
-                    use std::io::Write;
-                    let mut f = tempfile::Builder::new()
-                        .prefix(".validate-bin-")
-                        .suffix(".yaml")
-                        .tempfile_in(&run_dir)?;
-                    f.write_all(b"mixed-port: 0\nproxies: []\nrules:\n  - MATCH,DIRECT\n")?;
-                    f.flush()?;
-                    Ok(f)
-                })
-                .await??;
-            candidate
-                .validate_config(&self.run_dir, temp_cfg.path())
-                .await?;
+            self.validate_rendered_temp_with(
+                candidate,
+                ".validate-bin-",
+                "mixed-port: 0\nproxies: []\nrules:\n  - MATCH,DIRECT\n".to_string(),
+            )
+            .await?;
         }
         Ok(version)
     }

@@ -25,7 +25,6 @@ use banners::{
     subpage_shell,
 };
 pub(super) use banners::subpage_header;
-use inputs::parse_u64_field;
 
 use crate::components::diff_viewer::{DiffCache, YamlLinesCache};
 use crate::i18n::ActiveI18n;

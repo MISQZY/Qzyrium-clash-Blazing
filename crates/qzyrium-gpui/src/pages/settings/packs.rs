@@ -1,4 +1,5 @@
 use super::SettingsPageView;
+use crate::components::toolbar::outline_btn;
 use crate::components::{BadgeTone, badge_pill, lucide_icon, maybe_scroll_box};
 use crate::i18n::ActiveI18n;
 use crate::theme::{ActiveQzyriumPalette, QzyriumPalette};
@@ -107,20 +108,9 @@ impl SettingsPageView {
                 "uploadLocalization"
             };
             actions = actions.child(
-                div()
-                    .id(SharedString::from(format!("{key}-{label}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(28.))
-                    .px(px(10.))
+                outline_btn(&p, SharedString::from(format!("{key}-{label}")), 28.0)
                     .rounded(px(6.))
                     .bg(p.card)
-                    .border_1()
-                    .border_color(p.border)
-                    .text_color(p.foreground)
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(p.muted))
                     .on_click(move |_, _, cx| {
                         state.update(cx, |s, cx| match (themes, upload) {
                             (true, true) => s.import_custom_theme(appearance, cx),
