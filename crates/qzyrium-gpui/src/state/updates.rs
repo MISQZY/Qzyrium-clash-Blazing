@@ -35,7 +35,7 @@ fn is_inside_temp_dir(path: &std::path::Path) -> bool {
         .contains("\\temp\\")
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn is_dir_writable(dir: &std::path::Path) -> bool {
     let probe = dir.join(format!(".qzyrium-write-probe-{}.tmp", std::process::id()));
     match std::fs::OpenOptions::new()
@@ -51,7 +51,7 @@ fn is_dir_writable(dir: &std::path::Path) -> bool {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn paths_refer_to_same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(ca), Ok(cb)) => ca == cb,
@@ -59,6 +59,35 @@ fn paths_refer_to_same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
             .to_string_lossy()
             .eq_ignore_ascii_case(&b.to_string_lossy()),
     }
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_linux_appimage_target() -> Option<PathBuf> {
+    let candidate = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())?;
+    let path_str = candidate.to_string_lossy().to_ascii_lowercase();
+    if !path_str.ends_with(".appimage") || !candidate.is_file() {
+        return None;
+    }
+    let parent = candidate.parent()?;
+    if !is_dir_writable(parent) {
+        return None;
+    }
+    Some(candidate)
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_self_replacing_appimage(path: &std::path::Path) -> bool {
+    let name_lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !name_lower.ends_with(".appimage") {
+        return false;
+    }
+    resolve_linux_appimage_target().is_some_and(|target| !paths_refer_to_same_file(&target, path))
 }
 
 #[cfg(windows)]
@@ -171,7 +200,37 @@ async fn launch_downloaded_installer(path: PathBuf, relaunch_silent: bool) -> Re
             open::that(&path)?;
             Ok(false)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            let name_lower = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if name_lower.ends_with(".appimage") {
+                if let Some(target_appimage) = resolve_linux_appimage_target() {
+                    if !paths_refer_to_same_file(&target_appimage, &path) {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(
+                            &path,
+                            std::fs::Permissions::from_mode(0o755),
+                        );
+                        let mut cmd = std::process::Command::new(&path);
+                        cmd.arg("--apply-appimage-update")
+                            .arg(&target_appimage)
+                            .arg(std::process::id().to_string());
+                        if relaunch_silent {
+                            cmd.arg("--silent");
+                        }
+                        cmd.spawn()?;
+                        return Ok(true);
+                    }
+                }
+            }
+            open::that(&path)?;
+            Ok(false)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = relaunch_silent;
             open::that(&path)?;
@@ -697,11 +756,15 @@ impl AppState {
                     .await?
                 };
 
-                // On Windows setup/portable upgrades, stop Mihomo/proxy/watchdog BEFORE spawning
-                // the updater so the executable and sidecar files unlock cleanly without conflicts.
-                #[cfg(windows)]
+                // On Windows setup/portable upgrades and Linux AppImage self-updates, stop
+                // Mihomo/proxy/watchdog BEFORE spawning the updater so files unlock cleanly.
+                #[cfg(any(windows, target_os = "linux"))]
                 {
-                    let prepared_exit = if is_windows_self_replacing_installer(&path) {
+                    #[cfg(windows)]
+                    let self_replacing = is_windows_self_replacing_installer(&path);
+                    #[cfg(target_os = "linux")]
+                    let self_replacing = is_linux_self_replacing_appimage(&path);
+                    let prepared_exit = if self_replacing {
                         let _ = services.hooks.prepare_app_update_exit().await;
                         true
                     } else {
@@ -714,7 +777,7 @@ impl AppState {
                     }
                     launch_res
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux")))]
                 {
                     launch_downloaded_installer(path, relaunch_silent).await
                 }

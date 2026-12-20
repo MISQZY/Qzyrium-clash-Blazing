@@ -98,6 +98,18 @@ fn main() {
         }
         return;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(upd) =
+        qzyrium_desktop::portable_update::parse_apply_appimage_update_args(std::env::args_os())
+    {
+        if let Err(e) =
+            qzyrium_desktop::portable_update::run_appimage_update(upd, &get_app_data_dir())
+        {
+            eprintln!("AppImage self-update failed: {e:?}");
+            std::process::exit(1);
+        }
+        return;
+    }
     logging::init_tracing();
     logging::install_panic_hook();
     if let Err(e) = run_app() {
@@ -175,6 +187,14 @@ fn run_app() -> Result<()> {
         if let Some(ref p) = portable_exe {
             skip_paths.push(p.clone());
         }
+        #[cfg(target_os = "linux")]
+        let appimage_path = std::env::var_os("APPIMAGE")
+            .map(std::path::PathBuf::from)
+            .filter(|p| !p.as_os_str().is_empty());
+        #[cfg(target_os = "linux")]
+        if let Some(ref p) = appimage_path {
+            skip_paths.push(p.clone());
+        }
         tokio_handle.spawn(async move {
             tokio::time::sleep(Duration::from_secs(4)).await;
             let _ = tokio::task::spawn_blocking(move || {
@@ -184,6 +204,10 @@ fn run_app() -> Result<()> {
                     startup_time,
                 );
                 if let Some(ref p) = portable_exe {
+                    qzyrium_desktop::portable_update::cleanup_portable_update_artifacts(p);
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(ref p) = appimage_path {
                     qzyrium_desktop::portable_update::cleanup_portable_update_artifacts(p);
                 }
             })

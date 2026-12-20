@@ -12,6 +12,51 @@ pub struct PortableUpdateArgs {
     pub relaunch_silent: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppImageUpdateArgs {
+    pub target_appimage: PathBuf,
+    pub parent_pid: u32,
+    pub relaunch_silent: bool,
+}
+
+/// Parse `--apply-appimage-update <target_appimage> <parent_pid>` anywhere in the command line.
+/// Rejects `parent_pid == 0`.
+pub fn parse_apply_appimage_update_args<I>(args: I) -> Option<AppImageUpdateArgs>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let list: Vec<OsString> = args.into_iter().collect();
+    let mut target_appimage: Option<PathBuf> = None;
+    let mut parent_pid: Option<u32> = None;
+    let mut relaunch_silent = false;
+
+    let mut i = 0;
+    while i < list.len() {
+        let arg = list[i].to_string_lossy();
+        match arg.as_ref() {
+            "--apply-appimage-update" => {
+                if let (Some(t), Some(p)) = (list.get(i + 1), list.get(i + 2)) {
+                    target_appimage = Some(PathBuf::from(t));
+                    parent_pid = p.to_string_lossy().parse::<u32>().ok().filter(|&id| id > 0);
+                    i += 3;
+                    continue;
+                }
+            }
+            "--silent" | "-s" => {
+                relaunch_silent = true;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    Some(AppImageUpdateArgs {
+        target_appimage: target_appimage?,
+        parent_pid: parent_pid?,
+        relaunch_silent,
+    })
+}
+
 /// Parse `--apply-portable-update <target_exe> <parent_pid>` anywhere in the command line
 /// (works both when wrapped by the NSIS portable launcher `--portable --portable-exe <src> ...`
 /// and when invoked directly on a standalone binary). Rejects `parent_pid == 0`.
@@ -73,42 +118,47 @@ fn remove_file_with_retry(path: &Path) {
     }
 }
 
-/// Atomically copy `source_exe` over an EXISTING `target_exe` with a `.old` rollback backup
-/// and retries for transient Windows file locks while the previous process exits.
-pub fn replace_executable_atomically(source_exe: &Path, target_exe: &Path) -> Result<()> {
-    if !source_exe.is_file() {
-        bail!("Update source executable not found: {}", source_exe.display());
+fn replace_binary_with_extension_atomically(
+    source_bin: &Path,
+    target_bin: &Path,
+    required_ext: &str,
+) -> Result<()> {
+    if !source_bin.is_file() {
+        bail!("Update source executable not found: {}", source_bin.display());
     }
-    let src_name = source_exe
+    let src_name = source_bin
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow::anyhow!("Invalid source executable filename"))?;
-    if !src_name.to_ascii_lowercase().ends_with(".exe") {
+    if !src_name.to_ascii_lowercase().ends_with(required_ext) {
         bail!(
-            "Refusing to apply non-.exe update source: {}",
-            source_exe.display()
+            "Refusing to apply non-{required_ext} update source: {}",
+            source_bin.display()
         );
     }
-    if !target_exe.is_file() {
+    if !target_bin.is_file() {
         bail!(
             "Refusing to create new executable; target does not exist: {}",
-            target_exe.display()
+            target_bin.display()
         );
     }
-    let parent = target_exe
+    let parent = target_bin
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| anyhow::anyhow!("Invalid target executable path"))?;
-    let file_name = target_exe
+    let file_name = target_bin
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| anyhow::anyhow!("Invalid target executable filename"))?;
-    if !file_name.to_ascii_lowercase().ends_with(".exe") {
-        bail!("Refusing to overwrite non-.exe target: {}", target_exe.display());
+    if !file_name.to_ascii_lowercase().ends_with(required_ext) {
+        bail!(
+            "Refusing to overwrite non-{required_ext} target: {}",
+            target_bin.display()
+        );
     }
     if let (Ok(src_c), Ok(dst_c)) = (
-        std::fs::canonicalize(source_exe),
-        std::fs::canonicalize(target_exe),
+        std::fs::canonicalize(source_bin),
+        std::fs::canonicalize(target_bin),
     ) {
         if src_c == dst_c {
             return Ok(());
@@ -119,37 +169,54 @@ pub fn replace_executable_atomically(source_exe: &Path, target_exe: &Path) -> Re
     let bak_path = parent.join(format!(".{file_name}.update.old"));
 
     let _ = std::fs::remove_file(&tmp_path);
-    std::fs::copy(source_exe, &tmp_path).with_context(|| {
+    std::fs::copy(source_bin, &tmp_path).with_context(|| {
         format!(
             "Failed to stage updated executable to {}",
             tmp_path.display()
         )
     })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755));
+    }
 
     let _ = std::fs::remove_file(&bak_path);
-    if let Err(e) = rename_with_retry(target_exe, &bak_path) {
+    if let Err(e) = rename_with_retry(target_bin, &bak_path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(e).with_context(|| {
             format!(
                 "Failed to move running target {} aside for update",
-                target_exe.display()
+                target_bin.display()
             )
         });
     }
 
-    if let Err(e) = rename_with_retry(&tmp_path, target_exe) {
+    if let Err(e) = rename_with_retry(&tmp_path, target_bin) {
         let _ = std::fs::remove_file(&tmp_path);
-        let _ = rename_with_retry(&bak_path, target_exe);
+        let _ = rename_with_retry(&bak_path, target_bin);
         return Err(e).with_context(|| {
             format!(
                 "Failed to promote updated executable to {}",
-                target_exe.display()
+                target_bin.display()
             )
         });
     }
 
     remove_file_with_retry(&bak_path);
     Ok(())
+}
+
+/// Atomically copy `source_exe` over an EXISTING `target_exe` with a `.old` rollback backup
+/// and retries for transient Windows file locks while the previous process exits.
+pub fn replace_executable_atomically(source_exe: &Path, target_exe: &Path) -> Result<()> {
+    replace_binary_with_extension_atomically(source_exe, target_exe, ".exe")
+}
+
+/// Atomically copy `source_appimage` over an EXISTING `target_appimage` with a `.old` rollback
+/// backup and `0o755` executable permissions on Unix.
+pub fn replace_appimage_atomically(source_appimage: &Path, target_appimage: &Path) -> Result<()> {
+    replace_binary_with_extension_atomically(source_appimage, target_appimage, ".appimage")
 }
 
 #[cfg(windows)]
@@ -170,7 +237,26 @@ fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(target_os = "linux")]
+fn wait_for_pid_exit_unix(pid: u32, timeout: Duration) {
+    if pid == 0 {
+        return;
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        // `kill(pid, 0)` returns 0 if the process exists (or -1 with EPERM if owned by another user).
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ESRCH) {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
 fn is_within_updates_dir(candidate: &Path, data_dir: &Path) -> bool {
     let Ok(updates_dir) = std::fs::canonicalize(data_dir.join("updates")) else {
         return false;
@@ -179,6 +265,51 @@ fn is_within_updates_dir(candidate: &Path, data_dir: &Path) -> bool {
         return false;
     };
     canon.starts_with(&updates_dir) && canon.is_file()
+}
+
+/// Complete a silent Linux AppImage self-update: verify the running AppImage resides inside
+/// `<data_dir>/updates/`, wait for the previous instance to exit, atomically replace the
+/// existing target `.AppImage`, and relaunch it with `--update-relaunch`.
+#[cfg(target_os = "linux")]
+pub fn run_appimage_update(args: AppImageUpdateArgs, data_dir: &Path) -> Result<()> {
+    let source_appimage = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("APPIMAGE environment variable is not set"))?;
+    if !is_within_updates_dir(&source_appimage, data_dir) {
+        bail!(
+            "Refusing AppImage self-update from untrusted source outside updates directory: {}",
+            source_appimage.display()
+        );
+    }
+
+    wait_for_pid_exit_unix(args.parent_pid, Duration::from_secs(30));
+    std::thread::sleep(Duration::from_millis(200));
+
+    if let Err(e) = replace_appimage_atomically(&source_appimage, &args.target_appimage) {
+        if args.target_appimage.is_file() {
+            let mut fallback = std::process::Command::new(&args.target_appimage);
+            fallback.arg("--update-relaunch");
+            if args.relaunch_silent {
+                fallback.arg("--silent");
+            }
+            let _ = fallback.spawn();
+        }
+        return Err(e);
+    }
+
+    let mut cmd = std::process::Command::new(&args.target_appimage);
+    cmd.arg("--update-relaunch");
+    if args.relaunch_silent {
+        cmd.arg("--silent");
+    }
+    cmd.spawn().with_context(|| {
+        format!(
+            "Updated AppImage but failed to relaunch {}",
+            args.target_appimage.display()
+        )
+    })?;
+    Ok(())
 }
 
 /// Complete a silent portable self-update: validate the update source lives inside
@@ -468,5 +599,51 @@ mod tests {
         assert!(exe.exists());
         assert!(!old_bak.exists());
         assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn parses_apply_appimage_update_args_and_replaces_appimage_atomically() {
+        let parsed = parse_apply_appimage_update_args(
+            [
+                "qzyrium-vpn",
+                "--apply-appimage-update",
+                "/home/u/Applications/Qzyrium.AppImage",
+                "9123",
+                "--silent",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.target_appimage,
+            PathBuf::from("/home/u/Applications/Qzyrium.AppImage")
+        );
+        assert_eq!(parsed.parent_pid, 9123);
+        assert!(parsed.relaunch_silent);
+        assert!(parse_apply_appimage_update_args(
+            [
+                "qzyrium-vpn",
+                "--apply-appimage-update",
+                "/tmp/a.AppImage",
+                "0"
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("new.AppImage");
+        let dst = dir.path().join("Qzyrium.AppImage");
+        let bad_dst = dir.path().join("notes.txt");
+        std::fs::write(&src, b"new-appimage").unwrap();
+        std::fs::write(&dst, b"old-appimage").unwrap();
+        std::fs::write(&bad_dst, b"keep").unwrap();
+
+        assert!(replace_appimage_atomically(&src, &bad_dst).is_err());
+        replace_appimage_atomically(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new-appimage");
+        assert!(!dir.path().join(".Qzyrium.AppImage.update.old").exists());
     }
 }
