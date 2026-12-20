@@ -9,7 +9,8 @@ use crate::components::toolbar::{
     search_toolbar, segmented_tabs, toolbar_btn, toolbar_checkbox_pill,
 };
 use crate::components::{
-    app_tooltip, card_frame, empty_state, lucide_icon, page_heading, tour_target_probe,
+    app_tooltip, card_frame, copy_with_toast, empty_state, lucide_icon, page_heading,
+    tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{ConnectionSortMode, QuickRuleTarget};
@@ -366,15 +367,69 @@ impl ConnectionsPageView {
                             )
                             .when(!path_str.is_empty(), |col| {
                                 let path_tip = path_str.clone();
+                                let path_copy = path_str.clone();
+                                let st_copy_path = self.state.clone();
+                                let p_hover = p.clone();
                                 col.child(
                                     div()
-                                        .id("hero-proc-path")
-                                        .truncate()
-                                        .text_size(px(10.5))
-                                        .font_family(crate::theme::mono_font(cx))
-                                        .text_color(p.muted_foreground)
-                                        .tooltip(app_tooltip(path_tip))
-                                        .child(path_str),
+                                        .flex()
+                                        .min_w(px(0.0))
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .id("hero-proc-path")
+                                                .max_w_full()
+                                                .min_w(px(0.0))
+                                                .px(px(7.0))
+                                                .py(px(2.0))
+                                                .rounded(px(6.0))
+                                                .bg(crate::theme::mix_hsla(
+                                                    p.muted,
+                                                    0.55,
+                                                    p.background,
+                                                ))
+                                                .border_1()
+                                                .border_color(p.border.opacity(0.75))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .cursor_pointer()
+                                                .hover(move |st| {
+                                                    st.bg(crate::theme::mix_hsla(
+                                                        p_hover.muted,
+                                                        0.72,
+                                                        p_hover.background,
+                                                    ))
+                                                    .border_color(p_hover.primary.opacity(0.45))
+                                                })
+                                                .tooltip(app_tooltip(path_tip))
+                                                .on_click(move |_, _, cx| {
+                                                    copy_with_toast(
+                                                        &st_copy_path,
+                                                        path_copy.clone(),
+                                                        cx.t("connections", "copied"),
+                                                        cx,
+                                                    );
+                                                })
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w(px(0.0))
+                                                        .overflow_hidden()
+                                                        .whitespace_nowrap()
+                                                        .text_size(px(11.0))
+                                                        .font_family(
+                                                            crate::theme::default_mono_font_family(),
+                                                        )
+                                                        .text_color(p.muted_foreground)
+                                                        .child(path_str),
+                                                )
+                                                .child(lucide_icon(
+                                                    "copy",
+                                                    px(11.0),
+                                                    p.muted_foreground.opacity(0.75),
+                                                )),
+                                        ),
                                 )
                             }),
                     ),
