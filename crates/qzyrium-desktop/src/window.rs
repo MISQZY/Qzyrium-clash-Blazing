@@ -178,7 +178,7 @@ pub(crate) fn open_main_window(
 
     let bounds = Bounds::centered(None, size(px(1040.0), px(720.0)), cx);
     let options = WindowOptions {
-        app_id: Some("com.misqzy.qzyrium.clash.blaze".into()),
+        app_id: Some(qzyrium_desktop::APP_ID.into()),
         show: true,
         focus: true,
         window_bounds: Some(WindowBounds::Windowed(bounds)),

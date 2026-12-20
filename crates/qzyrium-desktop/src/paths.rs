@@ -17,7 +17,7 @@ pub(crate) fn get_app_data_dir() -> PathBuf {
         return home
             .join("Library")
             .join("Application Support")
-            .join("qzyrium-clash-blazing");
+            .join(qzyrium_desktop::DATA_DIR_SLUG);
     }
     #[cfg(target_os = "linux")]
     if let Some(base) = std::env::var_os("XDG_DATA_HOME")
@@ -25,7 +25,7 @@ pub(crate) fn get_app_data_dir() -> PathBuf {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
     {
-        return base.join("qzyrium-clash-blazing");
+        return base.join(qzyrium_desktop::DATA_DIR_SLUG);
     }
     #[cfg(windows)]
     if let Ok(roaming) = std::env::var("APPDATA") {

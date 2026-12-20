@@ -191,11 +191,11 @@ pub(crate) fn install_termination_proxy_cleanup(data_dir: std::path::PathBuf) {
 }
 
 pub(crate) fn set_app_user_model_id() {
+    let app_id = windows::core::HSTRING::from(qzyrium_desktop::APP_ID);
     unsafe {
-        use windows::core::w;
-        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(w!(
-            "com.misqzy.qzyrium.clash.blaze"
-        ));
+        let _ = windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(
+            windows::core::PCWSTR(app_id.as_ptr()),
+        );
     }
 }
 

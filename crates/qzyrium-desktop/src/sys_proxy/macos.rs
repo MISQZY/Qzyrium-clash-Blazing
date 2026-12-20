@@ -141,7 +141,10 @@ fn write_macos_service_snapshot(svc: &str, target: &ProxyRecoverySnapshot) -> Re
         run_networksetup(&["-setautoproxystate", svc, "on"])?;
         write_macos_bypass_domains(svc, &target.proxy_override)?;
     } else if manual_enabled {
-        let server = target.proxy_server.as_deref().unwrap_or("127.0.0.1:7895");
+        let server = target
+            .proxy_server
+            .as_deref()
+            .unwrap_or_else(super::default_proxy_endpoint);
         let (host_clean, port) = split_proxy_endpoint(server);
         run_networksetup(&["-setautoproxystate", svc, "off"])?;
         run_networksetup(&["-setwebproxy", svc, host_clean, port])?;

@@ -23,10 +23,25 @@ pub(super) struct ProxyRecoverySnapshot {
     pub(super) auto_config_url: Option<String>,
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn default_proxy_port_str() -> &'static str {
+    static PORT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PORT.get_or_init(|| qzyrium_core::settings::DEFAULT_MIXED_PORT.to_string())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn default_proxy_endpoint() -> &'static str {
+    static ENDPOINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ENDPOINT.get_or_init(|| {
+        format_host_port("127.0.0.1", qzyrium_core::settings::DEFAULT_MIXED_PORT)
+    })
+}
+
 /// Split a formatted `host:port` (or `[ipv6]:port`) proxy endpoint into `(clean_host, port)`.
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(super) fn split_proxy_endpoint(server: &str) -> (&str, &str) {
-    let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", "7895"));
+    let default_port = default_proxy_port_str();
+    let (host, port) = server.rsplit_once(':').unwrap_or(("127.0.0.1", default_port));
     let host_clean = host.trim_matches(['[', ']']);
     (
         if host_clean.is_empty() {
@@ -34,7 +49,7 @@ pub(super) fn split_proxy_endpoint(server: &str) -> (&str, &str) {
         } else {
             host_clean
         },
-        if port.is_empty() { "7895" } else { port },
+        if port.is_empty() { default_port } else { port },
     )
 }
 
@@ -176,7 +191,7 @@ impl DesktopSysProxy {
             target.proxy_enable = Some(1);
             target.proxy_server = Some(proxy_endpoint);
             target.proxy_override = Some(if bypass.is_empty() {
-                "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>".to_owned()
+                qzyrium_core::settings::DEFAULT_SYSPROXY_BYPASS.join(";")
             } else {
                 bypass.join(";")
             });

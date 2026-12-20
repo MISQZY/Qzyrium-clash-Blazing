@@ -269,7 +269,9 @@ impl DesktopBridgeHooks {
         let settings = self.settings.get_value().await;
         let source = resolve_core_source_from_settings(&settings, Some(&channel))?;
         let fallback_proxy = if self.is_any_core_running_with_clear(false, None).await {
-            let mp = settings["kernel"]["mixedPort"].as_u64().unwrap_or(7895);
+            let mp = settings["kernel"]["mixedPort"]
+                .as_u64()
+                .unwrap_or(u64::from(qzyrium_core::settings::DEFAULT_MIXED_PORT));
             if mp > 0 && mp <= 65535 {
                 Some(format!("http://127.0.0.1:{mp}"))
             } else {

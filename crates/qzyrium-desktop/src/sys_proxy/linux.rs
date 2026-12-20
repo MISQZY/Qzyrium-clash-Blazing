@@ -197,7 +197,10 @@ fn write_gnome_snapshot(gsettings: &Path, target: &ProxyRecoverySnapshot) -> Res
         gsettings_set(gsettings, "org.gnome.system.proxy", "autoconfig-url", pac)?;
         gsettings_set(gsettings, "org.gnome.system.proxy", "mode", "auto")?;
     } else if manual_enabled {
-        let server = target.proxy_server.as_deref().unwrap_or("127.0.0.1:7895");
+        let server = target
+            .proxy_server
+            .as_deref()
+            .unwrap_or_else(super::default_proxy_endpoint);
         let (host_clean, port) = split_proxy_endpoint(server);
         for schema in [
             "org.gnome.system.proxy.http",
@@ -329,7 +332,10 @@ fn write_kde_snapshot(kwrite: &Path, target: &ProxyRecoverySnapshot) -> Result<(
         kde_write_key(kwrite, "Proxy Config Script", pac)?;
         kde_write_key(kwrite, "ProxyType", "2")?;
     } else if manual_enabled {
-        let server = target.proxy_server.as_deref().unwrap_or("127.0.0.1:7895");
+        let server = target
+            .proxy_server
+            .as_deref()
+            .unwrap_or_else(super::default_proxy_endpoint);
         let http_val = format!("http://{server}");
         let socks_val = format!("socks://{server}");
         kde_write_key(kwrite, "httpProxy", &http_val)?;

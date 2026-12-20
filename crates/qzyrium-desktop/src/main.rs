@@ -359,7 +359,10 @@ fn run_app() -> Result<()> {
         log_cfg_init,
     ) = tokio_rt.block_on(async {
         let s = settings.get_value().await;
-        let cp = s["kernel"]["controllerPort"].as_u64().unwrap_or(9095) as u16;
+        let cp = s["kernel"]["controllerPort"]
+            .as_u64()
+            .unwrap_or(u64::from(qzyrium_core::settings::DEFAULT_CONTROLLER_PORT))
+            as u16;
         let sec = s["kernel"]["controllerSecret"].as_str().map(String::from);
         let lang = s["general"]["language"]
             .as_str()

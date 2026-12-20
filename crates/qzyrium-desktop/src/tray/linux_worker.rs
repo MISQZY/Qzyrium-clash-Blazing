@@ -2,7 +2,7 @@
 //! plus Linux tooltip throttling helpers.
 
 #[cfg(target_os = "linux")]
-use super::{TrayAction, TrayCore};
+use super::{TrayAction, TrayCore, TrayLabels};
 #[cfg(target_os = "linux")]
 use anyhow::{anyhow, Result};
 #[cfg(target_os = "linux")]
@@ -56,6 +56,7 @@ pub(super) struct PendingStateSync {
     pub(super) mode: VpnMode,
     pub(super) locale: String,
     pub(super) tooltip: String,
+    pub(super) labels: TrayLabels,
 }
 
 #[cfg(target_os = "linux")]
@@ -153,6 +154,7 @@ impl LinuxTrayWorker {
                             s.mode,
                             &s.locale,
                             &s.tooltip,
+                            &s.labels,
                         );
                     }
 

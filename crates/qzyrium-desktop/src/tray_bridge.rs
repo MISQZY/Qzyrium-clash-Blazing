@@ -1,7 +1,7 @@
 use crate::tray_popup;
 use crate::window::{self, UiWindowCmd};
 use qzyrium_core::{VpnMode, VpnStatusKind};
-use qzyrium_desktop::{TrayAction, TrayController};
+use qzyrium_desktop::{TrayAction, TrayController, TrayLabels};
 use qzyrium_gpui::format::format_speed_locale;
 use qzyrium_gpui::i18n::ActiveI18n;
 use qzyrium_gpui::{AppState, CoreState, TunnelMode};
@@ -91,13 +91,35 @@ struct TrayCoreSig {
     sys_proxy: bool,
     mode: TunnelMode,
     locale: String,
+    localization_gen: u64,
     prof_name: String,
     hover_setting: bool,
+}
+
+fn tray_labels_from_i18n(cx: &gpui::App) -> TrayLabels {
+    TrayLabels {
+        open: cx.t("app", "trayOpen"),
+        connect: cx.t("app", "trayConnect"),
+        disconnect: cx.t("app", "trayDisconnect"),
+        restart: cx.t("app", "trayRestart"),
+        core_only: cx.t("app", "trayCoreOnly"),
+        routing_type: cx.t("app", "trayRoutingType"),
+        route_off: cx.t("app", "trayRouteOff"),
+        route_proxy: cx.t("app", "trayRouteProxy"),
+        routing_mode: cx.t("app", "trayRoutingMode"),
+        mode_rule: cx.t("app", "trayModeRule"),
+        mode_global: cx.t("app", "trayModeGlobal"),
+        mode_direct: cx.t("app", "trayModeDirect"),
+        profiles: cx.t("app", "trayProfiles"),
+        proxies: cx.t("app", "trayProxies"),
+        quit: cx.t("app", "trayQuit"),
+    }
 }
 
 struct TraySyncState {
     tray_ctrl: TrayController,
     last_core_sig: Option<TrayCoreSig>,
+    cached_labels: Option<TrayLabels>,
     last_proxies_ver: u64,
     last_profile_sig: (usize, Option<String>, TunnelMode, String),
 }
@@ -106,10 +128,11 @@ impl TraySyncState {
     fn sync(
         &mut self,
         s: &AppState,
-        locale: &str,
+        cx: &gpui::App,
         force_tooltip: bool,
         tooltip_active_tx: &tokio::sync::watch::Sender<bool>,
     ) {
+        let locale = cx.locale();
         let status = s.vpn_status_kind();
         let running = s.core_status == CoreState::Running;
         let prof_name = s
@@ -141,6 +164,7 @@ impl TraySyncState {
                     || prev.sys_proxy != s.sys_proxy_enabled
                     || prev.mode != s.mode
                     || prev.locale != locale
+                    || prev.localization_gen != s.localization_gen
                     || prev.prof_name != prof_name
                     || prev.hover_setting != hover_setting
             }
@@ -148,8 +172,9 @@ impl TraySyncState {
         };
 
         if core_changed || (force_tooltip && need_speed_timer) {
-            if core_changed {
+            if core_changed || self.cached_labels.is_none() {
                 self.tray_ctrl.set_hover_window_enabled(hover_setting);
+                self.cached_labels = Some(tray_labels_from_i18n(cx));
                 self.last_core_sig = Some(TrayCoreSig {
                     status,
                     running,
@@ -157,28 +182,33 @@ impl TraySyncState {
                     sys_proxy: s.sys_proxy_enabled,
                     mode: s.mode,
                     locale: locale.to_string(),
+                    localization_gen: s.localization_gen,
                     prof_name: prof_name.to_string(),
                     hover_setting,
                 });
             }
             let tooltip = if running {
                 format!(
-                    "Qzyrium - Clash (Blaze) — {}\n↓ {}  ↑ {}",
+                    "{} — {}\n↓ {}  ↑ {}",
+                    qzyrium_desktop::PRODUCT_NAME,
                     prof_name,
                     format_speed_locale(s.traffic.down, locale),
                     format_speed_locale(s.traffic.up, locale)
                 )
             } else {
-                format!("Qzyrium - Clash (Blaze) — {}", prof_name)
+                format!("{} — {}", qzyrium_desktop::PRODUCT_NAME, prof_name)
             };
-            self.tray_ctrl.sync_state(
-                status,
-                s.tun_enabled,
-                s.sys_proxy_enabled,
-                s.mode.to_vpn_mode(),
-                locale,
-                &tooltip,
-            );
+            if let Some(ref labels) = self.cached_labels {
+                self.tray_ctrl.sync_state(
+                    status,
+                    s.tun_enabled,
+                    s.sys_proxy_enabled,
+                    s.mode.to_vpn_mode(),
+                    locale,
+                    &tooltip,
+                    labels,
+                );
+            }
         }
 
         let prof_sig_changed = self.last_proxies_ver != s.proxies_version
@@ -235,17 +265,17 @@ fn spawn_tray_state_sync(
     let sync_state = Rc::new(RefCell::new(TraySyncState {
         tray_ctrl,
         last_core_sig: None,
+        cached_labels: None,
         last_proxies_ver: u64::MAX,
         last_profile_sig: (usize::MAX, None, TunnelMode::Rule, String::new()),
     }));
 
     // Initial synchronous sync
     {
-        let locale = cx.locale().to_string();
         let s = state_entity.read(cx);
         sync_state
             .borrow_mut()
-            .sync(s, &locale, false, &tooltip_active_tx);
+            .sync(s, cx, false, &tooltip_active_tx);
     }
 
     // Reactive observer on AppState changes
@@ -253,9 +283,8 @@ fn spawn_tray_state_sync(
         let sync_obs = sync_state.clone();
         let tx_obs = tooltip_active_tx.clone();
         cx.observe(&state_entity, move |entity, cx| {
-            let locale = cx.locale().to_string();
             let s = entity.read(cx);
-            sync_obs.borrow_mut().sync(s, &locale, false, &tx_obs);
+            sync_obs.borrow_mut().sync(s, cx, false, &tx_obs);
         })
         .detach();
     }
@@ -289,11 +318,10 @@ fn spawn_tray_state_sync(
     cx.spawn(async move |cx| {
         while tooltip_tick_rx.recv().await.is_some() {
             cx.update(|cx| {
-                let locale = cx.locale().to_string();
                 let s = state_entity.read(cx);
                 sync_state
                     .borrow_mut()
-                    .sync(s, &locale, true, &tooltip_active_tx);
+                    .sync(s, cx, true, &tooltip_active_tx);
             });
         }
     })

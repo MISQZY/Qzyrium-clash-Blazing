@@ -21,7 +21,7 @@ fn set_auto_start_macos(enabled: bool, silent: bool) -> Result<()> {
         .map(std::path::PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("HOME environment variable not set"))?;
     let agents_dir = home.join("Library").join("LaunchAgents");
-    let plist_path = agents_dir.join("com.misqzy.qzyrium.clash.blaze.plist");
+    let plist_path = agents_dir.join(format!("{}.plist", crate::APP_ID));
     if !enabled {
         let _ = std::fs::remove_file(&plist_path);
         info!("macOS LaunchAgent autostart disabled");
@@ -36,13 +36,14 @@ fn set_auto_start_macos(enabled: bool, silent: bool) -> Result<()> {
         ""
     };
     let exe_escaped = xml_escape(&exe_str);
+    let app_id = crate::APP_ID;
     let plist = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.misqzy.qzyrium.clash.blaze</string>
+  <string>{app_id}</string>
   <key>ProgramArguments</key>
   <array>
     <string>{exe_escaped}</string>{silent_arg}

@@ -5,7 +5,7 @@ mod linux_worker;
 
 use anyhow::Result;
 use icon::{cached_status_icon, TrayVisualState};
-use labels::TrayLabels;
+pub use labels::TrayLabels;
 use qzyrium_core::{VpnMode, VpnStatusKind};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,7 +63,7 @@ struct TrayCore {
     last_tun: Option<bool>,
     last_sys_proxy: Option<bool>,
     last_mode: Option<VpnMode>,
-    last_is_ru: bool,
+    last_labels: TrayLabels,
     last_tooltip: String,
     #[cfg(target_os = "linux")]
     last_status: Option<VpnStatusKind>,
@@ -83,31 +83,31 @@ impl TrayCore {
         let labels = TrayLabels::for_locale(is_ru);
         let menu = Menu::new();
 
-        let open_item = MenuItem::new(labels.open, true, None);
-        let toggle_item = MenuItem::new(labels.connect, true, None);
-        let restart_item = MenuItem::new(labels.restart, true, None);
-        let core_only_item = MenuItem::new(labels.core_only, true, None);
+        let open_item = MenuItem::new(labels.open.as_str(), true, None);
+        let toggle_item = MenuItem::new(labels.connect.as_str(), true, None);
+        let restart_item = MenuItem::new(labels.restart.as_str(), true, None);
+        let core_only_item = MenuItem::new(labels.core_only.as_str(), true, None);
 
-        let routing_sub = Submenu::new(labels.routing_type, true);
-        let route_off_item = CheckMenuItem::new(labels.route_off, true, true, None);
-        let route_proxy_item = CheckMenuItem::new(labels.route_proxy, true, false, None);
+        let routing_sub = Submenu::new(labels.routing_type.as_str(), true);
+        let route_off_item = CheckMenuItem::new(labels.route_off.as_str(), true, true, None);
+        let route_proxy_item = CheckMenuItem::new(labels.route_proxy.as_str(), true, false, None);
         let route_tun_item = CheckMenuItem::new("TUN", true, false, None);
         routing_sub.append(&route_off_item)?;
         routing_sub.append(&route_proxy_item)?;
         routing_sub.append(&route_tun_item)?;
 
-        let mode_sub = Submenu::new(labels.routing_mode, true);
-        let mode_rule_item = CheckMenuItem::new(labels.mode_rule, true, true, None);
-        let mode_global_item = CheckMenuItem::new(labels.mode_global, true, false, None);
-        let mode_direct_item = CheckMenuItem::new(labels.mode_direct, true, false, None);
+        let mode_sub = Submenu::new(labels.routing_mode.as_str(), true);
+        let mode_rule_item = CheckMenuItem::new(labels.mode_rule.as_str(), true, true, None);
+        let mode_global_item = CheckMenuItem::new(labels.mode_global.as_str(), true, false, None);
+        let mode_direct_item = CheckMenuItem::new(labels.mode_direct.as_str(), true, false, None);
         mode_sub.append(&mode_rule_item)?;
         mode_sub.append(&mode_global_item)?;
         mode_sub.append(&mode_direct_item)?;
 
-        let profiles_sub = Submenu::new(labels.profiles, true);
-        let proxies_sub = Submenu::new(labels.proxies, true);
+        let profiles_sub = Submenu::new(labels.profiles.as_str(), true);
+        let proxies_sub = Submenu::new(labels.proxies.as_str(), true);
 
-        let quit_item = MenuItem::new(labels.quit, true, None);
+        let quit_item = MenuItem::new(labels.quit.as_str(), true, None);
 
         let static_actions = HashMap::from([
             (open_item.id().0.clone(), TrayAction::Open),
@@ -188,7 +188,7 @@ impl TrayCore {
                 last_tun: None,
                 last_sys_proxy: None,
                 last_mode: None,
-                last_is_ru: is_ru,
+                last_labels: labels,
                 last_tooltip: crate::PRODUCT_NAME.to_string(),
                 #[cfg(target_os = "linux")]
                 last_status: None,
@@ -244,8 +244,8 @@ impl TrayCore {
 
         if proxies_changed {
             let (ref group, ref nodes) = new_proxies_sig;
-            let labels = TrayLabels::for_locale(self.last_is_ru);
-            self.proxies_sub.set_text(labels.proxies_header(group));
+            self.proxies_sub
+                .set_text(self.last_labels.proxies_header(group));
             let entries: Vec<(&str, bool, TrayAction)> = if group.is_empty() {
                 Vec::new()
             } else {
@@ -272,6 +272,7 @@ impl TrayCore {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn sync_state(
         &mut self,
         status: VpnStatusKind,
@@ -280,13 +281,17 @@ impl TrayCore {
         mode: VpnMode,
         locale: &str,
         tooltip: &str,
+        labels: &TrayLabels,
     ) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = locale;
         #[cfg(target_os = "linux")]
         let non_speed_state_changed = self.last_status != Some(status)
             || self.last_tun != Some(tun_enabled)
             || self.last_sys_proxy != Some(sys_proxy_enabled)
             || self.last_mode != Some(mode)
-            || self.last_locale != locale;
+            || self.last_locale != locale
+            || self.last_labels != *labels;
         #[cfg(target_os = "linux")]
         {
             self.last_status = Some(status);
@@ -296,37 +301,35 @@ impl TrayCore {
             }
         }
 
-        let is_ru = locale.starts_with("ru");
         let is_running = matches!(
             status,
             VpnStatusKind::Tun | VpnStatusKind::SysProxy | VpnStatusKind::CoreOnly
         );
 
-        let labels = TrayLabels::for_locale(is_ru);
-        if self.last_is_ru != is_ru {
-            self.open_item.set_text(labels.open);
-            self.core_only_item.set_text(labels.core_only);
-            self.restart_item.set_text(labels.restart);
-            self.routing_sub.set_text(labels.routing_type);
-            self.route_off_item.set_text(labels.route_off);
-            self.route_proxy_item.set_text(labels.route_proxy);
-            self.mode_sub.set_text(labels.routing_mode);
-            self.mode_rule_item.set_text(labels.mode_rule);
-            self.mode_global_item.set_text(labels.mode_global);
-            self.mode_direct_item.set_text(labels.mode_direct);
-            self.profiles_sub.set_text(labels.profiles);
+        if self.last_labels != *labels {
+            self.open_item.set_text(labels.open.as_str());
+            self.core_only_item.set_text(labels.core_only.as_str());
+            self.restart_item.set_text(labels.restart.as_str());
+            self.routing_sub.set_text(labels.routing_type.as_str());
+            self.route_off_item.set_text(labels.route_off.as_str());
+            self.route_proxy_item.set_text(labels.route_proxy.as_str());
+            self.mode_sub.set_text(labels.routing_mode.as_str());
+            self.mode_rule_item.set_text(labels.mode_rule.as_str());
+            self.mode_global_item.set_text(labels.mode_global.as_str());
+            self.mode_direct_item.set_text(labels.mode_direct.as_str());
+            self.profiles_sub.set_text(labels.profiles.as_str());
             self.proxies_sub
                 .set_text(labels.proxies_header(&self.last_proxies_sig.0));
-            self.quit_item.set_text(labels.quit);
-            self.last_is_ru = is_ru;
+            self.quit_item.set_text(labels.quit.as_str());
+            self.last_labels = labels.clone();
             self.last_running = None;
         }
 
         if self.last_running != Some(is_running) {
             self.toggle_item.set_text(if is_running {
-                labels.disconnect
+                self.last_labels.disconnect.as_str()
             } else {
-                labels.connect
+                self.last_labels.connect.as_str()
             });
             self.last_running = Some(is_running);
         }
@@ -552,6 +555,7 @@ impl TrayController {
     }
 
     /// Only invokes OS tray / menu updates when state actually changed (non-blocking worker on Linux).
+    #[allow(clippy::too_many_arguments)]
     pub fn sync_state(
         &mut self,
         status: VpnStatusKind,
@@ -560,10 +564,18 @@ impl TrayController {
         mode: VpnMode,
         locale: &str,
         tooltip: &str,
+        labels: &TrayLabels,
     ) {
         #[cfg(not(target_os = "linux"))]
-        self.core
-            .sync_state(status, tun_enabled, sys_proxy_enabled, mode, locale, tooltip);
+        self.core.sync_state(
+            status,
+            tun_enabled,
+            sys_proxy_enabled,
+            mode,
+            locale,
+            tooltip,
+            labels,
+        );
         #[cfg(target_os = "linux")]
         self.worker.push_state(linux_worker::PendingStateSync {
             status,
@@ -572,6 +584,7 @@ impl TrayController {
             mode,
             locale: locale.to_string(),
             tooltip: tooltip.to_string(),
+            labels: labels.clone(),
         });
     }
 }

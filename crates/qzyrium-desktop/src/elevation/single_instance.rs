@@ -245,15 +245,15 @@ fn user_runtime_dir() -> std::path::PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
-        .map(|p| p.join("qzyrium-clash-blazing"))
+        .map(|p| p.join(crate::DATA_DIR_SLUG))
         .or_else(|| {
             std::env::var_os("HOME")
                 .map(std::path::PathBuf::from)
                 .filter(|p| p.is_absolute())
-                .map(|h| h.join(".cache").join("qzyrium-clash-blazing"))
+                .map(|h| h.join(".cache").join(crate::DATA_DIR_SLUG))
         })
         .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("qzyrium-clash-blazing-{}", unsafe {
+            std::env::temp_dir().join(format!("{}-{}", crate::DATA_DIR_SLUG, unsafe {
                 libc::geteuid()
             }))
         });
