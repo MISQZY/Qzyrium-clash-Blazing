@@ -80,6 +80,20 @@ pub fn bridge_core_version() -> &'static str {
     qzyrium_core::core_version()
 }
 
+pub fn bridge_encrypt_backup_json(plaintext_json: &str, password: &str) -> String {
+    match qzyrium_core::backup::encrypt_backup_json(plaintext_json, password) {
+        Ok(payload) => ok_json("payload", Value::String(payload)),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
+pub fn bridge_decrypt_backup_json(raw_json: &str, password: &str) -> String {
+    match qzyrium_core::backup::decrypt_backup_json(raw_json, password) {
+        Ok(payload) => ok_json("payload", Value::String(payload)),
+        Err(e) => err_json(e.to_string()),
+    }
+}
+
 pub fn bridge_parse_mihomo_log_line(raw: &str) -> String {
     let (level, message) = parse_mihomo_log_line(raw);
     let parts_json: Vec<Value> = parse_connection_log_parts(&message)
@@ -419,5 +433,27 @@ mod tests {
         assert_eq!(yt_res["status"], "available");
         assert_eq!(yt_res["region"], "NL");
         assert_eq!(yt_res["needsNetflixOriginalsProbe"], false);
+    }
+
+    #[test]
+    fn encrypted_backup_bridge_roundtrip_and_wrong_password() {
+        let plain = r#"{"format":"qzyrium-backup","version":1,"settings":{},"profiles":[]}"#;
+        let enc_res: Value =
+            serde_json::from_str(&bridge_encrypt_backup_json(plain, "secret-pass")).unwrap();
+        assert_eq!(enc_res["ok"], true);
+        let encrypted = enc_res["payload"].as_str().unwrap();
+
+        let dec_res: Value =
+            serde_json::from_str(&bridge_decrypt_backup_json(encrypted, "secret-pass")).unwrap();
+        assert_eq!(dec_res["ok"], true);
+        assert_eq!(dec_res["payload"].as_str().unwrap(), plain);
+
+        let bad_res: Value =
+            serde_json::from_str(&bridge_decrypt_backup_json(encrypted, "wrong")).unwrap();
+        assert_eq!(bad_res["ok"], false);
+        assert!(bad_res["error"]
+            .as_str()
+            .unwrap()
+            .contains("Incorrect backup password"));
     }
 }

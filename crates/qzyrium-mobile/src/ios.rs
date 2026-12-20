@@ -4,8 +4,9 @@ use crate::bridge::{
     bridge_build_config, bridge_build_config_with_settings,
     bridge_build_config_with_settings_result, bridge_check_app_update, bridge_check_app_update_ex,
     bridge_classify_service_check, bridge_collect_proxy_groups_from_yaml,
-    bridge_convert_subscription, bridge_core_version, bridge_merge_rule_overrides,
-    bridge_parse_base_rules_from_yaml, bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
+    bridge_convert_subscription, bridge_core_version, bridge_decrypt_backup_json,
+    bridge_encrypt_backup_json, bridge_merge_rule_overrides, bridge_parse_base_rules_from_yaml,
+    bridge_parse_clash_deep_link, bridge_parse_offline_proxies,
     bridge_parse_subscription_metadata, bridge_parse_yaml_to_visual_rules,
     bridge_resolve_effective_rules, bridge_resolve_effective_rules_checked,
     bridge_resolve_globe_locations, bridge_sample_theme_template, bridge_serialize_rules_to_yaml,
@@ -171,6 +172,14 @@ define_c_str_fns! {
         opt preferred_abis_csv,
         opt fallback_proxy,
     ) => String bridge_check_app_update_ex;
+    qzyrium_encrypt_backup_json(
+        opt plaintext_json,
+        opt password,
+    ) => String bridge_encrypt_backup_json;
+    qzyrium_decrypt_backup_json(
+        opt raw_json,
+        opt password,
+    ) => String bridge_decrypt_backup_json;
 }
 
 /// # Safety

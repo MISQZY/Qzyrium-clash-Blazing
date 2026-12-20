@@ -548,31 +548,42 @@ class AppRepository(private val context: Context) {
         }
     }
 
-    fun exportBackupJson(): String = withStorageLock {
-        val settings = loadSettings()
-        val (activeId, profiles) = loadProfiles()
-        val customThemes = loadCustomThemes()
-        val contents = buildMap {
-            for (p in profiles) {
-                readProfileYaml(p.id)?.let { put(p.id, it) }
+    fun exportBackupJson(password: String? = null): String {
+        val plain = withStorageLock {
+            val settings = loadSettings()
+            val (activeId, profiles) = loadProfiles()
+            val customThemes = loadCustomThemes()
+            val contents = buildMap {
+                for (p in profiles) {
+                    readProfileYaml(p.id)?.let { put(p.id, it) }
+                }
             }
+            json.encodeToString(
+                AndroidBackupBundle(
+                    settings = settings,
+                    activeProfileId = activeId,
+                    profiles = profiles,
+                    profileContents = contents,
+                    customThemes = customThemes,
+                ),
+            )
         }
-        json.encodeToString(
-            AndroidBackupBundle(
-                settings = settings,
-                activeProfileId = activeId,
-                profiles = profiles,
-                profileContents = contents,
-                customThemes = customThemes,
-            ),
-        )
+        val pw = password?.takeIf { it.isNotEmpty() } ?: return plain
+        return NativeCore.safeEncryptBackupJson(plain, pw).getOrThrow()
     }
 
-    fun importBackupJson(rawJson: String): Result<Int> = runCatching {
+    fun importBackupJson(rawJson: String, password: String? = null): Result<Int> = runCatching {
         require(rawJson.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) {
             "Backup file exceeds 20 MiB limit"
         }
-        val bundle = json.decodeFromString<AndroidBackupBundle>(rawJson)
+        val plainJson = if (NativeCore.isEncryptedBackupJson(rawJson)) {
+            val pw = password?.takeIf { it.isNotEmpty() }
+                ?: error("Encrypted backup requires a password")
+            NativeCore.safeDecryptBackupJson(rawJson, pw).getOrThrow()
+        } else {
+            rawJson
+        }
+        val bundle = json.decodeFromString<AndroidBackupBundle>(plainJson)
         val safeProfiles = bundle.profiles
             .filter { isSafeId(it.id) }
             .distinctBy { it.id }

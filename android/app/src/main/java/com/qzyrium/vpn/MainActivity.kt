@@ -158,10 +158,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Volatile
+    private var pendingBackupPassword: String = ""
+
     private val exportBackupLauncher = registerJsonExportLauncher(
         successRu = "Резервная копия экспортирована",
         successEn = "Backup exported",
-        loadPayload = { viewModel.exportBackupJsonAsync() },
+        loadPayload = {
+            val pw = pendingBackupPassword
+            pendingBackupPassword = ""
+            viewModel.exportBackupJsonAsync(pw.ifEmpty { null })
+        },
     )
 
     private val importBackupLauncher = registerJsonImportLauncher(
@@ -171,7 +178,11 @@ class MainActivity : ComponentActivity() {
         readErrEn = "Could not read selected file",
         failErrRu = "Ошибка импорта",
         failErrEn = "Import failed",
-        onImport = { viewModel.importBackupJson(it) },
+        onImport = {
+            val pw = pendingBackupPassword
+            pendingBackupPassword = ""
+            viewModel.importBackupJson(it, pw.ifEmpty { null })
+        },
     )
 
     private val importThemeFileLauncher = registerJsonImportLauncher(
@@ -287,10 +298,17 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     onToggleVpn = { toggleVpn(state.vpn.state) },
                     onSetTun = ::requestEnableTun,
-                    onExportBackup = {
-                        launchDocumentAction { exportBackupLauncher.launch("qzyrium-android-backup.json") }
+                    onExportBackup = { password ->
+                        pendingBackupPassword = password
+                        val filename = if (password.isNotEmpty()) {
+                            "qzyrium-android-backup-encrypted.json"
+                        } else {
+                            "qzyrium-android-backup.json"
+                        }
+                        launchDocumentAction { exportBackupLauncher.launch(filename) }
                     },
-                    onImportBackup = {
+                    onImportBackup = { password ->
+                        pendingBackupPassword = password
                         launchDocumentAction { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
                     },
                     onImportThemeFile = {

@@ -420,5 +420,27 @@ fn test_c_abi_ios_parity_exports() {
         let upd_json: Value = serde_json::from_str(CStr::from_ptr(upd).to_str().unwrap()).unwrap();
         assert_eq!(upd_json["ok"], false);
         qzyrium_free_string(upd);
+
+        let plain_c = CString::new(r#"{"format":"qzyrium-backup","version":1}"#).unwrap();
+        let pass_c = CString::new("ffi-secret").unwrap();
+        let enc_ptr = qzyrium_mobile::qzyrium_encrypt_backup_json(plain_c.as_ptr(), pass_c.as_ptr());
+        assert!(!enc_ptr.is_null());
+        let enc_json: Value =
+            serde_json::from_str(CStr::from_ptr(enc_ptr).to_str().unwrap()).unwrap();
+        assert_eq!(enc_json["ok"], true);
+        let enc_payload_c = CString::new(enc_json["payload"].as_str().unwrap()).unwrap();
+        qzyrium_free_string(enc_ptr);
+
+        let dec_ptr =
+            qzyrium_mobile::qzyrium_decrypt_backup_json(enc_payload_c.as_ptr(), pass_c.as_ptr());
+        assert!(!dec_ptr.is_null());
+        let dec_json: Value =
+            serde_json::from_str(CStr::from_ptr(dec_ptr).to_str().unwrap()).unwrap();
+        assert_eq!(dec_json["ok"], true);
+        assert_eq!(
+            dec_json["payload"].as_str().unwrap(),
+            r#"{"format":"qzyrium-backup","version":1}"#
+        );
+        qzyrium_free_string(dec_ptr);
     }
 }

@@ -792,8 +792,10 @@ class QzyriumViewModel(application: Application) : AndroidViewModel(application)
         delayTimeoutMs: Int = _uiState.value.settings.delayTestTimeoutMs,
     ): Boolean = performUpdateNetworkPorts(mixedPort, controllerPort, delayUrl, userAgent, delayTimeoutMs)
     fun setGeoDownloadMirror(mirror: String): Boolean = performSetGeoDownloadMirror(mirror)
-    suspend fun exportBackupJsonAsync(): String = performExportBackupJsonAsync()
-    fun importBackupJson(raw: String) = performImportBackupJson(raw)
+    suspend fun exportBackupJsonAsync(password: String? = null): String =
+        performExportBackupJsonAsync(password)
+    fun importBackupJson(raw: String, password: String? = null) =
+        performImportBackupJson(raw, password)
     fun updateGeoDatabase(kind: GeoDatabaseKind) = performUpdateGeoDatabase(kind)
     fun refreshGeoFileSizes() = performRefreshGeoFileSizes()
     fun toggleSplitTunnelPackage(pkg: String) = performToggleSplitTunnelPackage(pkg)

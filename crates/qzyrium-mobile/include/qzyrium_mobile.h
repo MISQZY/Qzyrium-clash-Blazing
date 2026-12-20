@@ -81,6 +81,8 @@ char *qzyrium_check_app_update_ex(
     const char *preferred_abis_csv,
     const char *fallback_proxy
 );
+char *qzyrium_encrypt_backup_json(const char *plaintext_json, const char *password);
+char *qzyrium_decrypt_backup_json(const char *raw_json, const char *password);
 void qzyrium_free_string(char *s);
 
 #ifdef __cplusplus

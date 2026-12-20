@@ -22,9 +22,17 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import okio.ByteString.Companion.decodeBase64
+import okio.ByteString.Companion.toByteString
 import java.net.URI
 import java.net.URLDecoder
+import java.security.SecureRandom
 import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * JNI bridge to `crates/qzyrium-mobile` (`libqzyrium_mobile.so`).
@@ -179,6 +187,12 @@ class NativeCore {
         ): String?
 
         @JvmStatic
+        external fun encryptBackupJson(plaintextJson: String, password: String): String?
+
+        @JvmStatic
+        external fun decryptBackupJson(rawJson: String, password: String): String?
+
+        @JvmStatic
         external fun resolveGlobeLocations(
             profileYaml: String,
             runDir: String,
@@ -190,6 +204,131 @@ class NativeCore {
             mode: String,
             coreRunning: Boolean,
         ): String?
+
+        fun isEncryptedBackupJson(rawJson: String): Boolean {
+            val trimmed = rawJson.trimStart()
+            if (!trimmed.startsWith("{")) return false
+            return runCatching {
+                val obj = json.parseToJsonElement(trimmed) as? JsonObject
+                obj?.get("format")?.jsonPrimitive?.contentOrNull == "qzyrium-backup-encrypted"
+            }.getOrDefault(false)
+        }
+
+        fun safeEncryptBackupJson(plaintextJson: String, password: String): Result<String> = runCatching {
+            require(password.isNotEmpty()) { "Backup encryption password must not be empty" }
+            if (isLoaded) {
+                val raw = encryptBackupJson(plaintextJson, password)
+                if (!raw.isNullOrBlank()) {
+                    val obj = json.parseToJsonElement(raw) as? JsonObject
+                    if (obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true) {
+                        val payload = obj["payload"]?.jsonPrimitive?.contentOrNull
+                        if (!payload.isNullOrEmpty()) return@runCatching payload
+                    } else {
+                        val err = obj?.get("error")?.jsonPrimitive?.contentOrNull
+                            ?: "Failed to encrypt backup payload"
+                        error(err)
+                    }
+                }
+            }
+            encryptBackupJsonJvmFallback(plaintextJson, password)
+        }
+
+        fun safeDecryptBackupJson(rawJson: String, password: String): Result<String> = runCatching {
+            if (password.isEmpty()) error("Encrypted backup requires a password")
+            if (isLoaded) {
+                val raw = decryptBackupJson(rawJson, password)
+                if (!raw.isNullOrBlank()) {
+                    val obj = json.parseToJsonElement(raw) as? JsonObject
+                    if (obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true) {
+                        val payload = obj["payload"]?.jsonPrimitive?.contentOrNull
+                        if (payload != null) return@runCatching payload
+                    } else {
+                        val err = obj?.get("error")?.jsonPrimitive?.contentOrNull
+                            ?: "Incorrect backup password or corrupted encrypted backup"
+                        error(err)
+                    }
+                }
+            }
+            decryptBackupJsonJvmFallback(rawJson, password)
+        }
+
+        @Serializable
+        private data class EncryptedBackupEnvelope(
+            val format: String,
+            val version: Int,
+            val kdf: String,
+            val iterations: Int,
+            val cipher: String,
+            val salt: String,
+            val nonce: String,
+            val ciphertext: String,
+        )
+
+        private const val BACKUP_ENC_FORMAT = "qzyrium-backup-encrypted"
+        private const val BACKUP_ENC_AAD = "qzyrium-backup-encrypted:v1"
+        private const val BACKUP_PBKDF2_ITERS = 600_000
+
+        private fun deriveAesKey(password: String, salt: ByteArray, iterations: Int): SecretKeySpec {
+            val spec = PBEKeySpec(password.toCharArray(), salt, iterations, 256)
+            return try {
+                val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+            } finally {
+                spec.clearPassword()
+            }
+        }
+
+        private fun encryptBackupJsonJvmFallback(plaintextJson: String, password: String): String {
+            val rng = SecureRandom()
+            val salt = ByteArray(16).also { rng.nextBytes(it) }
+            val nonce = ByteArray(12).also { rng.nextBytes(it) }
+            val key = deriveAesKey(password, salt, BACKUP_PBKDF2_ITERS)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce))
+            cipher.updateAAD(BACKUP_ENC_AAD.toByteArray(Charsets.UTF_8))
+            val sealed = cipher.doFinal(plaintextJson.toByteArray(Charsets.UTF_8))
+            return json.encodeToString(
+                EncryptedBackupEnvelope(
+                    format = BACKUP_ENC_FORMAT,
+                    version = 1,
+                    kdf = "pbkdf2-hmac-sha256",
+                    iterations = BACKUP_PBKDF2_ITERS,
+                    cipher = "aes-256-gcm",
+                    salt = salt.toByteString().base64(),
+                    nonce = nonce.toByteString().base64(),
+                    ciphertext = sealed.toByteString().base64(),
+                ),
+            )
+        }
+
+        private fun decryptBackupJsonJvmFallback(rawJson: String, password: String): String {
+            val env = runCatching { json.decodeFromString<EncryptedBackupEnvelope>(rawJson) }
+                .getOrElse { error("Invalid encrypted Qzyrium backup format") }
+            if (env.format != BACKUP_ENC_FORMAT || env.version != 1) {
+                error("Unsupported encrypted backup format or version")
+            }
+            if (env.kdf != "pbkdf2-hmac-sha256" || env.cipher != "aes-256-gcm") {
+                error("Unsupported encrypted backup cipher or KDF")
+            }
+            if (env.iterations !in 100_000..2_000_000) {
+                error("Invalid PBKDF2 iteration count in encrypted backup")
+            }
+            val salt = env.salt.trim().decodeBase64()?.toByteArray()
+                ?.takeIf { it.size == 16 }
+                ?: error("Invalid salt length in encrypted backup")
+            val nonce = env.nonce.trim().decodeBase64()?.toByteArray()
+                ?.takeIf { it.size == 12 }
+                ?: error("Invalid nonce length in encrypted backup")
+            val sealed = env.ciphertext.trim().decodeBase64()?.toByteArray()
+                ?: error("Invalid base64 ciphertext in encrypted backup")
+            val key = deriveAesKey(password, salt, env.iterations)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
+            cipher.updateAAD(BACKUP_ENC_AAD.toByteArray(Charsets.UTF_8))
+            val plain = runCatching { cipher.doFinal(sealed) }
+                .getOrElse { error("Incorrect backup password or corrupted encrypted backup") }
+            return plain.toString(Charsets.UTF_8)
+        }
 
         fun safeConvertSubscription(raw: String): String {
             if (isLoaded) {
@@ -775,6 +914,10 @@ class NativeCore {
                 // AppRepository backup / profile / subscription errors
                 trimmed == "Backup file exceeds 20 MiB limit" ->
                     "Файл резервной копии превышает лимит 20 МБ"
+                trimmed == "Encrypted backup requires a password" ->
+                    "Эта резервная копия зашифрована. Введите пароль перед восстановлением."
+                trimmed == "Incorrect backup password or corrupted encrypted backup" ->
+                    "Неверный пароль резервной копии или файл повреждён."
                 trimmed == "No active profile configured" || trimmed == "No active profile selected" ->
                     "Активный профиль не выбран"
                 trimmed == "Only https:// subscription URLs are supported" ||

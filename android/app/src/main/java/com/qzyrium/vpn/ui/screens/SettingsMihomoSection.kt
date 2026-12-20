@@ -38,6 +38,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -642,9 +644,11 @@ internal fun SettingsResourcesBackupCard(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onUpdateGeoDatabase: (GeoDatabaseKind) -> Unit,
-    onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit,
+    onExportBackup: (String) -> Unit,
+    onImportBackup: (String) -> Unit,
 ) {
+    var backupPassword by remember { mutableStateOf("") }
+    var showBackupPassword by remember { mutableStateOf(false) }
     CollapsibleSettingsGroupCard(
         iconRes = R.drawable.ic_tabler_database,
         title = tr("Ресурсы и резервные копии", "Resources & Backup"),
@@ -697,20 +701,38 @@ internal fun SettingsResourcesBackupCard(
                 }
             }
             Spacer(Modifier.height(10.dp))
+            DesktopTextField(
+                value = backupPassword,
+                onValueChange = { backupPassword = it },
+                label = tr("Пароль шифрования копии (необязательно)", "Backup encryption password (optional)"),
+                placeholder = tr("Оставьте пустым для обычного JSON", "Leave empty for plain JSON"),
+                visualTransformation = if (showBackupPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item(key = "backup-export") {
                     QzyriumFocusableChip(
                         label = tr("Экспорт бэкапа", "Export Backup"),
                         active = true,
-                        onClick = onExportBackup,
+                        onClick = { onExportBackup(backupPassword) },
                     )
                 }
                 item(key = "backup-import") {
                     QzyriumFocusableChip(
                         label = tr("Восстановить", "Restore"),
                         active = false,
-                        onClick = onImportBackup,
+                        onClick = { onImportBackup(backupPassword) },
                     )
+                }
+                if (backupPassword.isNotEmpty()) {
+                    item(key = "backup-pw-vis") {
+                        QzyriumFocusableChip(
+                            label = if (showBackupPassword) tr("Скрыть", "Hide") else tr("Показать", "Show"),
+                            active = showBackupPassword,
+                            onClick = { showBackupPassword = !showBackupPassword },
+                        )
+                    }
                 }
             }
         }

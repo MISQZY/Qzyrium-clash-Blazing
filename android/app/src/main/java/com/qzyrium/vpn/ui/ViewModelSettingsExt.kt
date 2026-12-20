@@ -1,5 +1,7 @@
 package com.qzyrium.vpn.ui
 
+import com.qzyrium.vpn.NativeCore
+
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import com.qzyrium.vpn.core.AppIconManager
@@ -226,15 +228,15 @@ internal fun QzyriumViewModel.performSetGeoDownloadMirror(mirror: String): Boole
     return true
 }
 
-internal suspend fun QzyriumViewModel.performExportBackupJsonAsync(): String =
+internal suspend fun QzyriumViewModel.performExportBackupJsonAsync(password: String? = null): String =
     withContext(Dispatchers.IO) {
-        repository.exportBackupJson()
+        repository.exportBackupJson(password)
     }
 
-internal fun QzyriumViewModel.performImportBackupJson(raw: String) {
+internal fun QzyriumViewModel.performImportBackupJson(raw: String, password: String? = null) {
     viewModelScope.launch(Dispatchers.IO) {
         settingsPersistMutex.withLock {
-            repository.importBackupJson(raw).onSuccess { count ->
+            repository.importBackupJson(raw, password).onSuccess { count ->
                 val loadedSettings = repository.loadSettings()
                 val actualIcon = AppIconManager.currentActiveIconId(getApplication())
                 val customThemes = repository.loadCustomThemes()
@@ -272,7 +274,9 @@ internal fun QzyriumViewModel.performImportBackupJson(raw: String) {
                 }
                 reloadVpnOrRefreshOffline(stopIfNoActiveProfile = true, activeProfileId = activeId)
             }.onFailure { err ->
-                showToast(err.message ?: msg("Ошибка восстановления бэкапа", "Backup restore failed"))
+                val isRu = _uiState.value.settings.language.startsWith("ru", ignoreCase = true)
+                val localized = err.message?.let { NativeCore.localizeCoreError(it, isRu) }
+                showToast(localized ?: msg("Ошибка восстановления бэкапа", "Backup restore failed"))
             }
         }
     }
