@@ -205,6 +205,7 @@ impl TrayCore {
     fn set_hover_window_enabled(&mut self, enabled: bool) {
         let effective = cfg!(windows) && enabled;
         self.popup_on_left_click.store(effective, Ordering::Relaxed);
+        self.tray.set_show_menu_on_right_click(!effective);
         if effective && !self.last_tooltip.is_empty() {
             let _ = self.tray.set_tooltip(None::<&str>);
             self.last_tooltip.clear();
@@ -475,12 +476,15 @@ impl TrayController {
                             }
                         }
                     }
-                    // Right-click -> immediately dismiss hover popup so context menu never collides
+                    // Right-click -> ignored in control-window mode; otherwise dismiss hover popup
                     TrayIconEvent::Click {
                         button: MouseButton::Right,
                         ..
                     } => {
-                        if cfg!(windows) && tx_click.send(TrayAction::HidePopup).is_err() {
+                        if cfg!(windows)
+                            && !hover_flag.load(Ordering::Relaxed)
+                            && tx_click.send(TrayAction::HidePopup).is_err()
+                        {
                             break;
                         }
                     }
