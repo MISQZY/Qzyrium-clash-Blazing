@@ -5,14 +5,14 @@ use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
 };
 use crate::components::process_icon::process_icon;
-use crate::components::{BadgeTone, badge_pill, copy_with_toast, lucide_icon, modal_backdrop};
+use crate::components::{copy_with_toast, lucide_icon, modal_backdrop};
 use crate::format::format_elapsed_since_rfc3339_locale;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, QuickRuleTarget};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
     App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
@@ -35,8 +35,6 @@ pub(super) fn render_connection_details_dialog(
     let cid = conn.id.clone();
 
     let qt = QuickRuleTarget::from_connection(&conn);
-    let is_udp = conn.network.eq_ignore_ascii_case("udp");
-    let net_color = if is_udp { p.warning } else { p.info };
 
     let mono = crate::theme::mono_font(cx);
     let render_kv = |label: String, value: String, key_id: String| {
@@ -117,19 +115,15 @@ pub(super) fn render_connection_details_dialog(
                     .gap(px(12.0))
                     .child(
                         div()
-                            .size(px(38.0))
-                            .rounded(px(9.0))
+                            .size(px(34.0))
                             .flex_shrink_0()
-                            .bg(crate::theme::mix_hsla(p.muted, 0.55, p.background))
-                            .border_1()
-                            .border_color(p.border.opacity(0.65))
                             .flex()
                             .items_center()
                             .justify_center()
                             .child(process_icon(
                                 &conn.process_path,
                                 conn.display_process(),
-                                24.,
+                                28.,
                                 p.muted_foreground,
                             )),
                     )
@@ -139,7 +133,7 @@ pub(super) fn render_connection_details_dialog(
                             .min_w(px(0.0))
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(2.0))
                             .child(
                                 div()
                                     .text_base()
@@ -149,48 +143,12 @@ pub(super) fn render_connection_details_dialog(
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
                                     .min_w(px(0.0))
-                                    .overflow_hidden()
-                                    .child(
-                                        badge_pill(
-                                            &p,
-                                            conn.network.to_ascii_uppercase(),
-                                            BadgeTone::Custom(net_color.opacity(0.14), net_color),
-                                            true,
-                                        )
-                                        .px(px(6.0))
-                                        .py(px(1.0))
-                                        .border_1()
-                                        .border_color(net_color.opacity(0.28))
-                                        .font_semibold(),
-                                    )
-                                    .when(!conn.conn_type.is_empty(), |row| {
-                                        row.child(
-                                            badge_pill(
-                                                &p,
-                                                conn.conn_type.to_ascii_uppercase(),
-                                                BadgeTone::MutedSubtle,
-                                                true,
-                                            )
-                                            .px(px(5.0))
-                                            .py(px(1.0))
-                                            .border_1()
-                                            .border_color(p.border.opacity(0.7)),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .truncate()
-                                            .text_xs()
-                                            .font_family(mono.clone())
-                                            .text_color(p.muted_foreground)
-                                            .child(conn.display_host().to_string()),
-                                    ),
+                                    .truncate()
+                                    .text_xs()
+                                    .font_family(mono.clone())
+                                    .text_color(p.muted_foreground)
+                                    .child(conn.display_host().to_string()),
                             ),
                     ),
                 dialog_close_btn(&p, "conn-det-x", move |cx| {

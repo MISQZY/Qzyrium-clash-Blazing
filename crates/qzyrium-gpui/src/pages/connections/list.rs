@@ -324,30 +324,25 @@ impl ConnectionsPageView {
             .overflow_hidden()
             .p(px(14.0))
             .flex_row()
-            .flex_wrap()
             .items_center()
             .justify_between()
             .gap(px(12.0))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(180.0))
+                    .min_w(px(0.0))
                     .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(px(12.0))
                     .child(
                         div()
-                            .size(px(42.0))
-                            .rounded(px(10.0))
+                            .size(px(38.0))
                             .flex_shrink_0()
-                            .bg(crate::theme::mix_hsla(p.muted, 0.55, p.background))
-                            .border_1()
-                            .border_color(p.border.opacity(0.65))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(process_icon(&path_str, &proc_name, 26., p.muted_foreground)),
+                            .child(process_icon(&path_str, &proc_name, 28., p.muted_foreground)),
                     )
                     .child(
                         div()
@@ -378,30 +373,16 @@ impl ConnectionsPageView {
                                         .child(
                                             div()
                                                 .id("hero-proc-path")
+                                                .group("hero-path")
                                                 .max_w_full()
                                                 .min_w(px(0.0))
-                                                .px(px(7.0))
-                                                .py(px(2.0))
-                                                .rounded(px(6.0))
-                                                .bg(crate::theme::mix_hsla(
-                                                    p.muted,
-                                                    0.55,
-                                                    p.background,
-                                                ))
-                                                .border_1()
-                                                .border_color(p.border.opacity(0.75))
+                                                .overflow_hidden()
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(5.0))
                                                 .cursor_pointer()
-                                                .hover(move |st| {
-                                                    st.bg(crate::theme::mix_hsla(
-                                                        p_hover.muted,
-                                                        0.72,
-                                                        p_hover.background,
-                                                    ))
-                                                    .border_color(p_hover.primary.opacity(0.45))
-                                                })
+                                                .text_color(p.muted_foreground)
+                                                .hover(move |st| st.text_color(p_hover.foreground))
                                                 .tooltip(app_tooltip(path_tip))
                                                 .on_click(move |_, _, cx| {
                                                     copy_with_toast(
@@ -415,20 +396,24 @@ impl ConnectionsPageView {
                                                     div()
                                                         .flex_1()
                                                         .min_w(px(0.0))
-                                                        .overflow_hidden()
-                                                        .whitespace_nowrap()
+                                                        .truncate()
                                                         .text_size(px(11.0))
-                                                        .font_family(
-                                                            crate::theme::default_mono_font_family(),
-                                                        )
-                                                        .text_color(p.muted_foreground)
+                                                        .font_family(mono.clone())
                                                         .child(path_str),
                                                 )
-                                                .child(lucide_icon(
-                                                    "copy",
-                                                    px(11.0),
-                                                    p.muted_foreground.opacity(0.75),
-                                                )),
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .opacity(0.0)
+                                                        .group_hover("hero-path", |st| {
+                                                            st.opacity(0.8)
+                                                        })
+                                                        .child(lucide_icon(
+                                                            "copy",
+                                                            px(11.0),
+                                                            p.muted_foreground,
+                                                        )),
+                                                ),
                                         ),
                                 )
                             }),
@@ -529,7 +514,7 @@ impl ConnectionsPageView {
                             .child(cx.t("connections", "closeProcessConnections")),
                     ),
             );
-        if crate::components::reduced_motion() {
+        let hero_el = if crate::components::reduced_motion() {
             hero.into_any_element()
         } else {
             hero.relative()
@@ -540,7 +525,12 @@ impl ConnectionsPageView {
                     |card, t| card.top(px(4.0 * (1.0 - t))).opacity(0.45 + 0.55 * t),
                 )
                 .into_any_element()
-        }
+        };
+        div()
+            .w_full()
+            .pr(px(crate::components::SCROLLBAR_GUTTER))
+            .child(hero_el)
+            .into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
