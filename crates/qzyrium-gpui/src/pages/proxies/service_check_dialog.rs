@@ -7,15 +7,15 @@ use crate::components::dialog::{
 use crate::components::form::mode_card;
 use crate::components::toolbar::segmented_tabs;
 use crate::components::{
-    BadgeTone, badge_pill, copy_with_toast, lucide_icon, modal_backdrop, reduced_motion,
-    render_emoji_text, rotating_icon,
+    BadgeTone, app_tooltip, badge_pill, copy_with_toast, lucide_icon, modal_backdrop,
+    reduced_motion, render_emoji_text, rotating_icon,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, ServiceCheckTab};
 use crate::theme::ActiveQzyriumPalette;
 use gpui::{
-    App, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
@@ -97,6 +97,9 @@ pub(super) fn render_service_check_dialog(
                             });
                         },
                     )
+                    .flex_1()
+                    .justify_center()
+                    .py(px(6.0))
                     .into_any_element(),
                     mode_card(
                         &p,
@@ -115,6 +118,9 @@ pub(super) fn render_service_check_dialog(
                             });
                         },
                     )
+                    .flex_1()
+                    .justify_center()
+                    .py(px(6.0))
                     .into_any_element(),
                 ],
             ))
@@ -220,7 +226,7 @@ pub(super) fn render_service_check_dialog(
                                     .child(checking_lbl),
                             )
                     })
-                    .children(results.into_iter().map(|res| {
+                    .children(results.into_iter().enumerate().map(|(idx, res)| {
                         let badge_tone = match res.status.as_str() {
                             "available" => BadgeTone::Success,
                             "restricted" | "challenged" => BadgeTone::Warning,
@@ -228,21 +234,21 @@ pub(super) fn render_service_check_dialog(
                         };
                         let status_key = format!("serviceStatus_{}", res.status);
                         let status_lbl = cx.t("proxies", &status_key);
-                        let detail_str = [
+                        let detail_subtitle = [
                             region_label(res.region.as_deref()),
                             res.details.clone().unwrap_or_default(),
-                            res.delay
-                                .map(|d| {
-                                    cx.t_args("proxies", "latency", &[("delay", &d.to_string())])
-                                })
-                                .unwrap_or_default(),
                         ]
                         .into_iter()
                         .filter(|s| !s.is_empty())
                         .collect::<Vec<_>>()
                         .join(" · ");
+                        let delay_str = res
+                            .delay
+                            .map(|d| cx.t_args("proxies", "latency", &[("delay", &d.to_string())]));
 
                         div()
+                            .w_full()
+                            .overflow_hidden()
                             .px(px(12.0))
                             .py(px(9.0))
                             .rounded(px(8.0))
@@ -257,12 +263,44 @@ pub(super) fn render_service_check_dialog(
                                 div()
                                     .flex_1()
                                     .min_w(px(0.0))
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(p.foreground)
                                     .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(render_emoji_text(&res.name, &emoji_paths, 13.0)),
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .min_w(px(0.0))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_xs()
+                                            .font_semibold()
+                                            .text_color(p.foreground)
+                                            .child(render_emoji_text(
+                                                &res.name,
+                                                &emoji_paths,
+                                                13.0,
+                                            )),
+                                    )
+                                    .when(!detail_subtitle.is_empty(), |col| {
+                                        col.child(
+                                            div()
+                                                .id(SharedString::from(format!("svc-detail-{idx}")))
+                                                .w_full()
+                                                .min_w(px(0.0))
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(px(10.5))
+                                                .font_family(crate::theme::mono_font(cx))
+                                                .text_color(p.muted_foreground)
+                                                .tooltip(app_tooltip(detail_subtitle.clone()))
+                                                .child(render_emoji_text(
+                                                    &detail_subtitle,
+                                                    &emoji_paths,
+                                                    12.0,
+                                                )),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -270,17 +308,14 @@ pub(super) fn render_service_check_dialog(
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .when(!detail_str.is_empty(), |r| {
+                                    .when_some(delay_str, |r, d| {
                                         r.child(
                                             div()
                                                 .text_size(px(10.5))
                                                 .font_family(crate::theme::mono_font(cx))
                                                 .text_color(p.muted_foreground)
-                                                .child(render_emoji_text(
-                                                    &detail_str,
-                                                    &emoji_paths,
-                                                    13.0,
-                                                )),
+                                                .whitespace_nowrap()
+                                                .child(d),
                                         )
                                     })
                                     .child(
@@ -333,6 +368,9 @@ pub(super) fn render_service_check_dialog(
                     [dialog_cancel_btn(&p, "svc-done-btn", close_lbl, state_entity.clone())
                         .into_any_element()],
                 )
+                .pt(px(10.0))
+                .border_t_1()
+                .border_color(p.border.opacity(0.45))
             }),
     )
 }
