@@ -377,7 +377,7 @@ pub(super) fn render_proxy_list_row(
                                 .top(px(4.0 * (1.0 - *opacity)))
                                 .bg(ctx.palette.background.opacity(0.3))
                                 .when(*last, |row| {
-                                    row.rounded_bl(px(12.)).rounded_br(px(12.))
+                                    row.rounded_bl(px(11.)).rounded_br(px(11.))
                                 })
                                 .px(px(14.))
                                 .pt(px(if *first { 10. } else { 0. }))

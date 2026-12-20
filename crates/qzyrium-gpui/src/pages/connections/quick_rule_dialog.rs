@@ -169,6 +169,7 @@ impl ConnectionsPageView {
                     )
                     .px(px(20.0))
                     .py(px(14.0))
+                    .rounded_t(px(13.0))
                     .border_b_1()
                     .border_color(p.border.opacity(0.6))
                     .bg(p.muted.opacity(0.15)),
@@ -388,6 +389,7 @@ impl ConnectionsPageView {
                     )
                     .px(px(16.0))
                     .py(px(12.0))
+                    .rounded_b(px(13.0))
                     .border_t_1()
                     .border_color(p.border.opacity(0.6))
                     .bg(p.muted.opacity(0.15)),

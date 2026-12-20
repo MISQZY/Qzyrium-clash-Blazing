@@ -340,6 +340,7 @@ impl Render for LogsPageView {
                                 .flex_1()
                                 .min_h(px(0.0))
                                 .w_full()
+                                .py(px(6.0))
                                 .overflow_hidden()
                                 .child(
                                     list(self.rows.clone(), move |idx, _, cx| {

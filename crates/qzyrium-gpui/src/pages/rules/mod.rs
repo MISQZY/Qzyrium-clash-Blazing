@@ -256,6 +256,7 @@ impl Render for RulesPageView {
                     // Sticky Table Header
                     .child(
                         div()
+                            .rounded_t(px(11.0))
                             .py(px(12.0))
                             .bg(p.muted)
                             .border_b_1()
@@ -363,6 +364,9 @@ impl Render for RulesPageView {
                                                     .line_height(px(16.0))
                                                     .border_b_1()
                                                     .border_color(p_c.border)
+                                                    .when(pos + 1 == filtered_count, |r| {
+                                                        r.rounded_b(px(11.0)).border_b_0()
+                                                    })
                                                     .flex()
                                                     .items_center()
                                                     .hover(move |st| {

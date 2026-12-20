@@ -366,7 +366,9 @@ impl SettingsPageView {
                                                     ),
                                             ),
                                     )
-                                    .children(network_rows.into_iter().enumerate().map(|(idx, (key, label, status_desc, target_tab, icon, override_opt))| {
+                                    .children({
+                                        let network_row_count = network_rows.len();
+                                        network_rows.into_iter().enumerate().map(|(idx, (key, label, status_desc, target_tab, icon, override_opt))| {
                                         let st_nav = self.state.clone();
                                         let st_ovr = self.state.clone();
                                         let cfg_lbl = configure_lbl.clone();
@@ -378,6 +380,7 @@ impl SettingsPageView {
                                             .px(px(16.0))
                                             .py(px(11.0))
                                             .when(idx > 0, |row| row.border_t_1().border_color(p.border))
+                                            .when(idx + 1 == network_row_count, |row| row.rounded_b(px(11.0)))
                                             .hover(move |st| {
                                                 st.bg(crate::theme::mix_hsla(p_row_h.muted, 0.35, p_row_h.card))
                                             })
@@ -474,7 +477,8 @@ impl SettingsPageView {
                                                         .child(lucide_icon("chevron-right", px(13.0), p.muted_foreground)),
                                                     ),
                                             )
-                                    })),
+                                        }).collect::<Vec<_>>()
+                                    }),
                             )
                             // 3. Collapsible General Preference Groups
                             .child(self.render_interface_group(&settings, appearance, cx))

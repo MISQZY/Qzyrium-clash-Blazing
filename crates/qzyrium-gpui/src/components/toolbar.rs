@@ -182,9 +182,7 @@ pub fn search_toolbar(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .rounded(px(8.0))
-                        .bg(p.card.opacity(0.92))
-                        .child(Input::new(search)),
+                        .child(Input::new(search).bg(p.card.opacity(0.92)).rounded(px(8.0))),
                 )
                 .children(clear_btn),
         )
