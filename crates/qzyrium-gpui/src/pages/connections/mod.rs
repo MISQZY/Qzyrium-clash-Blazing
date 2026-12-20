@@ -21,6 +21,18 @@ use quick_rule_dialog::quick_rule_candidates;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+#[derive(PartialEq, Eq)]
+struct ConnectionsCacheKey {
+    connections_version: u64,
+    items_ptr: usize,
+    items_len: usize,
+    query: String,
+    proto: String,
+    sort_mode: ConnectionSortMode,
+    group_by_process: bool,
+    selected_process: Option<String>,
+}
+
 pub struct ConnectionsPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
@@ -33,6 +45,9 @@ pub struct ConnectionsPageView {
     quick_rule_last_seed: String,
     quick_rule_error: Option<String>,
     hovered_row: Option<String>,
+    cache_key: Option<ConnectionsCacheKey>,
+    cached_filtered: Rc<Vec<usize>>,
+    cached_proc_groups: Rc<Vec<list::ProcGroupSummary>>,
     _subs: Vec<Subscription>,
 }
 
@@ -69,6 +84,9 @@ impl ConnectionsPageView {
             quick_rule_last_seed: String::new(),
             quick_rule_error: None,
             hovered_row: None,
+            cache_key: None,
+            cached_filtered: Rc::default(),
+            cached_proc_groups: Rc::default(),
             _subs: vec![sub1, sub2, sub3],
         }
     }
@@ -109,8 +127,9 @@ impl Render for ConnectionsPageView {
         let selected_snapshot = s.connections_ui.selected_snapshot.clone();
         let quick_target = s.connections_ui.quick_rule_target.clone();
         let tour_open = s.tour_open;
+        let connections_version = s.connections_version;
         let all_items = s.connections_ui.items.clone();
-        let emoji_rc = Rc::new(s.emoji_paths.clone());
+        let emoji_paths = s.emoji_paths.clone();
         let available_groups: Vec<String> = s
             .selectable_proxy_groups()
             .map(|g| g.name.clone())
@@ -159,48 +178,90 @@ impl Render for ConnectionsPageView {
             None
         };
 
-        // Filter items by query, protocol, and drilldown process
-        let mut filtered: Vec<usize> = (0..all_items.len())
-            .filter(|&idx| {
-                let c = &all_items[idx];
-                if let Some(ref proc_name) = selected_process {
-                    if c.display_process() != proc_name {
+        let cache_key = ConnectionsCacheKey {
+            connections_version,
+            items_ptr: std::sync::Arc::as_ptr(&all_items) as usize,
+            items_len: all_items.len(),
+            query: query.clone(),
+            proto: proto.clone(),
+            sort_mode,
+            group_by_process,
+            selected_process: selected_process.clone(),
+        };
+        if self.cache_key.as_ref() != Some(&cache_key) {
+            // Filter items by query, protocol, and drilldown process
+            let mut filtered: Vec<usize> = (0..all_items.len())
+                .filter(|&idx| {
+                    let c = &all_items[idx];
+                    if let Some(ref proc_name) = selected_process {
+                        if c.display_process() != proc_name {
+                            return false;
+                        }
+                    }
+                    if proto != "all" && !c.network.eq_ignore_ascii_case(&proto) {
                         return false;
                     }
-                }
-                if proto != "all" && !c.network.eq_ignore_ascii_case(&proto) {
-                    return false;
-                }
-                if !query.is_empty() {
-                    let hay = format!(
-                        "{} {} {} {} {} {} {}",
-                        c.host,
-                        c.sniff_host,
-                        c.destination,
-                        c.process,
-                        c.process_path,
-                        c.rule,
-                        c.chains.join(" ")
-                    )
-                    .to_ascii_lowercase();
-                    if !hay.contains(&query) {
-                        return false;
+                    if !query.is_empty() {
+                        let hay = format!(
+                            "{} {} {} {} {} {} {}",
+                            c.host,
+                            c.sniff_host,
+                            c.destination,
+                            c.process,
+                            c.process_path,
+                            c.rule,
+                            c.chains.join(" ")
+                        )
+                        .to_ascii_lowercase();
+                        if !hay.contains(&query) {
+                            return false;
+                        }
                     }
-                }
-                true
-            })
-            .collect();
+                    true
+                })
+                .collect();
 
-        match sort_mode {
-            ConnectionSortMode::Traffic => {
-                filtered.sort_by_key(|&i| std::cmp::Reverse(all_items[i].download + all_items[i].upload));
+            match sort_mode {
+                ConnectionSortMode::Traffic => {
+                    filtered.sort_by_key(|&i| {
+                        std::cmp::Reverse(all_items[i].download + all_items[i].upload)
+                    });
+                }
+                ConnectionSortMode::Time => {
+                    filtered.sort_by(|&a, &b| all_items[b].start.cmp(&all_items[a].start));
+                }
+                ConnectionSortMode::Process => {
+                    filtered.sort_by_cached_key(|&i| all_items[i].display_process().to_lowercase());
+                }
             }
-            ConnectionSortMode::Time => {
-                filtered.sort_by(|&a, &b| all_items[b].start.cmp(&all_items[a].start));
+
+            // Build process groups when in top-level grouped mode
+            let mut proc_groups: Vec<list::ProcGroupSummary> = Vec::new();
+            if group_by_process && selected_process.is_none() {
+                let mut map: BTreeMap<String, (String, usize, u64, u64)> = BTreeMap::new();
+                for &i in &filtered {
+                    let c = &all_items[i];
+                    let pname = c.display_process().to_string();
+                    let entry = map
+                        .entry(pname)
+                        .or_insert_with(|| (c.process_path.clone(), 0, 0, 0));
+                    if entry.0.is_empty() && !c.process_path.is_empty() {
+                        entry.0 = c.process_path.clone();
+                    }
+                    entry.1 += 1;
+                    entry.2 += c.download;
+                    entry.3 += c.upload;
+                }
+                proc_groups = map
+                    .into_iter()
+                    .map(|(name, (path, cnt, dl, ul))| (name, path, cnt, dl, ul))
+                    .collect();
+                proc_groups.sort_by_key(|g| std::cmp::Reverse(g.3 + g.4));
             }
-            ConnectionSortMode::Process => {
-                filtered.sort_by_cached_key(|&i| all_items[i].display_process().to_lowercase());
-            }
+
+            self.cached_filtered = Rc::new(filtered);
+            self.cached_proc_groups = Rc::new(proc_groups);
+            self.cache_key = Some(cache_key);
         }
 
         let selected_conn = selected_id.as_ref().and_then(|id| {
@@ -216,35 +277,11 @@ impl Render for ConnectionsPageView {
                 })
         });
 
-        // Build process groups when in top-level grouped mode
-        let mut proc_groups: Vec<(String, String, usize, u64, u64)> = Vec::new();
-        if group_by_process && selected_process.is_none() {
-            let mut map: BTreeMap<String, (String, usize, u64, u64)> = BTreeMap::new();
-            for &i in &filtered {
-                let c = &all_items[i];
-                let pname = c.display_process().to_string();
-                let entry = map
-                    .entry(pname)
-                    .or_insert_with(|| (c.process_path.clone(), 0, 0, 0));
-                if entry.0.is_empty() && !c.process_path.is_empty() {
-                    entry.0 = c.process_path.clone();
-                }
-                entry.1 += 1;
-                entry.2 += c.download;
-                entry.3 += c.upload;
-            }
-            proc_groups = map
-                .into_iter()
-                .map(|(name, (path, cnt, dl, ul))| (name, path, cnt, dl, ul))
-                .collect();
-            proc_groups.sort_by_key(|g| std::cmp::Reverse(g.3 + g.4));
-        }
-
         let has_connections = !all_items.is_empty();
-        let filtered_count = filtered.len();
-        let proc_count = proc_groups.len();
-        let proc_groups_rc = Rc::new(proc_groups);
-        let filtered_rc = Rc::new(filtered);
+        let filtered_rc = self.cached_filtered.clone();
+        let proc_groups_rc = self.cached_proc_groups.clone();
+        let filtered_count = filtered_rc.len();
+        let proc_count = proc_groups_rc.len();
 
         div()
             .relative()
@@ -281,7 +318,7 @@ impl Render for ConnectionsPageView {
                 proc_groups_rc,
                 filtered_rc,
                 all_items,
-                emoji_rc,
+                emoji_paths,
                 cx,
             ))
             // 5-Section ConnectionDetailsDialog

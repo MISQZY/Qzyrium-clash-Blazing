@@ -14,6 +14,7 @@ use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Horizontal setting row with title, optional description, and right-aligned control.
 pub fn setting_row<E: IntoElement>(
@@ -565,7 +566,7 @@ pub fn emoji_select_pairs<T: PartialEq + Clone + 'static>(
     id: impl Into<ElementId>,
     selected: T,
     items: Vec<(T, String)>,
-    emoji_paths: Rc<HashMap<String, PathBuf>>,
+    emoji_paths: Arc<HashMap<String, PathBuf>>,
     width: Option<Pixels>,
     height: Pixels,
     menu_min_w: Pixels,
@@ -595,7 +596,7 @@ fn emoji_select_inner<T: PartialEq + Clone + 'static>(
     trigger_label: String,
     selected: T,
     items: Vec<(T, String)>,
-    emoji_paths: Rc<HashMap<String, PathBuf>>,
+    emoji_paths: Arc<HashMap<String, PathBuf>>,
     width: Option<Pixels>,
     height: Pixels,
     menu_min_w: Pixels,
@@ -645,7 +646,7 @@ pub fn emoji_select(
     id: impl Into<ElementId>,
     selected: String,
     items: Vec<String>,
-    emoji_paths: Rc<HashMap<String, PathBuf>>,
+    emoji_paths: Arc<HashMap<String, PathBuf>>,
     width: Option<Pixels>,
     height: Pixels,
     menu_min_w: Pixels,

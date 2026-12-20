@@ -14,7 +14,6 @@ use crate::theme::ActiveQzyriumPalette;
 use gpui::{Context, IntoElement, ParentElement, Styled, div, prelude::FluentBuilder as _, px};
 use gpui_component::StyledExt;
 use gpui_component::input::Textarea;
-use std::rc::Rc;
 
 impl ConnectionsPageView {
     pub(super) fn render_quick_rule_dialog(
@@ -98,7 +97,7 @@ impl ConnectionsPageView {
         let view_action = cx.entity().clone();
         let view_pos = cx.entity().clone();
         let payload_input = self.quick_payload_input.clone();
-        let emoji_paths = Rc::new(self.state.read(cx).emoji_paths.clone());
+        let emoji_paths = self.state.read(cx).emoji_paths.clone();
 
         modal_backdrop(
             "quick-rule-backdrop",

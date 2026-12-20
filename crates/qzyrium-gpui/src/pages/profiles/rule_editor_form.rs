@@ -14,7 +14,7 @@ use gpui_component::input::Input;
 use qzyrium_core::rule_editor::{RULE_DEFINITIONS, supports_no_resolve, supports_src};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 impl ProfilesPageView {
     pub(super) fn render_rule_editor_create_panel(
@@ -23,7 +23,7 @@ impl ProfilesPageView {
         is_narrow: bool,
         left_panel_w: Pixels,
         targets: &[String],
-        emoji_rc: Rc<HashMap<String, PathBuf>>,
+        emoji_paths: Arc<HashMap<String, PathBuf>>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let p = p.clone();
@@ -160,7 +160,7 @@ impl ProfilesPageView {
                     })
                     // Target selector dropdown (real proxy groups + builtins, with SVG flags)
                     .child({
-                        let emoji_menu = emoji_rc.clone();
+                        let emoji_menu = emoji_paths.clone();
                         div()
                             .flex()
                             .flex_col()

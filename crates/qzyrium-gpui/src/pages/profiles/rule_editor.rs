@@ -17,7 +17,6 @@ use gpui_component::input::{Editor, Input};
 use qzyrium_core::rule_editor::{
     convert_visual_rule_to_string, parse_yaml_to_visual_rules, serialize_rules_to_yaml,
 };
-use std::rc::Rc;
 
 impl ProfilesPageView {
     /// Two-pane Visual (all 33 Mihomo rule types) + YAML per-profile non-destructive Rule Editor Dialog.
@@ -37,7 +36,7 @@ impl ProfilesPageView {
         let s = self.state.read(cx);
         let rules = s.visual_rules.clone();
         let targets = s.rule_editor_targets.clone();
-        let emoji_rc = Rc::new(s.emoji_paths.clone());
+        let emoji_paths = s.emoji_paths.clone();
         let rule_editor_error = s.rule_editor_error.clone();
         let discard_confirm = self.rule_discard_confirm;
         let yaml_mode = self.rule_yaml_mode;
@@ -291,7 +290,7 @@ impl ProfilesPageView {
                                 is_narrow,
                                 left_panel_w,
                                 &targets,
-                                emoji_rc.clone(),
+                                emoji_paths.clone(),
                                 cx,
                             ))
                             // Rule List Panel (full width on narrow screens, flex_1 on wide screens)
@@ -314,7 +313,7 @@ impl ProfilesPageView {
                                         &rules,
                                         filtered_indices,
                                         &targets,
-                                        emoji_rc.clone(),
+                                        emoji_paths.clone(),
                                         cx,
                                     )),
                             )

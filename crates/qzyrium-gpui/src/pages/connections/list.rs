@@ -461,7 +461,7 @@ impl ConnectionsPageView {
         proc_groups_rc: Rc<Vec<ProcGroupSummary>>,
         filtered_rc: Rc<Vec<usize>>,
         all_items: Arc<Vec<ConnectionItem>>,
-        emoji_rc: Rc<HashMap<String, PathBuf>>,
+        emoji_paths: Arc<HashMap<String, PathBuf>>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let p = p.clone();
@@ -553,7 +553,7 @@ impl ConnectionsPageView {
                                 let mut rows = Vec::with_capacity(range.len());
                                 for idx in range {
                                     let Some(conn) =
-                                        filtered_rc.get(idx).map(|&i| &all_items[i])
+                                        filtered_rc.get(idx).and_then(|&i| all_items.get(i))
                                     else {
                                         continue;
                                     };
@@ -564,7 +564,7 @@ impl ConnectionsPageView {
                                         &st_flat_list,
                                         &view_flat,
                                         hovered_flat.as_deref(),
-                                        &emoji_rc,
+                                        &emoji_paths,
                                         cx,
                                     ));
                                 }

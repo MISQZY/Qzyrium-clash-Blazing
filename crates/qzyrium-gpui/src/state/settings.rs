@@ -152,6 +152,7 @@ impl AppState {
             i18n.set_locale(lang);
             i18n.set_custom_overrides(custom_overrides);
         });
+        self.localization_gen = self.localization_gen.wrapping_add(1);
 
         let theme_pref = settings["general"]["theme"].as_str().unwrap_or("dark");
         let palette = QzyriumPalette::resolve(theme_pref, appearance, &self.custom_themes);

@@ -571,13 +571,17 @@ impl AppState {
         .detach();
     }
 
+    fn clear_ready_app_update(&mut self) {
+        self.app_update_ready_path = None;
+        self.app_update_ready_version = None;
+        self.app_update_ready_exists = false;
+    }
+
     pub fn has_ready_app_update(&self) -> bool {
-        self.app_update_ready_version.is_some()
+        self.app_update_ready_exists
+            && self.app_update_ready_version.is_some()
             && self.app_update_ready_version == self.app_update_version
-            && self
-                .app_update_ready_path
-                .as_ref()
-                .is_some_and(|p| p.is_file())
+            && self.app_update_ready_path.is_some()
     }
 
     pub fn preload_app_update_in_background(&mut self, cx: &mut Context<Self>) {
@@ -622,7 +626,7 @@ impl AppState {
                 let progress_cb: Arc<dyn Fn(u8) + Send + Sync> = Arc::new(move |pct| {
                     let _ = prog_tx.send(pct);
                 });
-                download_app_installer_with_progress(
+                let path = download_app_installer_with_progress(
                     AppReleaseTarget::Desktop,
                     &installer_url,
                     Some(expected_sha.as_str()),
@@ -630,16 +634,21 @@ impl AppState {
                     fallback_proxy.as_deref(),
                     Some(progress_cb),
                 )
-                .await
+                .await?;
+                let exists = tokio::fs::metadata(&path)
+                    .await
+                    .is_ok_and(|m| m.is_file());
+                Ok((path, exists))
             },
             move |res, s, cx| {
                 s.app_downloading_update = false;
                 s.app_update_progress = None;
                 match res {
-                    Ok(path) => {
-                        if s.app_update_version.as_deref() == Some(target_version.as_str()) {
+                    Ok((path, exists)) => {
+                        if exists && s.app_update_version.as_deref() == Some(target_version.as_str()) {
                             s.app_update_ready_path = Some(path);
                             s.app_update_ready_version = Some(target_version.clone());
+                            s.app_update_ready_exists = true;
                             let msg = cx.t_args(
                                 "networksettings",
                                 "updateReadyToRestart",
@@ -705,12 +714,13 @@ impl AppState {
                 // Re-verify preloaded installer SHA-256 before launch to prevent TOCTOU tampering;
                 // fall back to fresh download if missing or hash-mismatched.
                 let verified_preloaded = match (preloaded_path, initial_expected_sha.as_deref()) {
-                    (Some(p), Some(expected)) if p.is_file() => {
+                    (Some(p), Some(expected)) => {
                         let p_check = p.clone();
                         let expected_owned = expected.to_string();
                         let ok = tokio::task::spawn_blocking(move || {
-                            qzyrium_core::atomic::sha256_file(&p_check)
-                                .is_ok_and(|actual| actual.eq_ignore_ascii_case(&expected_owned))
+                            p_check.is_file()
+                                && qzyrium_core::atomic::sha256_file(&p_check)
+                                    .is_ok_and(|actual| actual.eq_ignore_ascii_case(&expected_owned))
                         })
                         .await
                         .unwrap_or(false);
@@ -811,29 +821,43 @@ impl AppState {
         self.app_checking_update = true;
         cx.notify();
         let fallback_proxy = self.local_proxy_url();
+        let ready_path_to_verify = self.app_update_ready_path.clone();
         self.spawn_tokio(
             cx,
             move |services| async move {
-                check_app_update_with_proxy(
+                let status = check_app_update_with_proxy(
                     AppReleaseTarget::Desktop,
                     &services.app_version,
                     fallback_proxy.as_deref(),
                 )
-                .await
+                .await?;
+                let verified_path = match ready_path_to_verify {
+                    Some(p) => {
+                        let exists = tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file());
+                        Some((p, exists))
+                    }
+                    None => None,
+                };
+                Ok((status, verified_path))
             },
             move |res, s, cx| {
                 s.app_checking_update = false;
                 match res {
-                    Ok(status) => {
+                    Ok((status, verified_path)) => {
                         s.app_update_check_succeeded = true;
                         if status.update_available {
                             let is_new_notice = s.app_update_version.as_deref()
                                 != Some(status.latest_version.as_str());
+                            let verified_missing = matches!(
+                                verified_path,
+                                Some((ref checked_path, false))
+                                    if s.app_update_ready_path.as_ref() == Some(checked_path)
+                            );
                             if s.app_update_ready_version.as_deref()
                                 != Some(status.latest_version.as_str())
+                                || verified_missing
                             {
-                                s.app_update_ready_path = None;
-                                s.app_update_ready_version = None;
+                                s.clear_ready_app_update();
                             }
                             s.app_update_version = Some(status.latest_version.clone());
                             s.app_update_url = status.release_url;
@@ -861,8 +885,7 @@ impl AppState {
                             s.app_update_url = None;
                             s.app_update_installer_url = None;
                             s.app_update_installer_sha256 = None;
-                            s.app_update_ready_path = None;
-                            s.app_update_ready_version = None;
+                            s.clear_ready_app_update();
                             if notify_up_to_date {
                                 let msg = cx.t("networksettings", "latestVersionInstalled");
                                 s.push_toast(msg, ToastKind::Success, cx);

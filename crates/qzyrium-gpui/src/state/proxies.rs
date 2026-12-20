@@ -4,8 +4,8 @@ use super::{AppState, CoreState, NavTab, ProviderItem, ServiceCheckTab, ToastKin
 use crate::i18n::ActiveI18n;
 use gpui::Context;
 use qzyrium_core::converter::{
-    download_emoji_svg, download_profile_logo, emoji_cache_path, parse_offline_proxies,
-    split_emoji_segments,
+    download_emoji_svg, download_profile_logo, emoji_cache_path, logo_cache_path,
+    parse_offline_proxies, split_emoji_segments,
 };
 use qzyrium_core::geo::{LocalGeoIp, fetch_direct_origin, resolve_globe_chains};
 use qzyrium_core::service_check::{
@@ -39,16 +39,61 @@ impl AppState {
         );
     }
 
-    pub fn load_offline_proxies_from_active_yaml(&mut self) {
-        let yaml = self
-            .profiles_ui
-            .active_id
-            .as_deref()
-            .and_then(|id| {
-                std::fs::read_to_string(self.services.profiles.profile_yaml_path(id)).ok()
+    fn apply_offline_proxies(
+        &mut self,
+        groups: Vec<ProxyGroup>,
+        nodes: Vec<qzyrium_core::ProxyNode>,
+    ) {
+        self.proxies_ui.nodes = nodes.into_iter().map(|n| (n.name.clone(), n)).collect();
+        self.proxies_ui.groups = groups;
+        if self.proxies_ui.expanded_groups.is_empty() {
+            let first = self.selectable_proxy_groups().next().map(|g| g.name.clone());
+            if let Some(name) = first {
+                self.proxies_ui.expanded_groups.insert(name);
+            }
+        }
+        self.proxies_version = self.proxies_version.wrapping_add(1);
+    }
+
+    pub fn load_offline_proxies_from_active_yaml(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.profiles_ui.active_id.clone() else {
+            self.load_offline_proxies_from_yaml("");
+            return;
+        };
+        let expected_session = self.session_gen;
+        let selected: HashMap<String, String> = self.settings["selectedGroupProxies"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
             })
             .unwrap_or_default();
-        self.load_offline_proxies_from_yaml(&yaml);
+        let run_dir = self.services.data_dir.join("run");
+        let id_for_read = id.clone();
+        self.spawn_tokio_blocking(
+            cx,
+            move |services| {
+                let yaml =
+                    std::fs::read_to_string(services.profiles.profile_yaml_path(&id_for_read))
+                        .unwrap_or_default();
+                Ok(parse_offline_proxies(&yaml, &run_dir, &selected))
+            },
+            move |res, s, cx| {
+                if s.core_status == CoreState::Running
+                    || s.session_gen != expected_session
+                    || s.profiles_ui.active_id.as_deref() != Some(id.as_str())
+                {
+                    return;
+                }
+                if let Ok((groups, nodes)) = res {
+                    s.apply_offline_proxies(groups, nodes);
+                    s.ensure_proxy_icons_and_emojis_cached(cx);
+                    s.recompute_globe_locations();
+                    cx.notify();
+                }
+            },
+        );
     }
 
     pub fn load_offline_proxies_from_yaml(&mut self, yaml: &str) {
@@ -62,22 +107,21 @@ impl AppState {
             .unwrap_or_default();
         let run_dir = self.services.data_dir.join("run");
         let (groups, nodes) = parse_offline_proxies(yaml, &run_dir, &selected);
-        self.proxies_ui.nodes = nodes.into_iter().map(|n| (n.name.clone(), n)).collect();
-        self.proxies_ui.groups = groups;
-        if self.proxies_ui.expanded_groups.is_empty() {
-            let first = self.selectable_proxy_groups().next().map(|g| g.name.clone());
-            if let Some(name) = first {
-                self.proxies_ui.expanded_groups.insert(name);
-            }
+        self.apply_offline_proxies(groups, nodes);
+    }
+
+    fn insert_emoji_path(&mut self, em: String, path: PathBuf) {
+        const MAX_EMOJI_PATHS: usize = 512;
+        let map = Arc::make_mut(&mut self.emoji_paths);
+        if !map.contains_key(&em) && map.len() >= MAX_EMOJI_PATHS {
+            map.clear();
         }
-        self.proxies_version = self.proxies_version.wrapping_add(1);
+        map.insert(em, path);
     }
 
     pub fn ensure_proxy_icons_and_emojis_cached(&mut self, cx: &mut Context<Self>) {
         let logos_dir = self.services.data_dir.join("logos");
         let emoji_dir = self.services.data_dir.join("emoji");
-        let mut icons_to_dl: Vec<String> = Vec::new();
-        let mut emojis_to_dl: Vec<String> = Vec::new();
 
         let icon_urls: Vec<String> = self
             .proxies_ui
@@ -85,36 +129,22 @@ impl AppState {
             .iter()
             .filter_map(|g| g.icon.as_deref())
             .chain(self.proxies_ui.nodes.values().filter_map(|n| n.icon.as_deref()))
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
             .map(str::to_owned)
             .collect();
-        for url in &icon_urls {
-            self.collect_uncached_logo(url, &logos_dir, &mut icons_to_dl);
-        }
+        let pending_icons = self.collect_pending_logo_urls(&icon_urls);
 
-        const MAX_EMOJI_PATHS: usize = 512;
+        let mut pending_emojis: Vec<String> = Vec::new();
         let mut collect_emojis = |text: &str| {
             for (is_emoji, seg) in split_emoji_segments(text) {
                 if !is_emoji
                     || crate::assets::bundled_flag(&seg).is_some()
                     || self.emoji_paths.contains_key(&seg)
+                    || self.emoji_cache_inflight.contains(&seg)
                 {
                     continue;
                 }
-                let cached = emoji_cache_path(&seg, &emoji_dir);
-                if cached.exists()
-                    && std::fs::metadata(&cached)
-                        .map(|m| m.len() > 0)
-                        .unwrap_or(false)
-                {
-                    if self.emoji_paths.len() >= MAX_EMOJI_PATHS {
-                        self.emoji_paths.clear();
-                    }
-                    self.emoji_paths.insert(seg, cached);
-                } else if !emojis_to_dl.iter().any(|x| x == &seg) {
-                    emojis_to_dl.push(seg);
-                }
+                self.emoji_cache_inflight.insert(seg.clone());
+                pending_emojis.push(seg);
             }
         };
 
@@ -140,19 +170,60 @@ impl AppState {
             }
         }
 
-        if icons_to_dl.is_empty() && emojis_to_dl.is_empty() {
+        if pending_icons.is_empty() && pending_emojis.is_empty() {
             return;
         }
+        let checked_icons = pending_icons.clone();
+        let checked_emojis = pending_emojis.clone();
         self.spawn_tokio_default(
             cx,
             move |_| async move {
-                let mut out_i: Vec<(String, PathBuf)> = Vec::new();
+                let (cached_icons, icons_to_dl, cached_emojis, emojis_to_dl) =
+                    tokio::task::spawn_blocking({
+                        let logos_dir = logos_dir.clone();
+                        let emoji_dir = emoji_dir.clone();
+                        move || {
+                            let mut hit_i: Vec<(String, PathBuf)> = Vec::new();
+                            let mut miss_i: Vec<String> = Vec::new();
+                            for url in pending_icons {
+                                let cached = logo_cache_path(&url, &logos_dir);
+                                if cached.exists()
+                                    && std::fs::metadata(&cached)
+                                        .map(|m| m.len() > 0)
+                                        .unwrap_or(false)
+                                {
+                                    hit_i.push((url, cached));
+                                } else {
+                                    miss_i.push(url);
+                                }
+                            }
+                            let mut hit_e: Vec<(String, PathBuf)> = Vec::new();
+                            let mut miss_e: Vec<String> = Vec::new();
+                            for em in pending_emojis {
+                                let cached = emoji_cache_path(&em, &emoji_dir);
+                                if cached.exists()
+                                    && std::fs::metadata(&cached)
+                                        .map(|m| m.len() > 0)
+                                        .unwrap_or(false)
+                                {
+                                    hit_e.push((em, cached));
+                                } else {
+                                    miss_e.push(em);
+                                }
+                            }
+                            (hit_i, miss_i, hit_e, miss_e)
+                        }
+                    })
+                    .await
+                    .unwrap_or_default();
+
+                let mut out_i = cached_icons;
                 for url in icons_to_dl {
                     if let Ok(path) = download_profile_logo(&url, &logos_dir).await {
                         out_i.push((url, path));
                     }
                 }
-                let mut out_e: Vec<(String, PathBuf)> = Vec::new();
+                let mut out_e = cached_emojis;
                 for em in emojis_to_dl {
                     if let Ok(path) = download_emoji_svg(&em, &emoji_dir).await {
                         out_e.push((em, path));
@@ -160,18 +231,21 @@ impl AppState {
                 }
                 (out_i, out_e)
             },
-            |(dl_icons, dl_emojis), s, cx| {
-                if dl_icons.is_empty() && dl_emojis.is_empty() {
+            move |(resolved_icons, resolved_emojis), s, cx| {
+                for url in checked_icons {
+                    s.logo_cache_inflight.remove(&url);
+                }
+                for em in checked_emojis {
+                    s.emoji_cache_inflight.remove(&em);
+                }
+                if resolved_icons.is_empty() && resolved_emojis.is_empty() {
                     return;
                 }
-                for (url, path) in dl_icons {
+                for (url, path) in resolved_icons {
                     s.insert_logo_path(url, path);
                 }
-                for (em, path) in dl_emojis {
-                    if !s.emoji_paths.contains_key(&em) && s.emoji_paths.len() >= MAX_EMOJI_PATHS {
-                        s.emoji_paths.clear();
-                    }
-                    s.emoji_paths.insert(em, path);
+                for (em, path) in resolved_emojis {
+                    s.insert_emoji_path(em, path);
                 }
                 cx.notify();
             },
@@ -244,8 +318,7 @@ impl AppState {
                     s.recompute_globe_locations();
                     cx.notify();
                 } else if s.core_status != CoreState::Running {
-                    s.load_offline_proxies_from_active_yaml();
-                    s.ensure_proxy_icons_and_emojis_cached(cx);
+                    s.load_offline_proxies_from_active_yaml(cx);
                     cx.notify();
                 }
             },
@@ -395,6 +468,7 @@ impl AppState {
                         .delays
                         .insert(name, if delay > 0 { delay as i64 } else { -1 });
                 }
+                s.proxies_version = s.proxies_version.wrapping_add(1);
                 s.recompute_globe_locations();
                 cx.notify();
             },
@@ -426,6 +500,7 @@ impl AppState {
                     _ => -1,
                 };
                 s.proxies_ui.delays.insert(node, val);
+                s.proxies_version = s.proxies_version.wrapping_add(1);
                 s.recompute_globe_locations();
                 cx.notify();
             },

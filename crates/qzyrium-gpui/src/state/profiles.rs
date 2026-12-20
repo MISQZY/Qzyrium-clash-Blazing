@@ -9,7 +9,7 @@ use qzyrium_core::converter::{
 use qzyrium_core::geo::parse_profile_header_fast;
 use qzyrium_core::{ActiveConfigBuilder, AddProfileDto, ProfileFetchOptions, ProfileItem};
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 impl AppState {
     pub fn active_profile(&self) -> Option<&ProfileItem> {
@@ -48,50 +48,68 @@ impl AppState {
         self.clipboard_dismissed.insert(url);
     }
 
-    pub(super) fn collect_uncached_logo(
-        &mut self,
-        url: &str,
-        logos_dir: &Path,
-        queue: &mut Vec<String>,
-    ) {
-        let url = url.trim();
-        if url.is_empty() || self.profiles_ui.logo_paths.contains_key(url) {
-            return;
+    pub(super) fn collect_pending_logo_urls<I, S>(&mut self, urls: I) -> Vec<String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut pending = Vec::new();
+        for raw in urls {
+            let url = raw.as_ref().trim();
+            if url.is_empty()
+                || self.profiles_ui.logo_paths.contains_key(url)
+                || self.logo_cache_inflight.contains(url)
+            {
+                continue;
+            }
+            let owned = url.to_string();
+            self.logo_cache_inflight.insert(owned.clone());
+            pending.push(owned);
         }
-        let cached = logo_cache_path(url, logos_dir);
-        if cached.exists()
-            && std::fs::metadata(&cached)
-                .map(|m| m.len() > 0)
-                .unwrap_or(false)
-        {
-            self.insert_logo_path(url.to_string(), cached);
-        } else if !queue.iter().any(|x| x == url) {
-            queue.push(url.to_string());
-        }
+        pending
     }
 
     pub fn ensure_profile_logos_cached(&mut self, cx: &mut Context<Self>) {
-        let logos_dir = self.services.data_dir.join("logos");
-        let mut to_download: Vec<String> = Vec::new();
         let urls: Vec<String> = self
             .profiles_ui
             .items
             .iter()
             .filter_map(|p| p.logo.as_deref())
-            .map(str::trim)
-            .filter(|u| !u.is_empty())
             .map(str::to_owned)
             .collect();
-        for url in &urls {
-            self.collect_uncached_logo(url, &logos_dir, &mut to_download);
-        }
-        if to_download.is_empty() {
+        let pending = self.collect_pending_logo_urls(&urls);
+        if pending.is_empty() {
             return;
         }
+        let logos_dir = self.services.data_dir.join("logos");
+        let checked_keys = pending.clone();
         self.spawn_tokio_default(
             cx,
             move |_| async move {
-                let mut out: Vec<(String, PathBuf)> = Vec::new();
+                let (cached_hits, to_download) = tokio::task::spawn_blocking({
+                    let logos_dir = logos_dir.clone();
+                    move || {
+                        let mut hits: Vec<(String, PathBuf)> = Vec::new();
+                        let mut missing: Vec<String> = Vec::new();
+                        for url in pending {
+                            let cached = logo_cache_path(&url, &logos_dir);
+                            if cached.exists()
+                                && std::fs::metadata(&cached)
+                                    .map(|m| m.len() > 0)
+                                    .unwrap_or(false)
+                            {
+                                hits.push((url, cached));
+                            } else {
+                                missing.push(url);
+                            }
+                        }
+                        (hits, missing)
+                    }
+                })
+                .await
+                .unwrap_or_default();
+
+                let mut out = cached_hits;
                 for url in to_download {
                     if let Ok(path) = download_profile_logo(&url, &logos_dir).await {
                         out.push((url, path));
@@ -99,11 +117,14 @@ impl AppState {
                 }
                 out
             },
-            |downloaded, s, cx| {
-                if downloaded.is_empty() {
+            move |resolved, s, cx| {
+                for key in checked_keys {
+                    s.logo_cache_inflight.remove(&key);
+                }
+                if resolved.is_empty() {
                     return;
                 }
-                for (url, path) in downloaded {
+                for (url, path) in resolved {
                     s.insert_logo_path(url, path);
                 }
                 cx.notify();

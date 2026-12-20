@@ -131,7 +131,7 @@ impl Render for RulesPageView {
         let st_list = self.state.clone();
         let st_type = self.state.clone();
         let p_list = p.clone();
-        let emoji_rc = Rc::new(s.emoji_paths.clone());
+        let emoji_arc = s.emoji_paths.clone();
         let mut type_items = vec![("all".to_string(), cx.t("rules", "allTypes"))];
         type_items.extend(unique_types.into_iter().map(|rt| (rt.clone(), rt)));
 
@@ -347,7 +347,7 @@ impl Render for RulesPageView {
                                         .overflow_hidden()
                                         .child(
                                             list(self.rows.clone(), move |pos, _, _| {
-                                                let emoji_paths = emoji_rc.clone();
+                                                let emoji_paths = emoji_arc.clone();
                                                 let idx = indices[pos];
                                                 let r = &rules[idx];
                                                 let payload_copy = r.payload.clone();

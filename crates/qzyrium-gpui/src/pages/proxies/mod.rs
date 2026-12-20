@@ -30,6 +30,22 @@ use service_check_dialog::render_service_check_dialog;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+#[derive(PartialEq, Eq)]
+struct ProxiesFilterCacheKey {
+    proxies_version: u64,
+    mode: TunnelMode,
+    active_display_mode: String,
+    search_query: String,
+    sort_mode: ProxySortMode,
+    only_available: bool,
+}
+
+struct CachedProxiesFilter {
+    key: ProxiesFilterCacheKey,
+    visible_group_indices: Vec<usize>,
+    group_nodes: Vec<(usize, Vec<String>)>,
+}
+
 pub struct ProxiesPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
@@ -40,6 +56,7 @@ pub struct ProxiesPageView {
     expansion: HashMap<String, (bool, Instant)>,
     testing: HashSet<String>,
     results: HashMap<String, Instant>,
+    filter_cache: Option<CachedProxiesFilter>,
     _subs: Vec<Subscription>,
 }
 
@@ -66,6 +83,7 @@ impl ProxiesPageView {
             expansion: HashMap::new(),
             testing: HashSet::new(),
             results: HashMap::new(),
+            filter_cache: None,
             _subs: vec![sub1, sub2],
         }
     }
@@ -93,77 +111,115 @@ impl ProxiesPageView {
         let sort_mode = s.proxies_ui.sort_mode;
         let only_available = s.proxies_ui.only_available;
 
-        let mut visible_groups: Vec<&qzyrium_core::ProxyGroup> = if mode == TunnelMode::Global {
-            s.proxies_ui
+        let cache_key = ProxiesFilterCacheKey {
+            proxies_version: s.proxies_version,
+            mode,
+            active_display_mode,
+            search_query: search_query.clone(),
+            sort_mode,
+            only_available,
+        };
+        if self.filter_cache.as_ref().map(|c| &c.key) != Some(&cache_key) {
+            let mut visible_group_indices: Vec<usize> = s
+                .proxies_ui
                 .groups
                 .iter()
-                .filter(|g| {
+                .enumerate()
+                .filter(|(_, g)| {
                     !g.hidden
                         && !g.name.eq_ignore_ascii_case("DIRECT")
                         && !g.name.eq_ignore_ascii_case("REJECT")
+                        && (mode == TunnelMode::Global || !g.name.eq_ignore_ascii_case("GLOBAL"))
                 })
-                .collect()
-        } else {
-            s.selectable_proxy_groups().collect()
-        };
-
-        if active_display_mode == "single" && visible_groups.len() > 1 {
-            visible_groups.truncate(1);
-        }
-
-        let has_groups = !visible_groups.is_empty();
-        let all_expanded = has_groups
-            && visible_groups
-                .iter()
-                .all(|g| s.proxies_ui.expanded_groups.contains(&g.name));
-
-        let mut layout = Vec::with_capacity(visible_groups.len());
-        self.expansion
-            .retain(|name, _| visible_groups.iter().any(|g| &g.name == name));
-        let mut rows: Vec<ProxyListRow> = Vec::with_capacity(visible_groups.len() * 4);
-        for group in &visible_groups {
-            let group_matches_query = !search_query.is_empty()
-                && group.name.to_ascii_lowercase().contains(&search_query);
-
-            let mut filtered_nodes: Vec<String> = group
-                .all
-                .iter()
-                .filter(|name| {
-                    if !search_query.is_empty()
-                        && !group_matches_query
-                        && !name.to_ascii_lowercase().contains(&search_query)
-                    {
-                        return false;
-                    }
-                    if only_available {
-                        matches!(s.proxies_ui.delays.get(*name).copied(), Some(d) if d > 0)
-                    } else {
-                        true
-                    }
-                })
-                .cloned()
+                .map(|(idx, _)| idx)
                 .collect();
 
-            if filtered_nodes.is_empty() && (!search_query.is_empty() || only_available) {
-                continue;
+            if cache_key.active_display_mode == "single" && visible_group_indices.len() > 1 {
+                visible_group_indices.truncate(1);
             }
 
-            match sort_mode {
-                ProxySortMode::Name => {
-                    filtered_nodes.sort_by_key(|name| name.to_lowercase());
+            let mut group_nodes: Vec<(usize, Vec<String>)> =
+                Vec::with_capacity(visible_group_indices.len());
+            for &group_idx in &visible_group_indices {
+                let group = &s.proxies_ui.groups[group_idx];
+                let group_matches_query = !search_query.is_empty()
+                    && group.name.to_ascii_lowercase().contains(&search_query);
+
+                let mut filtered_nodes: Vec<String> = group
+                    .all
+                    .iter()
+                    .filter(|name| {
+                        if !search_query.is_empty()
+                            && !group_matches_query
+                            && !name.to_ascii_lowercase().contains(&search_query)
+                        {
+                            return false;
+                        }
+                        if only_available {
+                            matches!(s.proxies_ui.delays.get(*name).copied(), Some(d) if d > 0)
+                        } else {
+                            true
+                        }
+                    })
+                    .cloned()
+                    .collect();
+
+                if filtered_nodes.is_empty() && (!search_query.is_empty() || only_available) {
+                    continue;
                 }
-                ProxySortMode::Latency => {
-                    filtered_nodes.sort_by_key(|name| {
-                        let d = match s.proxies_ui.delays.get(name).copied() {
-                            Some(d) if d > 0 => d,
-                            None => 999_998,
-                            Some(_) => 999_999,
-                        };
-                        (d, name.to_lowercase())
-                    });
+
+                match sort_mode {
+                    ProxySortMode::Name => {
+                        filtered_nodes.sort_by_key(|name| name.to_lowercase());
+                    }
+                    ProxySortMode::Latency => {
+                        filtered_nodes.sort_by_key(|name| {
+                            let d = match s.proxies_ui.delays.get(name).copied() {
+                                Some(d) if d > 0 => d,
+                                None => 999_998,
+                                Some(_) => 999_999,
+                            };
+                            (d, name.to_lowercase())
+                        });
+                    }
+                    ProxySortMode::Default => {}
                 }
-                ProxySortMode::Default => {}
+
+                group_nodes.push((group_idx, filtered_nodes));
             }
+
+            self.filter_cache = Some(CachedProxiesFilter {
+                key: cache_key,
+                visible_group_indices,
+                group_nodes,
+            });
+        }
+
+        let cache = self
+            .filter_cache
+            .as_ref()
+            .expect("filter cache populated above");
+        let has_groups = !cache.visible_group_indices.is_empty();
+        let all_expanded = has_groups
+            && cache.visible_group_indices.iter().all(|&idx| {
+                s.proxies_ui
+                    .groups
+                    .get(idx)
+                    .is_some_and(|g| s.proxies_ui.expanded_groups.contains(&g.name))
+            });
+
+        let mut layout = Vec::with_capacity(cache.group_nodes.len());
+        self.expansion.retain(|name, _| {
+            cache
+                .visible_group_indices
+                .iter()
+                .any(|&idx| s.proxies_ui.groups.get(idx).is_some_and(|g| &g.name == name))
+        });
+        let mut rows: Vec<ProxyListRow> = Vec::with_capacity(cache.group_nodes.len() * 4);
+        for (group_idx, filtered_nodes) in &cache.group_nodes {
+            let Some(group) = s.proxies_ui.groups.get(*group_idx) else {
+                continue;
+            };
 
             let is_expanded =
                 !search_query.is_empty() || s.proxies_ui.expanded_groups.contains(&group.name);

@@ -20,6 +20,7 @@ use qzyrium_core::rule_editor::VisualRuleItem;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 struct RuleRowContext {
     palette: QzyriumPalette,
@@ -51,7 +52,7 @@ struct RuleRowContext {
     edit_src: bool,
     edit_payload_input: Entity<InputState>,
     drag_source_idx: Option<usize>,
-    emoji_paths: Rc<HashMap<String, PathBuf>>,
+    emoji_paths: Arc<HashMap<String, PathBuf>>,
 }
 
 fn rule_row_action_btn(
@@ -171,7 +172,7 @@ impl ProfilesPageView {
         rules: &[VisualRuleItem],
         filtered_indices: Vec<usize>,
         targets: &[String],
-        emoji_rc: Rc<HashMap<String, PathBuf>>,
+        emoji_paths: Arc<HashMap<String, PathBuf>>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let page_entity = cx.entity().clone();
@@ -205,7 +206,7 @@ impl ProfilesPageView {
             edit_src: self.edit_rule_src,
             edit_payload_input: self.edit_rule_payload_input.clone(),
             drag_source_idx: self.rule_drag_source_idx,
-            emoji_paths: emoji_rc,
+            emoji_paths,
         };
 
         div()

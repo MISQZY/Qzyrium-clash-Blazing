@@ -188,12 +188,13 @@ impl AppState {
         );
     }
 
-    fn clear_session(&mut self) {
+    fn clear_session(&mut self, cx: &mut Context<Self>) {
         self.session_gen = self.session_gen.wrapping_add(1);
         self.globe_chains = HashMap::new();
         self.globe_hovered_route = None;
         self.globe_pinned_route = None;
         self.proxies_ui.delays.clear();
+        self.proxies_version = self.proxies_version.wrapping_add(1);
         self.proxies_ui.testing_nodes.clear();
         self.proxies_ui.testing_groups.clear();
         self.proxies_ui.testing_all = false;
@@ -212,7 +213,7 @@ impl AppState {
         self.traffic = TrafficSample::default();
         self.traffic_accounting.reset();
         self.connections_ui.items = Arc::default();
-        self.load_offline_proxies_from_active_yaml();
+        self.load_offline_proxies_from_active_yaml(cx);
         self.recompute_globe_locations();
     }
 
@@ -221,7 +222,7 @@ impl AppState {
         let needs_admin = crate::error_i18n::is_admin_required_error(&msg);
         let localized_msg = crate::error_i18n::localize_error_message(&msg, cx.i18n());
         self.core_status = CoreState::Error;
-        self.clear_session();
+        self.clear_session(cx);
         self.error = Some(localized_msg.clone());
         let err_title = cx.t("app", "coreErrorTitle");
         let fallback_msg = cx.t("app", "coreStartupFailed");
@@ -283,7 +284,7 @@ impl AppState {
             return;
         }
         self.core_status = CoreState::Error;
-        self.clear_session();
+        self.clear_session(cx);
         let message = cx.t("app", "coreUnexpectedError");
         self.error = Some(message.clone());
         self.push_toast(message, ToastKind::Error, cx);
@@ -377,7 +378,7 @@ impl AppState {
                             }
                         } else {
                             s.core_status = CoreState::Stopped;
-                            s.clear_session();
+                            s.clear_session(cx);
                         }
                     }
                     Err(err) => s.handle_core_error(err, cx),
