@@ -232,6 +232,32 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// Returns true for Mihomo/Clash TUN Fake-IP synthetic pools (`198.18.0.0/15` and `fc00::/18`).
+///
+/// Literal IP URLs in these ranges remain blocked by [`is_blocked_ip`] / [`validate_external_url`],
+/// while DNS answers for validated external hostnames may legitimately return a Fake-IP when TUN
+/// mode with `enhanced-mode: fake-ip` is active.
+pub fn is_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 198 && (b == 18 || b == 19)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_fake_ip(IpAddr::V4(mapped));
+            }
+            let segs = v6.segments();
+            // fc00::/18 -> first 16 bits == 0xfc00, top 2 bits of seg1 == 0
+            segs[0] == 0xfc00 && (segs[1] & 0xc000) == 0
+        }
+    }
+}
+
+fn is_blocked_resolved_ip(ip: IpAddr) -> bool {
+    is_blocked_ip(ip) && !is_fake_ip(ip)
+}
+
 pub fn validate_external_url(url: &Url, allow_http: bool) -> Result<()> {
     let scheme_ok = if allow_http {
         matches!(url.scheme(), "http" | "https")
@@ -298,7 +324,7 @@ pub async fn resolve_and_validate_external_url(
         bail!("DNS lookup returned no addresses for {}", clean_host);
     }
     for addr in &resolved {
-        if is_blocked_ip(addr.ip()) {
+        if is_blocked_resolved_ip(addr.ip()) {
             return Err(SecurityPolicyError::new(format!(
                 "Resolved IP {} for {} is blocked (loopback/private/link-local)",
                 addr.ip(),
@@ -641,6 +667,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fake_ip_pools_allowed_only_for_resolved_hostnames_not_literals() {
+        for fake in [
+            "198.18.0.1",
+            "198.18.0.8",
+            "198.19.255.254",
+            "::ffff:198.18.0.8",
+            "fc00::1",
+            "fc00:3fff::1",
+        ] {
+            let ip: IpAddr = fake.parse().unwrap();
+            assert!(is_fake_ip(ip), "expected {fake} to be detected as fake-ip");
+            assert!(is_blocked_ip(ip), "expected literal {fake} to stay blocked");
+            assert!(
+                !is_blocked_resolved_ip(ip),
+                "expected resolved fake-ip {fake} to be allowed for validated hostname"
+            );
+        }
+
+        for non_fake in [
+            "198.17.0.1",
+            "198.20.0.1",
+            "127.0.0.1",
+            "10.0.0.1",
+            "fc00:4000::1",
+            "fd00::1",
+            "fc01::1",
+        ] {
+            let ip: IpAddr = non_fake.parse().unwrap();
+            assert!(!is_fake_ip(ip), "expected {non_fake} not to be fake-ip");
+        }
+
+        for still_blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "192.168.1.1",
+            "fc00:4000::1",
+            "fd00::1",
+            "::1",
+        ] {
+            let ip: IpAddr = still_blocked.parse().unwrap();
+            assert!(
+                is_blocked_resolved_ip(ip),
+                "expected resolved {still_blocked} to remain blocked"
+            );
+        }
+
+        for literal in ["https://198.18.0.8/sub", "https://[fc00::1]/sub"] {
+            let url = Url::parse(literal).unwrap();
+            let err = validate_external_url(&url, false).unwrap_err();
+            assert!(
+                is_security_policy_error(&err),
+                "expected SecurityPolicyError for literal {literal}, got {err:#}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn fetch_external_safe_fails_closed_on_blocked_ip_even_with_proxy() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -662,6 +746,8 @@ mod tests {
             "https://127.0.0.1/secret",
             "https://0.1.2.3/secret",
             "https://240.0.0.1/secret",
+            "https://198.18.0.8/secret",
+            "https://[fc00::1]/secret",
             "https://[64:ff9b::127.0.0.1]/secret",
             "https://[2002:7f00:1::1]/secret",
             "https://localhost/secret",
