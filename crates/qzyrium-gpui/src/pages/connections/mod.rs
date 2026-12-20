@@ -6,6 +6,7 @@ mod details_dialog;
 mod list;
 mod list_rows;
 mod quick_rule_dialog;
+mod traffic_value;
 
 use crate::components::page_spacing;
 use crate::i18n::ActiveI18n;
@@ -33,6 +34,19 @@ struct ConnectionsCacheKey {
     selected_process: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
+struct PulseSyncKey {
+    connections_version: u64,
+    items_ptr: usize,
+    items_len: usize,
+    group_by_process: bool,
+    selected_process: Option<String>,
+    selected_id: Option<String>,
+    query: String,
+    proto: String,
+    low_memory: bool,
+}
+
 pub struct ConnectionsPageView {
     state: Entity<AppState>,
     search_input: Entity<InputState>,
@@ -48,6 +62,8 @@ pub struct ConnectionsPageView {
     cache_key: Option<ConnectionsCacheKey>,
     cached_filtered: Rc<Vec<usize>>,
     cached_proc_groups: Rc<Vec<list::ProcGroupSummary>>,
+    traffic_pulses: traffic_value::TrafficPulseTracker,
+    pulse_sync_key: Option<PulseSyncKey>,
     _subs: Vec<Subscription>,
 }
 
@@ -87,6 +103,8 @@ impl ConnectionsPageView {
             cache_key: None,
             cached_filtered: Rc::default(),
             cached_proc_groups: Rc::default(),
+            traffic_pulses: traffic_value::TrafficPulseTracker::default(),
+            pulse_sync_key: None,
             _subs: vec![sub1, sub2, sub3],
         }
     }
@@ -118,6 +136,10 @@ impl Render for ConnectionsPageView {
         let p = cx.palette().clone();
         let s = self.state.read(cx);
         let paused = s.connections_ui.paused;
+        let low_memory = s.settings["general"]["lowMemoryMode"]
+            .as_bool()
+            .unwrap_or(false);
+        let animate_pulse = !low_memory;
         let query = s.connections_ui.search_query.trim().to_ascii_lowercase();
         let proto = s.connections_ui.protocol_filter.clone();
         let sort_mode = s.connections_ui.sort_mode;
@@ -283,6 +305,54 @@ impl Render for ConnectionsPageView {
         let filtered_count = filtered_rc.len();
         let proc_count = proc_groups_rc.len();
 
+        let pulse_sync_key = PulseSyncKey {
+            connections_version,
+            items_ptr: std::sync::Arc::as_ptr(&all_items) as usize,
+            items_len: all_items.len(),
+            group_by_process,
+            selected_process: selected_process.clone(),
+            selected_id: selected_id.clone(),
+            query: query.clone(),
+            proto: proto.clone(),
+            low_memory,
+        };
+        if self.pulse_sync_key.as_ref() != Some(&pulse_sync_key) {
+            self.traffic_pulses.begin_sync(low_memory);
+            for (proc_name, _, _, dl, ul) in proc_groups_rc.iter() {
+                self.traffic_pulses
+                    .observe(&format!("proc:{proc_name}:dl"), *dl, low_memory);
+                self.traffic_pulses
+                    .observe(&format!("proc:{proc_name}:ul"), *ul, low_memory);
+            }
+            for conn in all_items.iter() {
+                self.traffic_pulses
+                    .observe(&format!("conn:{}:dl", conn.id), conn.download, low_memory);
+                self.traffic_pulses
+                    .observe(&format!("conn:{}:ul", conn.id), conn.upload, low_memory);
+            }
+            if let Some(ref proc_name) = selected_process {
+                let total_dl: u64 = filtered_rc.iter().map(|&i| all_items[i].download).sum();
+                let total_ul: u64 = filtered_rc.iter().map(|&i| all_items[i].upload).sum();
+                let hero_prefix = format!("hero:{proc_name}:{query}:{proto}");
+                self.traffic_pulses
+                    .observe(&format!("{hero_prefix}:dl"), total_dl, low_memory);
+                self.traffic_pulses
+                    .observe(&format!("{hero_prefix}:ul"), total_ul, low_memory);
+            }
+            if let Some(ref conn) = selected_conn {
+                self.traffic_pulses
+                    .observe(&format!("detail:{}:dl", conn.id), conn.download, low_memory);
+                self.traffic_pulses
+                    .observe(&format!("detail:{}:ul", conn.id), conn.upload, low_memory);
+            }
+            self.traffic_pulses.finish_sync();
+            self.pulse_sync_key = Some(pulse_sync_key);
+        }
+        let active_pulses = Rc::new(self.traffic_pulses.active_pulses());
+        let hero_key_prefix = selected_process
+            .as_ref()
+            .map(|proc_name| format!("hero:{proc_name}:{query}:{proto}"));
+
         div()
             .relative()
             .size_full()
@@ -305,7 +375,20 @@ impl Render for ConnectionsPageView {
             .child(self.render_toolbar(&p, proto, sort_mode, paused, cx))
             // Level-2 ProcessGroupHero when drilled down into a process
             .when_some(selected_process.clone(), |el, proc_name| {
-                el.child(self.render_process_hero(&p, proc_name, &filtered_rc, &all_items, cx))
+                let hero_prefix = hero_key_prefix.as_deref().unwrap_or("");
+                let dl_pulse = active_pulses.get(&format!("{hero_prefix}:dl")).copied();
+                let ul_pulse = active_pulses.get(&format!("{hero_prefix}:ul")).copied();
+                el.child(self.render_process_hero(
+                    &p,
+                    proc_name,
+                    &filtered_rc,
+                    &all_items,
+                    hero_prefix,
+                    dl_pulse,
+                    ul_pulse,
+                    animate_pulse,
+                    cx,
+                ))
             })
             // Virtualized Content List (`uniform_list` for both ProcessGroupCards and Flat ConnectionCards)
             .child(self.render_content_list(
@@ -319,11 +402,23 @@ impl Render for ConnectionsPageView {
                 filtered_rc,
                 all_items,
                 emoji_paths,
+                active_pulses.clone(),
+                animate_pulse,
                 cx,
             ))
             // 5-Section ConnectionDetailsDialog
             .when_some(selected_conn, |el, conn| {
-                el.child(render_connection_details_dialog(self.state.clone(), conn, window, cx))
+                let dl_pulse = active_pulses.get(&format!("detail:{}:dl", conn.id)).copied();
+                let ul_pulse = active_pulses.get(&format!("detail:{}:ul", conn.id)).copied();
+                el.child(render_connection_details_dialog(
+                    self.state.clone(),
+                    conn,
+                    dl_pulse,
+                    ul_pulse,
+                    animate_pulse,
+                    window,
+                    cx,
+                ))
             })
             // QuickRuleDialog with editable payload & real proxy groups
             .when_some(quick_target, |el, qt| {

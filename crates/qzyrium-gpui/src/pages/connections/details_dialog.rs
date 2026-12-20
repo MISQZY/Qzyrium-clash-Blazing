@@ -1,11 +1,12 @@
 //! 5-section ConnectionDetailsDialog with copy actions.
 
+use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value};
 use crate::components::dialog::{
     DialogBtnTone, dialog_action_btn, dialog_card, dialog_close_btn, dialog_footer, dialog_header,
 };
 use crate::components::process_icon::process_icon;
-use crate::components::{copy_with_toast, modal_backdrop};
-use crate::format::{format_bytes_locale, format_elapsed_since_rfc3339_locale};
+use crate::components::{copy_with_toast, lucide_icon, modal_backdrop};
+use crate::format::format_elapsed_since_rfc3339_locale;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, QuickRuleTarget};
 use crate::theme::ActiveQzyriumPalette;
@@ -17,9 +18,13 @@ use gpui_component::StyledExt;
 use gpui_component::scroll::ScrollableElement as _;
 use qzyrium_core::ConnectionItem;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_connection_details_dialog(
     state_entity: Entity<AppState>,
     conn: ConnectionItem,
+    dl_pulse: Option<TrafficPulse>,
+    ul_pulse: Option<TrafficPulse>,
+    animate_pulse: bool,
     window: &Window,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -159,18 +164,27 @@ pub(super) fn render_connection_details_dialog(
                             .flex_col()
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
                                     .text_size(px(10.5))
                                     .text_color(p.muted_foreground)
+                                    .child(lucide_icon("arrow-down", px(12.0), p.muted_foreground))
                                     .child(cx.t("connections", "download")),
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_family(mono.clone())
-                                    .font_semibold()
-                                    .text_color(p.primary)
-                                    .child(format_bytes_locale(conn.download, cx.locale())),
-                            ),
+                            .child(render_traffic_value(
+                                &p,
+                                &format!("detail:{}:dl", conn.id),
+                                conn.download,
+                                TrafficDirection::Download,
+                                dl_pulse,
+                                false,
+                                px(14.0),
+                                true,
+                                animate_pulse,
+                                cx.locale(),
+                                mono.clone(),
+                            )),
                     )
                     .child(
                         div()
@@ -184,18 +198,27 @@ pub(super) fn render_connection_details_dialog(
                             .flex_col()
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
                                     .text_size(px(10.5))
                                     .text_color(p.muted_foreground)
+                                    .child(lucide_icon("arrow-up", px(12.0), p.muted_foreground))
                                     .child(cx.t("connections", "upload")),
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_family(mono.clone())
-                                    .font_semibold()
-                                    .text_color(p.info)
-                                    .child(format_bytes_locale(conn.upload, cx.locale())),
-                            ),
+                            .child(render_traffic_value(
+                                &p,
+                                &format!("detail:{}:ul", conn.id),
+                                conn.upload,
+                                TrafficDirection::Upload,
+                                ul_pulse,
+                                false,
+                                px(14.0),
+                                true,
+                                animate_pulse,
+                                cx.locale(),
+                                mono.clone(),
+                            )),
                     ),
             )
             // 5 Structured Sections

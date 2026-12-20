@@ -1,11 +1,12 @@
 //! Grouped process rows and flat connection rows rendering for the Connections page.
 
 use super::ConnectionsPageView;
+use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value};
 use crate::components::process_icon::process_icon;
 use crate::components::{
     BadgeTone, app_tooltip, badge_pill, copy_with_toast, lucide_icon, render_emoji_text,
 };
-use crate::format::{format_bytes_locale, format_elapsed_since_rfc3339_locale};
+use crate::format::format_elapsed_since_rfc3339_locale;
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, QuickRuleTarget};
 use crate::theme::QzyriumPalette;
@@ -132,14 +133,20 @@ fn row_hover_actions(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn row_traffic_tail(
     p: &QzyriumPalette,
     dl: u64,
     ul: u64,
+    traffic_key_prefix: &str,
+    dl_pulse: Option<TrafficPulse>,
+    ul_pulse: Option<TrafficPulse>,
+    animate_pulse: bool,
     row_key: &str,
     is_hovered: bool,
     actions: Div,
     locale: &str,
+    mono: SharedString,
 ) -> Div {
     div()
         .flex_shrink_0()
@@ -150,18 +157,33 @@ fn row_traffic_tail(
                 .flex()
                 .flex_col()
                 .items_end()
-                .text_size(px(11.0))
-                .font_family(crate::theme::default_mono_font_family())
-                .child(
-                    div()
-                        .text_color(p.foreground)
-                        .child(format!("↓ {}", format_bytes_locale(dl, locale))),
-                )
-                .child(
-                    div()
-                        .text_color(p.muted_foreground)
-                        .child(format!("↑ {}", format_bytes_locale(ul, locale))),
-                ),
+                .gap(px(2.0))
+                .child(render_traffic_value(
+                    p,
+                    &format!("{traffic_key_prefix}:dl"),
+                    dl,
+                    TrafficDirection::Download,
+                    dl_pulse,
+                    true,
+                    px(11.0),
+                    false,
+                    animate_pulse,
+                    locale,
+                    mono.clone(),
+                ))
+                .child(render_traffic_value(
+                    p,
+                    &format!("{traffic_key_prefix}:ul"),
+                    ul,
+                    TrafficDirection::Upload,
+                    ul_pulse,
+                    true,
+                    px(11.0),
+                    false,
+                    animate_pulse,
+                    locale,
+                    mono,
+                )),
         )
         .child(wrap_row_actions_spring(row_key, is_hovered, actions))
         .child(
@@ -186,6 +208,9 @@ pub(super) fn render_process_group_row(
     state: &Entity<AppState>,
     view: &Entity<ConnectionsPageView>,
     hovered_row: Option<&str>,
+    dl_pulse: Option<TrafficPulse>,
+    ul_pulse: Option<TrafficPulse>,
+    animate_pulse: bool,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let st_open = state.clone();
@@ -324,10 +349,15 @@ pub(super) fn render_process_group_row(
                     &p_c,
                     dl,
                     ul,
+                    &format!("proc:{proc_name}"),
+                    dl_pulse,
+                    ul_pulse,
+                    animate_pulse,
                     &row_key,
                     is_hovered,
                     actions,
                     cx.locale(),
+                    crate::theme::mono_font(cx),
                 )),
         )
 }
@@ -341,6 +371,9 @@ pub(super) fn render_flat_connection_row(
     view: &Entity<ConnectionsPageView>,
     hovered_row: Option<&str>,
     emoji_paths: &HashMap<String, PathBuf>,
+    dl_pulse: Option<TrafficPulse>,
+    ul_pulse: Option<TrafficPulse>,
+    animate_pulse: bool,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let p_c = p.clone();
@@ -521,10 +554,15 @@ pub(super) fn render_flat_connection_row(
                     &p_c,
                     conn.download,
                     conn.upload,
+                    &format!("conn:{}", conn.id),
+                    dl_pulse,
+                    ul_pulse,
+                    animate_pulse,
                     &row_key,
                     is_hovered,
                     actions,
                     cx.locale(),
+                    crate::theme::mono_font(cx),
                 )),
         )
 }

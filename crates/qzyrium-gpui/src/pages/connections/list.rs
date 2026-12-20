@@ -2,6 +2,7 @@
 
 use super::ConnectionsPageView;
 use super::list_rows::{render_flat_connection_row, render_process_group_row};
+use super::traffic_value::{TrafficDirection, TrafficPulse, render_traffic_value};
 use crate::components::form::{SelectConfig, mode_card, plain_select};
 use crate::components::process_icon::process_icon;
 use crate::components::toolbar::{
@@ -10,7 +11,6 @@ use crate::components::toolbar::{
 use crate::components::{
     app_tooltip, card_frame, empty_state, lucide_icon, page_heading, tour_target_probe,
 };
-use crate::format::format_bytes_locale;
 use crate::i18n::ActiveI18n;
 use crate::state::{ConnectionSortMode, QuickRuleTarget};
 use crate::theme::QzyriumPalette;
@@ -291,17 +291,23 @@ impl ConnectionsPageView {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_process_hero(
         &self,
         p: &QzyriumPalette,
         proc_name: String,
         filtered_rc: &Rc<Vec<usize>>,
         all_items: &Arc<Vec<ConnectionItem>>,
+        hero_key_prefix: &str,
+        dl_pulse: Option<TrafficPulse>,
+        ul_pulse: Option<TrafficPulse>,
+        animate_pulse: bool,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         let p = p.clone();
         let total_dl: u64 = filtered_rc.iter().map(|&i| all_items[i].download).sum();
         let total_ul: u64 = filtered_rc.iter().map(|&i| all_items[i].upload).sum();
+        let mono = crate::theme::mono_font(cx);
         let path_str = filtered_rc
             .first()
             .map(|&i| all_items[i].process_path.clone())
@@ -371,14 +377,35 @@ impl ConnectionsPageView {
                     .child(
                         div()
                             .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
                             .whitespace_nowrap()
-                            .text_xs()
-                            .font_family(crate::theme::mono_font(cx))
-                            .text_color(p.muted_foreground)
-                            .child(format!(
-                                "↓ {}  ↑ {}",
-                                format_bytes_locale(total_dl, cx.locale()),
-                                format_bytes_locale(total_ul, cx.locale())
+                            .child(render_traffic_value(
+                                &p,
+                                &format!("{hero_key_prefix}:dl"),
+                                total_dl,
+                                TrafficDirection::Download,
+                                dl_pulse,
+                                true,
+                                px(12.0),
+                                false,
+                                animate_pulse,
+                                cx.locale(),
+                                mono.clone(),
+                            ))
+                            .child(render_traffic_value(
+                                &p,
+                                &format!("{hero_key_prefix}:ul"),
+                                total_ul,
+                                TrafficDirection::Upload,
+                                ul_pulse,
+                                true,
+                                px(12.0),
+                                false,
+                                animate_pulse,
+                                cx.locale(),
+                                mono,
                             )),
                     )
                     .child(
@@ -462,6 +489,8 @@ impl ConnectionsPageView {
         filtered_rc: Rc<Vec<usize>>,
         all_items: Arc<Vec<ConnectionItem>>,
         emoji_paths: Arc<HashMap<String, PathBuf>>,
+        active_pulses: Rc<HashMap<String, TrafficPulse>>,
+        animate_pulse: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let p = p.clone();
@@ -471,6 +500,8 @@ impl ConnectionsPageView {
         let view_flat = cx.entity().clone();
         let hovered_proc = self.hovered_row.clone();
         let hovered_flat = self.hovered_row.clone();
+        let pulses_proc = active_pulses.clone();
+        let pulses_flat = active_pulses;
         let p_proc = p.clone();
         let p_flat = p.clone();
 
@@ -516,6 +547,12 @@ impl ConnectionsPageView {
                                     else {
                                         continue;
                                     };
+                                    let dl_pulse = pulses_proc
+                                        .get(&format!("proc:{proc_name}:dl"))
+                                        .copied();
+                                    let ul_pulse = pulses_proc
+                                        .get(&format!("proc:{proc_name}:ul"))
+                                        .copied();
                                     rows.push(render_process_group_row(
                                         idx,
                                         proc_name,
@@ -527,6 +564,9 @@ impl ConnectionsPageView {
                                         &st_proc_list,
                                         &view_proc,
                                         hovered_proc.as_deref(),
+                                        dl_pulse,
+                                        ul_pulse,
+                                        animate_pulse,
                                         cx,
                                     ));
                                 }
@@ -557,6 +597,12 @@ impl ConnectionsPageView {
                                     else {
                                         continue;
                                     };
+                                    let dl_pulse = pulses_flat
+                                        .get(&format!("conn:{}:dl", conn.id))
+                                        .copied();
+                                    let ul_pulse = pulses_flat
+                                        .get(&format!("conn:{}:ul", conn.id))
+                                        .copied();
                                     rows.push(render_flat_connection_row(
                                         idx,
                                         conn,
@@ -565,6 +611,9 @@ impl ConnectionsPageView {
                                         &view_flat,
                                         hovered_flat.as_deref(),
                                         &emoji_paths,
+                                        dl_pulse,
+                                        ul_pulse,
+                                        animate_pulse,
                                         cx,
                                     ));
                                 }
