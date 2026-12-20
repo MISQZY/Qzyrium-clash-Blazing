@@ -458,6 +458,8 @@ pub struct SubscriptionHealth {
 pub struct ProfileItem {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_source: Option<String>, // "manual" | "subscription" | "fallback"
     #[serde(rename = "type")]
     pub profile_type: String, // "remote" | "local"
     pub url: Option<String>,

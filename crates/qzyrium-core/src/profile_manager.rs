@@ -213,23 +213,28 @@ impl ProfileManager {
             .filter(|s| !s.is_empty())
             .map(String::from);
 
-        let name = explicit_name
-            .or_else(|| meta.provider_name.clone())
-            .or_else(|| extract_yaml_comment_title(&final_content))
-            .unwrap_or_else(|| {
-                if let Some(ref u) = dto.url {
-                    Url::parse(u)
-                        .ok()
-                        .and_then(|parsed| parsed.host_str().map(String::from))
-                        .unwrap_or_else(|| "Remote Subscription".to_string())
-                } else {
-                    "Local Profile".to_string()
-                }
-            });
+        let (name, name_source) = if let Some(n) = explicit_name {
+            (n, Some("manual".to_string()))
+        } else if let Some(n) = meta.provider_name.clone() {
+            (n, Some("subscription".to_string()))
+        } else if let Some(n) = extract_yaml_comment_title(&final_content) {
+            (n, Some("subscription".to_string()))
+        } else {
+            let fallback = if let Some(ref u) = dto.url {
+                Url::parse(u)
+                    .ok()
+                    .and_then(|parsed| parsed.host_str().map(String::from))
+                    .unwrap_or_else(|| "Remote Subscription".to_string())
+            } else {
+                "Local Profile".to_string()
+            };
+            (fallback, Some("fallback".to_string()))
+        };
 
         let item = ProfileItem {
             id: id.clone(),
             name,
+            name_source,
             profile_type: dto.profile_type,
             url: dto.url,
             updated_at: now,
@@ -340,6 +345,7 @@ impl ProfileManager {
             bail!("Subscription changed during update");
         }
         profile.updated_at = now;
+        apply_remote_title_if_not_manual(profile, meta.provider_name, &content);
         if meta.user_info.is_some() {
             profile.extra = meta.user_info;
         }
@@ -403,9 +409,12 @@ impl ProfileManager {
         Ok(cloned)
     }
 
-    pub async fn update_profile_item(&self, updated: ProfileItem) -> Result<ProfileItem> {
+    pub async fn update_profile_item(&self, mut updated: ProfileItem) -> Result<ProfileItem> {
         let id = updated.id.clone();
         self.mutate_profile(&id, move |profile| {
+            if updated.name != profile.name && updated.name_source == profile.name_source {
+                updated.name_source = Some("manual".to_string());
+            }
             *profile = updated;
         })
         .await
@@ -693,6 +702,24 @@ fn validate_profile_ids(list: &[ProfileItem]) -> Result<()> {
     Ok(())
 }
 
+fn apply_remote_title_if_not_manual(
+    profile: &mut ProfileItem,
+    provider_name: Option<String>,
+    content: &str,
+) {
+    if profile.name_source.as_deref() == Some("manual") {
+        return;
+    }
+    let next_name = provider_name
+        .or_else(|| extract_yaml_comment_title(content))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(next) = next_name {
+        profile.name = next;
+        profile.name_source = Some("subscription".to_string());
+    }
+}
+
 pub(crate) fn validate_yaml(text: &str) -> Result<()> {
     let cleaned = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut doc: serde_yaml::Value =
@@ -702,4 +729,60 @@ pub(crate) fn validate_yaml(text: &str) -> Result<()> {
         bail!("Profile YAML must be a non-empty document with a mapping");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_title_updates_non_manual_profiles_and_preserves_manual() {
+        // Legacy profile (name_source == None) updates from provider_name header.
+        let mut legacy = ProfileItem {
+            name: "old.example.com".to_string(),
+            name_source: None,
+            ..Default::default()
+        };
+        apply_remote_title_if_not_manual(&mut legacy, Some("Provider A".to_string()), "");
+        assert_eq!(legacy.name, "Provider A");
+        assert_eq!(legacy.name_source.as_deref(), Some("subscription"));
+
+        // Fallback profile updates from YAML `#profile-title:` when header is missing.
+        let mut fallback = ProfileItem {
+            name: "sub.example.com".to_string(),
+            name_source: Some("fallback".to_string()),
+            ..Default::default()
+        };
+        apply_remote_title_if_not_manual(
+            &mut fallback,
+            None,
+            "#profile-title: From YAML\nproxies: []\n",
+        );
+        assert_eq!(fallback.name, "From YAML");
+        assert_eq!(fallback.name_source.as_deref(), Some("subscription"));
+
+        // Subscription-named profile updates when provider renames it.
+        let mut sub = ProfileItem {
+            name: "Old Brand".to_string(),
+            name_source: Some("subscription".to_string()),
+            ..Default::default()
+        };
+        apply_remote_title_if_not_manual(&mut sub, Some("New Brand".to_string()), "");
+        assert_eq!(sub.name, "New Brand");
+        assert_eq!(sub.name_source.as_deref(), Some("subscription"));
+
+        // Manually named profile is never overwritten.
+        let mut manual = ProfileItem {
+            name: "My Custom Name".to_string(),
+            name_source: Some("manual".to_string()),
+            ..Default::default()
+        };
+        apply_remote_title_if_not_manual(
+            &mut manual,
+            Some("Provider Override".to_string()),
+            "#profile-title: YAML Override\n",
+        );
+        assert_eq!(manual.name, "My Custom Name");
+        assert_eq!(manual.name_source.as_deref(), Some("manual"));
+    }
 }
