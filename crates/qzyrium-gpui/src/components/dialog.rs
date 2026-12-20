@@ -153,11 +153,11 @@ pub enum DialogBtnTone {
     SoftDestructive,
 }
 
-/// Consistent modal footer action button factory.
-pub fn dialog_action_btn(
+/// Consistent modal footer action button factory accepting arbitrary element content (e.g. `stable_label`).
+pub fn dialog_action_btn_el(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
-    label: impl Into<String>,
+    content: impl IntoElement,
     tone: DialogBtnTone,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
@@ -210,7 +210,18 @@ pub fn dialog_action_btn(
         .cursor_pointer()
         .when_some(hover_bg, |el, hbg| el.hover(move |st| st.bg(hbg)))
         .on_click(on_click)
-        .child(label.into())
+        .child(content)
+}
+
+/// Consistent modal footer action button factory.
+pub fn dialog_action_btn(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    tone: DialogBtnTone,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    dialog_action_btn_el(p, id, label.into(), tone, on_click)
 }
 
 /// Standard modal Cancel/Close button wired directly to `AppState::close_active_modal`.

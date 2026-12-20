@@ -1,7 +1,7 @@
 //! Accordion group header and multi-column proxy node grid row rendering for ProxiesPage.
 
 use super::node_card::render_proxy_node_card;
-use crate::components::{lucide_icon, render_emoji_text};
+use crate::components::{lucide_icon, render_emoji_text, stable_label};
 use crate::i18n::ActiveI18n;
 use crate::state::AppState;
 use crate::theme::QzyriumPalette;
@@ -262,11 +262,17 @@ pub(super) fn render_proxy_list_row(
                                                 px(15.0),
                                                 p_c.muted_foreground,
                                             ))
-                                            .child(if grp_busy {
-                                                ctx.testing_lbl.clone()
-                                            } else {
-                                                ctx.test_group_lbl.clone()
-                                            }),
+                                            .child(stable_label(
+                                                if grp_busy {
+                                                    ctx.testing_lbl.to_string()
+                                                } else {
+                                                    ctx.test_group_lbl.to_string()
+                                                },
+                                                [
+                                                    ctx.test_group_lbl.to_string(),
+                                                    ctx.testing_lbl.to_string(),
+                                                ],
+                                            )),
                                     )
                                 })
                                 .child(

@@ -795,6 +795,40 @@ pub fn page_spacing(window: &Window) -> (Pixels, Pixels) {
     }
 }
 
+/// Render a label whose container width stays locked to the widest variant string
+/// across state transitions, preventing button width jitter on any locale or font.
+pub fn stable_label<S: Into<String>>(
+    active: impl Into<String>,
+    variants: impl IntoIterator<Item = S>,
+) -> Div {
+    let active: String = active.into();
+    let mut sizer = div()
+        .invisible()
+        .flex()
+        .flex_col()
+        .child(div().whitespace_nowrap().child(active.clone()));
+    for variant in variants {
+        let variant: String = variant.into();
+        if variant != active {
+            sizer = sizer.child(div().h(px(0.0)).whitespace_nowrap().child(variant));
+        }
+    }
+    div()
+        .relative()
+        .flex_shrink_0()
+        .child(sizer)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .whitespace_nowrap()
+                .child(active),
+        )
+}
+
 pub fn page_heading(label: impl Into<SharedString>, p: &QzyriumPalette) -> impl IntoElement {
     let label = label.into();
     let heading = div()

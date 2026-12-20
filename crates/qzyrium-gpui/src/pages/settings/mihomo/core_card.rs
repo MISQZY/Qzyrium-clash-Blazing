@@ -3,7 +3,7 @@ use crate::components::form::{
     setting_input_row, setting_row, settings_select_disabled, warning_banner,
 };
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, lucide_icon, spinning_icon, surface_card,
+    BadgeTone, app_tooltip, badge_pill, lucide_icon, spinning_icon, stable_label, surface_card,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{CoreState, ToastKind, normalized_core_channel};
@@ -336,11 +336,17 @@ impl SettingsPageView {
                                         }
                                     });
                                 }))
-                                .child(if checking {
-                                    cx.t("networksettings", "checkingForCoreUpdates")
-                                } else {
-                                    cx.t("networksettings", "checkForCoreUpdates")
-                                }),
+                                .child(stable_label(
+                                    if checking {
+                                        cx.t("networksettings", "checkingForCoreUpdates")
+                                    } else {
+                                        cx.t("networksettings", "checkForCoreUpdates")
+                                    },
+                                    [
+                                        cx.t("networksettings", "checkForCoreUpdates"),
+                                        cx.t("networksettings", "checkingForCoreUpdates"),
+                                    ],
+                                )),
                         )
                     })
                     .child(

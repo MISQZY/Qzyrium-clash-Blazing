@@ -94,7 +94,7 @@ pub fn checkbox_toggle(
         } else {
             p.muted_foreground
         })
-        .when(checked, |el| el.font_medium())
+        .font_medium()
         .hover(move |st| st.text_color(fg_hover))
         .on_click(move |_, _, cx| on_click(cx))
         .child(render_checkbox_visual(checked, p))
@@ -133,7 +133,7 @@ pub fn checkbox_chip(
         .gap(px(7.0))
         .whitespace_nowrap()
         .text_xs()
-        .when(checked, |el| el.font_medium())
+        .font_medium()
         .text_color(if checked {
             p.foreground
         } else {
@@ -183,7 +183,7 @@ pub fn compact_checkbox_chip(
         .gap(px(6.0))
         .whitespace_nowrap()
         .text_size(px(11.0))
-        .when(checked, |el| el.font_medium())
+        .font_medium()
         .text_color(if checked {
             p.foreground
         } else {
@@ -345,7 +345,6 @@ pub fn mode_card(
             div()
                 .text_size(px(11.0))
                 .font_medium()
-                .when(active, |el| el.font_semibold())
                 .text_color(fg)
                 .child(label),
         )
@@ -905,7 +904,7 @@ pub fn accent_chip(
         .items_center()
         .whitespace_nowrap()
         .text_xs()
-        .when(active, |el| el.font_medium())
+        .font_medium()
         .text_color(if active {
             p.primary
         } else {

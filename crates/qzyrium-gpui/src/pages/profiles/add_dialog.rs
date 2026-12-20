@@ -1,10 +1,10 @@
 use super::ProfilesPageView;
 use crate::components::dialog::{
-    DialogBtnTone, dialog_action_btn, dialog_cancel_btn, dialog_card, dialog_close_btn,
+    DialogBtnTone, dialog_action_btn_el, dialog_cancel_btn, dialog_card, dialog_close_btn,
     dialog_footer, dialog_header, dialog_title_block,
 };
 use crate::components::form::{checkbox_chip, disclosure_toggle, field_block, mode_card};
-use crate::components::modal_backdrop;
+use crate::components::{modal_backdrop, stable_label};
 use crate::components::toolbar::segmented_tabs;
 use crate::i18n::ActiveI18n;
 use crate::theme::ActiveQzyriumPalette;
@@ -227,14 +227,20 @@ impl ProfilesPageView {
                             st_cancel,
                         )
                         .into_any_element(),
-                        dialog_action_btn(
+                        dialog_action_btn_el(
                             &p,
                             "add-prof-submit",
-                            if submitting {
-                                cx.t("profiles", "downloading")
-                            } else {
-                                cx.t("profiles", "saveSubscription")
-                            },
+                            stable_label(
+                                if submitting {
+                                    cx.t("profiles", "downloading")
+                                } else {
+                                    cx.t("profiles", "saveSubscription")
+                                },
+                                [
+                                    cx.t("profiles", "saveSubscription"),
+                                    cx.t("profiles", "downloading"),
+                                ],
+                            ),
                             DialogBtnTone::Primary,
                             cx.listener(|this, _, _, cx| {
                                 this.submit_add_profile(cx);

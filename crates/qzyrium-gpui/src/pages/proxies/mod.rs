@@ -9,10 +9,12 @@ mod service_check_dialog;
 
 pub use providers_dialog::render_providers_dialog;
 
-use crate::components::toolbar::{icon_btn, search_toolbar, toolbar_btn, toolbar_checkbox_pill};
+use crate::components::toolbar::{
+    icon_btn, search_toolbar, toolbar_btn, toolbar_btn_el, toolbar_checkbox_pill,
+};
 use crate::components::{
     app_tooltip, card_frame, cubic_bezier, empty_state, lucide_icon, page_heading, page_spacing,
-    pulse_alpha, reduced_motion, tour_target_probe,
+    pulse_alpha, reduced_motion, stable_label, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{AppState, CoreState, ProxySortMode, TunnelMode};
@@ -406,7 +408,10 @@ impl ProxiesPageView {
                                 });
                             })
                             .child(lucide_icon("zap", px(15.0), p.muted_foreground))
-                            .child(test_all_lbl),
+                            .child(stable_label(
+                                test_all_lbl,
+                                [cx.t("proxies", "testLatency"), cx.t("proxies", "testing")],
+                            )),
                     ),
             )
     }
@@ -465,7 +470,20 @@ impl ProxiesPageView {
                 .justify_end()
                 .gap(px(8.0))
                 .child(
-                    toolbar_btn(p, "proxies-sort-btn", Some("arrow-up-down"), sort_lbl).on_click(
+                    toolbar_btn_el(
+                        p,
+                        "proxies-sort-btn",
+                        Some("arrow-up-down"),
+                        stable_label(
+                            sort_lbl,
+                            [
+                                cx.t("proxies", "sortDefault"),
+                                cx.t("proxies", "sortLatency"),
+                                cx.t("proxies", "sortName"),
+                            ],
+                        ),
+                    )
+                    .on_click(
                         move |_, _, cx| {
                             st_sort.update(cx, |s, cx| {
                                 s.proxies_ui.sort_mode = s.proxies_ui.sort_mode.next();
@@ -475,7 +493,7 @@ impl ProxiesPageView {
                     ),
                 )
                 .child(
-                    toolbar_btn(
+                    toolbar_btn_el(
                         p,
                         "proxies-expand-toggle",
                         Some(if all_expanded {
@@ -483,7 +501,10 @@ impl ProxiesPageView {
                         } else {
                             "chevrons-up-down"
                         }),
-                        expand_toggle_lbl,
+                        stable_label(
+                            expand_toggle_lbl,
+                            [cx.t("proxies", "expandAll"), cx.t("proxies", "collapseAll")],
+                        ),
                     )
                     .on_click(move |_, _, cx| {
                         st_exp_toggle.update(cx, |s, cx| {

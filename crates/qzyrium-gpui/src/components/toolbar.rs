@@ -10,12 +10,12 @@ use gpui::{
 use gpui_component::StyledExt as _;
 use gpui_component::input::{Input, InputState};
 
-/// Standard 32px outline toolbar action button with optional leading Lucide icon.
-pub fn toolbar_btn(
+/// Standard 32px outline toolbar action button accepting any element content (e.g. `stable_label`).
+pub fn toolbar_btn_el(
     p: &QzyriumPalette,
     id: impl Into<ElementId>,
     icon: Option<&str>,
-    label: impl Into<String>,
+    content: impl IntoElement,
 ) -> Stateful<Div> {
     let hover_bg = p.muted;
     let hover_fg = p.foreground;
@@ -38,7 +38,17 @@ pub fn toolbar_btn(
         .cursor_pointer()
         .hover(move |st| st.bg(hover_bg).text_color(hover_fg))
         .when_some(icon, |el, ic| el.child(lucide_icon(ic, px(14.0), icon_color)))
-        .child(label.into())
+        .child(content)
+}
+
+/// Standard 32px outline toolbar action button with optional leading Lucide icon.
+pub fn toolbar_btn(
+    p: &QzyriumPalette,
+    id: impl Into<ElementId>,
+    icon: Option<&str>,
+    label: impl Into<String>,
+) -> Stateful<Div> {
+    toolbar_btn_el(p, id, icon, label.into())
 }
 
 /// Compact outline button chrome (`28px`–`30px`) used inside settings cards and action rows.

@@ -10,7 +10,7 @@ mod dns;
 mod resources;
 mod sniffer;
 
-use crate::components::{page_spacing, render_switch_visual, spinning_icon};
+use crate::components::{page_spacing, render_switch_visual, spinning_icon, stable_label};
 use crate::i18n::ActiveI18n;
 use crate::pages::settings::subpage_header;
 use crate::state::{AppState, NavTab};
@@ -564,9 +564,15 @@ impl Render for ProfileConfigPageView {
                                 },
                                 window.is_window_active(),
                             ))
-                            .child(cx.t(
-                                "networksettings",
-                                if busy { "saving" } else { "saveChanges" },
+                            .child(stable_label(
+                                cx.t(
+                                    "networksettings",
+                                    if busy { "saving" } else { "saveChanges" },
+                                ),
+                                [
+                                    cx.t("networksettings", "saveChanges"),
+                                    cx.t("networksettings", "saving"),
+                                ],
                             )),
                     );
                 let wrapper = div().flex().justify_center().w_full().flex_shrink_0();

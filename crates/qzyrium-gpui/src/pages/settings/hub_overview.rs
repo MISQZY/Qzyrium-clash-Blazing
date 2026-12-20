@@ -3,8 +3,8 @@ use crate::components::form::settings_input;
 use crate::components::toolbar::{outline_btn, toolbar_btn};
 use crate::components::tour::{MascotPose, render_tour_mascot};
 use crate::components::{
-    BadgeTone, app_tooltip, badge_pill, card_frame, lucide_icon, spinning_icon, surface_card,
-    tour_target_probe,
+    BadgeTone, app_tooltip, badge_pill, card_frame, lucide_icon, spinning_icon, stable_label,
+    surface_card, tour_target_probe,
 };
 use crate::i18n::ActiveI18n;
 use crate::state::{NavTab, ToastKind, normalized_core_channel};
@@ -223,16 +223,33 @@ impl SettingsPageView {
                                                     });
                                                 })
                                         })
-                                        .child(if app_downloading {
-                                            match app_dl_progress {
-                                                Some(pct) => format!("{} {}%", cx.t("networksettings", "updateDownloading"), pct),
-                                                None => cx.t("networksettings", "updateDownloading"),
-                                            }
-                                        } else if app_upd_ready {
-                                            cx.t("networksettings", "restartToUpdate")
-                                        } else {
-                                            cx.t("networksettings", "downloadUpdate")
-                                        }),
+                                        .child(stable_label(
+                                            if app_downloading {
+                                                match app_dl_progress {
+                                                    Some(pct) => format!(
+                                                        "{} {}%",
+                                                        cx.t("networksettings", "updateDownloading"),
+                                                        pct
+                                                    ),
+                                                    None => cx.t(
+                                                        "networksettings",
+                                                        "updateDownloading",
+                                                    ),
+                                                }
+                                            } else if app_upd_ready {
+                                                cx.t("networksettings", "restartToUpdate")
+                                            } else {
+                                                cx.t("networksettings", "downloadUpdate")
+                                            },
+                                            [
+                                                cx.t("networksettings", "downloadUpdate"),
+                                                format!(
+                                                    "{} 100%",
+                                                    cx.t("networksettings", "updateDownloading")
+                                                ),
+                                                cx.t("networksettings", "restartToUpdate"),
+                                            ],
+                                        )),
                                 ),
                         )
                     })
@@ -251,11 +268,17 @@ impl SettingsPageView {
                                 p.muted_foreground,
                                 window_active,
                             ))
-                            .child(if app_checking {
-                                cx.t("networksettings", "checkingForUpdates")
-                            } else {
-                                cx.t("networksettings", "checkForUpdates")
-                            }),
+                            .child(stable_label(
+                                if app_checking {
+                                    cx.t("networksettings", "checkingForUpdates")
+                                } else {
+                                    cx.t("networksettings", "checkForUpdates")
+                                },
+                                [
+                                    cx.t("networksettings", "checkForUpdates"),
+                                    cx.t("networksettings", "checkingForUpdates"),
+                                ],
+                            )),
                     ),
             )
             // Mihomo Core Version Card
