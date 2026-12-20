@@ -38,6 +38,8 @@ Var RelaunchSilent
   !insertmacro MUI_UNPAGE_INSTFILES
   !insertmacro MUI_LANGUAGE "English"
   !insertmacro MUI_LANGUAGE "Russian"
+  LangString MSG_APP_RUNNING ${LANG_ENGLISH} "Qzyrium VPN is currently running. Please close it completely and retry installation."
+  LangString MSG_APP_RUNNING ${LANG_RUSSIAN} "Qzyrium VPN сейчас запущен. Полностью закройте приложение и повторите установку."
 
   Function SkipDirPageOnUpgrade
     ; Skip folder selection when upgrading over an existing installation.
@@ -147,7 +149,7 @@ Section
       Sleep 500
       Goto wait_unlock_loop
     lock_abort:
-      MessageBox MB_OK|MB_ICONSTOP "Qzyrium VPN is currently running. Please close it completely and retry installation." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "$(MSG_APP_RUNNING)" /SD IDOK
       Abort
     extract_payload:
   !endif

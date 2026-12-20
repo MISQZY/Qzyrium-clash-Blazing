@@ -318,9 +318,10 @@ def linux(work, out, source, core_spec=None, explicit_core_spec=False):
     deb = work / "deb"
     shutil.copytree(root, deb, symlinks=True)
     (deb / "DEBIAN").mkdir()
+    maintainer = os.environ.get("DEB_MAINTAINER", "MISQZY <MISQZY@users.noreply.github.com>")
     (deb / "DEBIAN/control").write_text(
         f"Package: {slug}\nVersion: {VERSION.replace('-', '~')}\nArchitecture: amd64\n"
-        "Maintainer: MISQZY <npershutov@gmail.com>\nDescription: Qzyrium VPN desktop client\n"
+        f"Maintainer: {maintainer}\nDescription: Qzyrium VPN desktop client\n"
         "Depends: libgtk-3-0, libxkbcommon-x11-0, libvulkan1, libwayland-client0, libxcb1\n"
     )
     run("dpkg-deb", "--root-owner-group", "--build", deb, out / (NAME + ".deb"))
@@ -351,8 +352,8 @@ cp -a "{root}/." "%{{buildroot}}/"
     shutil.copyfile(icon, root / icon.name)
     shutil.copyfile(desktop, root / desktop.name)
     (root / "AppRun").symlink_to("opt/qzyrium-blazing/qzyrium-vpn")
-    runtime = fetch("https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
-                    "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d")
+    appimage_runtime = LOCK["appimage_runtime"]
+    runtime = fetch(appimage_runtime["url"], appimage_runtime["sha256"])
     image = out / (NAME + ".AppImage")
     run("mksquashfs", root, image, "-noappend", "-all-root", "-offset", str(len(runtime)))
     with image.open("r+b") as stream:
